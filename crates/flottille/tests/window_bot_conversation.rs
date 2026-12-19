@@ -13,7 +13,7 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::conversation::{Block, ROUTINE_KIND, WAKE_KIND};
-use flottille_window::session::{SessionPage, bot_empty, bot_placeholder};
+use flottille_window::session::{SessionPage, bot_empty, bot_placeholder, pending_part};
 use flottille_window::session_link::SessionUpdate;
 use flottille_window::shell::Selection;
 use gpui_kit::test::TestWindowExt;
@@ -172,6 +172,20 @@ fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Opti
     cx.update(|window, _| {
         window
             .try_find(id)
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+/// The label of `id` inside the element `scope`.
+fn state_in(
+    cx: &mut VisualTestContext,
+    scope: &'static str,
+    id: &gpui_kit::ElementId,
+) -> Option<String> {
+    cx.update(|window, _| {
+        window
+            .within(scope)
+            .try_find(id.clone())
             .and_then(|found| found.label().map(str::to_owned))
     })
 }
@@ -437,7 +451,9 @@ fn a_bot_s_composer_says_whom_it_writes_to(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_bot_whose_machine_is_off_says_so_over_its_composer(cx: &mut TestAppContext) {
+fn what_is_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_once_it_is_back(
+    cx: &mut TestAppContext,
+) {
     use crate::remote::{Machine, pc_and_server_on};
     let (_hub, pc, server) = pc_and_server_on(
         Machine::of(User::with_fake_agent()),
@@ -460,6 +476,7 @@ fn a_bot_whose_machine_is_off_says_so_over_its_composer(cx: &mut TestAppContext)
     until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(&shell, cx);
     assert!(!present(cx, "bot-off"), "said while its machine is on");
+    let state = flottille_window::bots::bot_state_id(&id);
 
     let stopped = server.user.run(&["daemon", "stop"]);
     assert!(stopped.status.success(), "{}", server.log());
@@ -477,14 +494,47 @@ fn a_bot_whose_machine_is_off_says_so_over_its_composer(cx: &mut TestAppContext)
         heights.iter().any(|h| *h > 0. && *h < full),
         "it unfolds: {heights:?}"
     );
-    let said = label(cx, "bot-off").unwrap();
+    // Said once in its own words: its header and its row say its machine is off.
+    assert_eq!(
+        label(cx, "bot-off").as_deref(),
+        Some("Ada runs on server, which is off: what you write waits for it there.")
+    );
+    for (place, scope) in [("header", "bot-header"), ("row", "bots-section")] {
+        assert_eq!(
+            state_in(cx, scope, &state).as_deref(),
+            Some("server is off"),
+            "its {place}"
+        );
+    }
+
+    // Written while it is off: it waits here, marked as a message that waits.
+    let row = flottille_window::model::elsewhere_id("server", &id);
+    let reply = shell
+        .read_with(cx, |shell, _| shell.reply_of(&row).cloned())
+        .expect("the page's composer");
+    let field = reply.read_with(cx, |reply, _| reply.field().clone());
+    field.update_in(cx, |field, window, cx| {
+        field.set_value("hello there", window, cx)
+    });
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+    until(&shell, cx, "the message waits", |cx| {
+        reply.read_with(cx, |reply, _| {
+            reply
+                .pending()
+                .iter()
+                .any(|p| p.accepted.as_ref().is_some_and(|a| a.waits.is_some()))
+        })
+    });
+    settle(&shell, cx);
+    let key = reply.read_with(cx, |reply, _| reply.pending()[0].key);
+    let waits = label(cx, pending_part(key, "sending")).unwrap_or_default();
     assert!(
-        said.starts_with("Ada runs on server, which is offline since ")
-            && said.ends_with(": write to it once it is back."),
-        "{said}"
+        waits.starts_with("Queued · server is offline since "),
+        "{waits}"
     );
 
-    // Back, the line folds away.
+    // Back: the line folds away, the message reaches the bot there, and its waiting row becomes
+    // its record.
     server.user.status();
     pc.wait_for("server", "online");
     until(&shell, cx, "the line starts to go", |cx| {
@@ -497,6 +547,80 @@ fn a_bot_whose_machine_is_off_says_so_over_its_composer(cx: &mut TestAppContext)
     }
     assert_eq!(heights.last(), Some(&0.), "it folds away: {heights:?}");
     assert!(!present(cx, "bot-off"));
+    until(&shell, cx, "the bot's state again", |cx| {
+        state_in(cx, "bot-header", &state).as_deref() != Some("server is off")
+    });
+    eventually("the message reaches the bot", || {
+        server
+            .user
+            .received_requests("session/prompt")
+            .iter()
+            .any(|request| request.to_string().contains("hello there"))
+    });
+    until(&shell, cx, "the waiting message recorded", |cx| {
+        reply.read_with(cx, |reply, _| reply.pending().is_empty())
+    });
+}
+
+#[gpui_kit::test]
+fn the_report_card_of_a_session_on_another_machine_opens_it(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let server_user = User::with_fake_agent();
+    server_user.fake_script(json!({"turns": [
+        {"when": "Ship the server part", "do": [{"say": "Shipped."}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(User::with_fake_agent()), server_user);
+    std::fs::write(pc.user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    add_app(&pc.user);
+    add_app(&server.user);
+    bot(&pc.user);
+    let there = server
+        .user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Ship the server part"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window_signing(&pc, cx);
+    let page = its_page(&shell, cx);
+    read(&shell, &page, cx);
+    let listed = flottille_window::model::elsewhere_id("server", &there);
+    until(&shell, cx, "the server's session in the window", |cx| {
+        shell.read_with(cx, |shell, _| shell.session(&listed).is_some())
+    });
+
+    woken(
+        &page,
+        cx,
+        900_000,
+        "child-report",
+        &format!(
+            "Your child \"Ship the server part\" (agent {there} of server) reported:\n\nShipped."
+        ),
+    );
+    until(&shell, cx, "the report", |cx| {
+        blocks(&page, cx)
+            .iter()
+            .any(|b| matches!(b, Block::Report { .. }))
+    });
+    settle(&shell, cx);
+    let at = blocks(&page, cx)
+        .iter()
+        .position(|b| matches!(b, Block::Report { .. }))
+        .unwrap();
+    assert_eq!(
+        label(cx, format!("row-{at}-report-from")).as_deref(),
+        Some("Report from «Ship the server part»")
+    );
+    cx.update(|window, cx| window.click(format!("row-{at}-report-open"), cx));
+    settle(&shell, cx);
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Session(listed))
+    );
 }
 
 /// The window of the machine `machine`, signing as its device, for what it asks another machine.

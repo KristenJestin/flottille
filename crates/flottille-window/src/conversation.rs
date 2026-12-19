@@ -64,28 +64,43 @@ pub enum Block {
     },
     /// Flottille's compaction of the conversation, running while `until` is `None`; it becomes
     /// the compacted mark (or the line that says it failed) in the same row when it ends.
-    Compacting { since: u64, until: Option<u64> },
+    Compacting {
+        since: u64,
+        until: Option<u64>,
+    },
     /// What it said.
-    Text { text: String },
+    Text {
+        text: String,
+    },
     /// Its tool calls, one after the other.
-    Steps { calls: Vec<Call> },
+    Steps {
+        calls: Vec<Call>,
+    },
     /// The children it launched: the rail's tree says which, and what each does.
     SubAgents,
     Report {
         from: String,
-        /// The session it comes from, by its id when the delivery names it: the card opens it.
-        session: Option<String>,
         text: String,
     },
     /// A delivery that is none of the above (a child's question, a reminder), or the agent's end.
-    Notice { kind: String, text: String },
+    Notice {
+        kind: String,
+        text: String,
+    },
     /// The links it handed the user (`web show_link`) in a row, with no text of its own between
     /// them: one card, a line each with its Open button, so that a toast missed is not lost.
-    Links { links: Vec<ShownLink> },
+    Links {
+        links: Vec<ShownLink>,
+    },
     /// The edits of a file it changed.
-    Diff { path: String, lines: Vec<DiffLine> },
+    Diff {
+        path: String,
+        lines: Vec<DiffLine>,
+    },
     /// A request that reached the user.
-    Approval { number: u64 },
+    Approval {
+        number: u64,
+    },
     /// A question the agent asked the user with `ask`: `seq` is its `agent.asked` event,
     /// which the daemon's open questions name while it waits for the answer. `text` is the ask
     /// as one text; `questions` each of its questions, with its options.
@@ -100,7 +115,10 @@ pub enum Block {
     /// A question a led session asked its pilot with `ask`: the pilot answers it; the card only
     /// shows the user what was asked. `moved` once the pilot stopped following the session and
     /// the question went to the user: it is a card of the user's now, and this one folds away.
-    Asked { text: String, moved: bool },
+    Asked {
+        text: String,
+        moved: bool,
+    },
     /// The agent asked the user for a vault entry (`vault.asked`): the conversation records it in
     /// one line and the card, with its buttons, is in the rail's "Waiting for you". `outcome`
     /// once the daemon says it was answered (`vault.ask_answered`).
@@ -113,11 +131,16 @@ pub enum Block {
     Command(CommandCard),
     /// A request whose answer came as a card below: the line that told it was asked and decided
     /// has nothing left to say, and shows nothing.
-    Answered { number: u64 },
+    Answered {
+        number: u64,
+    },
     /// A bot's task's card, posted when work on it started (`bot.task_card`): drawn from the task
     /// as it is now, so that it updates in place. `title` is what it was called then, until the
     /// task is read.
-    TaskCard { task: u64, title: String },
+    TaskCard {
+        task: u64,
+        title: String,
+    },
 }
 
 /// A request for a vault entry, as its card shows it: never a secret.
@@ -995,6 +1018,8 @@ pub struct Conversation {
     seqs: Vec<u64>,
     /// The delivery each block of a message the agent received is, when the daemon said it.
     deliveries: Vec<Option<String>>,
+    /// The session each row's report comes from, when its delivery names it.
+    opens: Vec<Option<Opens>>,
     /// When the event being folded came.
     now: u64,
     /// The number of the last event applied: an event read twice (history, then live) is applied
@@ -1148,6 +1173,7 @@ impl Conversation {
             times: Vec::new(),
             seqs: Vec::new(),
             deliveries: Vec::new(),
+            opens: Vec::new(),
             now: 0,
             last_seq: 0,
             last_at: None,
@@ -1283,6 +1309,11 @@ impl Conversation {
         self.names = names;
     }
 
+    /// The session the report at `index` comes from, when its delivery names it.
+    pub fn opens(&self, index: usize) -> Option<&Opens> {
+        self.opens.get(index)?.as_ref()
+    }
+
     /// Makes it a bot's conversation: what woke the bot reads as words.
     pub fn set_bot(&mut self) {
         self.bot = true;
@@ -1338,6 +1369,7 @@ impl Conversation {
             .insert(0, self.times.first().copied().unwrap_or(self.now));
         self.seqs.insert(0, 0);
         self.deliveries.insert(0, None);
+        self.opens.insert(0, None);
         let shift = |at: &mut usize| *at += 1;
         self.calls.values_mut().for_each(shift);
         self.running = self.running.iter().map(|at| at + 1).collect();
@@ -1743,7 +1775,6 @@ impl Conversation {
                 let mut changes = self.close(Some(event.at));
                 changes.extend(self.push(Block::Report {
                     from: self.me.clone(),
-                    session: None,
                     text: text("text"),
                 }));
                 changes
@@ -2007,6 +2038,7 @@ impl Conversation {
         self.times.push(self.now);
         self.seqs.push(self.last_seq);
         self.deliveries.push(None);
+        self.opens.push(None);
         vec![Change::Added]
     }
 
@@ -2335,8 +2367,15 @@ impl Conversation {
             }
             _ => {}
         }
+        let opens = (kind == "child-report")
+            .then(|| self.child_named_in(&body).1)
+            .flatten();
         let block = self.delivered(kind, body);
-        self.push(block)
+        let changes = self.push(block);
+        if let Some(last) = self.opens.last_mut() {
+            *last = opens;
+        }
+        changes
     }
 
     /// A command that outlived its call ended: its card shows how, and nothing is added. Only a
@@ -2481,7 +2520,7 @@ impl Conversation {
                 quotes: Vec::new(),
             },
             ("child-report", _) => {
-                let (from, session) = self.child_named_in(&body);
+                let (from, _) = self.child_named_in(&body);
                 // A bot's card names its session above: the report is its words alone.
                 let text = match self.bot {
                     true => body
@@ -2489,11 +2528,7 @@ impl Conversation {
                         .map_or(body.clone(), |(_, said)| said.to_owned()),
                     false => body,
                 };
-                Block::Report {
-                    from,
-                    session,
-                    text,
-                }
+                Block::Report { from, text }
             }
             // The digest of the memory a root was given before its first message: one line that
             // says how many, what it was given folded under it (`docs/memory.md`, "In the
@@ -2522,12 +2557,12 @@ impl Conversation {
         }
     }
 
-    /// The session a child's report comes from, and its id when the delivery names it: by the
-    /// title the delivery says (a session the bot leads is not in its tree), else as the tree
-    /// names it.
-    fn child_named_in(&self, text: &str) -> (String, Option<String>) {
+    /// The session a child's report comes from, and where it runs when the delivery names it: by
+    /// the title the delivery says (a session the bot leads is not in its tree), else as the
+    /// tree names it.
+    fn child_named_in(&self, text: &str) -> (String, Option<Opens>) {
         let named = text
-            .split_once(['\n'])
+            .split_once('\n')
             .map_or(text, |(first, _)| first)
             .strip_prefix("Your ")
             .and_then(|rest| rest.split_once(' '))
@@ -2537,15 +2572,35 @@ impl Conversation {
             true => quoted(name),
             false => name.to_owned(),
         };
-        if let Some((Some(title), id, _)) = named {
-            return (said(title), Some(id.to_owned()));
+        let opens = named.as_ref().map(|named| Opens {
+            session: named.id.to_owned(),
+            // Untitled, the machine is what stands between ` of ` and ` reported:`.
+            machine: named.machine.map(str::to_owned).or_else(|| {
+                named
+                    .after
+                    .strip_prefix(" of ")
+                    .and_then(|rest| rest.split_once(" reported:"))
+                    .map(|(machine, _)| machine.to_owned())
+            }),
+        });
+        if let Some(Named {
+            title: Some(title), ..
+        }) = &named
+        {
+            return (said(title), opens);
         }
         let from_tree = self
             .names
             .iter()
             .find(|(id, _)| text.contains(id.as_str()))
-            .map(|(id, name)| (said(name), Some(id.clone())));
-        from_tree.unwrap_or_else(|| ("a sub-agent".into(), named.map(|(_, id, _)| id.to_owned())))
+            .map(|(id, name)| {
+                let opens = opens.clone().unwrap_or(Opens {
+                    session: id.clone(),
+                    machine: None,
+                });
+                (said(name), Some(opens))
+            });
+        from_tree.unwrap_or_else(|| ("a sub-agent".into(), opens))
     }
 
     /// What woke a bot, in words, from a delivery of `kind` (`woken · «Login» failed`); `None`
@@ -2554,7 +2609,9 @@ impl Conversation {
         let first = body.lines().next().unwrap_or_default();
         // `Your helper "Docs" (agent 0123…) failed: …`, `Session "Login" (agent …) ended a turn.`
         let said = |named: &str| -> Option<(String, String)> {
-            let (title, id, after) = named_at(named)?;
+            let Named {
+                title, id, after, ..
+            } = named_at(named)?;
             let name = match title {
                 Some(title) => quoted(title),
                 None => self
@@ -2631,24 +2688,52 @@ fn quoted(title: &str) -> String {
 }
 
 /// An agent as the daemon names it at the start of `text` (`"Docs" (agent 0123…)`, `"Docs"
-/// (agent 0123… of server)`, `agent 0123…`): its title when it has one, its id, and what follows.
-fn named_at(text: &str) -> Option<(Option<&str>, &str, &str)> {
+/// (agent 0123… of server)`, `agent 0123…`): its title when it has one, its id, the machine it
+/// names inside the parentheses, and what follows. Untitled, `agent 0123… of server` keeps
+/// ` of server` in what follows: a machine's name may hold spaces, and only the words after it
+/// say where it ends.
+fn named_at(text: &str) -> Option<Named<'_>> {
     if let Some(rest) = text.strip_prefix('"') {
         let (title, rest) = rest.split_once("\" (agent ")?;
         let (inside, after) = rest.split_once(')')?;
-        let id = inside.split(" of ").next()?;
-        return Some((Some(title), id, after));
+        let (id, machine) = match inside.split_once(" of ") {
+            Some((id, machine)) => (id, Some(machine)),
+            None => (inside, None),
+        };
+        return Some(Named {
+            title: Some(title),
+            id,
+            machine,
+            after,
+        });
     }
     let rest = text.strip_prefix("agent ")?;
     let end = rest
         .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '@')))
         .unwrap_or(rest.len());
     let (id, after) = rest.split_at(end);
-    let after = match after.strip_prefix(" of ") {
-        Some(machine) => machine.split_once(' ').map_or("", |(_, after)| after),
-        None => after,
-    };
-    Some((None, id, after))
+    Some(Named {
+        title: None,
+        id,
+        machine: None,
+        after,
+    })
+}
+
+/// An agent as a delivery names it ([`named_at`]).
+struct Named<'a> {
+    title: Option<&'a str>,
+    id: &'a str,
+    machine: Option<&'a str>,
+    after: &'a str,
+}
+
+/// The session a report comes from, as its delivery names it: its id there, and the machine it
+/// runs on when the delivery says one. The card opens it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opens {
+    pub session: String,
+    pub machine: Option<String>,
 }
 
 /// What a bot's routine said when it ran: `routine · PR digest`, then its summary (or how it
@@ -3483,19 +3568,60 @@ mod tests {
         assert!(matches!(&c.blocks()[0], Block::Notice { kind, .. } if kind == "child-question"));
     }
 
+    /// A bot's conversation given the report `body`: what its card says, and the session it opens.
+    fn report_given(body: &str) -> (String, Option<Opens>) {
+        let mut c = Conversation::new("Ada".into(), None);
+        c.set_bot();
+        c.set_names(HashMap::from([(
+            "0123456789ab".into(),
+            "Read the export".into(),
+        )]));
+        c.apply(&event(
+            1,
+            "agent.prompted",
+            json!({"text": format!("[flottille:child-report]\n{body}")}),
+        ));
+        match c.blocks() {
+            [Block::Report { from, .. }] => (from.clone(), c.opens(0).cloned()),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
-    fn a_report_names_the_session_by_the_title_its_delivery_says() {
-        // A session the bot leads is not in its tree: the delivery's own words name it.
-        let blocks = bot_given(
-            "child-report",
-            "Your child \"Fix the login\" (agent 4567890abcde of server) reported:\n\nDone.",
+    fn a_report_names_the_session_by_the_title_its_delivery_says_and_where_it_runs() {
+        // A session the bot leads on another machine is not in its tree: the delivery's own
+        // words name it, and its machine, whole.
+        assert_eq!(
+            report_given(
+                "Your child \"Fix the login\" (agent 4567890abcde of build server) reported:\n\nDone."
+            ),
+            (
+                "«Fix the login»".to_owned(),
+                Some(Opens {
+                    session: "4567890abcde".into(),
+                    machine: Some("build server".into()),
+                })
+            )
         );
-        assert!(
-            matches!(&blocks[0], Block::Report { from, session, .. }
-                if from == "«Fix the login»" && session.as_deref() == Some("4567890abcde")),
-            "{blocks:?}"
+        assert_eq!(
+            report_given("Your child agent 4567890abcde of build server reported:\n\nDone.").1,
+            Some(Opens {
+                session: "4567890abcde".into(),
+                machine: Some("build server".into()),
+            })
         );
-        // In sight on a bot's page, never folded into the steps around it.
+        // One the tree names, by the tree, on the bot's own machine.
+        assert_eq!(
+            report_given("Your helper agent 0123456789ab reported:\n\nIn src/export.rs."),
+            (
+                "«Read the export»".to_owned(),
+                Some(Opens {
+                    session: "0123456789ab".into(),
+                    machine: None,
+                })
+            )
+        );
+        // In sight on a bot's page, never folded into the steps around it, its words alone.
         let mut c = Conversation::new("Ada".into(), None);
         c.set_bot();
         c.apply(&event(
@@ -3508,16 +3634,6 @@ mod tests {
         assert!(
             !in_sight(&c.blocks()[0]),
             "a session that is no bot folds it, as before"
-        );
-        // One the tree names, by the tree, with its id.
-        let blocks = bot_given(
-            "child-report",
-            "Your helper agent 0123456789ab reported:\n\nIn src/export.rs.",
-        );
-        assert!(
-            matches!(&blocks[0], Block::Report { from, session, .. }
-                if from == "«Read the export»" && session.as_deref() == Some("0123456789ab")),
-            "{blocks:?}"
         );
     }
 

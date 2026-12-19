@@ -129,12 +129,13 @@ pub fn bot_empty(name: &str) -> String {
     )
 }
 
-/// What a bot's page says over its composer while its machine is off (`holding`: `server offline
-/// since 22:14`, as the pages of that machine say it).
-pub fn bot_off(name: &str, holding: &str) -> String {
-    let (machine, state) = holding.split_once(' ').unwrap_or((holding, "off"));
-    format!("{name} runs on {machine}, which is {state}: write to it once it is back.")
+/// What a bot's page says over its composer while `machine`, the one it runs on, is off: what is
+/// written to it waits on this machine until that one is back (`docs/remote.md`, "Machines are
+/// one").
+pub fn bot_off(name: &str, machine: &str) -> String {
+    format!("{name} runs on {machine}, which is off: what you write waits for it there.")
 }
+
 pub const SEND: &str = "Send";
 /// What the chip that resumes the session at its quota's reset does (its tooltip).
 const QUOTA_HINT: &str = "Its quota is spent: at the reset, Flottille tells it to continue where it stopped. Only this session; Settings, Agents holds the default.";
@@ -1523,6 +1524,23 @@ impl SessionPage {
                 Some(row.read(cx).title().to_owned())
             })
             .unwrap_or_else(|| peer.to_owned())
+    }
+
+    /// The session a report on a bot's page comes from, as the window lists it: on the machine
+    /// the delivery names, else on the bot's own; another machine's by its id there
+    /// (`model::elsewhere_id`), this one's by its own.
+    fn reported_from(&self, opens: &crate::conversation::Opens, cx: &App) -> Option<String> {
+        let shell = self.shell.upgrade()?;
+        let machine = opens
+            .machine
+            .clone()
+            .or_else(|| self.bot.as_ref().and_then(|head| head.bot.machine.clone()));
+        let this = shell.read(cx).this_machine(cx);
+        let id = match machine.filter(|machine| Some(machine) != this.as_ref()) {
+            Some(machine) => crate::model::elsewhere_id(&machine, &opens.session),
+            None => opens.session.clone(),
+        };
+        shell.read(cx).session(&id).map(|_| id)
     }
 
     /// The session a message was relayed from or to, when the window still lists it (an ended one
@@ -4359,9 +4377,9 @@ impl Render for SessionPage {
             .child(presence_of(
                 "bot-off-line",
                 self.bot.as_ref().and_then(|head| {
-                    crate::machines::held(cx)
-                        .filter(|holding| holding.offline)
-                        .map(|holding| SharedString::from(bot_off(&head.bot.name, &holding.line)))
+                    let machine = head.bot.machine.as_deref()?;
+                    (head.bot.state == "offline")
+                        .then(|| SharedString::from(bot_off(&head.bot.name, machine)))
                 }),
                 move |said| {
                     div()
@@ -4373,12 +4391,7 @@ impl Render for SessionPage {
                         .mono(12.)
                         .text_color(p.faint)
                         .aria_label(said.clone())
-                        .child(
-                            icon(Icon::Clock)
-                                .size(px(12.))
-                                .flex_none()
-                                .text_color(p.faint),
-                        )
+                        .child(crate::bots::off_mark(p.faint))
                         .child(div().min_w_0().child(said))
                         .test_support()
                         .into_any_element()
@@ -5198,7 +5211,11 @@ impl ConversationView {
             match sent.iter().find(|p| p.key == shown.key) {
                 Some(pending) => {
                     let refused = pending.refused.clone();
-                    shown.row.update(cx, |row, cx| row.set_refused(refused, cx));
+                    let waits = pending.accepted.as_ref().and_then(|a| a.waits.clone());
+                    shown.row.update(cx, |row, cx| {
+                        row.set_refused(refused, cx);
+                        row.set_waits(waits, cx);
+                    });
                 }
                 None if shown.motion.target() == 1.0 => {
                     shown.motion.animate(0.0, PANEL, now, reduce);
@@ -6121,6 +6138,8 @@ impl ConversationView {
             paths,
             cx,
         );
+        let opens = self.model.opens(at).cloned();
+        row.update(cx, |row, _| row.opens = opens);
         self.rows.push(row);
         self.more.push(0);
         self.touched += 1;
@@ -6759,61 +6778,13 @@ impl Render for ConversationView {
         let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let id = SharedString::from(format!("conversation-{}", self.id));
         let nothing = self.rows.is_empty() && !self.earlier && self.pending.is_empty();
-        // A bot's page says what to write to it until something is said, folding away at the
-        // first message.
-        if let Some(name) = self
+        // A bot's page says what to write to it until something is said: the line stands over
+        // the list and folds away at the first message.
+        let bot = self
             .page
             .upgrade()
-            .and_then(|page| page.read(cx).bot_name().map(str::to_owned))
-        {
-            let said = SharedString::from(bot_empty(&name));
-            let shown = nothing && self.is_read(cx);
-            return div()
-                .id(id)
-                .size_full()
-                .relative()
-                .flex()
-                .flex_col()
-                .child(presence(
-                    SharedString::from(format!("bot-empty-line-{}", self.id)),
-                    shown,
-                    div()
-                        .max_w(px(780.))
-                        .w_full()
-                        .mx_auto()
-                        .px(if narrow { space::LG } else { space::XXL })
-                        .pt(if narrow { space::XL } else { space::XXL })
-                        .child(
-                            div()
-                                .id("bot-empty")
-                                .text_color(p.mute)
-                                .whitespace_normal()
-                                .aria_label(said.clone())
-                                .child(said)
-                                .test_support(),
-                        ),
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .child(
-                            list(
-                                self.list.clone(),
-                                cx.processor(|this, ix, window, cx| {
-                                    this.render_item(ix, window, cx)
-                                }),
-                            )
-                            .size_full(),
-                        )
-                        .child(self.to_end.clone()),
-                )
-                .child(self.loading.clone())
-                .test_support()
-                .into_any_element();
-        }
-        if nothing {
+            .and_then(|page| page.read(cx).bot_name().map(str::to_owned));
+        if nothing && bot.is_none() {
             // Nothing was said only once the history says so: until then it is being read.
             let read = self.is_read(cx);
             let empty = fade(
@@ -6849,7 +6820,7 @@ impl Render for ConversationView {
                 .child(self.loading.clone())
                 .into_any_element();
         }
-        div()
+        let conversation = div()
             .id(id)
             .size_full()
             .relative()
@@ -6862,7 +6833,35 @@ impl Render for ConversationView {
             )
             .child(self.to_end.clone())
             .child(self.loading.clone())
-            .test_support()
+            .test_support();
+        let Some(name) = bot else {
+            return conversation.into_any_element();
+        };
+        let said = SharedString::from(bot_empty(&name));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(presence(
+                SharedString::from(format!("bot-empty-line-{}", self.id)),
+                nothing && self.is_read(cx),
+                div()
+                    .max_w(px(780.))
+                    .w_full()
+                    .mx_auto()
+                    .px(if narrow { space::LG } else { space::XXL })
+                    .pt(if narrow { space::XL } else { space::XXL })
+                    .child(
+                        div()
+                            .id("bot-empty")
+                            .text_color(p.mute)
+                            .whitespace_normal()
+                            .aria_label(said.clone())
+                            .child(said)
+                            .test_support(),
+                    ),
+            ))
+            .child(div().flex_1().min_h_0().child(conversation))
             .into_any_element()
     }
 }
@@ -7076,6 +7075,8 @@ pub struct Row {
     paths: Option<crate::inline_paths::Paths>,
     /// It shows a reply of the agent: the pictures written in it are drawn.
     pictured: bool,
+    /// The session its report comes from, as the delivery names it: the card opens it.
+    opens: Option<crate::conversation::Opens>,
     /// The steps of `memory` unfolded to what they read, by their call's id.
     memory_open: HashSet<String>,
     /// It was shown from a quote and is lit, and was ever: only then does it draw a light.
@@ -7096,8 +7097,10 @@ struct Sent {
     refused: Option<String>,
     /// 1 once recorded: the ink of a message sent.
     ink: Motion,
-    /// 1 while it is being sent: the `Sending…` line.
+    /// 1 while it is being sent: the `Sending…` line, or, its machine off, what it waits for.
     sending: Motion,
+    /// Its machine is off: why, which the line says in place of `Sending…`.
+    waits: Option<String>,
     sending_height: Rc<Cell<Pixels>>,
     /// 1 while refused: its reason, Retry and Edit.
     failed: Motion,
@@ -7163,6 +7166,7 @@ impl Row {
                 pictures,
                 paths,
                 pictured: false,
+                opens: None,
                 memory_open: HashSet::new(),
                 lit: false,
                 ever_lit: false,
@@ -7210,6 +7214,7 @@ impl Row {
                 refused: pending.refused.clone(),
                 ink: Motion::settled(0.0),
                 sending: Motion::settled(if pending.refused.is_some() { 0.0 } else { 1.0 }),
+                waits: pending.accepted.as_ref().and_then(|a| a.waits.clone()),
                 sending_height: Rc::default(),
                 failed: Motion::settled(if pending.refused.is_some() { 1.0 } else { 0.0 }),
                 failed_height: Rc::default(),
@@ -7221,6 +7226,15 @@ impl Row {
     }
 
     /// The message being sent was refused (`Some`), or is sent again (`None`).
+    fn set_waits(&mut self, waits: Option<String>, cx: &mut Context<Self>) {
+        if let Some(sent) = self.sent.as_mut()
+            && sent.waits != waits
+        {
+            sent.waits = waits;
+            cx.notify();
+        }
+    }
+
     fn set_refused(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
         let Some(sent) = self.sent.as_mut() else {
@@ -7289,19 +7303,30 @@ impl Row {
                 lines.push(frame.into_any_element());
             }
         };
-        let sending = div().pt(space::XS).flex().justify_end().child(
-            div()
-                .id(pending_part(key, "sending"))
-                .flex()
-                .items_center()
-                .gap(space::XS)
-                .text_size(px(11.5))
-                .text_color(p.faint)
-                .aria_label(SENDING)
-                .child(icon(Icon::Clock).size(px(11.)).text_color(p.faint))
-                .child(SENDING)
-                .test_support(),
+        // Its machine off, it waits on this one: the line says it, as a waiting message does.
+        let said = SharedString::from(
+            sent.waits
+                .as_deref()
+                .map_or_else(|| SENDING.to_owned(), crate::queued::waits_for_machine),
         );
+        let sending = div().pt(space::XS).flex().justify_end().child(changing(
+            pending_part(key, "sending-said"),
+            said,
+            move |said| {
+                div()
+                    .id(pending_part(key, "sending"))
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .text_size(px(11.5))
+                    .text_color(p.faint)
+                    .aria_label(said.clone())
+                    .child(icon(Icon::Clock).size(px(11.)).text_color(p.faint))
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            },
+        ));
         fold(&sent.sending, &sent.sending_height, "sending-line", sending);
         let why = sent.refused.clone().unwrap_or_default();
         let said = SharedString::from(format!("{NOT_SENT_LINE} · {why}"));
@@ -9396,7 +9421,7 @@ impl Row {
             }
             // On a bot's page, as its prototype draws it: who it comes from, which opens that
             // session, over the report, read whole.
-            Block::Report { session, .. }
+            Block::Report { .. }
                 if self
                     .page
                     .upgrade()
@@ -9405,7 +9430,8 @@ impl Row {
                 let page = self.page.upgrade();
                 let opens = page
                     .as_ref()
-                    .and_then(|page| page.read(cx).peer_session(session.as_deref(), cx));
+                    .zip(self.opens.as_ref())
+                    .and_then(|(page, opens)| page.read(cx).reported_from(opens, cx));
                 let shell = page.as_ref().map(|page| page.read(cx).shell.clone());
                 let said = SharedString::from(self.label().unwrap_or_default());
                 let head = div()
@@ -13811,6 +13837,9 @@ pub(crate) fn pull_hover(row: Stateful<Div>, cx: &App) -> gpui_design_system::Ho
 pub struct Accepted {
     pub delivery: String,
     pub after: u64,
+    /// Its machine is off: it waits on this one until that one is back, said by why it is off
+    /// (`server is offline since 22:14`).
+    pub waits: Option<String>,
 }
 
 /// A message sent from the composer and not recorded yet: shown from the moment it is sent, in
@@ -13831,6 +13860,8 @@ pub struct Pending {
     pub queued: bool,
     /// The last event of the conversation shown as it was sent: its record comes after.
     pub since: Option<u64>,
+    /// The id its delivery takes, chosen here: its record is known by it whenever it comes.
+    pub delivery: String,
 }
 
 impl Pending {
@@ -14988,6 +15019,11 @@ impl Reply {
             accepted: None,
             queued: self.running,
             since: None,
+            delivery: format!(
+                "user-{}{}",
+                flottille_core::agent::new_id().unwrap_or_default(),
+                flottille_core::agent::new_id().unwrap_or_default()
+            ),
         });
         self.has_text = false;
         self.tokens
@@ -15022,6 +15058,7 @@ impl Reply {
             compact: self.compact_offer().filter(|_| !self.to_bot),
             to_bot: self.to_bot,
             quotes: pending.quotes.clone(),
+            delivery: pending.delivery.clone(),
         };
         self.asks.send(command);
         cx.notify();
