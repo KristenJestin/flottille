@@ -721,6 +721,25 @@ fn pick_picture<T: Looks>(this: WeakEntity<T>, cx: &mut App) {
 
 /// The side of the look's preview: the avatar as it will be, the hero of its section.
 const PREVIEW: f32 = 128.;
+/// The side of a head's tile: its face, its padding and its ring.
+const TILE: f32 = 50.;
+
+/// The dialog's sections in one column, each under a rule but the first, as the prototype draws
+/// them: what is one thing reads as one.
+fn sections(sections: impl IntoIterator<Item = AnyElement>, cx: &App) -> gpui_kit::Div {
+    let line = palette(cx).line;
+    stack(space::XL).children(sections.into_iter().enumerate().map(|(at, section)| {
+        let section = match at {
+            0 => div().child(section),
+            _ => div()
+                .border_t_1()
+                .border_color(line)
+                .pt(space::XL)
+                .child(section),
+        };
+        spaced(space::XL, section)
+    }))
+}
 
 /// One of the dialog's titled sections: its heading, one line saying what it is for, and what
 /// it holds, a column of fields each `space::LG` under the one before.
@@ -877,9 +896,11 @@ fn face_tiles<T: Looks>(
             .into_any_element()
         })
         .collect();
+    // Five a row: two rows of five read as one set.
     div()
         .id(SharedString::from(format!("{scope}-face")))
         .aria_label("The bot's face")
+        .max_w(px(5. * TILE + 4. * f32::from(space::SM)))
         .flex()
         .flex_wrap()
         .gap(space::SM)
@@ -1455,27 +1476,26 @@ impl Render for NewBot {
                 )],
             )
         });
-        let models = div()
-            .flex()
-            .gap(space::LG)
-            .child(div().flex_1().min_w_0().child(model_field(
+        // One under the other: side by side, a model's name would be cut.
+        let models = vec![
+            model_field(
                 "new-bot-bot-model".into(),
                 "Model of the bot",
                 self.bot_model.as_deref(),
                 &providers,
                 Self::set_bot_model,
                 cx,
-            )))
-            .child(div().flex_1().min_w_0().child(model_field(
+            ),
+            model_field(
                 "new-bot-sessions-model".into(),
                 "Model of its sessions",
                 self.sessions_model.as_deref(),
                 &providers,
                 Self::set_sessions_model,
                 cx,
-            )))
-            .into_any_element();
-        let sections = vec![
+            ),
+        ];
+        let sections_of = vec![
             section(
                 "new-bot-name-look-section".into(),
                 "Name and look",
@@ -1535,7 +1555,7 @@ impl Render for NewBot {
                 "new-bot-models-section".into(),
                 "Models",
                 "Each its provider's default until you choose one.",
-                vec![models],
+                models,
             ),
         ];
         crate::dialogs::modal("new-bot-dialog", NEW_BOT, self.open, cx)
@@ -1549,19 +1569,12 @@ impl Render for NewBot {
                 this.update(cx, |this, cx| this.close(cx)).ok();
             })
             .child(
-                stack(space::XL)
-                    .children(
-                        sections
-                            .into_iter()
-                            .chain(machine)
-                            .map(|section| spaced(space::XL, section)),
-                    )
-                    .child(problem_line(
-                        "new-bot-error",
-                        self.error.clone(),
-                        space::SM,
-                        cx,
-                    )),
+                sections(sections_of.into_iter().chain(machine), cx).child(problem_line(
+                    "new-bot-error",
+                    self.error.clone(),
+                    space::SM,
+                    cx,
+                )),
             )
             .action(
                 Button::primary("new-bot-create", "Create")
@@ -2190,41 +2203,34 @@ impl Render for BotSettings {
                 None,
             ),
         };
-        let models = div()
-            .flex()
-            .flex_col()
-            .gap(space::LG)
-            .child(
-                div()
-                    .flex()
-                    .gap(space::LG)
-                    .child(div().flex_1().min_w_0().child(model_field(
-                        "bot-settings-bot-model".into(),
-                        "Model of the bot",
-                        self.bot_model.as_deref(),
-                        &providers,
-                        Self::set_bot_model,
-                        cx,
-                    )))
-                    .child(div().flex_1().min_w_0().child(model_field(
-                        "bot-settings-sessions-model".into(),
-                        "Model of its sessions",
-                        self.sessions_model.as_deref(),
-                        &providers,
-                        Self::set_sessions_model,
-                        cx,
-                    ))),
-            )
-            .child(model_field(
+        // One under the other: side by side, a model's name would be cut.
+        let models = vec![
+            model_field(
+                "bot-settings-bot-model".into(),
+                "Model of the bot",
+                self.bot_model.as_deref(),
+                &providers,
+                Self::set_bot_model,
+                cx,
+            ),
+            model_field(
+                "bot-settings-sessions-model".into(),
+                "Model of its sessions",
+                self.sessions_model.as_deref(),
+                &providers,
+                Self::set_sessions_model,
+                cx,
+            ),
+            model_field(
                 "bot-settings-helpers-model".into(),
                 "Model of its helpers",
                 self.helpers_model.as_deref(),
                 &providers,
                 Self::set_helpers_model,
                 cx,
-            ))
-            .into_any_element();
-        let sections = vec![
+            ),
+        ];
+        let sections_of = vec![
             section(
                 "bot-settings-name-look-section".into(),
                 "Name and look",
@@ -2272,7 +2278,7 @@ impl Render for BotSettings {
                 "bot-settings-models-section".into(),
                 "Models",
                 "Each its provider's default until you choose one.",
-                vec![models],
+                models,
             ),
             section(
                 "bot-settings-tasks-section".into(),
@@ -2312,20 +2318,12 @@ impl Render for BotSettings {
         .on_close(move |_, cx| {
             closes.update(cx, |this, cx| this.close(cx)).ok();
         })
-        .child(
-            stack(space::XL)
-                .children(
-                    sections
-                        .into_iter()
-                        .map(|section| spaced(space::XL, section)),
-                )
-                .child(problem_line(
-                    "bot-settings-error",
-                    self.error.clone().filter(|_| !self.removing),
-                    space::SM,
-                    cx,
-                )),
-        )
+        .child(sections(sections_of, cx).child(problem_line(
+            "bot-settings-error",
+            self.error.clone().filter(|_| !self.removing),
+            space::SM,
+            cx,
+        )))
         .action(
             Button::primary("bot-settings-save", "Save")
                 .disabled(self.asking)
