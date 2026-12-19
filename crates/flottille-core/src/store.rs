@@ -1821,8 +1821,12 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
         "bot_model",
         r#"
     -- The model a bot itself runs on (`docs/bots.md`, "Its settings"), null for its provider's
-    -- default.
+    -- default, and the effort of it and of the sessions and helpers it launches, null for the
+    -- model's own.
     ALTER TABLE bots ADD COLUMN bot_model TEXT;
+    ALTER TABLE bots ADD COLUMN bot_effort TEXT;
+    ALTER TABLE bots ADD COLUMN session_effort TEXT;
+    ALTER TABLE bots ADD COLUMN helper_effort TEXT;
 "#,
     ),
 ];

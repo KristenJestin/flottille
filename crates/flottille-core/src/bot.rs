@@ -279,6 +279,13 @@ pub struct Models {
     pub bot: Option<String>,
     pub sessions: Option<String>,
     pub helpers: Option<String>,
+    /// The effort of each, the model's own when unsaid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helpers_effort: Option<String>,
 }
 
 /// What a bot is doing, as its row and its page say.

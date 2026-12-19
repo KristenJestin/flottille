@@ -3777,9 +3777,10 @@ its conversation by the bot's id; the others answer `not-found`: a bot is no ses
 `{"name", "look", "role"?, "picture"?, "mode"?, "home"?, "models"?, "scope"?, "default"?}` →
 `{"bot"}`. `picture` is the picture of a `{"picture": true}` look, in base64. Its role is empty
 when none is given; its home project the first registered, its scope all projects, its mode the
-one new sessions start in. `models` is `{"bot"?, "sessions"?, "helpers"?}`: the model it runs on
-and the defaults of the sessions and helpers it launches, each its provider's default when left
-out (`bot.set` takes the same, whole; a new `bot` model is taken by its next process). Its agent
+one new sessions start in. `models` is `{"bot"?, "sessions"?, "helpers"?, "bot_effort"?,
+"sessions_effort"?, "helpers_effort"?}`: the model it runs on and the defaults of the sessions
+and helpers it launches, each its provider's default when left out, and the effort of each, the
+model's own when left out (`bot.set` takes the same, whole; a new `bot` model is taken by its next process). Its agent
 record is made at once, at rest: no process runs until it has something to answer.
 
 #### `bot.list`

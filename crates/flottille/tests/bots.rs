@@ -660,3 +660,25 @@ fn a_bot_made_with_no_model_of_its_own_runs_on_its_providers_default() {
     let agent = user.call("agent.show", json!({"agent": id})).unwrap();
     assert_eq!(agent["agent"]["chosen"]["model"], Value::Null, "{agent:#}");
 }
+
+#[test]
+fn a_bot_keeps_the_effort_of_its_own_model() {
+    let user = user();
+    user.fake_script(
+        json!({"models": ["fake-small", "fake-large"], "efforts": ["low", "high"],
+        "turns": [{"when": "hello", "do": [{"say": "Hello from the bot."}]}]}),
+    );
+    project(&user, "app");
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"},
+                "models": {"bot": "fake-large", "bot_effort": "high", "helpers_effort": "low"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(made["bot"]["models"]["bot_effort"], "high", "{made:#}");
+    assert_eq!(made["bot"]["models"]["helpers_effort"], "low", "{made:#}");
+    let agent = user.call("agent.show", json!({"agent": id})).unwrap();
+    assert_eq!(agent["agent"]["chosen"]["effort"], "high", "{agent:#}");
+}

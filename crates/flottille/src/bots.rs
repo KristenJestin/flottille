@@ -373,7 +373,7 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
             brief: String::new(),
             provider: None,
             model: bot.models.bot.clone(),
-            effort: None,
+            effort: bot.models.bot_effort.clone(),
             gate_mode: Some(bot.mode),
             launched_by: None,
             led: false,
@@ -831,10 +831,9 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         bot.mode = mode;
     }
     // A model of its own changed: its next process opens on it.
-    let remodelled = asked
-        .models
-        .as_ref()
-        .is_some_and(|models| models.bot != bot.models.bot);
+    let remodelled = asked.models.as_ref().is_some_and(|models| {
+        (&models.bot, &models.bot_effort) != (&bot.models.bot, &bot.models.bot_effort)
+    });
     if let Some(models) = asked.models {
         bot.models = models;
     }
@@ -885,6 +884,7 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
                 AgentChange {
                     chosen: Some(Choices {
                         model: bot.models.bot.clone(),
+                        effort: bot.models.bot_effort.clone(),
                         ..record.chosen
                     }),
                     pending: Some(Choices::default()),
@@ -1109,6 +1109,11 @@ pub fn helper(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     };
     // The smallest model of its provider when the bot has no helper model, while this machine's
     // provider offers it; else the provider's default.
+    // Its helper effort goes with its helper model, when the call names neither.
+    let effort = match (&asked.model, &asked.effort) {
+        (None, None) => bot.models.helpers_effort.clone(),
+        _ => asked.effort.clone(),
+    };
     let model = asked.model.or(bot.models.helpers.clone()).or_else(|| {
         crate::providers::SMALLEST
             .iter()
@@ -1138,7 +1143,7 @@ pub fn helper(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             brief: brief.clone(),
             provider: Some(record.provider.clone()),
             model,
-            effort: asked.effort,
+            effort,
             gate_mode: Some(crate::judge::mode(daemon, &bot.id)),
             launched_by: None,
             led: false,
