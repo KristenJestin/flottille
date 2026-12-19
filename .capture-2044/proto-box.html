@@ -1,0 +1,37 @@
+<!doctype html><meta charset="utf-8"><style>:root{
+  --page:#0a0a0a;--bg:#151515;--line:#2a2a2a;--line2:#353535;--hover:#1f1f1f;--sel:#262626;--card:#1b1b1b;--card2:#232323;--field:#121212;
+  --text:#ededed;--mute:#b0b0b0;--faint:#808080;--btn:#ececec;--on-btn:#151515;
+  --wait:#f5a524;--wait-ring:#3a2a0c;--wait-line:#5a4416;--run:#8fb0ff;--run-ring:#2b3550;--pend:#b69cff;--ok:#4ade80;--add:#4ade80;--del:#f0524f;--fail:#f87171;--fail-line:#5a2a2a;
+  --hov:140ms;--press:90ms;--enter:240ms;--panel:280ms;--ease:cubic-bezier(.33,1,.68,1);
+  --ui:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,Ubuntu,Cantarell,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,"SF Mono","DejaVu Sans Mono",monospace;
+}
+html,body{margin:0;background:var(--page);color:var(--text);font:13.5px/1.5 var(--ui)}
+.m{flex:none;display:inline-block;width:9px;height:9px;border-radius:50%;transition:background-color var(--panel) var(--ease),box-shadow var(--panel) var(--ease)}
+.m.wait{background:var(--wait);box-shadow:0 0 0 3px var(--wait-ring)}
+.m.pend{background:var(--pend);box-shadow:0 0 0 3px #2a2140}
+.m.fail{background:var(--fail);box-shadow:0 0 0 3px #3a1a1a}
+.m.ok{background:transparent;border:1.5px solid var(--ok)}
+.m.idle{background:transparent;border:1.5px solid var(--faint)}
+.m.stop{border-radius:2px;background:#5a5a5a}
+.m.off{background:transparent;border:1.5px dashed #6a6a6a}
+.spin{flex:none;display:inline-block;width:12px;height:12px;border-radius:50%;border:1.6px solid var(--run-ring);border-top-color:var(--run);animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.box{border:1px solid var(--line);background:var(--card);border-radius:8px;margin:0 0 16px;transition:border-color var(--hov) var(--ease),background-color var(--hov) var(--ease)}
+.box.click{cursor:pointer}.box.click:hover{border-color:var(--line2);background:#1f1f1f}
+.boxh{display:flex;align-items:center;gap:8px;padding:8px 16px;font-size:13px;color:var(--mute)}
+.boxh .r{margin-left:auto;font:11.5px var(--mono);color:var(--faint)}
+.boxh b{color:var(--text);font-weight:500}
+.boxrow{display:flex;align-items:center;gap:8px;padding:8px 16px;border-top:1px solid var(--line);font-size:13px;cursor:pointer;transition:background-color var(--hov) var(--ease)}
+.boxrow:hover{background:#202020}
+.boxrow .n{color:var(--text);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.boxrow .md{font:12px var(--mono);color:var(--faint);white-space:nowrap}
+.boxrow .r{margin-left:auto;font:11.5px var(--mono);color:var(--faint);white-space:nowrap;display:flex;gap:8px;align-items:center}
+.pill{font:10.5px var(--mono);letter-spacing:.04em;padding:1px 6px;border-radius:4px;text-transform:uppercase}
+.pill.ok{color:var(--ok);background:#15291c}.pill.fail{color:var(--fail);background:#2f1b1b}.pill.wait{color:var(--wait);background:#2e2210}
+.lnk{color:var(--text);border-bottom:1px solid var(--line2);cursor:pointer;transition:border-color var(--hov) var(--ease),color var(--hov) var(--ease)}
+.lnk:hover{border-color:var(--text)}
+.lnk.m2{font-family:var(--mono);font-size:12.5px}
+body{padding:24px;width:700px}</style>
+<div class="box"><div class="boxh"><b>Sessions</b><span>4 launched · 2 running · 1 ended · 1 failed</span><span class="r">launched by Dev</span></div>
+<div class="boxrow"><span class="spin"></span><span class="n">Fix the login redirect</span><span class="md">atlas · opus</span><span class="r">atlas#231<span>working</span></span></div><div class="boxrow"><span class="m wait"></span><span class="n">Fix the flaky export test</span><span class="md">atlas · sonnet</span><span class="r">atlas#244<span class="pill wait">needs you</span></span></div><div class="boxrow"><span style="color:var(--ok);display:inline-flex"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8.5l3 3 7-7"/></svg></span><span class="n">Review the export</span><span class="md">atlas · opus</span><span class="r"><span class="lnk">atlas#412</span><span class="pill ok">completed</span></span></div><div class="boxrow"><span class="m fail"></span><span class="n">Speed up the search index</span><span class="md">kit · sonnet</span><span class="r"><span class="lnk">kit#88</span><span class="pill fail">failed</span></span></div></div>

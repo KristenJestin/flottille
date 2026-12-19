@@ -838,6 +838,27 @@ fn a_long_title_wraps_on_words_at_the_card_s_width(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_narrow_card_keeps_room_for_its_title_and_its_state(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(360.), px(1000.)));
+    on_its_page(&shell, cx);
+    let id = add(&mcp, LONG_TITLE);
+    update(&mcp, id, json!({"state": "waiting_for_you"}));
+    until(&shell, cx, "its card", |cx| present(cx, card_state_id(id)));
+    settle(&shell, cx);
+
+    let card = bounds(cx, card_id(id));
+    let title = bounds(cx, card_title_id(id));
+    let state = bounds(cx, card_state_id(id));
+    assert!(f32::from(title.size.width) > 0., "{title:?}");
+    assert!(f32::from(state.size.width) > 0., "{state:?}");
+    assert!(inside(title, card), "{title:?} outside {card:?}");
+    assert!(inside(state, card), "{state:?} outside {card:?}");
+}
+
+#[gpui_kit::test]
 fn each_session_shows_its_project_and_model_its_mark_and_its_pill(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
@@ -875,6 +896,20 @@ fn each_session_shows_its_project_and_model_its_mark_and_its_pill(cx: &mut TestA
         label(cx, card_launched_by_id(id)).as_deref(),
         Some("launched by Ada")
     );
+
+    // A long title gives way: what it runs on keeps its room beside it.
+    let long = launched_titled(&user, &mcp, id, LONG_TITLE);
+    until(&shell, cx, "the long row", |cx| {
+        present(cx, card_session_runs_id(id, &long))
+    });
+    settle(&shell, cx);
+    let runs = bounds(cx, card_session_runs_id(id, &long));
+    assert!(f32::from(runs.size.width) > 0., "{runs:?}");
+    assert_eq!(
+        label(cx, card_session_runs_id(id, &long)),
+        Some(format!("app · {model}"))
+    );
+    assert!(inside(runs, bounds(cx, card_session_id(id, &long))));
 
     // It ends: its check and its pill.
     user.call("agent.stop", json!({"agent": session})).unwrap();
