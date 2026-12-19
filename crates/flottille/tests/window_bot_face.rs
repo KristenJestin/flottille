@@ -288,10 +288,13 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
         present(cx, flottille_window::bots::new_bot_id())
     });
     click(&shell, cx, flottille_window::bots::new_bot_id());
-    assert!(present(cx, "new-bot-face"), "the look offers a face");
+    assert!(
+        present(cx, "new-bot-look-kind-face"),
+        "the look offers a face"
+    );
     assert!(!present(cx, "new-bot-face-preview"), "none chosen yet");
-    // The kit's select and swatches, clicked.
-    click(&shell, cx, "new-bot-face");
+    // The kind, a tile and the swatches, clicked.
+    click(&shell, cx, "new-bot-look-kind-face");
     click(&shell, cx, "new-bot-face-hexagon");
     click(&shell, cx, "new-bot-colour-orange");
     assert!(present(cx, "new-bot-face-preview"), "the face chosen shows");
@@ -328,9 +331,10 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
         head_drawn("bot-settings-face-preview".into()),
         Some("hexagon")
     );
-    click(&shell, cx, "bot-settings-face");
     click(&shell, cx, "bot-settings-face-pill");
     assert_eq!(head_drawn("bot-settings-face-preview".into()), Some("pill"));
+    // The toast that said the bot was made has gone from over the buttons.
+    until(&shell, cx, "the toast gone", |cx| !present(cx, "toast-1"));
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "the new head saved", |_| {
         bots(&user)[0]["look"] == json!({"face": {"head": "pill", "colour": "orange"}})
@@ -355,7 +359,7 @@ fn a_picture_chosen_takes_the_place_of_a_face(cx: &mut TestAppContext) {
         present(cx, flottille_window::bots::new_bot_id())
     });
     click(&shell, cx, flottille_window::bots::new_bot_id());
-    click(&shell, cx, "new-bot-face");
+    click(&shell, cx, "new-bot-look-kind-face");
     click(&shell, cx, "new-bot-face-egg");
     assert!(present(cx, "new-bot-face-preview"));
 

@@ -65,13 +65,54 @@ pub const FACE_COLOURS: [&str; 8] = [
 pub enum Look {
     /// `#rrggbb`.
     Colour(String),
-    /// An icon of the kit, by its name.
-    Icon(String),
+    /// An icon of the kit, by its name, drawn on the bot's colour.
+    Icon(Icon),
     /// Its picture, read with `bot.show`.
     Picture(bool),
     /// A face: one of [`FACE_HEADS`] in one of [`FACE_COLOURS`], whose expression follows the
     /// bot's state.
     Face { head: String, colour: String },
+}
+
+/// An icon look: the kit's icon by its name, on one of [`FACE_COLOURS`]. Said `{"name",
+/// "colour"}`; an icon kept before it had a colour is said by its name alone, and has none (its
+/// ground is grey).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "IconSaid", into = "IconSaid")]
+pub struct Icon {
+    pub name: String,
+    pub colour: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum IconSaid {
+    Named(String),
+    Coloured { name: String, colour: String },
+}
+
+impl From<IconSaid> for Icon {
+    fn from(said: IconSaid) -> Self {
+        match said {
+            IconSaid::Named(name) => Icon { name, colour: None },
+            IconSaid::Coloured { name, colour } => Icon {
+                name,
+                colour: Some(colour),
+            },
+        }
+    }
+}
+
+impl From<Icon> for IconSaid {
+    fn from(icon: Icon) -> Self {
+        match icon.colour {
+            None => IconSaid::Named(icon.name),
+            Some(colour) => IconSaid::Coloured {
+                name: icon.name,
+                colour,
+            },
+        }
+    }
 }
 
 impl Look {
@@ -83,8 +124,21 @@ impl Look {
                 (hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()))
                     .then(|| format!("a colour is #rrggbb, not {colour}"))
             }
-            Look::Icon(name) => (name.trim().is_empty() || name.len() > 64)
-                .then(|| "an icon is named by the kit's name for it".to_owned()),
+            Look::Icon(Icon { name, colour }) => {
+                if name.trim().is_empty() || name.len() > 64 {
+                    Some("an icon is named by the kit's name for it".to_owned())
+                } else {
+                    colour
+                        .as_ref()
+                        .filter(|colour| !FACE_COLOURS.contains(&colour.as_str()))
+                        .map(|colour| {
+                            format!(
+                                "an icon's colour is one of {}, not {colour}",
+                                FACE_COLOURS.join(", ")
+                            )
+                        })
+                }
+            }
             Look::Picture(_) => None,
             Look::Face { head, colour } => {
                 if !FACE_HEADS.contains(&head.as_str()) {
@@ -342,10 +396,30 @@ mod tests {
         );
         assert_eq!(
             serde_json::from_value::<Look>(serde_json::json!({"icon": "sparkles"})).unwrap(),
-            Look::Icon("sparkles".into())
+            Look::Icon(Icon {
+                name: "sparkles".into(),
+                colour: None
+            })
         );
         assert!(Look::Colour("blue".into()).refusal().is_some());
         assert!(Look::Colour("#3b82f6".into()).refusal().is_none());
+    }
+
+    #[test]
+    fn an_icon_look_carries_the_bots_colour() {
+        let look = Look::Icon(Icon {
+            name: "bell".into(),
+            colour: Some("teal".into()),
+        });
+        let said = serde_json::json!({"icon": {"name": "bell", "colour": "teal"}});
+        assert_eq!(serde_json::to_value(&look).unwrap(), said);
+        assert_eq!(serde_json::from_value::<Look>(said).unwrap(), look);
+        assert!(look.refusal().is_none());
+        let pink = Look::Icon(Icon {
+            name: "bell".into(),
+            colour: Some("pink".into()),
+        });
+        assert!(pink.refusal().is_some(), "a colour of the palette only");
     }
 
     #[test]

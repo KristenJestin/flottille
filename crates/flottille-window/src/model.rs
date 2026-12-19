@@ -76,6 +76,8 @@ pub struct Bot {
     /// Its machine when it is another; `None` for the one read.
     pub machine: Option<String>,
     pub default: bool,
+    /// The model it runs on; `None` for its provider's default.
+    pub bot_model: Option<String>,
     pub sessions_model: Option<String>,
     pub helpers_model: Option<String>,
     /// The days after which a task of its that has not moved wakes it.
@@ -87,15 +89,17 @@ pub struct Bot {
 pub enum BotLook {
     /// `#rrggbb`.
     Colour(String),
-    Icon(String),
+    /// An icon of the kit by its name, on its colour (a name of `FACE_COLOURS`; `None` for an
+    /// icon kept before it had one, on grey).
+    Icon {
+        name: String,
+        colour: Option<String>,
+    },
     /// Read with `bot.show`.
     Picture,
     /// A face: its head and its colour, by the names of `flottille_core::bot::FACE_HEADS` and
     /// `FACE_COLOURS`.
-    Face {
-        head: String,
-        colour: String,
-    },
+    Face { head: String, colour: String },
 }
 
 impl Bot {
@@ -105,7 +109,15 @@ impl Bot {
         let look = if let Some(colour) = look["colour"].as_str() {
             BotLook::Colour(colour.to_owned())
         } else if let Some(icon) = look["icon"].as_str() {
-            BotLook::Icon(icon.to_owned())
+            BotLook::Icon {
+                name: icon.to_owned(),
+                colour: None,
+            }
+        } else if let Some(icon) = look["icon"]["name"].as_str() {
+            BotLook::Icon {
+                name: icon.to_owned(),
+                colour: look["icon"]["colour"].as_str().map(str::to_owned),
+            }
         } else if look.get("picture").is_some() {
             BotLook::Picture
         } else if let (Some(head), Some(colour)) = (
@@ -140,6 +152,7 @@ impl Bot {
             },
             machine: text("machine"),
             default: value["default"] == true,
+            bot_model: value["models"]["bot"].as_str().map(str::to_owned),
             sessions_model: value["models"]["sessions"].as_str().map(str::to_owned),
             helpers_model: value["models"]["helpers"].as_str().map(str::to_owned),
             // A light list of another machine says none: the default, until `bot.show` reads it.
