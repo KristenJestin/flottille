@@ -10,10 +10,10 @@ and has every tool to do it (its own workspace, its sub-agents for the code, the
 review, its pull request), reports to the bot, asks it its questions, and cleans up once its work
 is merged. The user can look into any session or write to it. **The user talks to the bot.**
 
-A bot is **its own object, not a session**: it has a name, a look, a role, a mode, default models, a home project and a machine,
-and a conversation. It is in no project's tree: it is nobody's parent and nobody's child, it
-counts in no children cap, and the inactivity sweep never looks at it. The design is
-`docs/research/bot.md`; this page says what is built.
+A bot is **its own object, not a session**: it has a name, a look, a role, a mode, default
+models, a home project and a machine, and a conversation. It is in no project's tree: it is
+nobody's parent and nobody's child, it counts in no children cap, and the inactivity sweep never
+looks at it. The design is `docs/research/bot.md`; this page says what is built.
 
 ## What it is made of
 
@@ -41,11 +41,13 @@ session's.
 
 **Its tools of work are at the margin.** It keeps `run`, the file writes and `workspace`, judged
 as any session's, but they are not its way of working: its instructions (`roles/bot.md`) tell it
-to launch one session per piece of work, with its own workspace, to check the result and never
-redo it, to ask the session to fix or to clean up, and to use those tools only to unblock what went
-wrong (a stuck workspace, a session that died mid-way), never for the work itself nor as routine
-housekeeping. Before an action that would lose anything (a workspace whose work is on no remote),
-it tells the user first and lets them decide.
+to launch one session per piece of work, with its own workspace, in order of priority and within
+the limits its role sets (how many sessions at once, the rest waiting its turn), to answer a
+session's `ask` itself when it can and ask the user only when the decision is theirs, to check the
+result and never redo it, to ask the session to fix or to clean up, and to use those tools only to
+unblock what went wrong (a stuck workspace, a session that died mid-way), never for the work
+itself nor as routine housekeeping. Before an action that would lose anything (a workspace whose
+work is on no remote), it tells the user first and lets them decide.
 
 ## Its scope
 

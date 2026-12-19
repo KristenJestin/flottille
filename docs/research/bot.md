@@ -380,12 +380,15 @@ the card or the notification without opening the session (decision 10).
 **What Flottille tells every bot** (its default role's fixed part, before the user's role, P13):
 what a task is (work under way, to its end, blocked a few days at most; what is meant to wait long
 is no task, but a note, a memory or a routine, decision 37); split the user's request into tasks and
-keep them; act when a task has not moved (carry it on or drop it with its reason); report in the conversation only what finishes or needs the
-user; call a task done only with its proof; it manages and never does the work itself (decision
-39): one piece of work, one session, launched with its own workspace, which organises itself,
-reports, asks and removes its workspace once merged; it checks the result and never redoes it,
-asks the session to fix or clean rather than doing it, and keeps its tools that change files or
-checkouts for unblocking what went wrong, at the margin; use a helper for a short read. How it works is Flottille's; what it may do alone is the user's role.
+keep them; act when a task has not moved (carry it on or drop it with its reason); report in the
+conversation only what finishes or needs the user; call a task done only with its proof; it
+manages and does little itself (decision 39): one piece of work, one session, launched with its
+own workspace, in order of priority and within the limits its role sets, which organises itself,
+reports, asks and removes its workspace once merged; it answers a session's question itself when
+it can, the user only when the decision is theirs; it checks the result and never redoes it, asks
+the session to fix or clean rather than doing it, and keeps its tools that change files or
+checkouts for unblocking what went wrong, at the margin; use a helper for a short read. How it
+works is Flottille's; what it may do alone is the user's role.
 
 ## Helpers
 
