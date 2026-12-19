@@ -88,6 +88,8 @@ class FaceFixtureTest {
             put("AT", AT.toList()); put("RADIUS", RADIUS); put("OPACITY", OPACITY); put("FOLLOW", FOLLOW)
             put("LID_POWER", LID_POWER); put("DIM_SIZE", DIM_SIZE); put("SECOND_AT", SECOND_AT.toList())
             put("SECOND_RADIUS", SECOND_RADIUS); put("SECOND_OPACITY", SECOND_OPACITY)
+            put("FIT_MARGIN", FIT_MARGIN); put("FIT_STEPS", FIT_STEPS.toDouble()); put("FIT_PUSH", FIT_PUSH)
+            put("FIT_FADE_FROM", FIT_FADE_FROM); put("FIT_FADE_BAND", FIT_FADE_BAND)
         }
         for (head in Head.entries) {
             val def = headDef(head)
