@@ -91,10 +91,11 @@ pub enum BotLook {
     /// Read with `bot.show`.
     Picture,
     /// A face: its head and its colour, by the names of `flottille_core::bot::FACE_HEADS` and
-    /// `FACE_COLOURS`.
+    /// `FACE_COLOURS`, with a mouth or not.
     Face {
         head: String,
         colour: String,
+        mouth: bool,
     },
 }
 
@@ -115,6 +116,7 @@ impl Bot {
             BotLook::Face {
                 head: head.to_owned(),
                 colour: colour.to_owned(),
+                mouth: look["face"]["mouth"] == true,
             }
         } else {
             BotLook::Colour("#808080".to_owned())

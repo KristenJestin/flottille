@@ -1042,7 +1042,7 @@ const SERVED: [Definition; 42] = [
                 "scope": {"description": "\"all\", or a list of projects.", "anyOf": [{"type": "string", "enum": ["all"]}, {"type": "array", "items": {"type": "string"}}]},
                 "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
                 "look": {"type": "object", "description": format!(
-                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {}), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
+                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {}; \"mouth\": true gives it a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
                     flottille_core::bot::FACE_HEADS.join(", "),
                     flottille_core::bot::FACE_COLOURS.join(", ")
                 )},

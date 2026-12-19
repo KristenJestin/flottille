@@ -1,15 +1,17 @@
 //! What a face is at a time: its expression's pose, a change under way, the entry beat of the new
 //! expression, the blinks and the idle life, as the prototype's model says. Time is in seconds
 //! since the face was first drawn. [`Life::draw`] gives the outlines to paint, in the 32-unit
-//! square of the head, and the head's transform.
+//! square of the head, and the head's transform. A mouth, when the look has one, is part of it: each
+//! expression's own, with its own motion, mixed from the mouth on screen as the eyes are.
 
 use gpui_design_system::motion::{COVER, ease_out_cubic};
 
 use super::geometry::{band, circle, fit_glint, grow, smooth};
 use super::model::{
-    CLOSED_WEIGHT, Detail, EYE_POINTS, ExpressionDef, HEAD_POINTS, Idle, NEUTRAL, P, Rng, bump,
-    change_length, clamp01, detail, expression_def, fbm, glint, head_def, in_cubic, in_out_back,
-    lerp, out_back, out_cubic, smooth as smoothstep, timing::*,
+    CLOSED_WEIGHT, DONE, DONE_SQUINT, Detail, DoneDef, EYE_POINTS, ExpressionDef, HEAD_POINTS,
+    Idle, MouthMotion, MouthShape, NEUTRAL, P, Rng, bump, change_length, clamp01, detail,
+    expression_def, fbm, glint, head_def, in_cubic, in_out_back, lerp, mouth_def, out_back,
+    out_cubic, smooth as smoothstep, timing::*,
 };
 use super::{Expression, FaceSize, Head};
 
@@ -86,18 +88,119 @@ impl Pose {
 
 type EyeShape = [P; EYE_POINTS];
 
-/// A pose and the eye outline it has.
+/// A mouth as a change mixes it: its outline about its centre, in units, its opacity and its
+/// stroke's weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Mouth {
+    points: [P; EYE_POINTS],
+    alpha: f64,
+    weight: f64,
+}
+
+impl Mouth {
+    fn mix(&self, to: &Self, ko: f64, ks: f64) -> Self {
+        let mut points = self.points;
+        for (p, q) in points.iter_mut().zip(&to.points) {
+            *p = [lerp(p[0], q[0], ko), lerp(p[1], q[1], ko)];
+        }
+        Self {
+            points,
+            alpha: lerp(self.alpha, to.alpha, ks),
+            weight: lerp(self.weight, to.weight, ks),
+        }
+    }
+}
+
+/// A mouth's shape moved, at a size: × (sx, sy), moved by (dx, dy), all × `detail.mouth`.
+#[derive(Clone, Copy, Debug)]
+struct Moved {
+    dx: f64,
+    dy: f64,
+    sx: f64,
+    sy: f64,
+}
+
+const UNMOVED: Moved = Moved {
+    dx: 0.0,
+    dy: 0.0,
+    sx: 1.0,
+    sy: 1.0,
+};
+
+fn mouth_of(shape: MouthShape, moved: Moved, alpha: f64, weight: f64, d: &Detail) -> Mouth {
+    let mut shape = shape;
+    shape.wave *= d.mouth_wave;
+    let z = d.mouth;
+    Mouth {
+        points: shape
+            .outline()
+            .map(|[x, y]| [(x * moved.sx + moved.dx) * z, (y * moved.sy + moved.dy) * z]),
+        alpha,
+        weight: weight * moved.sx.min(1.0),
+    }
+}
+
+/// A pose, the eye outline and the mouth it has.
 #[derive(Clone, Copy, Debug)]
 struct Target {
     pose: Pose,
     eye: EyeShape,
+    mouth: Mouth,
 }
 
 fn target(expression: Expression, d: &Detail) -> Target {
     let e = expression_def(expression);
+    let m = mouth_def(expression);
     Target {
         pose: Pose::of(&e),
         eye: e.eye.outline(d.lid),
+        mouth: mouth_of(m.shape, UNMOVED, m.alpha, m.weight, d),
+    }
+}
+
+/// What the face is at a time but the blink, and how far the change is: `ko` for the outlines,
+/// `ks` for the tones.
+#[derive(Clone, Copy, Debug)]
+struct Now {
+    pose: Pose,
+    eye: EyeShape,
+    ko: f64,
+    ks: f64,
+}
+
+/// A number of the look that eases to a new one from wherever it was, over `VARIANT` on
+/// smoothstep, as the prototype's variants do: the mouth turned on or off, done's face.
+#[derive(Clone, Copy, Debug)]
+struct Ease {
+    from: f64,
+    to: f64,
+    t0: f64,
+}
+
+impl Ease {
+    fn at_rest(value: f64) -> Self {
+        Self {
+            from: value,
+            to: value,
+            t0: f64::NEG_INFINITY,
+        }
+    }
+
+    fn value(&self, t: f64) -> f64 {
+        lerp(self.from, self.to, smoothstep((t - self.t0) / VARIANT))
+    }
+
+    fn set(&mut self, to: f64, t: f64, jump: bool) {
+        if to == self.to {
+            return;
+        }
+        self.from = self.value(t);
+        self.to = to;
+        self.t0 = if jump { f64::NEG_INFINITY } else { t };
+    }
+
+    fn running(&self, t: f64) -> bool {
+        t - self.t0 < VARIANT
     }
 }
 
@@ -107,6 +210,7 @@ struct Shape {
     points: [P; HEAD_POINTS],
     eyes_y: f64,
     spread: f64,
+    mouth_y: f64,
     base: f64,
 }
 
@@ -117,6 +221,7 @@ impl Shape {
             points: def.outline(),
             eyes_y: def.eyes_y,
             spread: def.spread,
+            mouth_y: def.mouth_y,
             base: def.base,
         }
     }
@@ -130,6 +235,7 @@ impl Shape {
             points,
             eyes_y: lerp(self.eyes_y, other.eyes_y, k),
             spread: lerp(self.spread, other.spread, k),
+            mouth_y: lerp(self.mouth_y, other.mouth_y, k),
             base: lerp(self.base, other.base, k),
         }
     }
@@ -267,6 +373,12 @@ pub(crate) struct Life {
     head: Tween<Shape>,
     head_now: Head,
     colour: Tween<[f64; 3]>,
+    /// The mouth's share, 0 (none) to 1, eased when it is turned on or off.
+    mouth: Ease,
+    /// Done's share of the face (its squint and nod), eased in on entering done and out on
+    /// leaving it, and when done began.
+    done: Ease,
+    done_t0: f64,
 }
 
 /// What a face's drawing is built from at one time: two equal sketches build the same drawing,
@@ -280,6 +392,8 @@ pub(crate) struct Sketch {
     rgb: Rgb,
     /// The time, while the loading's wave and shimmer move with it.
     wave: Option<f64>,
+    /// The mouth, and its share, while it shows.
+    mouth: Option<(Mouth, f64)>,
 }
 
 /// What the face is drawn as at one time: outlines in the 32-unit square of the head, before the
@@ -299,6 +413,9 @@ pub(crate) struct Drawing {
     /// What the lids leave of each eye, inside its stroke: what a glint is fitted to.
     #[cfg_attr(not(test), allow(dead_code))]
     pub visible: [Vec<P>; 2],
+    /// The mouth as filled and stroked, empty when there is none, and its ink's opacity.
+    pub mouth: Vec<P>,
+    pub mouth_alpha: f64,
     /// The blink's lid, for the tests.
     #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
     pub blink: f64,
@@ -368,6 +485,9 @@ impl Life {
             head: Tween::at_rest(Shape::of(head)),
             head_now: head,
             colour: Tween::at_rest(rgb),
+            mouth: Ease::at_rest(0.0),
+            done: Ease::at_rest(if state == Expression::Done { 1.0 } else { 0.0 }),
+            done_t0: -100.0,
         }
     }
 
@@ -380,8 +500,14 @@ impl Life {
         if state == self.state {
             return;
         }
-        let (pose, eye) = self.pose(t, false, alive);
-        self.from = Target { pose, eye };
+        let now = self.now(t, false, alive);
+        // The mouth starts from the mouth on screen, its own motion included.
+        let mouth = self.mouth_now(t, false, alive, &now, self.blink_value(t));
+        self.from = Target {
+            pose: now.pose,
+            eye: now.eye,
+            mouth,
+        };
         self.prev = self.state;
         self.state = state;
         self.to = target(state, &self.detail);
@@ -393,6 +519,17 @@ impl Life {
         } else {
             f64::INFINITY
         };
+        let done = state == Expression::Done;
+        if done {
+            self.done_t0 = t;
+        }
+        self.done.set(if done { 1.0 } else { 0.0 }, t, jump);
+    }
+
+    /// Turns the mouth on or off at `t`: it grows in and fades in, or out, while the eyes rise or
+    /// sink; `jump` (reduced motion) is there at once.
+    pub(crate) fn set_mouth(&mut self, on: bool, t: f64, jump: bool) {
+        self.mouth.set(if on { 1.0 } else { 0.0 }, t, jump);
     }
 
     pub(crate) fn set_head(&mut self, head: Head, t: f64, jump: bool) {
@@ -455,8 +592,18 @@ impl Life {
             || still_life
             || self.head.running(t)
             || self.colour.running(t)
+            || self.mouth.running(t)
+            || self.done.running(t)
+            || (self.mouth.to > 0.0 && t - self.done_t0 < DONE.length())
             || self.to.pose.load > 0.0
             || (alive && e.idle != Idle::None)
+            || (alive && self.drifts())
+    }
+
+    /// Whether its mouth drifts with no idle life of its expression to draw it: offline's, on an
+    /// alive face, which would else jump at the next redraw.
+    fn drifts(&self) -> bool {
+        self.mouth.to > 0.0 && matches!(mouth_def(self.state).motion, MouthMotion::Still { .. })
     }
 
     /// When a still face's next event is due (a blink, a glance, a fume), if it has one.
@@ -475,9 +622,14 @@ impl Life {
 
     /// Everything the face is at `t` but the blink: what a change starts from. `still` is the
     /// expression at rest, with no life (reduced motion).
-    fn pose(&mut self, t: f64, still: bool, alive: bool) -> (Pose, EyeShape) {
+    fn now(&mut self, t: f64, still: bool, alive: bool) -> Now {
         if still {
-            return (self.to.pose, self.to.eye);
+            return Now {
+                pose: self.to.pose,
+                eye: self.to.eye,
+                ko: 1.0,
+                ks: 1.0,
+            };
         }
         let e = expression_def(self.state);
         let x = (t - self.t0) / self.len;
@@ -507,7 +659,157 @@ impl Life {
         for (p, q) in eye.iter_mut().zip(&self.to.eye) {
             *p = [lerp(p[0], q[0], ko), lerp(p[1], q[1], ko)];
         }
-        (pose, eye)
+        Now { pose, eye, ko, ks }
+    }
+
+    /// The mouth on screen at `t`, before it grows in with its share: the expression's own, with
+    /// its motion, mixed in from the mouth on screen at the change as the eyes are.
+    fn mouth_now(&self, t: f64, still: bool, alive: bool, now: &Now, blink: f64) -> Mouth {
+        let goal = self.mouth_goal(t, still, alive && !still, &now.pose, blink);
+        if still {
+            goal
+        } else {
+            self.from.mouth.mix(&goal, now.ko, now.ks)
+        }
+    }
+
+    /// The expression's own mouth at `t`, with its motion (`live`: the idle part of it) and the
+    /// blink's nudge.
+    fn mouth_goal(&self, t: f64, still: bool, live: bool, q: &Pose, blink: f64) -> Mouth {
+        let d = self.detail;
+        let def = mouth_def(self.state);
+        let mut m = def.shape;
+        let mut moved = UNMOVED;
+        let since = t - self.t0;
+        let (gx, load) = (q.gx.clamp(-1.0, 1.0), clamp01(q.load));
+        let s = self.seed;
+        if !still {
+            match def.motion {
+                MouthMotion::Breathe { open, narrow } => {
+                    if live {
+                        let b = breath(t, s);
+                        m.top *= 1.0 + open * b;
+                        m.bottom *= 1.0 + open * b;
+                        m.w *= 1.0 - narrow * b;
+                    }
+                }
+                MouthMotion::Purse {
+                    follow,
+                    rate,
+                    from,
+                    band,
+                    pursed_w,
+                    pursed_h,
+                } => {
+                    moved.dx = follow * gx;
+                    if live {
+                        let p = smoothstep((fbm(t * rate, s.wrapping_add(21)) - from) / band);
+                        m.w = lerp(m.w, pursed_w, p);
+                        m.top = lerp(m.top, pursed_h, p);
+                        m.bottom = lerp(m.bottom, pursed_h, p);
+                        m.tilt *= 1.0 - p;
+                    }
+                }
+                MouthMotion::Mutter {
+                    follow,
+                    tick,
+                    open,
+                    narrow,
+                } => {
+                    moved.dx = follow * gx;
+                    if live {
+                        let k = bump((t - self.idling.gaze.t0) / tick);
+                        m.top += open * k;
+                        m.bottom += open * k;
+                        m.w *= 1.0 - narrow * k;
+                    }
+                }
+                MouthMotion::Pop {
+                    from,
+                    duration,
+                    s: overshoot,
+                    flip,
+                    flip_duration,
+                    breath: period,
+                    breathe,
+                } => {
+                    let mut scale = lerp(from, 1.0, out_back(since / duration, overshoot));
+                    if live {
+                        let flipped = self.idling.tilt.2;
+                        if flipped > self.t0 {
+                            scale *= 1.0 + flip * bump((t - flipped) / flip_duration);
+                        }
+                        let b = (TAU_ * t / period).sin();
+                        m.top *= 1.0 + breathe * b;
+                        m.bottom *= 1.0 + breathe * b;
+                    }
+                    moved.sx = scale;
+                    moved.sy = scale;
+                }
+                MouthMotion::Still { narrow, period } => {
+                    if live {
+                        m.w *= 1.0 - narrow * (0.5 - 0.5 * (TAU_ * t / period).cos());
+                    }
+                }
+                MouthMotion::Ride { lag, bob, open } => {
+                    let phase = TAU_ * (t / WAVE_PERIOD - lag);
+                    let opened = 1.0 + load * open * -phase.sin();
+                    m.top *= opened;
+                    m.bottom *= opened;
+                    moved.dy = load * bob * WAVE_AMPLITUDE * phase.sin();
+                }
+                MouthMotion::Wobble {
+                    drift,
+                    shake,
+                    tremble,
+                    tremble_for,
+                } => {
+                    let x = since / SHAKE;
+                    if x < 1.0 {
+                        m.wave += shake * (1.0 - x).powi(2) * smoothstep(since / SHAKE_EASE_IN);
+                    }
+                    if live {
+                        let y = (t - self.idling.event_start) / tremble_for;
+                        if y > 0.0 && y < 1.0 {
+                            m.wave += tremble * (1.0 - y).powi(2);
+                        }
+                    }
+                    m.phase = TAU_ * drift * self.mouth_clock(t, live);
+                }
+                MouthMotion::Clench {
+                    jitter,
+                    jitter_hz,
+                    squeeze,
+                    press,
+                } => {
+                    let (mut on, mut pop) = (fume_on(since), fume_pop(since));
+                    // The fume at rest, a still face's too: its head fumes.
+                    let u = t - self.idling.event_start + FUME_TREMBLE_FROM;
+                    on = on.max(0.7 * fume_on(u));
+                    pop = pop.max(0.6 * fume_pop(u));
+                    m.wave += jitter * on;
+                    m.phase = TAU_ * jitter_hz * self.mouth_clock(t, live);
+                    m.w *= 1.0 - squeeze * pop;
+                    moved.dy = press * on;
+                }
+                MouthMotion::Settle => {
+                    m = settle(&DONE.def(), since, t, live, s.wrapping_add(3));
+                }
+            }
+            moved.dy += MOUTH_BLINK_NUDGE * blink;
+            moved.sy *= 1.0 - MOUTH_BLINK_SQUASH * blink;
+        }
+        mouth_of(m, moved, def.alpha, def.weight, &d)
+    }
+
+    /// The clock of a mouth's drift and jitter: the face's own when alive; on a still face, which
+    /// draws no frame at rest, the change's, stopped when its entry beat ends.
+    fn mouth_clock(&self, t: f64, live: bool) -> f64 {
+        if live {
+            t
+        } else {
+            (t - self.t0).clamp(0.0, entry_length(self.prev, self.state))
+        }
     }
 
     /// The blink's lid at `t`. Blinks belong to the face, not the state: a change never cuts one.
@@ -524,6 +826,11 @@ impl Life {
                 self.rand.next().powf(BLINK_INTERVAL_BIAS),
             );
         }
+        self.blink_value(t)
+    }
+
+    /// The blink's lid at `t`, drawing no new blink.
+    fn blink_value(&self, t: f64) -> f64 {
         let d = t - self.blink.start;
         let second = if self.blink.double {
             one_blink(d - (ONE_BLINK + BLINK_DOUBLE_GAP))
@@ -549,9 +856,7 @@ impl Life {
         let blinks = e.blink.is_some();
         match e.idle {
             Idle::Breathe => {
-                let b = (TAU_ * t / BREATH_PERIOD
-                    + BREATH_DRIFT * fbm(t * 0.12, s.wrapping_add(5)))
-                .sin();
+                let b = breath(t, s);
                 out.sy = 0.028 * b;
                 out.sx = -0.012 * b;
                 out.bob = -0.3 * b;
@@ -721,8 +1026,37 @@ impl Life {
     /// What the face is at `t`, cheaply: the numbers its drawing is built from. The life moves
     /// on (blinks drawn, glances retargeted) as it is asked.
     pub(crate) fn sketch(&mut self, t: f64, still: bool, alive: bool) -> Sketch {
-        let (pose, eye) = self.pose(t, still, alive);
+        let now = self.now(t, still, alive);
         let blink = if still { 0.0 } else { self.blink_at(t) };
+        let share = if still {
+            self.mouth.to
+        } else {
+            self.mouth.value(t)
+        };
+        let mouth = (share > 0.0).then(|| (self.mouth_now(t, still, alive, &now, blink), share));
+        let Now {
+            mut pose, mut eye, ..
+        } = now;
+        // Done's face (with a mouth): the head nods or sighs, the lower lids rise into a squint.
+        let done = share
+            * if still {
+                self.done.to
+            } else {
+                self.done.value(t)
+            };
+        if done > 1e-4 {
+            let f = done_face(&DONE.def(), t - self.done_t0, still);
+            pose.pitch += done * f.pitch;
+            pose.bob += done * f.bob;
+            pose.sy += done * f.sy;
+            let squint = done * f.squint;
+            if squint > 1e-4 {
+                let [y0, curve] = DONE_SQUINT;
+                for p in &mut eye {
+                    p[1] -= squint * (p[1] - (y0 + curve * p[0] * p[0])).max(0.0);
+                }
+            }
+        }
         let shape = if still {
             self.head.to
         } else {
@@ -747,6 +1081,7 @@ impl Life {
             shape,
             rgb,
             wave,
+            mouth,
         }
     }
 
@@ -759,6 +1094,7 @@ impl Life {
             shape,
             rgb,
             wave: waving,
+            mouth,
         } = *sketch;
         let still = waving.is_none();
         let t = waving.unwrap_or(0.0);
@@ -772,6 +1108,7 @@ impl Life {
         let roll = q.roll * d.gain;
         let (gx, gy) = (q.gx.clamp(-1.0, 1.0), q.gy.clamp(-1.0, 1.0));
         let head = smooth(&shape.points);
+        let share = mouth.map_or(0.0, |(_, share)| share);
 
         // Loading: the wave moves the round eyes up and down, the right one a beat behind.
         let load = clamp01(q.load);
@@ -794,7 +1131,8 @@ impl Life {
         let mut glints = Vec::new();
         for (slot, side) in [-1.0, 1.0].into_iter().enumerate() {
             let cx = 16.0 + side * shape.spread * d.spread + yaw * 1.6 + gx * 1.6;
-            let cy = shape.eyes_y + pitch * 1.6 + gy * 1.3 + q.drop + wave(side);
+            let cy =
+                shape.eyes_y - MOUTH_EYES_UP * share + pitch * 1.6 + gy * 1.3 + q.drop + wave(side);
             let scaled = eye_shape.map(|[x, y]| [x * side * d.eye, y * d.eye]);
             let (lo, hi) = scaled.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
                 (lo.min(p[1]), hi.max(p[1]))
@@ -848,6 +1186,23 @@ impl Life {
             visible[slot] = outline;
         }
 
+        // The mouth: inside the head's transform, so it turns, tilts, bobs and squashes with it;
+        // it grows in with its share.
+        let (mouth, mouth_alpha) = match mouth {
+            Some((m, share)) if clamp01(share * m.alpha) > 0.001 => {
+                let grown = lerp(MOUTH_GROW_FROM, 1.0, share);
+                let (mx, my) = (16.0 + yaw * 1.6 + gx * 0.6, shape.mouth_y + pitch * 2.2);
+                let outline: Vec<P> = m
+                    .points
+                    .iter()
+                    .map(|&[x, y]| [mx + x * grown, my + y * grown])
+                    .collect();
+                let width = (m.weight * grown).max(0.1) * d.weight;
+                (grow(&smooth(&outline), width), clamp01(share * m.alpha))
+            }
+            _ => (Vec::new(), 0.0),
+        };
+
         // The shimmer: a soft band along the diagonal that crosses the head, cut to it.
         let mut shimmer = Vec::new();
         if load > 0.001 {
@@ -879,6 +1234,8 @@ impl Life {
             eyes,
             glints,
             visible,
+            mouth,
+            mouth_alpha,
             blink,
             translate: [q.hx + yaw * 0.5, q.bob + pitch * 0.6],
             roll,
@@ -919,25 +1276,116 @@ fn fresh(rand: &mut Rng, t: f64) -> Idling {
 /// The blocked beat, `d` seconds in: a tremble while the eyes settle, then a quick puff.
 fn fume(d: f64, phase: f64) -> Pose {
     let mut out = Pose::default();
-    let on = smoothstep((d - FUME_TREMBLE_FROM) / FUME_TREMBLE_IN)
-        * (1.0 - smoothstep((d - FUME_TREMBLE_TO + FUME_TREMBLE_OUT) / FUME_TREMBLE_OUT));
+    let on = fume_on(d);
     if on > 0.0 {
         out.yaw = FUME_YAW * (TAU_ * FUME_YAW_HZ * d + phase).sin() * on;
         out.roll = FUME_ROLL * (TAU_ * FUME_ROLL_HZ * d + 1.3 * phase).sin() * on;
     }
-    let u = d - FUME_TREMBLE_TO;
-    let pop = if u < 0.0 {
-        0.0
-    } else if u < FUME_POP_RISE {
-        smoothstep(u / FUME_POP_RISE)
-    } else {
-        1.0 - out_cubic((u - FUME_POP_RISE) / FUME_POP_FALL)
-    };
+    let pop = fume_pop(d);
     if pop > 0.0 {
         out.sx = FUME_POP * pop;
         out.sy = FUME_POP * pop;
     }
     out
+}
+
+/// The breath of asleep, shared by the head and its mouth, -1 to 1.
+fn breath(t: f64, seed: u32) -> f64 {
+    (TAU_ * t / BREATH_PERIOD + BREATH_DRIFT * fbm(t * 0.12, seed.wrapping_add(5))).sin()
+}
+
+/// Done's mouth, `d` seconds after done began: a puff or a press after the hop, wider on its
+/// squash, breathing when `live`.
+fn settle(def: &DoneDef, d: f64, t: f64, live: bool, seed: u32) -> MouthShape {
+    let mut m = def.shape;
+    if let Some(press) = def.press {
+        let k = if d < 0.0 {
+            0.0
+        } else {
+            1.0 - smoothstep((d - press.at) / press.len)
+        };
+        m.w *= lerp(1.0, press.a, k);
+        m.top *= lerp(1.0, press.b, k);
+        m.bottom *= lerp(1.0, press.b, k);
+    }
+    if let Some(puff) = def.puff {
+        let k = if d < 0.0 {
+            0.0
+        } else {
+            bump((d - puff.at) / puff.len)
+        };
+        m.w = lerp(m.w, puff.a, k);
+        m.top = lerp(m.top, puff.b, k);
+        m.bottom = lerp(m.bottom, puff.b, k);
+        m.curve *= 1.0 - k;
+    }
+    let hop = if d >= 0.0 {
+        entry_beat(Expression::Done, Expression::Done, d).sy
+    } else {
+        0.0
+    };
+    m.w *= 1.0 - def.squash * hop;
+    if live {
+        let b = breath(t, seed);
+        m.top *= 1.0 + def.breathe * b;
+        m.bottom *= 1.0 + def.breathe * b;
+        m.w *= 1.0 - def.narrow * b;
+    }
+    m
+}
+
+/// What the rest of the face does in done, `d` seconds in (`still`: at rest).
+struct DoneFace {
+    pitch: f64,
+    bob: f64,
+    sy: f64,
+    squint: f64,
+}
+
+fn done_face(def: &DoneDef, d: f64, still: bool) -> DoneFace {
+    let mut out = DoneFace {
+        pitch: 0.0,
+        bob: 0.0,
+        sy: 0.0,
+        squint: def.squint
+            * if still {
+                1.0
+            } else {
+                smoothstep((d - def.squint_at) / def.squint_in)
+            },
+    };
+    if still {
+        return out;
+    }
+    if let Some(nod) = def.nod {
+        let k = bump((d - nod.at) / nod.len);
+        out.pitch += nod.a * k;
+        out.bob += nod.b * k;
+    }
+    if let Some(sigh) = def.sigh {
+        let k = bump((d - sigh.at) / sigh.len);
+        out.sy -= sigh.a * k;
+        out.bob += sigh.b * k;
+    }
+    out
+}
+
+/// How much the fume's tremble is on, `d` seconds into it.
+fn fume_on(d: f64) -> f64 {
+    smoothstep((d - FUME_TREMBLE_FROM) / FUME_TREMBLE_IN)
+        * (1.0 - smoothstep((d - FUME_TREMBLE_TO + FUME_TREMBLE_OUT) / FUME_TREMBLE_OUT))
+}
+
+/// The fume's puff, `d` seconds into it.
+fn fume_pop(d: f64) -> f64 {
+    let u = d - FUME_TREMBLE_TO;
+    if u < 0.0 {
+        0.0
+    } else if u < FUME_POP_RISE {
+        smoothstep(u / FUME_POP_RISE)
+    } else {
+        1.0 - out_cubic((u - FUME_POP_RISE) / FUME_POP_FALL)
+    }
 }
 
 /// How long a glance moves: the head arrives after the eyes.
@@ -1497,6 +1945,310 @@ mod tests {
         );
         let still = life.draw(0.0, true, false);
         assert!(!still.shimmer.is_empty(), "the band still at the centre");
+    }
+
+    /// The mouth a face has at rest in `expression`, in units about its centre.
+    fn mouth_at_rest(expression: Expression, size: FaceSize) -> (Vec<P>, f64) {
+        let mut life = Life::new(3, expression, Head::Squircle, TEAL, size);
+        life.set_mouth(true, 0.0, true);
+        let (mouth, share) = life.sketch(0.0, true, false).mouth.expect("a mouth");
+        assert_eq!(share, 1.0);
+        (mouth.points.to_vec(), mouth.alpha)
+    }
+
+    /// Its width, its height, and how far its ends are below its middle.
+    fn measure(points: &[P]) -> (f64, f64, f64) {
+        let (x0, x1, y0, y1) = points.iter().fold(
+            (f64::MAX, f64::MIN, f64::MAX, f64::MIN),
+            |(x0, x1, y0, y1), p| (x0.min(p[0]), x1.max(p[0]), y0.min(p[1]), y1.max(p[1])),
+        );
+        // The ends are the first point and the one after the top edge; the middle, the centre
+        // line under the top edge's middle point.
+        let ends = (points[0][1] + points[model_top()][1]) / 2.0;
+        let middle = (points[model_top() / 2][1] + points[model_top() + model_top() / 2][1]) / 2.0;
+        (x1 - x0, y1 - y0, ends - middle)
+    }
+
+    fn model_top() -> usize {
+        super::super::model::TOP
+    }
+
+    #[test]
+    fn a_face_has_no_mouth_by_default_and_is_drawn_as_before() {
+        for expression in Expression::ALL {
+            for alive in [false, true] {
+                let mut plain = Life::new(8, Expression::Busy, Head::Egg, TEAL, FaceSize::Small);
+                let mut off = plain.clone();
+                off.set_mouth(false, 0.0, false);
+                plain.set(expression, 0.5, alive, false);
+                off.set(expression, 0.5, alive, false);
+                for i in 0..60 {
+                    let t = i as f64 * 0.05;
+                    let (a, b) = (plain.draw(t, false, alive), off.draw(t, false, alive));
+                    assert!(a.mouth.is_empty() && a.mouth_alpha == 0.0, "{expression:?}");
+                    assert_eq!(a.eyes, b.eyes, "{expression:?} at {t}");
+                    assert_eq!(a.head, b.head);
+                    assert_eq!(a.tilt(), b.tilt());
+                }
+            }
+        }
+        // Done's squint and nod belong to the mouth: without it, done's eyes are as they were.
+        let lowest = |mouth: bool| {
+            let mut life = Life::new(8, Expression::Busy, Head::Egg, TEAL, FaceSize::Large);
+            life.set_mouth(mouth, 0.0, true);
+            life.set(Expression::Done, 0.0, true, false);
+            let drawing = life.draw(4.0, false, false);
+            drawing.eyes[0]
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::MIN, f64::max)
+        };
+        assert!(
+            lowest(true) < lowest(false) - 0.2,
+            "with a mouth, done's lower lids rise: {} {}",
+            lowest(true),
+            lowest(false)
+        );
+    }
+
+    #[test]
+    fn each_expression_has_its_own_mouth_at_rest() {
+        let size = FaceSize::Large;
+        let m = |e| measure(&mouth_at_rest(e, size).0);
+        let (asleep, thinking, busy, asking) = (
+            m(Expression::Asleep),
+            m(Expression::Thinking),
+            m(Expression::Busy),
+            m(Expression::Asking),
+        );
+        let (offline, loading, done, error, blocked) = (
+            m(Expression::Offline),
+            m(Expression::Loading),
+            m(Expression::Done),
+            m(Expression::Error),
+            m(Expression::Blocked),
+        );
+        let round = |(w, h, _): (f64, f64, f64)| h > 0.5 * w;
+        assert!(round(asleep), "asleep: a small o {asleep:?}");
+        assert!(round(asking), "asking: a round open o {asking:?}");
+        assert!(round(loading), "loading: a small o {loading:?}");
+        assert!(
+            asking.0 > asleep.0 && asking.0 > loading.0,
+            "asking's o is the widest"
+        );
+        for (name, line) in [
+            ("thinking", thinking),
+            ("busy", busy),
+            ("offline", offline),
+            ("done", done),
+            ("error", error),
+            ("blocked", blocked),
+        ] {
+            assert!(
+                line.0 > 2.0 * (line.1 - line.2.abs()),
+                "{name}: a line {line:?}"
+            );
+        }
+        let thinking_points = mouth_at_rest(Expression::Thinking, size).0;
+        let (left, right) = (thinking_points[0], thinking_points[model_top()]);
+        assert!(
+            right[1] < left[1] - 0.3,
+            "thinking: slanted {left:?} {right:?}"
+        );
+        assert!(busy.1 < 0.5 && busy.2.abs() < 1e-9, "busy: flat {busy:?}");
+        assert!(error.2 > 0.5, "error: drooping {error:?}");
+        assert!(
+            done.2 < 0.0 && done.2 > -0.5,
+            "done: its corners lifted a hair {done:?}"
+        );
+        assert!(blocked.0 < error.0, "blocked: tight");
+        assert_eq!(
+            mouth_at_rest(Expression::Offline, size).1,
+            0.6,
+            "offline: dim"
+        );
+        // At 16 px a round mouth is a dot, the others a short line, their wave cut.
+        let tiny = |e| measure(&mouth_at_rest(e, FaceSize::Tiny).0);
+        assert!(tiny(Expression::Asleep).0 < 2.5, "a dot");
+        let (wavy, cut) = (error.1, tiny(Expression::Error).1);
+        assert!(cut < wavy, "the wave at 35 %: {cut} {wavy}");
+    }
+
+    /// How far the sides of the mouth's box moved between two drawings, where it is drawn. A box,
+    /// not the points: a stroked outline's corners take more or fewer points from one frame to
+    /// the next.
+    fn step(a: &Drawing, b: &Drawing) -> f64 {
+        let bounds = |d: &Drawing, points: &[P]| {
+            points.iter().map(|&p| d.place(p)).fold(
+                [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+                |[x0, y0, x1, y1], p| [x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1])],
+            )
+        };
+        let moved = |p: &[P], q: &[P]| {
+            if p.is_empty() || q.is_empty() {
+                return 0.0;
+            }
+            let (p, q) = (bounds(a, p), bounds(b, q));
+            (0..4).map(|i| (p[i] - q[i]).abs()).fold(0.0, f64::max)
+        };
+        moved(&a.mouth, &b.mouth)
+    }
+
+    #[test]
+    fn a_change_of_expression_morphs_the_mouth_without_a_jump() {
+        // Each change, sampled: from a face in motion, through the change at 240 frames a second,
+        // with another change in the middle of one in three, and the mouth turned off and on
+        // again in one in five. Nothing moves more than a small step between two frames.
+        const DT: f64 = 1.0 / 240.0;
+        let mut worst: (f64, String) = (0.0, String::new());
+        let mut combo = 0usize;
+        for from in Expression::ALL {
+            for to in Expression::ALL {
+                combo += 1;
+                let alive = combo.is_multiple_of(2);
+                let mut life = Life::new(combo as u32, from, Head::Circle, TEAL, FaceSize::Large);
+                life.set_mouth(true, 0.0, true);
+                let mut t = 0.0;
+                let mut last = life.draw(t, false, alive);
+                while t < 4.0 {
+                    t += DT;
+                    if (t - 1.0).abs() < DT / 2.0 {
+                        life.set(to, t, alive, false);
+                    }
+                    if combo.is_multiple_of(3) && (t - 1.3).abs() < DT / 2.0 {
+                        life.set(Expression::ALL[combo % 9], t, alive, false);
+                    }
+                    if combo.is_multiple_of(5) && (t - 1.1).abs() < DT / 2.0 {
+                        life.set_mouth(false, t, false);
+                    }
+                    if combo.is_multiple_of(5) && (t - 1.25).abs() < DT / 2.0 {
+                        life.set_mouth(true, t, false);
+                    }
+                    let now = life.draw(t, false, alive);
+                    let moved = step(&last, &now);
+                    if moved > worst.0 {
+                        worst = (
+                            moved,
+                            format!("{from:?} to {to:?} at {t:.3}, alive {alive}"),
+                        );
+                    }
+                    last = now;
+                }
+            }
+        }
+        assert!(
+            worst.0 < 0.35,
+            "a jump of {:.3} units: {}",
+            worst.0,
+            worst.1
+        );
+    }
+
+    #[test]
+    fn an_offline_mouth_drifts_only_where_it_is_drawn_every_frame() {
+        // Offline has no idle life: an alive offline face with a mouth keeps drawing for its
+        // mouth's slow drift, which would else jump at the next redraw; a still one stays at
+        // rest, its mouth with it.
+        let mut alive = Life::new(4, Expression::Busy, Head::Pill, TEAL, FaceSize::Large);
+        alive.set_mouth(true, 0.0, true);
+        alive.set(Expression::Offline, 0.0, true, false);
+        assert!(
+            alive.moving(20.0, true),
+            "an alive offline face draws its mouth's drift"
+        );
+        let mut plain = Life::new(4, Expression::Offline, Head::Pill, TEAL, FaceSize::Large);
+        assert!(!plain.moving(20.0, true), "without a mouth, as before");
+        let mut still = Life::new(4, Expression::Busy, Head::Pill, TEAL, FaceSize::Large);
+        still.set_mouth(true, 0.0, true);
+        still.set(Expression::Offline, 0.0, false, false);
+        assert!(!still.moving(20.0, false), "a still one is at rest");
+        let (a, b) = (
+            still.draw(20.0, false, false),
+            still.draw(24.5, false, false),
+        );
+        assert_eq!(a.mouth, b.mouth, "and its mouth does not drift");
+        let _ = plain.draw(0.0, false, true);
+    }
+
+    #[test]
+    fn the_mouth_turned_on_or_off_grows_in_and_the_eyes_rise() {
+        let mut life = Life::new(2, Expression::Busy, Head::Pill, TEAL, FaceSize::Large);
+        let eyes_y =
+            |d: &Drawing| d.eyes[0].iter().map(|p| p[1]).sum::<f64>() / d.eyes[0].len() as f64;
+        let before = life.draw(0.0, true, false);
+        life.set_mouth(true, 1.0, false);
+        let half = life.draw(1.0 + VARIANT / 2.0, false, false);
+        assert!(
+            life.moving(1.0 + VARIANT / 2.0, false),
+            "it moves while it grows"
+        );
+        assert_eq!(life.draw(1.0 + VARIANT, false, false).mouth_alpha, 1.0);
+        let on = life.draw(1.0 + VARIANT, true, false);
+        assert!(
+            half.mouth_alpha > 0.2 && half.mouth_alpha < 0.8,
+            "{}",
+            half.mouth_alpha
+        );
+        assert_eq!(on.mouth_alpha, 1.0);
+        assert!(
+            (eyes_y(&before) - eyes_y(&on) - MOUTH_EYES_UP).abs() < 1e-9,
+            "the eyes rise by 1"
+        );
+        assert!(!life.mouth.running(1.0 + VARIANT + 0.01), "then rests");
+        life.set_mouth(false, 3.0, false);
+        assert_eq!(life.draw(3.0 + VARIANT, false, false).mouth_alpha, 0.0);
+        // Reduced motion: there at once.
+        life.set_mouth(true, 5.0, true);
+        assert_eq!(life.draw(5.0, true, false).mouth_alpha, 1.0);
+    }
+
+    #[test]
+    fn the_mouth_never_leaves_the_head_at_22_and_64_px() {
+        // Each head and each change, sampled: the size, still or alive, the seed and the change
+        // turn with the combination; the mouth is turned on at the start, or in the middle of the
+        // change in one in four.
+        const SEEDS: [&str; 3] = ["mouth", "ada", "row-2"];
+        let mut checked = 0;
+        let mut combo = 0usize;
+        for head in Head::ALL {
+            for from in Expression::ALL {
+                for to in Expression::ALL {
+                    combo += 1;
+                    if !combo.is_multiple_of(3) {
+                        continue;
+                    }
+                    let size = [FaceSize::Small, FaceSize::Large][combo % 2];
+                    let alive = combo.is_multiple_of(4);
+                    let late = combo.is_multiple_of(7);
+                    let mut life = Life::new(seed_of(SEEDS[combo % 3]), from, head, TEAL, size);
+                    if !late {
+                        life.set_mouth(true, 0.0, true);
+                    }
+                    let mut t: f64 = 0.0;
+                    while t < 6.0 {
+                        if (t - 1.0).abs() < 1e-9 {
+                            life.set(to, t, alive, false);
+                        }
+                        if late && (t - 1.2).abs() < 1e-9 {
+                            life.set_mouth(true, t, false);
+                        }
+                        let drawing = life.draw(t, false, alive);
+                        if let Some(p) = drawing.mouth.iter().find(|&&p| !inside(p, &drawing.head))
+                        {
+                            panic!(
+                                "the mouth at {p:?}: {head:?} at {size:?}, {from:?} to {to:?} at {t:.2}"
+                            );
+                        }
+                        if !late || t > 1.2 + VARIANT {
+                            assert!(!drawing.mouth.is_empty(), "{head:?} {to:?}");
+                        }
+                        checked += 1;
+                        t = ((t + if t < 3.0 { 0.05 } else { 0.4 }) * 1e6).round() / 1e6;
+                    }
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
     }
 
     #[test]

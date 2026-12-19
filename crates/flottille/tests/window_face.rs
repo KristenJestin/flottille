@@ -38,11 +38,14 @@ struct Faced {
     head: Head,
     expression: Expression,
     alive: bool,
+    mouth: bool,
 }
 
 impl Render for Faced {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let face = Face::new("face", self.head, teal(), self.expression).size(FaceSize::Medium);
+        let face = Face::new("face", self.head, teal(), self.expression)
+            .size(FaceSize::Medium)
+            .mouth(self.mouth);
         div()
             .p(px(10.))
             .child(if self.alive { face.alive() } else { face })
@@ -65,6 +68,7 @@ fn faced(
         head: Head::Squircle,
         expression,
         alive,
+        mouth: false,
     });
     cx.update(|window, cx| window.render_frame(cx));
     (desktop, view, cx)
@@ -158,6 +162,52 @@ fn a_change_animates(cx: &mut TestAppContext) {
 
     advance(cx, Duration::from_millis(1500));
     assert_eq!(progress(), 1.0, "there once the change is over");
+}
+
+fn mouth() -> f32 {
+    seen("face-mouth").expect("the face was drawn")
+}
+
+fn give_mouth(view: &Entity<Faced>, mouth: bool, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        view.update(cx, |faced, cx| {
+            faced.mouth = mouth;
+            cx.notify();
+        })
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+}
+
+#[gpui_kit::test]
+fn a_mouth_turned_on_grows_in_then_rests_and_turned_off_leaves(cx: &mut TestAppContext) {
+    let (_desktop, view, cx) = faced(Expression::Asleep, false, false, cx);
+    advance(cx, Duration::from_millis(100));
+    assert_eq!(mouth(), 0.0, "no mouth by default");
+
+    give_mouth(&view, true, cx);
+    advance(cx, Duration::from_millis(200));
+    let partway = mouth();
+    assert!(0.0 < partway && partway < 1.0, "it fades in: {partway}");
+    assert!(pending_frames(cx) > 0, "frames while it grows");
+    advance(cx, Duration::from_millis(500));
+    assert_eq!(mouth(), 1.0, "there");
+    assert_eq!(
+        frames_asked(200, cx),
+        0,
+        "an asleep face with a mouth is at rest"
+    );
+
+    give_mouth(&view, false, cx);
+    advance(cx, Duration::from_millis(600));
+    assert_eq!(mouth(), 0.0, "it leaves");
+}
+
+#[gpui_kit::test]
+fn a_mouth_with_reduced_motion_is_there_at_once(cx: &mut TestAppContext) {
+    let (_desktop, view, cx) = faced(Expression::Busy, false, true, cx);
+    give_mouth(&view, true, cx);
+    assert_eq!(mouth(), 1.0, "at once");
+    assert_eq!(pending_frames(cx), 0);
 }
 
 #[gpui_kit::test]

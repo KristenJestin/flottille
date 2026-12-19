@@ -12,7 +12,7 @@
 use std::fmt::Write as _;
 
 use super::life::{Life, seed_of};
-use super::model::{self, Eye, HeadKind, Idle, glint, timing::*};
+use super::model::{self, Done, Eye, HeadKind, Idle, MouthMotion, MouthShape, glint, timing::*};
 use super::{Expression, FaceSize, Head};
 
 /// The fixture, beside this file.
@@ -52,9 +52,17 @@ const IDLES: [Idle; 9] = [
 /// The head's colour the scenarios start with, and the one some change to.
 const TEAL: [f64; 3] = [57.0, 197.0, 187.0];
 
-/// The scenarios: a face of `seed`, `from` on `head` at `size`, alive or still, drawn every 0.2 s
-/// `pre` times, then changed to `to` (and to `head2`, `colour2` when given), then drawn `fine`
-/// times every 0.05 s and `coarse` times every 0.4 s, each frame noted.
+const DONES: [(Done, &str); 4] = [
+    (Done::Settled, "settled"),
+    (Done::Exhale, "exhale"),
+    (Done::Squint, "squint"),
+    (Done::Nod, "nod"),
+];
+
+/// The scenarios: a face of `seed`, `from` on `head` at `size`, alive or still, with a mouth when
+/// `mouth=1`, drawn every 0.2 s `pre` times, then changed to `to` (and to `head2`, `colour2`, the
+/// mouth on or off by `mouth2` when given), then drawn `fine` times every 0.05 s and `coarse` times
+/// every 0.4 s, each frame noted.
 const SCENARIOS: &[&str] = &[
     "s scan-to-ask seed=golden from=busy to=asking head=cloud size=large alive=1 pre=5 fine=30 coarse=30",
     "s ponder seed=ponder from=asleep to=thinking head=dome size=medium alive=1 pre=5 fine=30 coarse=30",
@@ -67,6 +75,19 @@ const SCENARIOS: &[&str] = &[
     "s loading seed=x from=asleep to=loading head=bean size=small alive=0 pre=5 fine=40 coarse=10",
     "s offline seed=off from=busy to=offline head=eared size=tiny alive=0 pre=5 fine=40 coarse=5",
     "s morph seed=morph from=asking to=asking head=circle size=medium alive=1 pre=5 fine=20 coarse=5 head2=cloud colour2=229,83,75",
+    "s mouth-ask seed=mo1 from=busy to=asking head=cloud size=large alive=1 mouth=1 pre=5 fine=30 coarse=30",
+    "s mouth-done seed=mo2 from=thinking to=done head=dome size=small alive=1 mouth=1 pre=5 fine=40 coarse=20",
+    "s mouth-done-still seed=mo2 from=busy to=done head=pill size=medium alive=0 mouth=1 pre=5 fine=40 coarse=10",
+    "s mouth-error seed=mo3 from=busy to=error head=bean size=medium alive=1 mouth=1 pre=5 fine=30 coarse=30",
+    "s mouth-blocked seed=mo4 from=busy to=blocked head=squircle size=small alive=0 mouth=1 pre=5 fine=40 coarse=30",
+    "s mouth-fume seed=mo4 from=thinking to=blocked head=tv size=large alive=1 mouth=1 pre=5 fine=40 coarse=30",
+    "s mouth-sleep seed=mo5 from=thinking to=asleep head=egg size=large alive=1 mouth=1 pre=5 fine=40 coarse=30",
+    "s mouth-loading seed=mo6 from=asleep to=loading head=pill size=tiny alive=0 mouth=1 pre=5 fine=30 coarse=5",
+    "s mouth-scan seed=mo7 from=asleep to=busy head=tv size=large alive=1 mouth=1 pre=5 fine=30 coarse=30",
+    "s mouth-ponder seed=mo8 from=busy to=thinking head=circle size=medium alive=1 mouth=1 pre=5 fine=30 coarse=40",
+    "s mouth-offline seed=mo9 from=busy to=offline head=eared size=large alive=1 mouth=1 pre=5 fine=30 coarse=30",
+    "s mouth-on seed=mo10 from=asking to=done head=hexagon size=large alive=1 pre=5 fine=20 coarse=10 mouth2=1",
+    "s mouth-off seed=mo11 from=done to=busy head=cloud size=small alive=1 mouth=1 pre=5 fine=20 coarse=10 mouth2=0",
 ];
 
 fn put(out: &mut String, key: &str, values: &[f64]) {
@@ -87,6 +108,16 @@ fn opt(v: Option<f64>) -> [f64; 2] {
 
 fn flag(v: bool) -> f64 {
     if v { 1.0 } else { 0.0 }
+}
+
+fn shape(m: &MouthShape) -> [f64; 8] {
+    [
+        m.w, m.curve, m.tilt, m.top, m.bottom, m.wave, m.freq, m.phase,
+    ]
+}
+
+fn beat(b: Option<model::Beat>) -> [f64; 5] {
+    b.map_or([0.0; 5], |b| [1.0, b.at, b.len, b.a, b.b])
 }
 
 fn expression_named(name: &str) -> Expression {
@@ -160,6 +191,11 @@ fn numbers(out: &mut String) {
         SHIMMER,
         SHIMMER_ALPHA,
         SHIMMER_WIDTH,
+        VARIANT,
+        MOUTH_GROW_FROM,
+        MOUTH_EYES_UP,
+        MOUTH_BLINK_NUDGE,
+        MOUTH_BLINK_SQUASH,
     );
     put(out, "FUME_EVERY", &FUME_EVERY);
     put(out, "STILL_GLANCE_EVERY", &STILL_GLANCE_EVERY);
@@ -200,6 +236,25 @@ fn numbers(out: &mut String) {
     put(out, "FIT_PUSH", &[glint::FIT_PUSH]);
     put(out, "FIT_FADE_FROM", &[glint::FIT_FADE_FROM]);
     put(out, "FIT_FADE_BAND", &[glint::FIT_FADE_BAND]);
+    put(out, "MOUTH_BASE", &shape(&model::MOUTH_BASE));
+    put(
+        out,
+        "DONE",
+        &[DONES.iter().position(|(d, _)| *d == model::DONE).unwrap() as f64],
+    );
+    put(out, "DONE_SQUINT", &model::DONE_SQUINT);
+    for (done, name) in DONES {
+        let d = done.def();
+        let mut values = shape(&d.shape).to_vec();
+        values.extend([d.weight, d.squash, d.breathe, d.narrow]);
+        values.extend(beat(d.puff));
+        values.extend(beat(d.press));
+        values.extend([d.squint, d.squint_at, d.squint_in]);
+        values.extend(beat(d.nod));
+        values.extend(beat(d.sigh));
+        values.push(done.length());
+        put(out, &format!("done.{name}"), &values);
+    }
 
     for head in Head::ALL {
         let def = model::head_def(head);
@@ -241,7 +296,14 @@ fn numbers(out: &mut String) {
                 puffs,
             } => vec![6.0, a, b, n, puff, puffs],
         };
-        values.extend([def.cx, def.cy, def.eyes_y, def.spread, def.base]);
+        values.extend([
+            def.cx,
+            def.cy,
+            def.eyes_y,
+            def.spread,
+            def.base,
+            def.mouth_y,
+        ]);
         put(out, &format!("head.{}", head.name()), &values);
         put(
             out,
@@ -289,6 +351,56 @@ fn numbers(out: &mut String) {
         }
         values.extend([e.alpha, e.grey, e.glint, flag(e.calm)]);
         put(out, &format!("expression.{}", expression.name()), &values);
+        let m = model::mouth_def(expression);
+        let mut values = shape(&m.shape).to_vec();
+        values.extend([m.weight, m.alpha]);
+        values.extend(match m.motion {
+            MouthMotion::Breathe { open, narrow } => vec![0.0, open, narrow],
+            MouthMotion::Purse {
+                follow,
+                rate,
+                from,
+                band,
+                pursed_w,
+                pursed_h,
+            } => vec![1.0, follow, rate, from, band, pursed_w, pursed_h],
+            MouthMotion::Mutter {
+                follow,
+                tick,
+                open,
+                narrow,
+            } => vec![2.0, follow, tick, open, narrow],
+            MouthMotion::Pop {
+                from,
+                duration,
+                s,
+                flip,
+                flip_duration,
+                breath,
+                breathe,
+            } => vec![3.0, from, duration, s, flip, flip_duration, breath, breathe],
+            MouthMotion::Still { narrow, period } => vec![4.0, narrow, period],
+            MouthMotion::Ride { lag, bob, open } => vec![5.0, lag, bob, open],
+            MouthMotion::Wobble {
+                drift,
+                shake,
+                tremble,
+                tremble_for,
+            } => vec![6.0, drift, shake, tremble, tremble_for],
+            MouthMotion::Clench {
+                jitter,
+                jitter_hz,
+                squeeze,
+                press,
+            } => vec![7.0, jitter, jitter_hz, squeeze, press],
+            MouthMotion::Settle => vec![8.0],
+        });
+        put(out, &format!("mouth.{}", expression.name()), &values);
+        put(
+            out,
+            &format!("mouth.{}.outline", expression.name()),
+            &flat(&m.shape.outline()),
+        );
         for to in Expression::ALL {
             put(
                 out,
@@ -310,14 +422,16 @@ fn numbers(out: &mut String) {
                 d.lid,
                 d.glint,
                 flag(d.glint2),
+                d.mouth,
+                d.mouth_wave,
             ],
         );
     }
 }
 
 /// What one frame of a scenario is noted as: the tilt, the opacity, the blink, the colour, four
-/// points of the head where it is drawn, a point of each eye, the outlines' lengths, the glints
-/// and the shimmer.
+/// points of the head where it is drawn, a point of each eye, the outlines' lengths, the glints,
+/// the shimmer and the mouth.
 pub(crate) fn frame(d: &super::life::Drawing) -> Vec<f64> {
     let mut v = vec![d.tilt(), d.alpha, d.blink, d.rgb[0], d.rgb[1], d.rgb[2]];
     for at in [0, 12, 24, 36] {
@@ -338,6 +452,11 @@ pub(crate) fn frame(d: &super::life::Drawing) -> Vec<f64> {
     match d.shimmer.first() {
         Some((points, share)) => v.extend([points[0][0], points[0][1], *share]),
         None => v.extend([0.0, 0.0, 0.0]),
+    }
+    v.extend([d.mouth.len() as f64, d.mouth_alpha]);
+    match d.mouth.len() {
+        0 => v.extend([0.0; 4]),
+        n => v.extend([d.mouth[0], d.mouth[n / 2]].into_iter().flatten()),
     }
     v
 }
@@ -368,6 +487,9 @@ fn play(line: &str, out: &mut String) {
         TEAL,
         size,
     );
+    if field(line, "mouth") == Some("1") {
+        life.set_mouth(true, 0.0, true);
+    }
     let (pre, fine, coarse) = (
         count(line, "pre"),
         count(line, "fine"),
@@ -389,6 +511,9 @@ fn play(line: &str, out: &mut String) {
     if let Some(colour) = field(line, "colour2") {
         let c: Vec<f64> = colour.split(',').map(|v| v.parse().unwrap()).collect();
         life.set_colour([c[0], c[1], c[2]], change, false);
+    }
+    if let Some(mouth) = field(line, "mouth2") {
+        life.set_mouth(mouth == "1", change, false);
     }
     let times = (0..fine)
         .map(|i| change + i as f64 * 0.05)
