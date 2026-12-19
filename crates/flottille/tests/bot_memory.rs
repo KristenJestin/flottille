@@ -612,3 +612,142 @@ fn notes_left_open_by_a_daemon_stop_are_never_filed_with_a_bots_in_one_run() {
         );
     }
 }
+
+/// The entries of `project` of the type `kind`.
+fn of_type(user: &User, project: &str, kind: &str) -> Vec<Value> {
+    listed(
+        user,
+        json!({"project": project, "scope": "project", "type": kind}),
+    )
+}
+
+/// A user whose project `app` holds the records of a session and of a request the user denied,
+/// a decision and a lesson of the user's, and a lesson an agent noted that the user pinned; and
+/// whose project `kit` holds a decision of the user's.
+fn durable_and_events() -> User {
+    let user = user(json!([
+        {"when": BATCH, "do": [memory(json!({"action": "write", "type": "lesson",
+            "scope": "project", "project": "app",
+            "title": "The API answers in snake_case", "notes": ["N-1"]}))]},
+        // Before the others: a later digest holds the titles of their sessions.
+        {"when": "LATER-TASK", "do": [{"say": "later"}]},
+        {"when": "ASK-FILE", "do": [
+            {"mcp": {"tool": "fs_read", "arguments": {"path": ".env"}}},
+            {"say": "waiting for the user's answer"}]},
+        {"when": "NOTE-CASE", "do": [
+            memory(json!({"action": "note", "text": "The API answers in snake_case"})),
+            {"say": "noted"}]}
+    ]));
+    session(&user, "app", "NOTE-CASE");
+    no_note_waiting(&user);
+    let lesson = of_type(&user, "app", "lesson");
+    assert_eq!(lesson.len(), 1, "{lesson:#?}");
+    user.call("memory.pin", json!({"id": lesson[0]["id"], "pinned": true}))
+        .unwrap();
+
+    session(&user, "app", "ASK-FILE please");
+    let number = user.call("approval.list", json!({})).unwrap()["requests"][0]["number"]
+        .as_u64()
+        .unwrap();
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+    eventually("the request recorded", || {
+        !of_type(&user, "app", "request").is_empty()
+    });
+    eventually("the sessions recorded", || {
+        of_type(&user, "app", "session").len() >= 2
+    });
+
+    for (project, kind, title) in [
+        ("app", "decision", "The release branch is cut on Mondays"),
+        (
+            "app",
+            "lesson",
+            "The upload tests need the fake storage built first",
+        ),
+        ("kit", "decision", "Kit releases freeze in December"),
+    ] {
+        let mut entry = json!({"scope": "project", "project": project, "type": kind,
+            "title": title});
+        if kind == "decision" {
+            entry["fields"] = json!({"why": "said by the user"});
+        }
+        user.call("memory.write", entry).unwrap();
+    }
+    user
+}
+
+/// The first prompt holding `words`, as its text.
+fn prompt_with(user: &User, words: &str) -> String {
+    let mut found = None;
+    eventually(&format!("a prompt with {words}"), || {
+        found = user
+            .received_requests("session/prompt")
+            .iter()
+            .map(|prompt| prompt["params"]["prompt"].to_string())
+            .find(|prompt| prompt.contains(words));
+        found.is_some()
+    });
+    found.unwrap()
+}
+
+#[test]
+fn a_bots_digest_lists_the_durable_entries_of_its_scope_and_none_of_the_events() {
+    let user = durable_and_events();
+    let ada = bot(&user, "Ada", json!(["app"]));
+    tell(&user, &ada, "hello Ada", "Hello from the bot.");
+
+    let digest = prompt_with(&user, "hello Ada");
+    assert!(digest.contains("<flottille_memory"), "{digest}");
+    for durable in [
+        "app: The release branch is cut on Mondays",
+        "app: The upload tests need the fake storage built first",
+        // An agent's reading, which the user pinned.
+        "app: The API answers in snake_case",
+    ] {
+        assert!(digest.contains(durable), "{durable}: {digest}");
+    }
+    for event in [" · session · ", " · request · ", "Denied: fs_read"] {
+        assert!(!digest.contains(event), "{event}: {digest}");
+    }
+}
+
+#[test]
+fn a_project_outside_the_bots_scope_is_absent_from_its_digest() {
+    let user = durable_and_events();
+    let ada = bot(&user, "Ada", json!(["app"]));
+    tell(&user, &ada, "hello Ada", "Hello from the bot.");
+
+    let digest = prompt_with(&user, "hello Ada");
+    assert!(
+        digest.contains("The release branch is cut on Mondays"),
+        "{digest}"
+    );
+    assert!(!digest.contains("Kit releases freeze"), "{digest}");
+    assert!(!digest.contains("kit: "), "{digest}");
+}
+
+#[test]
+fn a_sessions_digest_still_lists_what_was_done_before() {
+    let user = durable_and_events();
+    session(&user, "app", "LATER-TASK");
+
+    let digest = prompt_with(&user, "LATER-TASK");
+    assert!(
+        digest.contains("<flottille_memory project=\\\"app\\\""),
+        "{digest}"
+    );
+    assert!(digest.contains("This project, the last 7 days"), "{digest}");
+    assert!(
+        digest.contains(" · session · \\\"NOTE-CASE\\\""),
+        "{digest}"
+    );
+    assert!(
+        digest.contains(" · request · Denied: fs_read .env"),
+        "{digest}"
+    );
+    assert!(
+        digest.contains("The release branch is cut on Mondays"),
+        "{digest}"
+    );
+}

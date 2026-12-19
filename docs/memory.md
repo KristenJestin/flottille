@@ -690,10 +690,19 @@ notebook").
 - **Its note cap counts per day** (UTC), not per session: 20 notes a day, refused past them (`you
   have noted 20 things today: …`), taken again the next day.
 - **Its digest is built when it is made and again at each new session**, as of then, never once
-  for good: the user's preferences, its own memory, then the projects of its scope of the last 7
-  days, each line saying its project; the same solid entries and the same size as a session's ("The
-  digest"). The new session of its compaction, or of a lost session (`bots.md`, "Its
-  compaction"), is given the new one in place of the old.
+  for good, and holds durable facts, never the activity of the work (#2065). In order, each part
+  newest first and cut as a session's is, within the same size ("The digest"):
+  1. **The user**: the global preferences, as a session's.
+  2. **Its own memory**: its role and way of working.
+  3. **Its projects**: the durable entries of the projects of its scope alone, each line saying
+     its project: decisions, lessons, conventions, facts and the user's answers, that is the solid
+     entries ("The digest") and those the user pinned. Never a record of an event (`session`,
+     `request`, `pull`, `ticket` by Flottille), however recent: the bot follows its sessions
+     through its wakes and reports, and finds the history with `memory recall`.
+  4. **The global memory**: its durable entries, those of the user part aside.
+
+  The new session of its compaction, or of a lost session (`bots.md`, "Its compaction"), is given
+  the new one in place of the old. A session's digest is unchanged.
 - **Machines are one**: a bot runs on one machine, and its `memory` calls run there through the
   same code as on any machine; its own memory is in that machine's store, and the window asks that
   machine for it.
@@ -739,7 +748,8 @@ Built from the kit's components under the rules of the window (`reference/gpui.m
   first line>`, which, once the writer filed it, says `filed as M-230` or `updated M-230` (a link to
   the entry) or `dropped: <why>`, or `Recalled 6 entries`, which unfolds to what was read; the
   writer itself has no step and no session; the digest of the first message is one folded line,
-  `Memory: 6 lines`, which unfolds to what the agent was given.
+  `Memory: 6 lines`, which unfolds to what the agent was given. On a bot's page it is the bot's
+  context, not a message for the user: the line says `What it remembers`, folded and closed.
 - **On a session's page**, the rail's line `Memory: 2 noted`, which opens the tab filtered to that
   session.
 

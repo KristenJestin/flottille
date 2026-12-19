@@ -285,8 +285,11 @@ shared by the project's sessions and bots, where a bot's note about the project 
 the bot ("noted by Dev"); the global memory, read by every session and every bot; and **its own**,
 what concerns its role and way of working, which only it reads. The memory writer sorts each of its
 notes into one of them. It recalls from the projects of its scope, the global memory and its own;
-its notes count 20 a day; its digest is built when it is made and again at each new session. Its
-notebook is not memory. Removing the bot removes its own memory; what it noted in a project's memory stays
+its notes count 20 a day; its digest is built when it is made and again at each new session, and
+holds durable facts only: the user's preferences, its own memory, the decisions, lessons,
+conventions and answers of the projects of its scope, the global memory's, never the records of
+events (`docs/memory.md`, "A bot's memory"). Its page shows it folded and closed, under "What it
+remembers". Its notebook is not memory. Removing the bot removes its own memory; what it noted in a project's memory stays
 there, still "noted by" it.
 
 ## Its compaction
