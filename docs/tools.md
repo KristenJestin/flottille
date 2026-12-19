@@ -2008,7 +2008,8 @@ whose folder is in the copy of a pull request and that does more than read: base
 run it, in every mode, Full included`, as `worklog_delete` is held whatever the mode. A line the
 rules know to only read (`git diff`, `git log`, `git show`, `cat`, `sed -n 10,40p`, an `awk`
 that only prints) passes as it does elsewhere: the review reads the pull request with them, and a
-file it reads outside the copy (the cargo registry) runs none of its code. In the copy, a read passes on these terms only (#1898):
+file it reads outside the copy (the cargo registry) runs none of its code.
+In the copy, a read passes on these terms only (#1898):
 it works at the copy's top, every folder it reaches included, and git reads the copy's own `.git`. A
 line run from a folder inside the copy, or moved by `-C` (git's or `env`'s), `--git-dir`,
 `--work-tree` or `GIT_DIR`, is held, a forge's read (`gh`, `glab`, which run git where they start)
@@ -3239,17 +3240,18 @@ says who answers a call to judge (`docs/design.md` §7.1).
      `rg`, `find`, `fd`, `tree`, `ps`, `pgrep`…; not `less` and `more`, whose commands run
      programs), and `sed` and `awk` in their printing forms alone (#2063): `sed -n` (or
      `--quiet`) whose scripts, each `-e` or the first operand, hold only addresses (line
-     numbers, `$`, `/re/`, a range of two) and the commands `p`, `=`, `l` and `q`, joined by `;`;
-     `awk`, with no option but `-F`, whose program holds only patterns (`NR`, `FNR`, `NF`, fields
-     and numbers compared, regexes, `&&`, `||`, `!`, parentheses) and actions of `print` and
-     `printf` with no redirection. Anything else of theirs (`w`, `e`, `s///`, `-i`, `-f`,
-     `system`, `getline`, `>`, `|`, a variable, a `/` in a regex's bracket expression, where `sed`
-     and `awk` disagree) is not known to only read. A program counts as one of them only when it is the system's: named bare, and
-     found through the run's `PATH` outside the project folder, its workspaces, the place and
-     the user's own `~/.local/bin` and `~/bin`, where an agent a judge allowed may have written
-     it. `PATH` is the run's own, filled for the repository it runs in. `./ls`, `/path/to/git`
-     or an `ls` the agent put in a folder of `PATH` is the agent's own file, to judge, and the
-     judge is told so;
+     numbers, `$`, `/re/`, a range of two) and the commands `p`, `=`, `l` and `q`, joined by
+     `;`; `awk`, with no option but `-F`, whose program holds only patterns (`NR`, `FNR`, `NF`,
+     fields and numbers compared, regexes, `&&`, `||`, `!`, parentheses) and actions of `print`
+     and `printf` with no redirection. Anything else of theirs (`w`, `e`, `s///`, `-i`, `-f`,
+     `system`, `getline`, `>`, `|`, a variable, a `/` in a regex's bracket expression or a `[:`
+     that opens no class by its name, where `sed` and the awks disagree, a file named `/inet…`,
+     a network connection to gawk) is not known to only read. A program counts as one of them
+     only when it is the system's: named bare, and found through the run's `PATH` outside the
+     project folder, its workspaces, the place and the user's own `~/.local/bin` and `~/bin`,
+     where an agent a judge allowed may have written it. `PATH` is the run's own, filled for
+     the repository it runs in. `./ls`, `/path/to/git` or an `ls` the agent put in a folder of
+     `PATH` is the agent's own file, to judge, and the judge is told so;
    - an option of those programs that writes a file, inside a workspace only (`git diff`,
      `log`, `show` `--output`, `git format-patch`, `tree -o`, `find -fprint`, `file -C`): in
      `main`, it is to judge;

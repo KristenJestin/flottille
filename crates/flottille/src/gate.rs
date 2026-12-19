@@ -2496,7 +2496,9 @@ fn awk_prints(layer: &[String]) -> Option<Vec<usize>> {
     };
     let rest = layer.get(program + 1..).unwrap_or_default();
     let options = rest.iter().any(|w| w.starts_with('-') && w != "-");
-    (!options && awk_program(layer.get(program)?)).then(|| {
+    // gawk opens a network connection for a file named `/inet/…` (`/inet4/…`, `/inet6/…`).
+    let network = rest.iter().any(|w| w.starts_with("/inet"));
+    (!options && !network && awk_program(layer.get(program)?)).then(|| {
         words.push(program);
         words
     })
@@ -2600,6 +2602,12 @@ fn string_end(chars: &[char], open: usize) -> Option<usize> {
     }
 }
 
+/// The character classes of a bracket expression (`[:alpha:]`).
+const CLASSES: [&str; 12] = [
+    "alpha", "digit", "alnum", "upper", "lower", "space", "blank", "punct", "print", "graph",
+    "cntrl", "xdigit",
+];
+
 /// Where the regex that opens at the `/` at `open` ends, after its closing `/`. None when a line
 /// breaks it or a `/` stands in a bracket expression: `sed` ends the regex there, `awk` does not,
 /// and the gate reads only what both read alike.
@@ -2628,9 +2636,17 @@ fn regex_end(chars: &[char], open: usize) -> Option<usize> {
                 }
             }
             '[' => match chars.get(at + 1) {
+                // A class by its name alone: what else follows `[:` the awks read differently
+                // (one ends the regex at a `/` in it, another does not), and so does the gate.
                 Some(':') => {
-                    let close = chars[at + 2..].windows(2).position(|w| w == [':', ']'])?;
-                    at += 2 + close + 1;
+                    let name = word_at(chars, at + 2);
+                    let end = at + 2 + name.len();
+                    if !CLASSES.contains(&name.as_str())
+                        || chars.get(end..end + 2) != Some(&[':', ']'])
+                    {
+                        return None;
+                    }
+                    at = end + 1;
                 }
                 Some('.' | '=') => return None,
                 _ => {}
@@ -6036,6 +6052,7 @@ mod tests {
             "sed -n -e 3p -e '$p' f",
             r#"awk '/fn main/ {print NR": "$0}' f"#,
             "sed --quiet '/^fn /,/^}/p;$=' f",
+            "sed -n '/^[[:space:]]*[[:alpha:]_]/p' f",
             "sed -n '10q;l' f",
             "sed -n '/a\\/b/!p' f",
             r#"awk -F/ '!(NF > 2) || $1 ~ /x[.\/]y/ {printf "%s\n", $NF}' f"#,
@@ -6102,6 +6119,14 @@ mod tests {
             "awk '@include \"x\"' f",
             "awk '{print $(NF-1)}' f",
             "awk '{print} # c' f",
+            "awk '/[x[:a]/; system(\"id\"); /:]]/' f",
+            "awk '/[x[:a]]/; system(\"id\"); /:]]/' f",
+            "awk '/[[:alpha/]/ {print}' f",
+            "awk '/[[:foo:]]/ {print}' f",
+            "sed -n '/[x[:a]/p;1w out;/:]]/p' f",
+            "sed -n '/[x[:a]]/p;1w out;/:]]/p' f",
+            "awk '{print}' /inet/tcp/0/example.com/80",
+            "awk '{print}' f /inet6/tcp/0/example.com/80",
         ] {
             let verdict = fixture.run(line);
             assert!(to_judge(&verdict), "{line}: {verdict:?}");
