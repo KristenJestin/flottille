@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performClick
 import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.app.face.FaceExpressionKey
+import org.flottille.app.face.FaceMouthKey
 import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
@@ -111,6 +112,17 @@ class BotFaceTest {
         phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working")))
         rule.waitForIdle()
         face("Thinking", where = "top-bar")
+    }
+
+    @Test
+    fun a_face_with_a_mouth_shows_it_and_a_new_look_turns_it_off() {
+        val phone = start(listOf(ada.copy(faceMouth = true)))
+        fun mouth() = rule.onNode(hasTestTag("bot-face:b1") and hasAnyAncestor(hasTestTag("bot:server:b1")), useUnmergedTree = true)
+            .fetchSemanticsNode().config.getOrNull(FaceMouthKey)
+        assertEquals(true, mouth())
+        phone.state.value = phone.state.value.copy(bots = listOf(ada))
+        rule.waitForIdle()
+        assertEquals("a face has no mouth unless its look says so", false, mouth())
     }
 
     @Test

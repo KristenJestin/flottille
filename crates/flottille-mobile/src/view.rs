@@ -218,6 +218,8 @@ pub struct BotView {
     pub picture: bool,
     pub face_head: String,
     pub face_colour: String,
+    /// Whether the face has a mouth.
+    pub face_mouth: bool,
     /// `working` (a turn runs), `at_rest`, or `offline` (its process down, or its machine not
     /// linked): it comes back by itself.
     pub state: String,
@@ -1693,6 +1695,7 @@ impl View {
                     picture: held.look["picture"] == true,
                     face_head: text(&held.look["face"]["head"]),
                     face_colour: text(&held.look["face"]["colour"]),
+                    face_mouth: held.look["face"]["mouth"] == true,
                     state: if linked {
                         held.state.clone()
                     } else {
@@ -3598,9 +3601,12 @@ mod tests {
             "a colour look has no face"
         );
 
+        assert!(!bots[0].face_mouth, "no mouth unless the look says so");
+
         // A new look, as its machine says it.
         let mut cloud = bot("b1", "Ada", "at_rest", 10);
-        cloud["look"] = serde_json::json!({"face": {"head": "cloud", "colour": "purple"}});
+        cloud["look"] =
+            serde_json::json!({"face": {"head": "cloud", "colour": "purple", "mouth": true}});
         view.apply(
             "server",
             &serde_json::json!({"name": "bot.updated", "at": 30, "data": {"bot": cloud}}),
@@ -3610,6 +3616,7 @@ mod tests {
             (bots[0].face_head.as_str(), bots[0].face_colour.as_str()),
             ("cloud", "purple")
         );
+        assert!(bots[0].face_mouth, "with its mouth");
     }
 
     #[test]

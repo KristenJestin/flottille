@@ -194,4 +194,20 @@ class FaceModelTest {
         assertEquals(rest.roll, jumped.roll, 1e-9)
         assertEquals(0.0, jumped.blink, 0.0)
     }
+
+    @Test
+    fun an_offline_mouth_drifts_only_where_it_is_drawn_every_frame() {
+        // As the window's: an alive offline face with a mouth keeps drawing for its mouth's slow
+        // drift; a still one stays at rest, its mouth with it.
+        val alive = Life(4, Expression.Busy, Head.Pill, teal, FaceSize.Large)
+        alive.setMouth(true, 0.0, true)
+        alive.set(Expression.Offline, 0.0, true, false)
+        assertTrue("an alive offline face draws its mouth's drift", alive.moving(20.0, true) && alive.endless(true))
+        assertFalse("without a mouth, as before", Life(4, Expression.Offline, Head.Pill, teal, FaceSize.Large).moving(20.0, true))
+        val still = Life(4, Expression.Busy, Head.Pill, teal, FaceSize.Large)
+        still.setMouth(true, 0.0, true)
+        still.set(Expression.Offline, 0.0, false, false)
+        assertFalse("a still one is at rest", still.moving(20.0, false))
+        assertEquals("and its mouth does not drift", still.draw(20.0, false, false).mouth, still.draw(24.5, false, false).mouth)
+    }
 }

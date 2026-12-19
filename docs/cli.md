@@ -1648,8 +1648,8 @@ Makes a bot. Its look is a colour (the default), an icon of the window's set, a 
 as a 128 px square and never given to an agent, or a face, `--look face:<head>:<colour>`: one of
 the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `egg`, `eared`,
 `cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
-`purple`), as `face:dome:teal` (`docs/bots.md`, "Its face"). Another head or colour is refused
-with the list. Its role starts empty; its home project is the
+`purple`), as `face:dome:teal`, with a mouth when `:mouth` ends it, `face:dome:teal:mouth`
+(`docs/bots.md`, "Its face"). Another head or colour is refused with the list. Its role starts empty; its home project is the
 first registered, its mode the one new sessions start in: `bot set` changes them.
 
 ### `flottille bot send <bot> <message>`
