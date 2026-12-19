@@ -2006,8 +2006,9 @@ script). The gate holds for the user, in every mode, Full and Auto included, a `
 whose folder is in the copy of a pull request and that does more than read: base, its card saying
 `it runs the code of pull request #7, in the copy its review reads: only the user lets a review
 run it, in every mode, Full included`, as `worklog_delete` is held whatever the mode. A line the
-rules know to only read (`git diff`, `git log`, `git show`, `cat`) passes as it does elsewhere:
-the review reads the pull request with them. In the copy, a read passes on these terms only (#1898):
+rules know to only read (`git diff`, `git log`, `git show`, `cat`, `sed -n 10,40p`, an `awk`
+that only prints) passes as it does elsewhere: the review reads the pull request with them, and a
+file it reads outside the copy (the cargo registry) runs none of its code. In the copy, a read passes on these terms only (#1898):
 it works at the copy's top, every folder it reaches included, and git reads the copy's own `.git`. A
 line run from a folder inside the copy, or moved by `-C` (git's or `env`'s), `--git-dir`,
 `--work-tree` or `GIT_DIR`, is held, a forge's read (`gh`, `glab`, which run git where they start)
@@ -3236,7 +3237,14 @@ says who answers a call to judge (`docs/design.md` §7.1).
      view/list/diff`, `ci view/list/status`, `repo view`, `auth status`, `api` with GET, no
      field, no input and not `graphql`), and the common reading programs (`ls`, `cat`, `grep`,
      `rg`, `find`, `fd`, `tree`, `ps`, `pgrep`…; not `less` and `more`, whose commands run
-     programs). A program counts as one of them only when it is the system's: named bare, and
+     programs), and `sed` and `awk` in their printing forms alone (#2063): `sed -n` (or
+     `--quiet`) whose scripts, each `-e` or the first operand, hold only addresses (line
+     numbers, `$`, `/re/`, a range of two) and the commands `p`, `=`, `l` and `q`, joined by `;`;
+     `awk`, with no option but `-F`, whose program holds only patterns (`NR`, `FNR`, `NF`, fields
+     and numbers compared, regexes, `&&`, `||`, `!`, parentheses) and actions of `print` and
+     `printf` with no redirection. Anything else of theirs (`w`, `e`, `s///`, `-i`, `-f`,
+     `system`, `getline`, `>`, `|`, a variable, a `/` in a regex's bracket expression, where `sed`
+     and `awk` disagree) is not known to only read. A program counts as one of them only when it is the system's: named bare, and
      found through the run's `PATH` outside the project folder, its workspaces, the place and
      the user's own `~/.local/bin` and `~/bin`, where an agent a judge allowed may have written
      it. `PATH` is the run's own, filled for the repository it runs in. `./ls`, `/path/to/git`

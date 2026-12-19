@@ -180,7 +180,8 @@ fn head_and_tail_of_a_file_are_answered_as_a_read() {
 fn a_read_through_run_does_not_ask_in_ask_mode() {
     let (user, agent, mcp, _) = session();
     for line in ["sed -n 295,316p notes.md", "head -n 2 notes.md"] {
-        // A range past the end of the file is today's: only what is there is a read.
+        // A range past the end of the file is not served as a read, and runs: `sed -n` that
+        // only prints is a read of the gate's (#2063).
         let answer = mcp.call("run", json!({ "line": line }));
         if line.starts_with("head") {
             served(answer);
@@ -194,7 +195,7 @@ fn a_read_through_run_does_not_ask_in_ask_mode() {
     assert_eq!(judged(&user), 0, "a read reached the judge in Auto");
     assert_eq!(user.escalations(), Vec::<String>::new());
     let held = pending(&user);
-    assert_eq!(held, 1, "only the range past the end waits");
+    assert_eq!(held, 0, "the range past the end waited");
 }
 
 /// The request a call held: its class.

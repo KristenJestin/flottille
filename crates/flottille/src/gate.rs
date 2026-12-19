@@ -2240,7 +2240,7 @@ fn program(call: &Call, layer: &[String]) -> Line {
         }
         "twine" if any(&["upload"]) => Line::Base(publishing(layer)),
         "gem" | "dotnet" | "nuget" if any(&["push"]) => Line::Base(publishing(layer)),
-        _ if READS.contains(&program) => reads(call, layer),
+        _ if READS.contains(&program) || prints_only(layer).is_some() => reads(call, layer),
         _ => Line::Writes,
     };
     match line {
@@ -2364,6 +2364,281 @@ fn reads(call: &Call, layer: &[String]) -> Line {
     match walks_secrets(call, layer) {
         Some(why) => Line::Judge(why),
         None => Line::Reads,
+    }
+}
+
+/// The words of a `sed -n` or an `awk` that only prints what it reads, by their index in the
+/// layer: the script, the program and `awk`'s field separator, which name no path. `None` for
+/// any other line, an option or a command the gate does not list included: the gate knows these
+/// narrow forms as reads, everything else of `sed` and `awk` may write or run a program.
+fn prints_only(layer: &[String]) -> Option<Vec<usize>> {
+    match base(&layer[0]) {
+        "sed" => sed_prints(layer),
+        "awk" => awk_prints(layer),
+        _ => None,
+    }
+}
+
+/// `sed -n` whose scripts, each `-e` or the first operand, only print (`sed_script`).
+fn sed_prints(layer: &[String]) -> Option<Vec<usize>> {
+    let mut quiet = false;
+    let mut options = true;
+    let mut scripts = Vec::new();
+    let mut operand = None;
+    let mut at = 1;
+    while let Some(word) = layer.get(at) {
+        match word.as_str() {
+            "--" if options => options = false,
+            "-n" | "--quiet" | "--silent" if options => quiet = true,
+            "-e" | "--expression" if options => {
+                at += 1;
+                layer.get(at)?;
+                scripts.push(at);
+            }
+            word if options && word.starts_with("--expression=") => scripts.push(at),
+            word if options && word.starts_with('-') && word != "-" => return None,
+            _ => {
+                operand.get_or_insert(at);
+            }
+        }
+        at += 1;
+    }
+    if scripts.is_empty() {
+        scripts.push(operand?);
+    }
+    let script = |at: &usize| {
+        let word = layer[*at].as_str();
+        word.strip_prefix("--expression=").unwrap_or(word)
+    };
+    (quiet && scripts.iter().all(|at| sed_script(script(at)))).then_some(scripts)
+}
+
+/// Whether a `sed` script holds only addresses (a line number, `$`, `/re/`, a range of two) and
+/// the commands `p`, `=`, `l` and `q`, each maybe after `!`, joined by `;` or lines.
+fn sed_script(script: &str) -> bool {
+    let chars: Vec<char> = script.chars().collect();
+    let blanks = |mut at: usize| {
+        while chars.get(at).is_some_and(|c| [' ', '\t'].contains(c)) {
+            at += 1;
+        }
+        at
+    };
+    let address = |at: usize| match chars.get(at) {
+        Some('$') => Some(at + 1),
+        Some('/') => regex_end(&chars, at),
+        Some(c) if c.is_ascii_digit() => Some(
+            at + chars[at..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count(),
+        ),
+        _ => None,
+    };
+    let mut at = 0;
+    loop {
+        while chars
+            .get(at)
+            .is_some_and(|c| [' ', '\t', ';', '\n'].contains(c))
+        {
+            at += 1;
+        }
+        if at == chars.len() {
+            return true;
+        }
+        if let Some(end) = address(at) {
+            at = blanks(end);
+            if chars.get(at) == Some(&',') {
+                let Some(end) = address(blanks(at + 1)) else {
+                    return false;
+                };
+                at = blanks(end);
+            }
+        }
+        if chars.get(at) == Some(&'!') {
+            at = blanks(at + 1);
+        }
+        at = match chars.get(at) {
+            Some('p' | '=') => at + 1,
+            Some('l' | 'q') => {
+                let from = blanks(at + 1);
+                from + chars[from..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_digit())
+                    .count()
+            }
+            _ => return false,
+        };
+        at = blanks(at);
+        if !matches!(chars.get(at), None | Some(';' | '\n')) {
+            return false;
+        }
+    }
+}
+
+/// `awk` whose program only prints (`awk_program`), with no option but `-F`.
+fn awk_prints(layer: &[String]) -> Option<Vec<usize>> {
+    let mut words = Vec::new();
+    let mut at = 1;
+    let program = loop {
+        let word = layer.get(at)?.as_str();
+        match word {
+            "--" => break at + 1,
+            "-F" => {
+                at += 1;
+                layer.get(at)?;
+                words.push(at);
+            }
+            _ if word.starts_with("-F") => words.push(at),
+            _ if word.starts_with('-') && word != "-" => return None,
+            _ => break at,
+        }
+        at += 1;
+    };
+    let rest = layer.get(program + 1..).unwrap_or_default();
+    let options = rest.iter().any(|w| w.starts_with('-') && w != "-");
+    (!options && awk_program(layer.get(program)?)).then(|| {
+        words.push(program);
+        words
+    })
+}
+
+/// Whether an `awk` program is made only of patterns (`NR`, `FNR`, `NF`, fields and numbers
+/// compared, regexes, `&&`, `||`, `!`, parentheses, a range's `,`) and actions of `print` and
+/// `printf` with no redirection: what awk runs, writes or reads beside its files has a word or a
+/// sign out of these. A `/` opens a regex only where an operand is awaited, as awk reads it; after
+/// one it divides, which is not listed.
+fn awk_program(program: &str) -> bool {
+    let chars: Vec<char> = program.chars().collect();
+    let mut at = 0;
+    let mut operand = true;
+    let mut action = false;
+    while let Some(&c) = chars.get(at) {
+        let next = chars.get(at + 1).copied();
+        let (end, awaits) = match c {
+            ' ' | '\t' => (Some(at + 1), operand),
+            '\n' | ';' => (Some(at + 1), true),
+            '{' if !action => {
+                action = true;
+                (Some(at + 1), true)
+            }
+            '}' if action => {
+                action = false;
+                (Some(at + 1), true)
+            }
+            '(' | ',' => (Some(at + 1), true),
+            ')' => (Some(at + 1), false),
+            '"' if action => (string_end(&chars, at), false),
+            '/' if operand && !action => (regex_end(&chars, at), false),
+            '$' => {
+                let from = at + 1;
+                let digits = chars[from..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_digit())
+                    .count();
+                let end = if digits > 0 {
+                    Some(from + digits)
+                } else {
+                    (word_at(&chars, from) == "NF").then_some(from + 2)
+                };
+                (end, false)
+            }
+            c if c.is_ascii_digit() => (
+                Some(
+                    at + chars[at..]
+                        .iter()
+                        .take_while(|c| c.is_ascii_digit())
+                        .count(),
+                ),
+                false,
+            ),
+            '!' if !action && matches!(next, Some('=' | '~')) => (Some(at + 2), true),
+            '!' => (Some(at + 1), true),
+            '&' if !action && next == Some('&') => (Some(at + 2), true),
+            '|' if !action && next == Some('|') => (Some(at + 2), true),
+            '=' if !action && next == Some('=') => (Some(at + 2), true),
+            '<' | '>' if !action => (Some(at + 1 + usize::from(next == Some('='))), true),
+            '~' if !action => (Some(at + 1), true),
+            c if c.is_ascii_alphabetic() || c == '_' => {
+                let word = word_at(&chars, at);
+                let end = at + word.len();
+                match word.as_str() {
+                    "NR" | "FNR" | "NF" => (Some(end), false),
+                    "print" | "printf" if action => (Some(end), true),
+                    _ => (None, false),
+                }
+            }
+            _ => (None, false),
+        };
+        let Some(end) = end else {
+            return false;
+        };
+        at = end;
+        operand = awaits;
+    }
+    !action
+}
+
+/// The name that starts at `at`: letters, digits and `_`.
+fn word_at(chars: &[char], at: usize) -> String {
+    chars[at.min(chars.len())..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+        .collect()
+}
+
+/// Where the string that opens at `open` ends, after its `"`; none when a line breaks it.
+fn string_end(chars: &[char], open: usize) -> Option<usize> {
+    let mut at = open + 1;
+    loop {
+        match chars.get(at)? {
+            '\n' => return None,
+            '\\' => at += 1,
+            '"' => return Some(at + 1),
+            _ => {}
+        }
+        at += 1;
+    }
+}
+
+/// Where the regex that opens at the `/` at `open` ends, after its closing `/`. None when a line
+/// breaks it or a `/` stands in a bracket expression: `sed` ends the regex there, `awk` does not,
+/// and the gate reads only what both read alike.
+fn regex_end(chars: &[char], open: usize) -> Option<usize> {
+    let mut at = open + 1;
+    let mut bracket = false;
+    loop {
+        let c = *chars.get(at)?;
+        match c {
+            '\n' => return None,
+            '\\' => {
+                if chars.get(at + 1).is_none_or(|c| *c == '\n') {
+                    return None;
+                }
+                at += 1;
+            }
+            '/' if bracket => return None,
+            '/' => return Some(at + 1),
+            '[' if !bracket => {
+                bracket = true;
+                if chars.get(at + 1) == Some(&'^') {
+                    at += 1;
+                }
+                if chars.get(at + 1) == Some(&']') {
+                    at += 1;
+                }
+            }
+            '[' => match chars.get(at + 1) {
+                Some(':') => {
+                    let close = chars[at + 2..].windows(2).position(|w| w == [':', ']'])?;
+                    at += 2 + close + 1;
+                }
+                Some('.' | '=') => return None,
+                _ => {}
+            },
+            ']' if bracket => bracket = false,
+            _ => {}
+        }
+        at += 1;
     }
 }
 
@@ -3951,7 +4226,7 @@ fn lines(words: &[String]) -> Result<Vec<Vec<String>>, String> {
 fn suffixes(layer: &[String]) -> Vec<(usize, &[String])> {
     let mut all = vec![(0, layer)];
     let program = base(&layer[0]);
-    if READS.contains(&program) {
+    if READS.contains(&program) || prints_only(layer).is_some() {
         return all;
     }
     let from = if program == "git" {
@@ -4418,7 +4693,12 @@ fn named<'a>(call: &Call, layers: &'a [Vec<String>]) -> Vec<(&'a str, Resolved, 
     for layer in layers {
         let text = TEXT.contains(&base(&layer[0]));
         let revisions = shows_revisions(layer);
-        for whole in &layer[1..] {
+        // A script or a program that only prints, and its field separator, name no path.
+        let scripts = prints_only(layer).unwrap_or_default();
+        for (at, whole) in layer.iter().enumerate().skip(1) {
+            if scripts.contains(&at) {
+                continue;
+            }
             let soft = text || whole.starts_with('-');
             for word in named_paths(whole)
                 .into_iter()
@@ -5486,7 +5766,7 @@ mod tests {
             std::fs::create_dir_all(&bin).unwrap();
             for program in READS
                 .iter()
-                .chain(&["git", "gh", "glab", "acli", "less", "more"])
+                .chain(&["git", "gh", "glab", "acli", "less", "more", "sed", "awk"])
             {
                 installed(&bin.join(program));
             }
@@ -5731,6 +6011,122 @@ mod tests {
     fn a_read_in_a_pull_request_s_copy_passes() {
         let fixture = Fixture::copy();
         assert_eq!(fixture.run("git diff"), Verdict::Allow);
+    }
+
+    /// The lines a review sent that asked the user (#2063): ranges of a file of the copy, and of
+    /// one of the cargo registry in the user's home.
+    #[test]
+    fn a_review_reading_a_file_by_ranges_with_sed_or_awk_is_not_held() {
+        let fixture = Fixture::copy();
+        assert_eq!(
+            fixture.run("awk 'NR>=2300 && NR<=2445 || NR>=2740 && NR<=2790' Cargo.lock"),
+            Verdict::Allow
+        );
+        let registry = "~/.cargo/registry/src/index-x/gpui-fast-0.1.10/src/platform.rs";
+        let verdict = fixture.run(&format!("sed -n 3395,3470p '{registry}'"));
+        assert!(!base_class(&verdict), "{verdict:?}");
+        assert_eq!(verdict, fixture.run(&format!("cat '{registry}'")));
+    }
+
+    #[test]
+    fn sed_n_and_awk_that_only_print_pass_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "sed -n 1,5p f",
+            "sed -n -e 3p -e '$p' f",
+            r#"awk '/fn main/ {print NR": "$0}' f"#,
+            "sed --quiet '/^fn /,/^}/p;$=' f",
+            "sed -n '10q;l' f",
+            "sed -n '/a\\/b/!p' f",
+            r#"awk -F/ '!(NF > 2) || $1 ~ /x[.\/]y/ {printf "%s\n", $NF}' f"#,
+        ] {
+            assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+        }
+    }
+
+    #[test]
+    fn sed_and_awk_that_write_or_run_still_ask_in_a_pull_request_s_copy() {
+        let fixture = Fixture::copy();
+        for line in [
+            "sed -n '1w out' f",
+            "sed -i 1d f",
+            "sed -n '1e id' f",
+            r#"awk 'BEGIN{system("id")}'"#,
+            r#"awk '{print > "x"}' f"#,
+            r#"awk '{print | "sh"}' f"#,
+            "awk -f prog.awk f",
+            r#"awk '{ "id" | getline x }'"#,
+        ] {
+            let verdict = fixture.run(line);
+            assert!(
+                base_class(&verdict) && reasons(&verdict).contains(PULL_REQUEST_CODE),
+                "{line}: {verdict:?}"
+            );
+        }
+    }
+
+    /// What sed or awk would read otherwise than the gate does is not a print: a `;` or a `w` in
+    /// a regex, a `/` after an operand (awk divides there), a `/` in a bracket expression of
+    /// sed, an option, a command or a word the issue does not list.
+    #[test]
+    fn sed_and_awk_the_gate_cannot_read_as_prints_stay_as_today() {
+        let fixture = Fixture::workspace();
+        for line in [
+            "sed 1,5p f",
+            "sed -n 's/a/b/w out' f",
+            "sed -n 's/a/b/e' f",
+            "sed -n '1p;w out' f",
+            "sed -n '1r f' g",
+            "sed -n '/[/]/p;1w out' f",
+            "sed -n '/x/I p' f",
+            "sed -n 'p w' f",
+            "sed -n 1p -i f",
+            "sed -n --in-place 1p f",
+            "sed -n -f prog.sed f",
+            "sed -ne 1p f",
+            "sed -n '1{p}' f",
+            "awk 'NR/1;BEGIN{system(\"id\")}#/' f",
+            r#"awk '$1 ~ /[/ && /x; system("id") ;/' f"#,
+            "awk '{print $1 > $2}' f",
+            r#"awk '{print >> "x"}' f"#,
+            "awk '{print; close(\"x\")}' f",
+            "awk '{print ENVIRON[\"HOME\"]}' f",
+            "awk '{getline; print}' f",
+            "awk -i inplace '{print}' f",
+            "awk --include=x '{print}' f",
+            "awk -l x '{print}' f",
+            "awk -v x=1 '{print}' f",
+            "awk 'BEGIN {print 1}'",
+            "awk '{x = 1; print x}' f",
+            "awk '$1 == \"a\" {print}' f",
+            "awk '@include \"x\"' f",
+            "awk '{print $(NF-1)}' f",
+            "awk '{print} # c' f",
+        ] {
+            let verdict = fixture.run(line);
+            assert!(to_judge(&verdict), "{line}: {verdict:?}");
+            assert!(reasons(&verdict).contains("not a command the rules know to only read"));
+        }
+    }
+
+    #[test]
+    fn sed_n_and_awk_that_only_print_pass_outside_a_copy_as_a_read_does() {
+        for fixture in [Fixture::workspace(), Fixture::main()] {
+            for line in [
+                "sed -n 1,5p f",
+                "sed -n -e 3p -e '$p' f",
+                r#"awk '/fn main/ {print NR": "$0}' f"#,
+                "awk 'NR>=2300 && NR<=2445 || NR>=2740 && NR<=2790' Cargo.lock",
+            ] {
+                assert_eq!(fixture.run(line), fixture.run("cat f"), "{line}");
+                assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
+            }
+            let outside = "sed -n 3395,3470p ../../home/notes.txt";
+            assert_eq!(
+                fixture.run(outside),
+                fixture.run("cat ../../home/notes.txt")
+            );
+        }
     }
 
     #[test]
@@ -9303,7 +9699,7 @@ mod tests {
     fn an_option_s_value_or_a_text_word_naming_the_root_is_held_not_refused() {
         let workspace = Fixture::workspace();
         for line in [
-            "awk -F/ '{print $1}' src/a",
+            "awk -F/ '{n += 1} END {print n}' src/a",
             "cut -d/ -f1 src/a",
             "tr / _",
             "tool --base=/",
