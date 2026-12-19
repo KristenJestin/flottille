@@ -13,9 +13,11 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bot_tasks::{
-    card_id, card_session_id, card_sessions_id, card_state_id, card_state_pending_id,
-    card_title_fade_id, history_entry_id, history_row_id, list_id, task_line_id, task_session_id,
-    task_state_fade_id, task_state_id, task_stuck_fade_id, task_stuck_id, task_title_fade_id,
+    LIST_MOST, card_id, card_launched_by_id, card_pull_id, card_session_id, card_session_link_id,
+    card_session_mark_id, card_session_pill_id, card_session_runs_id, card_sessions_id,
+    card_state_id, card_state_pending_id, card_title_fade_id, card_title_id, history_entry_id,
+    history_row_id, list_id, list_scroll_id, task_line_id, task_session_id, task_state_fade_id,
+    task_state_id, task_stuck_fade_id, task_stuck_id, task_title_fade_id,
 };
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
@@ -168,6 +170,26 @@ fn height(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> f32
             .try_find(id)
             .map_or(0., |found| f32::from(found.bounds().size.height))
     })
+}
+
+fn bounds(
+    cx: &mut VisualTestContext,
+    id: impl Into<gpui_kit::ElementId>,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = id.into();
+    cx.update(|window, _| window.find(id).bounds())
+}
+
+/// Whether `inner` is drawn inside `outer`, to the half pixel.
+fn inside(
+    inner: gpui_kit::Bounds<gpui_kit::Pixels>,
+    outer: gpui_kit::Bounds<gpui_kit::Pixels>,
+) -> bool {
+    let (i, o) = (inner, outer);
+    f32::from(i.origin.x) >= f32::from(o.origin.x) - 0.5
+        && f32::from(i.origin.y) >= f32::from(o.origin.y) - 0.5
+        && f32::from(i.origin.x + i.size.width) <= f32::from(o.origin.x + o.size.width) + 0.5
+        && f32::from(i.origin.y + i.size.height) <= f32::from(o.origin.y + o.size.height) + 0.5
 }
 
 fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
@@ -752,4 +774,318 @@ fn the_bot_s_settings_set_after_how_many_days_a_task_counts_as_not_moving(cx: &m
     eventually("the setting kept", || {
         user.call("bot.show", json!({"bot": bot})).unwrap()["bot"]["stale_days"] == 5
     });
+}
+
+// The card shows each session whole (#2044).
+
+/// The session `title` the bot launches for `task`, its first turn ended: its id.
+fn launched_titled(user: &User, mcp: &Mcp, task: u64, title: &str) -> String {
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "title": title, "brief": "Fix the login."}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let id = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == title)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first turn", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    id
+}
+
+const LONG_TITLE: &str = "Rewrite the published history of the export so that no commit names \
+    the tool that wrote it, then check every tag";
+
+#[gpui_kit::test]
+fn a_long_title_wraps_on_words_at_the_card_s_width(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let long = add(&mcp, LONG_TITLE);
+    let short = add(&mcp, "Fix the login");
+    update(&mcp, long, json!({"state": "in_progress"}));
+    update(&mcp, short, json!({"state": "in_progress"}));
+    until(&shell, cx, "both cards", |cx| {
+        present(cx, card_state_id(long)) && present(cx, card_state_id(short))
+    });
+    settle(&shell, cx);
+
+    let card = bounds(cx, card_id(long));
+    let title = bounds(cx, card_title_id(long));
+    // The title has the card's width but for its state: it wraps on words, never a letter a line.
+    assert!(
+        f32::from(title.size.width) > f32::from(card.size.width) * 0.6,
+        "the title is {:?} wide in a card of {:?}",
+        title.size.width,
+        card.size.width
+    );
+    assert!(
+        f32::from(title.size.height) < 60.,
+        "the title is {:?} high",
+        title.size.height
+    );
+    assert!(inside(title, card));
+    // A short one holds on one line.
+    assert!(f32::from(bounds(cx, card_title_id(short)).size.height) < 25.);
+}
+
+#[gpui_kit::test]
+fn a_narrow_card_keeps_room_for_its_title_and_its_state(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(360.), px(1000.)));
+    on_its_page(&shell, cx);
+    let id = add(&mcp, LONG_TITLE);
+    update(&mcp, id, json!({"state": "waiting_for_you"}));
+    until(&shell, cx, "its card", |cx| present(cx, card_state_id(id)));
+    settle(&shell, cx);
+
+    let card = bounds(cx, card_id(id));
+    let title = bounds(cx, card_title_id(id));
+    let state = bounds(cx, card_state_id(id));
+    assert!(f32::from(title.size.width) > 0., "{title:?}");
+    assert!(f32::from(state.size.width) > 0., "{state:?}");
+    assert!(inside(title, card), "{title:?} outside {card:?}");
+    assert!(inside(state, card), "{state:?} outside {card:?}");
+}
+
+#[gpui_kit::test]
+fn each_session_shows_its_project_and_model_its_mark_and_its_pill(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let id = add(&mcp, "Fix the login");
+    let session = launched(&user, &mcp, id);
+    // The model by name, as its line in `agent.list` says it.
+    let model = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == session.as_str())
+        .unwrap()["runs_on"]["model"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    until(&shell, cx, "its row", |cx| {
+        present(cx, card_session_runs_id(id, &session))
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        label(cx, card_session_runs_id(id, &session)),
+        Some(format!("app · {model}"))
+    );
+    // At rest: its quiet mark, no pill.
+    assert_eq!(
+        label(cx, card_session_mark_id(id, &session)).as_deref(),
+        Some("idle")
+    );
+    assert!(!present(cx, card_session_pill_id(id, &session)));
+    // The header says who launched it.
+    assert_eq!(
+        label(cx, card_launched_by_id(id)).as_deref(),
+        Some("launched by Ada")
+    );
+
+    // A long title gives way: what it runs on keeps its room beside it.
+    let long = launched_titled(&user, &mcp, id, LONG_TITLE);
+    until(&shell, cx, "the long row", |cx| {
+        present(cx, card_session_runs_id(id, &long))
+    });
+    settle(&shell, cx);
+    let runs = bounds(cx, card_session_runs_id(id, &long));
+    assert!(f32::from(runs.size.width) > 0., "{runs:?}");
+    assert_eq!(
+        label(cx, card_session_runs_id(id, &long)),
+        Some(format!("app · {model}"))
+    );
+    assert!(inside(runs, bounds(cx, card_session_id(id, &long))));
+
+    // It ends: its check and its pill.
+    user.call("agent.stop", json!({"agent": session})).unwrap();
+    until(&shell, cx, "its pill", |cx| {
+        label(cx, card_session_pill_id(id, &session)).as_deref() == Some("completed")
+    });
+    assert_eq!(
+        label(cx, card_session_mark_id(id, &session)).as_deref(),
+        Some("completed")
+    );
+}
+
+/// What the window gave the system's default handler.
+fn opener(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Arc<std::sync::Mutex<Vec<String>>> {
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let given = opened.clone();
+    shell.update(cx, |shell, _| {
+        shell.set_opener(Arc::new(move |path: &std::path::Path| {
+            given
+                .lock()
+                .unwrap()
+                .push(path.to_string_lossy().into_owned())
+        }))
+    });
+    opened
+}
+
+/// The session "Login" the bot launches for `task` in the workspace `login`: its id.
+fn launched_in_login(user: &User, mcp: &Mcp, task: u64) -> String {
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login.",
+            "workspace": "login"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[gpui_kit::test]
+fn a_session_s_pull_request_and_the_card_s_are_links_that_open_it(cx: &mut TestAppContext) {
+    let user = with_a_forge();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let session = launched_in_login(&user, &mcp, id);
+    a_pull_request_opens(&user);
+    update(&mcp, id, json!({"pull": "#12"}));
+    let (shell, cx) = window(&user, cx);
+    let opened = opener(&shell, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "its pull request on its row", |cx| {
+        label(cx, card_session_link_id(id, &session)).as_deref() == Some("#12")
+    });
+    settle(&shell, cx);
+
+    click(&shell, cx, card_session_link_id(id, &session));
+    assert_eq!(
+        opened.lock().unwrap().as_slice(),
+        ["https://github.com/acme/api/pull/12"]
+    );
+    click(&shell, cx, card_pull_id(id));
+    assert_eq!(opened.lock().unwrap().len(), 2);
+    assert_eq!(
+        opened.lock().unwrap()[1],
+        "https://github.com/acme/api/pull/12"
+    );
+}
+
+#[gpui_kit::test]
+fn a_session_without_a_pull_request_shows_its_ticket(cx: &mut TestAppContext) {
+    let user = with_a_forge();
+    user.gh_script(json!({
+        "issues": {"acme/api": {"5": {
+            "number": 5, "title": "The login fails", "state": "OPEN", "body": "What it is.",
+            "url": "https://github.com/acme/api/issues/5",
+            "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+            "comments": []
+        }}},
+        "pulls": {}
+    }));
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    user.call(
+        "workspace.link_ticket",
+        json!({"project": "app", "name": "login", "ticket": "#5"}),
+    )
+    .unwrap();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let session = launched_in_login(&user, &mcp, id);
+    let (shell, cx) = window(&user, cx);
+    let opened = opener(&shell, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "its ticket on its row", |cx| {
+        label(cx, card_session_link_id(id, &session)).as_deref() == Some("#5")
+    });
+    settle(&shell, cx);
+
+    click(&shell, cx, card_session_link_id(id, &session));
+    assert_eq!(
+        opened.lock().unwrap().as_slice(),
+        ["https://github.com/acme/api/issues/5"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_task_text_unfolds_whole_inside_its_box(cx: &mut TestAppContext) {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(760.), px(1000.)));
+    on_its_page(&shell, cx);
+    let id = add(&mcp, "Fix the login");
+    let title = format!("{LONG_TITLE}, and say which ones moved");
+    let session = launched_titled(&user, &mcp, id, &title);
+    until(&shell, cx, "the task's line", |cx| {
+        present(cx, task_line_id(id))
+    });
+    settle(&shell, cx);
+
+    click(&shell, cx, task_line_id(id));
+    until(&shell, cx, "its session unfolded", |cx| {
+        present(cx, task_session_id(id, &session))
+    });
+    settle(&shell, cx);
+
+    let row = bounds(cx, task_session_id(id, &session));
+    let text = bounds(
+        cx,
+        gpui_kit::ElementId::NamedChild(Arc::new(task_session_id(id, &session)), "title".into()),
+    );
+    // The whole title, wrapped: more than one line, every line inside the row.
+    assert!(f32::from(text.size.height) > 25., "{:?}", text.size.height);
+    assert!(inside(text, row), "{text:?} outside {row:?}");
+    // The row inside the list, and the list above the conversation, nothing drawn over it.
+    let list = bounds(cx, list_scroll_id());
+    assert!(inside(row, list), "{row:?} outside {list:?}");
+    let conversation = bounds(cx, format!("conversation-{bot}"));
+    assert!(
+        f32::from(list.origin.y + list.size.height) <= f32::from(conversation.origin.y) + 0.5,
+        "{list:?} over {conversation:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_list_scrolls_in_its_own_frame_past_its_height(cx: &mut TestAppContext) {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let ids: Vec<u64> = (1..=12)
+        .map(|n| add(&mcp, &format!("Task number {n}")))
+        .collect();
+    let last = *ids.last().unwrap();
+    until(&shell, cx, "the twelve lines", |cx| {
+        present(cx, task_line_id(last))
+    });
+    settle(&shell, cx);
+
+    let list = bounds(cx, list_scroll_id());
+    assert!(
+        (f32::from(list.size.height) - LIST_MOST).abs() < 0.5,
+        "{:?}",
+        list.size.height
+    );
+    let conversation = bounds(cx, format!("conversation-{bot}"));
+    assert!(
+        f32::from(list.origin.y + list.size.height) <= f32::from(conversation.origin.y) + 0.5,
+        "{list:?} over {conversation:?}"
+    );
+    assert!(present(cx, list_id()));
 }

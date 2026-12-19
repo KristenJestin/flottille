@@ -3804,11 +3804,15 @@ tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest fi
 "pull", "ticket", "proof", "reason", "stuck_days", "created_at", "updated_at"}`; `stuck_days` is
 the days it had not moved when its bot was last woken for it, while it still has not (`stuck for
 6 days`), `null` otherwise (`docs/bots.md`, "Tasks that do not move"); each of its `sessions` is
-`{"id", "title", "state", "machine", "pull_request"}`, drawn from what Flottille knows of it now:
-its agent's state here (`starting`, `working`, `idle`, `ended`, `failed`), the state its machine
-lists (`machine` its name), or `unknown` once no list has it; `pull_request` as its subject gives
-it (`agent.list`: `{"key", "repository", "title", "state", "url", "checks"}`), for a session of
-another machine as the ghost this machine keeps of it says, `null` when it has none. Read only: the bot makes and moves its
+`{"id", "title", "state", "needs_you", "machine", "project", "model", "pull_request", "ticket"}`,
+drawn from what Flottille knows of it now: its agent's state (`starting`, `working`, `idle`,
+`ended`, `failed`; a session of another machine in the same words, `machine` its name), or
+`unknown` once no list has it; `needs_you` whether it waits for the user (a question to them, a
+request held for them), as its own window says it; `model` the model it runs on by name
+(`agent.list`'s `runs_on.model`); `pull_request` as its subject gives it (`agent.list`:
+`{"key", "repository", "title", "state", "url", "checks"}`) and `ticket` the ticket its subject is
+(`{"key", "url"}`), `null` when it has none. A session of another machine is drawn from the ghost
+this machine keeps of it, as that machine's own tree says it. Read only: the bot makes and moves its
 tasks with `bot_task`, and no method changes one for the user.
 
 #### `bot.send`

@@ -471,11 +471,16 @@ what waits for it waits there; it comes back by itself with its machine.
   bot's avatar and name, and a click opens its page; its row in the section says how many wait.
 - **Its tasks on its page**: above the messages, the light list of its open tasks, one line each
   (its title, its state), its sessions folded under it (each with its state and its pull request,
-  a link to its page); **nothing at all when there is none** (no empty state, no frame). A task
+  a link to its page, its whole title wrapped); past 240 px it scrolls in its own frame, never over
+  the conversation; **nothing at all when there is none** (no empty state, no frame). A task
   done or dropped leaves it; its card stays in the conversation. The task's card in the
-  conversation says its title, its state, `Sessions · 2 launched · 2 running` and each session
-  with its state, a link to its page, its pull request, its proof or its reason; it updates in
-  place; until the task is read, its state and its count are skeletons. A task's line unfolds
+  conversation says its title (wrapped on words at the card's width), its state,
+  `Sessions · 2 launched · 2 running` and `launched by Ada`, each session as a row that opens its
+  page (its mark: a spinner while it works, a check once it ended, a dot while it waits for the
+  user, a cross when it failed; its title, then `{project} · {model}`; on the right its pull
+  request as a link that opens it in the default browser, else its ticket, and the pill
+  `COMPLETED`, `FAILED` or `NEEDS YOU`, else its state in words), its pull request as a link, its
+  proof or its reason; it updates in place; until the task is read, its state and its count are skeletons. A task's line unfolds
   and fades in, its title and its state cross-fade, its sessions fold and unfold
   under it, a task that has not moved says `stuck for 6 days` under its title in the quiet ink
   (the words unfold, cross-fade as the count changes and fold away when it moves), a task done or dropped folds away; the list comes with its first task and leaves with
