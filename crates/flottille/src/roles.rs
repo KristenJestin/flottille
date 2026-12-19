@@ -380,8 +380,13 @@ mod tests {
         let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "");
         let (before, _) = text.split_once(BOUNDARY).unwrap();
         for rule in [
-            "You manage: you never do the work yourself.",
+            "You manage: you do little yourself.",
             "One piece of work, one session, launched with its own workspace (`new_workspace`)",
+            "that it works in its own workspace",
+            "Launch in order of priority, within the limits your role sets (how many sessions at once)",
+            "never one session per task all at once",
+            "A new request more important than what runs is weighed against it",
+            "answer it yourself with `session_send` when you can; ask the user only when the decision is theirs",
             "its sub-agents for the code, the tests and the review",
             "reports to you with `report`, asks you with `ask`",
             "removes its own workspace once its work is merged",
@@ -394,6 +399,8 @@ mod tests {
             assert!(before.contains(rule), "missing {rule:?} in {before}");
         }
         assert!(!before.contains("Do small things yourself"), "{before}");
+        assert!(!before.contains("never do the work yourself"), "{before}");
+        assert!(!before.contains("where its workspace is"), "{before}");
         assert!(!before.contains("can do the work"), "{before}");
         assert!(
             !before.contains("you read, write and run there"),
