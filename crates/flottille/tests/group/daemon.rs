@@ -73,6 +73,8 @@ mod subscriptions;
 mod timings;
 #[path = "../tool_list_cost.rs"]
 mod tool_list_cost;
+#[path = "../update_restart.rs"]
+mod update_restart;
 #[path = "../update_staged.rs"]
 mod update_staged;
 #[path = "../update_when_idle.rs"]
