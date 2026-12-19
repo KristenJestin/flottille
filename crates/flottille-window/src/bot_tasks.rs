@@ -510,8 +510,12 @@ fn card_session_row(
                 .child(icon)
                 .test_support(),
         )
+        // The title gives way, cut with an ellipsis; what it runs on keeps its room right after
+        // it, as in the prototype (#2044). The title does not grow: the room left is the gap
+        // before the right part.
         .child(
             div()
+                .flex_initial()
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -522,14 +526,12 @@ fn card_session_row(
         )
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .flex_none()
                 .child(changing(child("runs-fade"), runs, move |runs| {
                     div()
                         .id(runs_id)
-                        .overflow_hidden()
+                        .flex_none()
                         .whitespace_nowrap()
-                        .text_ellipsis()
                         .mono(12.)
                         .text_color(p.faint)
                         .aria_label(runs.clone())
@@ -538,6 +540,7 @@ fn card_session_row(
                         .into_any_element()
                 })),
         )
+        .child(div().flex_1())
         .child(
             div()
                 .flex_none()
@@ -919,12 +922,12 @@ pub fn card(
                 .gap(space::XS)
                 .text_size(px(12.5))
                 .text_color(p.mute)
-                .child("Pull request")
+                .child(words::TASK_PULL)
                 .child(link(card_pull_id(id), pull, pull_url, pull_shell, p))
                 .into_any_element()
         },
     );
-    let launched_by = bot.map(|bot| SharedString::from(format!("launched by {bot}")));
+    let launched_by = bot.map(|bot| SharedString::from(words::task_launched_by(&bot)));
     div()
         .id(card_id(id))
         .w_full()
