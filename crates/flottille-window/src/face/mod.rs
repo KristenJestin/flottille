@@ -17,7 +17,8 @@
 //! stills, and a change jumps to the next, as everything in the window does.
 //!
 //! The face is drawn with GPUI's paths on a canvas: every outline a polygon, an eye's stroke its
-//! outline grown with round joins, a glint cut to its eye and the shimmer to the head.
+//! outline grown with round joins, a glint fitted to what the lids leave of its eye and the
+//! shimmer cut to the head.
 
 mod geometry;
 mod life;

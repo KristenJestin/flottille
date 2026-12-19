@@ -968,6 +968,15 @@ pub(crate) mod glint {
     pub(crate) const SECOND_AT: [f64; 2] = [-0.3, 0.42];
     pub(crate) const SECOND_RADIUS: f64 = 0.42;
     pub(crate) const SECOND_OPACITY: f64 = 0.5;
+    /// A glint on an eye the lids cut is fitted to what is visible of it: it clears the edge by
+    /// `FIT_MARGIN` × the eye's horizontal radius, pushed at most `FIT_STEPS` times, each by
+    /// `FIT_PUSH` of what is missing, and fades out as its room falls under `FIT_FADE_FROM` of its
+    /// radius, over `FIT_FADE_BAND`.
+    pub(crate) const FIT_MARGIN: f64 = 0.09;
+    pub(crate) const FIT_STEPS: usize = 8;
+    pub(crate) const FIT_PUSH: f64 = 0.8;
+    pub(crate) const FIT_FADE_FROM: f64 = 0.35;
+    pub(crate) const FIT_FADE_BAND: f64 = 0.3;
 }
 
 #[cfg(test)]

@@ -195,6 +195,11 @@ fn numbers(out: &mut String) {
     put(out, "SECOND_AT", &glint::SECOND_AT);
     put(out, "SECOND_RADIUS", &[glint::SECOND_RADIUS]);
     put(out, "SECOND_OPACITY", &[glint::SECOND_OPACITY]);
+    put(out, "FIT_MARGIN", &[glint::FIT_MARGIN]);
+    put(out, "FIT_STEPS", &[glint::FIT_STEPS as f64]);
+    put(out, "FIT_PUSH", &[glint::FIT_PUSH]);
+    put(out, "FIT_FADE_FROM", &[glint::FIT_FADE_FROM]);
+    put(out, "FIT_FADE_BAND", &[glint::FIT_FADE_BAND]);
 
     for head in Head::ALL {
         let def = model::head_def(head);

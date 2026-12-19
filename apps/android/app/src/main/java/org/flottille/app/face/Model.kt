@@ -622,4 +622,15 @@ internal object Glint {
     val SECOND_AT = doubleArrayOf(-0.3, 0.42)
     const val SECOND_RADIUS = 0.42
     const val SECOND_OPACITY = 0.5
+    /**
+     * A glint on an eye the lids cut is fitted to what is visible of it: it clears the edge by
+     * `FIT_MARGIN` × the eye's horizontal radius, pushed at most `FIT_STEPS` times, each by
+     * `FIT_PUSH` of what is missing, and fades out as its room falls under `FIT_FADE_FROM` of its
+     * radius, over `FIT_FADE_BAND`.
+     */
+    const val FIT_MARGIN = 0.09
+    const val FIT_STEPS = 8
+    const val FIT_PUSH = 0.8
+    const val FIT_FADE_FROM = 0.35
+    const val FIT_FADE_BAND = 0.3
 }
