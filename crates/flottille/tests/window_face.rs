@@ -180,21 +180,22 @@ fn give_mouth(view: &Entity<Faced>, mouth: bool, cx: &mut VisualTestContext) {
 
 #[gpui_kit::test]
 fn a_mouth_turned_on_grows_in_then_rests_and_turned_off_leaves(cx: &mut TestAppContext) {
-    let (_desktop, view, cx) = faced(Expression::Asleep, false, false, cx);
+    // Offline: nothing else moves (asleep breathes now and then).
+    let (_desktop, view, cx) = faced(Expression::Offline, false, false, cx);
     advance(cx, Duration::from_millis(100));
     assert_eq!(mouth(), 0.0, "no mouth by default");
 
     give_mouth(&view, true, cx);
     advance(cx, Duration::from_millis(200));
     let partway = mouth();
-    assert!(0.0 < partway && partway < 1.0, "it fades in: {partway}");
+    assert!(0.0 < partway && partway < 0.6, "it fades in: {partway}");
     assert!(pending_frames(cx) > 0, "frames while it grows");
     advance(cx, Duration::from_millis(500));
-    assert_eq!(mouth(), 1.0, "there");
+    assert_eq!(mouth(), 0.6, "there, as dim as offline's line");
     assert_eq!(
         frames_asked(200, cx),
         0,
-        "an asleep face with a mouth is at rest"
+        "an offline face with a mouth is at rest"
     );
 
     give_mouth(&view, false, cx);
@@ -238,9 +239,9 @@ fn reduced_motion_jumps_to_a_still(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_still_face_is_at_rest_after_its_change(cx: &mut TestAppContext) {
-    // Asleep never blinks: once asleep, a still face asks for no frame at all.
+    // Offline never blinks nor breathes: once offline, a still face asks for no frame at all.
     let (_desktop, view, cx) = faced(Expression::Thinking, false, false, cx);
-    show(&view, Expression::Asleep, cx);
+    show(&view, Expression::Offline, cx);
     advance(cx, Duration::from_millis(1700));
     assert_eq!(progress(), 1.0);
     assert_eq!(pending_frames(cx), 0, "at rest after its change");
@@ -297,17 +298,18 @@ fn a_new_head_morphs_from_the_old(cx: &mut TestAppContext) {
     assert_eq!(seen("face-head"), Some(1.0));
 }
 
-/// Each face of `ids`, still or alive, thinking.
+/// Each face of `ids`, still or alive, in `expression`.
 struct Pair {
     ids: [&'static str; 2],
     alive: bool,
+    expression: Expression,
 }
 
 impl Render for Pair {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let alive = self.alive;
+        let (alive, expression) = (self.alive, self.expression);
         div().flex().children(self.ids.map(|id| {
-            let face = Face::new(id, Head::Circle, teal(), Expression::Thinking);
+            let face = Face::new(id, Head::Circle, teal(), expression);
             if alive { face.alive() } else { face }
         }))
     }
@@ -354,9 +356,13 @@ fn turning(tilts: &[(bool, f32)]) -> Vec<usize> {
         .collect()
 }
 
-#[gpui_kit::test]
-fn a_still_face_draws_no_frame_between_blinks(cx: &mut TestAppContext) {
-    let (_desktop, _, cx) = faced(Expression::Thinking, false, false, cx);
+/// A minute of a still face in `expression`: no frame asked out of a blink or a move of its
+/// head, and the blinks and moves it made.
+fn no_frame_between_events(
+    expression: Expression,
+    cx: &mut TestAppContext,
+) -> (Vec<usize>, Vec<(usize, usize)>) {
+    let (_desktop, _, cx) = faced(expression, false, false, cx);
     let read = || {
         (
             seen("face-blink").unwrap_or(0.0),
@@ -366,7 +372,6 @@ fn a_still_face_draws_no_frame_between_blinks(cx: &mut TestAppContext) {
     let seen_both = watch(3750, read, cx);
     let lids: Vec<(bool, f32)> = seen_both.iter().map(|&(a, (lid, _))| (a, lid)).collect();
     let tilts: Vec<(bool, f32)> = seen_both.iter().map(|&(a, (_, tilt))| (a, tilt)).collect();
-    assert!(!blink_starts(&lids).is_empty(), "it blinks");
     let moves = turning(&tilts);
     for (i, (asked, _)) in lids.iter().enumerate() {
         // A blink asks for the frame that starts it and the one that ends it, and a double
@@ -379,7 +384,144 @@ fn a_still_face_draws_no_frame_between_blinks(cx: &mut TestAppContext) {
         let moving = moves.iter().any(|&m| m + 2 >= i && m <= i + 10);
         assert!(
             !asked || blinking || moving,
-            "a frame asked at step {i}, out of a blink or a move"
+            "{expression:?}: a frame asked at step {i}, out of a blink or a move"
+        );
+    }
+    (blink_starts(&lids), runs(&moves))
+}
+
+#[gpui_kit::test]
+fn a_still_face_draws_no_frame_between_blinks(cx: &mut TestAppContext) {
+    let (blinks, _) = no_frame_between_events(Expression::Thinking, cx);
+    assert!(!blinks.is_empty(), "it blinks");
+}
+
+#[gpui_kit::test]
+fn a_still_awake_face_draws_no_frame_between_its_events(cx: &mut TestAppContext) {
+    let (blinks, moves) = no_frame_between_events(Expression::Awake, cx);
+    assert!(!blinks.is_empty(), "it blinks: {blinks:?}");
+    assert!(!moves.is_empty(), "it glances: {moves:?}");
+}
+
+#[gpui_kit::test]
+fn a_still_awake_face_blinks_and_glances_within_a_bounded_time(cx: &mut TestAppContext) {
+    let (_desktop, _, cx) = faced(Expression::Awake, false, false, cx);
+    // Its eyes are open: the lids at rest leave them whole.
+    assert_eq!(seen("face-blink"), Some(0.0));
+    // Twenty seconds of a still awake face, sampled every 16 ms.
+    let read = || {
+        (
+            seen("face-blink").unwrap_or(0.0),
+            seen("face-tilt").unwrap_or(0.0),
+        )
+    };
+    let seen_both = watch(1250, read, cx);
+    let lids: Vec<(bool, f32)> = seen_both.iter().map(|&(a, (lid, _))| (a, lid)).collect();
+    let tilts: Vec<(bool, f32)> = seen_both.iter().map(|&(a, (_, tilt))| (a, tilt)).collect();
+    let blinks = blink_starts(&lids);
+    let glances = runs(&turning(&tilts));
+    // A first blink within 2.5 s, then one every 7 s at most; a glance every 8 s at most.
+    assert!(
+        blinks.first().is_some_and(|&b| b <= 160),
+        "a first blink soon: {blinks:?}"
+    );
+    assert!(
+        blinks.windows(2).all(|w| w[1] - w[0] <= 440),
+        "blinks a few seconds apart: {blinks:?}"
+    );
+    assert!(blinks.len() >= 3, "it keeps blinking: {blinks:?}");
+    assert!(
+        glances.first().is_some_and(|g| g.0 <= 510),
+        "a first glance within 8 s: {glances:?}"
+    );
+    assert!(
+        glances.windows(2).all(|w| w[1].0 - w[0].0 <= 520),
+        "glances a few seconds apart: {glances:?}"
+    );
+    assert!(glances.len() >= 2, "it keeps glancing: {glances:?}");
+}
+
+#[gpui_kit::test]
+fn two_still_awake_faces_are_not_in_step(cx: &mut TestAppContext) {
+    let _desktop = init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Pair {
+        ids: ["one", "two"],
+        alive: false,
+        expression: Expression::Awake,
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    let read = |id: &'static str| seen(id).unwrap_or(0.0);
+    let seen_all = watch(
+        1250,
+        || {
+            (
+                read("one-blink"),
+                read("two-blink"),
+                read("one-tilt"),
+                read("two-tilt"),
+            )
+        },
+        cx,
+    );
+    let pick = |f: fn(&(f32, f32, f32, f32)) -> f32| -> Vec<(bool, f32)> {
+        seen_all.iter().map(|(a, v)| (*a, f(v))).collect()
+    };
+    let (blinks_one, blinks_two) = (blink_starts(&pick(|v| v.0)), blink_starts(&pick(|v| v.1)));
+    let (moves_one, moves_two) = (
+        runs(&turning(&pick(|v| v.2))),
+        runs(&turning(&pick(|v| v.3))),
+    );
+    assert!(
+        !blinks_one.is_empty() && !blinks_two.is_empty(),
+        "both blink"
+    );
+    assert_ne!(blinks_one, blinks_two, "never blinking together");
+    assert!(
+        !moves_one.is_empty() && !moves_two.is_empty(),
+        "both glance"
+    );
+    assert_ne!(
+        moves_one.iter().map(|m| m.0).collect::<Vec<_>>(),
+        moves_two.iter().map(|m| m.0).collect::<Vec<_>>(),
+        "nor glancing together"
+    );
+}
+
+/// The steps where a face's drawing was built again: its pose moved.
+fn built_steps(builds: &[(bool, f32)]) -> Vec<usize> {
+    (1..builds.len())
+        .filter(|&i| builds[i].1 > builds[i - 1].1)
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_still_asleep_face_breathes_now_and_then(cx: &mut TestAppContext) {
+    let (_desktop, _, cx) = faced(Expression::Asleep, false, false, cx);
+    // Forty seconds of a still asleep face.
+    let builds = watch(2500, || seen("face-builds").unwrap_or(0.0), cx);
+    let built = built_steps(&builds);
+    let breaths = runs(&built);
+    assert!(breaths.len() >= 3, "it breathes now and then: {breaths:?}");
+    for (first, last) in &breaths {
+        // One slow breath, about 4.3 s.
+        assert!(
+            (150..=290).contains(&(last - first)),
+            "a slow breath: {breaths:?}"
+        );
+    }
+    let rests: Vec<usize> = breaths.windows(2).map(|w| w[1].0 - w[0].1).collect();
+    assert!(
+        rests.iter().all(|&rest| rest >= 120),
+        "still between breaths: {breaths:?}"
+    );
+    // No frame between them.
+    for (i, (asked, _)) in builds.iter().enumerate() {
+        let breathing = breaths
+            .iter()
+            .any(|&(first, last)| first <= i + 1 && i <= last + 1);
+        assert!(
+            !asked || breathing,
+            "a frame asked at step {i}, out of a breath: {breaths:?}"
         );
     }
 }
@@ -390,6 +532,7 @@ fn two_faces_seeded_differently_are_not_in_step(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Pair {
         ids: ["one", "two"],
         alive: true,
+        expression: Expression::Thinking,
     });
     cx.update(|window, cx| window.render_frame(cx));
     let both = || {

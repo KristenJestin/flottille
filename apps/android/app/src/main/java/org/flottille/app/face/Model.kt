@@ -166,6 +166,9 @@ internal object Timing {
     val STILL_GLANCE_AREA = arrayOf(doubleArrayOf(-0.45, 0.45), doubleArrayOf(-0.3, 0.25))
     const val STILL_GLANCE_ROLL = 5.0
 
+    /** A still face's breath, the window's: asleep, one slow breath every 7 to 13 s. */
+    val STILL_BREATH_EVERY = doubleArrayOf(7.0, 13.0)
+
     const val WAKE = 0.6
     const val BREATH_PERIOD = 4.3
     const val BREATH_DRIFT = 1.4
@@ -475,10 +478,13 @@ enum class Expression(val label: String) {
 
     /** Angry lids, the eyes pressed down, the head trembling. */
     Blocked("Blocked"),
+
+    /** At rest and awake: open eyes looking ahead, calm blinks, a glance now and then. */
+    Awake("Awake"),
 }
 
 /** What a living face does at rest, on top of its expression's pose. */
-internal enum class Idle { Breathe, Ponder, Scan, Ask, None, Wave, Sway, Tremble, Fume }
+internal enum class Idle { Breathe, Ponder, Scan, Ask, None, Wave, Sway, Tremble, Fume, Glance }
 
 /**
  * Where the head and the eyes rest: yaw, pitch in [-1, 1]; roll in degrees; gx, gy the gaze in
@@ -545,6 +551,8 @@ internal fun expressionDef(expression: Expression): ExpressionDef =
         Expression.Blocked -> ExpressionDef(
             eye = Eye.Angry, look = Look(pitch = 0.2, bob = 0.4, drop = 0.7), idle = Idle.Fume, glint = 0.8,
         )
+        // The window's, not the prototype's: a bot at rest is always on, so its face is awake.
+        Expression.Awake -> ExpressionDef(idle = Idle.Glance, blink = Blinks(doubleArrayOf(2.8, 7.0), 0.15))
     }
 
 /** How long a change takes, by where it goes. */
@@ -743,6 +751,8 @@ internal fun mouthDef(expression: Expression): MouthDef =
             MouthShape(w = 1.75, curve = 0.25, top = 0.06, bottom = 0.06, wave = 0.11, freq = 4.0), 1.2, 1.0,
             MouthMotion.Clench(jitter = 0.24, jitterHz = 9.0, squeeze = 0.35, press = 0.25),
         )
+        // The window's, as awake is: a short calm line, almost still.
+        Expression.Awake -> MouthDef(MouthShape(w = 1.3, top = 0.06, bottom = 0.06), 1.0, 1.0, MouthMotion.Still(narrow = 0.06, period = 7.0))
     }
 
 /** A bump of the time since done began, from `at` over `len`, and the two numbers it moves. */

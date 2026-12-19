@@ -68,14 +68,15 @@ pub fn page_face_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-page-face-{id}").into())
 }
 
-/// What a bot's face says: asleep at rest, thinking in a turn, asking while a question of its
-/// waits for the user, offline; loading while its state is not read. Its compaction is not seen.
+/// What a bot's face says: awake at rest (a bot is always on, its face lives), thinking in a
+/// turn, asking while a question of its waits for the user, offline; loading while its state is
+/// not read. Its compaction is not seen. No state of a bot says asleep.
 pub fn face_expression(state: &str, waiting: bool) -> Expression {
     match state {
         "offline" => Expression::Offline,
         _ if waiting => Expression::Asking,
         "working" => Expression::Thinking,
-        "at_rest" => Expression::Asleep,
+        "at_rest" => Expression::Awake,
         _ => Expression::Loading,
     }
 }

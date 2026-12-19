@@ -85,7 +85,7 @@ private fun lookColour(colour: String): Color? =
     colour.removePrefix("#").takeIf { it.length == 6 }?.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
 
 /**
- * What a bot's face says, as the window's (`docs/bots.md`, "Its face"): asleep at rest, thinking
+ * What a bot's face says, as the window's (`docs/bots.md`, "Its face"): awake at rest, thinking
  * in a turn, asking while a question of its waits for the user, offline; loading while its state
  * is not read. Its compaction is not seen.
  */
@@ -94,7 +94,7 @@ internal fun faceExpression(state: String, waiting: Boolean): Expression =
         state == "offline" -> Expression.Offline
         waiting -> Expression.Asking
         state == "working" -> Expression.Thinking
-        state == "at_rest" -> Expression.Asleep
+        state == "at_rest" -> Expression.Awake
         else -> Expression.Loading
     }
 

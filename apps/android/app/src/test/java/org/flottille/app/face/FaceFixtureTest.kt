@@ -33,7 +33,7 @@ class FaceFixtureTest {
         FaceSize.Mini to "mini", FaceSize.Tiny to "tiny", FaceSize.Small to "small", FaceSize.Medium to "medium", FaceSize.Large to "large",
     )
     private val dones = listOf(Done.Settled to "settled", Done.Exhale to "exhale", Done.Squint to "squint", Done.Nod to "nod")
-    private val idles = listOf(Idle.Breathe, Idle.Ponder, Idle.Scan, Idle.Ask, Idle.None, Idle.Wave, Idle.Sway, Idle.Tremble, Idle.Fume)
+    private val idles = listOf(Idle.Breathe, Idle.Ponder, Idle.Scan, Idle.Ask, Idle.None, Idle.Wave, Idle.Sway, Idle.Tremble, Idle.Fume, Idle.Glance)
 
     private fun flat(points: List<P>): List<Double> = points.flatMap { listOf(it.x, it.y) }
 
@@ -77,6 +77,7 @@ class FaceFixtureTest {
             put("FUME_EVERY", FUME_EVERY.toList())
             put("STILL_GLANCE_EVERY", STILL_GLANCE_EVERY.toList())
             put("STILL_GLANCE_AREA", STILL_GLANCE_AREA.flatMap { it.toList() })
+            put("STILL_BREATH_EVERY", STILL_BREATH_EVERY.toList())
             put("COVER", COVER)
             put("VARIANT", VARIANT); put("MOUTH_GROW_FROM", MOUTH_GROW_FROM); put("MOUTH_EYES_UP", MOUTH_EYES_UP)
             put("MOUTH_BLINK_NUDGE", MOUTH_BLINK_NUDGE); put("MOUTH_BLINK_SQUASH", MOUTH_BLINK_SQUASH)

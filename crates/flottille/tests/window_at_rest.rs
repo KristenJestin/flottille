@@ -4124,8 +4124,38 @@ fn face_bot(user: &User, default: bool) -> String {
         .to_owned()
 }
 
+/// Lets the page come and its reads end with a bot's face on it, which is never quiet for a second
+/// (`settle` would wait for ever): a while of steps over a few seconds of real time, for what the
+/// daemon answers late, then past the pulse of a wait.
+fn the_page_comes(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    for _ in 0..300 {
+        step(shell, Duration::from_millis(16), cx);
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    step(shell, PULSE_SPAN, cx);
+    for _ in 0..60 {
+        step(shell, Duration::from_millis(16), cx);
+    }
+}
+
+/// Ten seconds of a window at rest but for a bot's face at rest, which lives (#2047): frames for
+/// its blinks and glances alone, and nothing rendered between them. (A frame of the header's face
+/// on a bot's page with no session renders the shell again, as it did for a face in a turn: GPUI
+/// does not draw that page from its last frame around the face.)
+fn only_the_faces_frames(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let before = shell.read_with(cx, |shell, _| shell.renders());
+    let (_, asked) = frames_at_rest(shell, cx);
+    assert!(asked > 0, "the face at rest lives");
+    assert!(asked < 625 / 2, "frames only for its events: {asked}");
+    let rendered = shell.read_with(cx, |shell, _| shell.renders()) - before;
+    assert!(
+        rendered <= asked,
+        "the shell is rendered for the face's frames at most: {rendered} for {asked} frames"
+    );
+}
+
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_face_bots_session_row_once_its_bot_rests(
+fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_row_once_its_bot_rests(
     cx: &mut TestAppContext,
 ) {
     let user = User::with_fake_agent();
@@ -4172,23 +4202,18 @@ fn the_window_draws_no_frame_at_rest_on_a_face_bots_session_row_once_its_bot_res
     });
     cx.update(|window, cx| window.click(session_id(&id), cx));
 
-    // Its turn ends: the bot rests, and so does the face on the row.
+    // Its turn ends: the bot rests, and the face on the row is awake.
     std::fs::write(user.path("fake").join("release"), "").unwrap();
     eventually("the bot at rest", || {
         user.call("bot.list", json!({})).unwrap()["bots"][0]["state"] == "at_rest"
     });
-    settle(&shell, cx);
-    past_the_pulse(&shell, cx);
+    the_page_comes(&shell, cx);
 
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
+    only_the_faces_frames(&shell, cx);
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_face_bots_page(cx: &mut TestAppContext) {
+fn the_window_draws_only_the_faces_frames_on_a_face_bots_page_at_rest(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
     let bot = face_bot(&user, true);
@@ -4197,14 +4222,9 @@ fn the_window_draws_no_frame_at_rest_on_a_face_bots_page(cx: &mut TestAppContext
     until(&shell, cx, "its page and its face", |cx| {
         cx.update(|window, _| window.try_find(face.clone()).is_some())
     });
-    settle(&shell, cx);
-    past_the_pulse(&shell, cx);
+    the_page_comes(&shell, cx);
 
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
+    only_the_faces_frames(&shell, cx);
 }
 
 #[gpui_kit::test]

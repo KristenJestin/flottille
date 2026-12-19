@@ -12,7 +12,7 @@
 //! header) has an idle life, seeded by its id, that never loops visibly, and so draws every
 //! frame; a still face (a row of a list) only blinks and changes, and draws no frame at rest:
 //! a timer wakes it for its next blink, or for a glance of its head now and then (the fume of a
-//! blocked face). A list of faces in one view is drawn again whenever one of them moves: a face
+//! blocked face, a slow breath of an asleep one). A list of faces in one view is drawn again whenever one of them moves: a face
 //! whose pose did not change keeps its built drawing, and only paints it, so twenty rows at rest
 //! cost twenty fills a blink, not twenty faces built. With reduced motion, the expressions are
 //! stills, and a change jumps to the next, as everything in the window does.
@@ -111,10 +111,12 @@ pub enum Expression {
     Error,
     /// Angry lids, the eyes pressed down, the head trembling.
     Blocked,
+    /// At rest and awake: open eyes looking ahead, calm blinks, a glance now and then.
+    Awake,
 }
 
 impl Expression {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Asleep,
         Self::Thinking,
         Self::Busy,
@@ -124,6 +126,7 @@ impl Expression {
         Self::Done,
         Self::Error,
         Self::Blocked,
+        Self::Awake,
     ];
 
     /// The expression's name, in lower case.
@@ -138,6 +141,7 @@ impl Expression {
             Self::Done => "done",
             Self::Error => "error",
             Self::Blocked => "blocked",
+            Self::Awake => "awake",
         }
     }
 
@@ -153,6 +157,7 @@ impl Expression {
             Self::Done => "Done",
             Self::Error => "Error",
             Self::Blocked => "Blocked",
+            Self::Awake => "Awake",
         }
     }
 }

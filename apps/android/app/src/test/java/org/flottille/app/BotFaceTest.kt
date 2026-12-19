@@ -77,7 +77,7 @@ class BotFaceTest {
     @Test
     fun a_bot_with_a_face_shows_it_in_its_row_and_on_its_page() {
         start(listOf(ada, bea))
-        face("Asleep")
+        face("Awake")
         // A bot of another look keeps its avatar.
         rule.onNodeWithTag("bot-face:b2", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithTag("bot-avatar:b2", useUnmergedTree = true).assertIsDisplayed()
@@ -85,20 +85,20 @@ class BotFaceTest {
         rule.onNodeWithTag("bot:server:b1").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("page-title").assertIsDisplayed()
-        face("Asleep", where = "top-bar")
+        face("Awake", where = "top-bar")
     }
 
     @Test
     fun its_expression_follows_its_state_as_in_the_window() {
         val phone = start(listOf(ada))
-        face("Asleep")
+        face("Awake")
         for ((bot, said) in listOf(
             ada.copy(state = "working") to "Thinking",
             ada.copy(state = "working", waiting = 1) to "Asking",
             ada.copy(state = "at_rest", waiting = 1) to "Asking",
             ada.copy(state = "offline", waiting = 1) to "Offline",
             ada.copy(state = "unread") to "Loading",
-            ada.copy(state = "at_rest") to "Asleep",
+            ada.copy(state = "at_rest") to "Awake",
         )) {
             phone.state.value = phone.state.value.copy(bots = listOf(bot))
             rule.waitForIdle()
@@ -108,7 +108,7 @@ class BotFaceTest {
         // On its page too.
         rule.onNodeWithTag("bot:server:b1").performClick()
         rule.waitForIdle()
-        face("Asleep", where = "top-bar")
+        face("Awake", where = "top-bar")
         phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working")))
         rule.waitForIdle()
         face("Thinking", where = "top-bar")
