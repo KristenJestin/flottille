@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use gpui_design_system::{
     Button, CheckState, Checkbox, Field, Icon, Item, ListCard, ListRow, Listing, Menu, Select,
-    SelectOption, Swatch, Swatches, TreeRow, Type as _, changed, changing, fade, icon, palette,
-    presence, presence_of, space, tipped,
+    SelectOption, Swatch, Swatches, Switch, TreeRow, Type as _, changed, changing, fade, icon,
+    palette, presence, presence_of, space, tipped,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -99,7 +99,12 @@ pub fn face(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let BotLook::Face { head, colour } = &bot.look else {
+    let BotLook::Face {
+        head,
+        colour,
+        mouth,
+    } = &bot.look
+    else {
         return None;
     };
     let face = Face::new(
@@ -109,6 +114,7 @@ pub fn face(
         face_expression(&bot.state, waiting),
     )
     .size(size)
+    .mouth(*mouth)
     .view(window, cx);
     Some(face)
 }
@@ -488,7 +494,7 @@ impl Render for BotsSection {
 }
 
 /// A look being chosen: a colour of the swatches, an icon (0: none), a face's head (0: none) in
-/// the colour chosen, or a picture, which wins.
+/// the colour chosen, with a mouth or not, or a picture, which wins.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LookChoice {
     pub colour: usize,
@@ -496,6 +502,8 @@ pub struct LookChoice {
     pub face: usize,
     /// The last head shown (0: none yet), drawn while the preview folds away once none is.
     pub shown_face: usize,
+    /// The face has a mouth.
+    pub mouth: bool,
     /// The picture chosen, in base64, and the name of its file.
     pub picture: Option<(String, String)>,
     /// The look holds a picture already (another bot's settings): kept unless another is chosen.
@@ -531,7 +539,12 @@ impl LookChoice {
                 has_picture: true,
                 ..Self::new()
             },
-            BotLook::Face { head, colour } => Self {
+            BotLook::Face {
+                head,
+                colour,
+                mouth,
+            } => Self {
+                mouth: *mouth,
                 face: flottille_core::bot::FACE_HEADS
                     .iter()
                     .position(|known| known == head)
@@ -556,10 +569,17 @@ impl LookChoice {
             (None, 0, 0) => (json!({"colour": colour_hex(self.colour)}), None),
             (None, 0, at) => (json!({"icon": BOT_ICONS[at - 1].0}), None),
             (None, at, _) => (
-                json!({"face": {
-                    "head": flottille_core::bot::FACE_HEADS[at - 1],
-                    "colour": COLOURS[self.colour.min(COLOURS.len() - 1)].0,
-                }}),
+                {
+                    let mut face = json!({
+                        "head": flottille_core::bot::FACE_HEADS[at - 1],
+                        "colour": COLOURS[self.colour.min(COLOURS.len() - 1)].0,
+                    });
+                    // Written only when it has one, as the store keeps it.
+                    if self.mouth {
+                        face["mouth"] = true.into();
+                    }
+                    json!({ "face": face })
+                },
                 None,
             ),
         }
@@ -723,13 +743,34 @@ fn look_fields<T: Looks>(
             Expression::Thinking,
         )
         .size(FaceSize::Medium)
+        .mouth(choice.mouth)
         .entity(window, cx)
     });
+    // The mouth, beside the head: it unfolds with a face and folds away with it. Turned on or
+    // off, the preview's mouth grows in or out.
+    let mouths_of = cx.entity().downgrade();
+    let mouth_switch =
+        Switch::new(format!("{scope}-mouth"), choice.mouth, "Mouth").on_click(move |_, _, cx| {
+            mouths_of
+                .update(cx, |this, cx| {
+                    let look = this.look();
+                    look.mouth = !look.mouth;
+                    cx.notify();
+                })
+                .ok();
+        });
+    let mouth_shown = (choice.face > 0 && choice.picture.is_none())
+        .then(|| SharedString::from(format!("{scope}-mouth-shown")));
     let face = div()
         .flex()
         .items_center()
         .gap(space::SM)
         .child(faces)
+        .child(gpui_design_system::presence_of(
+            SharedString::from(format!("{scope}-mouth-field")),
+            mouth_shown,
+            move |_| mouth_switch.into_any_element(),
+        ))
         .child(gpui_design_system::presence_of(
             SharedString::from(format!("{scope}-face-shown")),
             chosen_face,

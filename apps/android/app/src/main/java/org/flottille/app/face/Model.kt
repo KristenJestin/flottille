@@ -12,7 +12,7 @@ import kotlin.math.sin
 /*
  * The face's numbers, the window's (`crates/flottille-window/src/face/model.rs`), which are the
  * prototype's (`docs/research/face.html`, "The model"): the outlines of the eyes and of the heads,
- * the expressions, the timing, the glint and the tuning of each size. Everything is in a square of
+ * the expressions, the timing, the glint, the mouth (an option) and the tuning of each size. Everything is in a square of
  * 32 units, y down. Both faces are held to one fixture the window makes,
  * `crates/flottille-window/src/face/phone.txt`: every number of the model and the drawings of
  * scenarios through each expression (the window's `face/phone.rs`, the phone's `FaceFixtureTest`).
@@ -179,6 +179,16 @@ internal object Timing {
 
     /** How long the theme's cross-fade takes (the kit's `COVER`): a new head or colour eases in over it. */
     const val COVER = 0.42
+
+    /**
+     * The mouth turned on or off: it grows from this share of its size and fades in, over `VARIANT`
+     * on smoothstep, while the eyes rise by `MOUTH_EYES_UP`. A blink pushes it down and squashes it a little.
+     */
+    const val VARIANT = 0.4
+    const val MOUTH_GROW_FROM = 0.4
+    const val MOUTH_EYES_UP = 1.0
+    const val MOUTH_BLINK_NUDGE = 0.15
+    const val MOUTH_BLINK_SQUASH = 0.1
 }
 
 // ── Eyes ────────────────────────────────────────────────────────────────────────────────────────
@@ -264,26 +274,34 @@ internal sealed interface HeadKind {
 }
 
 /**
- * A head: its outline about (cx, cy), where its eyes sit (`eyesY`, `spread` from the middle) and
- * the base it squashes and tilts about.
+ * A head: its outline about (cx, cy), where its eyes sit (`eyesY`, `spread` from the middle), where
+ * its mouth sits (`mouthY`) and the base it squashes and tilts about.
  */
-internal data class HeadDef(val kind: HeadKind, val cx: Double, val cy: Double, val eyesY: Double, val spread: Double, val base: Double)
+internal data class HeadDef(
+    val kind: HeadKind,
+    val cx: Double,
+    val cy: Double,
+    val eyesY: Double,
+    val spread: Double,
+    val base: Double,
+    val mouthY: Double,
+)
 
 internal val HEXAGON = listOf(P(-6.2, -9.2), P(6.2, -9.2), P(11.0, 0.0), P(6.2, 9.2), P(-6.2, 9.2), P(-11.0, 0.0))
 internal val TV = listOf(P(-9.2, -8.4), P(9.2, -8.4), P(10.4, 7.8), P(-10.4, 7.8))
 
 internal fun headDef(head: Head): HeadDef =
     when (head) {
-        Head.Squircle -> HeadDef(HeadKind.Superellipse(a = 13.0, bTop = 12.3, bBottom = 12.3, nTop = 4.0, nBottom = 4.0), 16.0, 16.5, 15.6, 6.1, 28.8)
-        Head.Dome -> HeadDef(HeadKind.Superellipse(a = 14.6, bTop = 11.6, bBottom = 7.6, nTop = 2.3, nBottom = 4.5), 16.0, 18.6, 17.4, 6.3, 26.2)
-        Head.Pill -> HeadDef(HeadKind.Stadium(a = 14.6, r = 10.0), 16.0, 16.5, 16.2, 6.5, 26.5)
-        Head.Circle -> HeadDef(HeadKind.Superellipse(a = 13.4, bTop = 13.4, bBottom = 13.4, nTop = 2.0, nBottom = 2.0), 16.0, 16.4, 15.4, 5.8, 29.8)
-        Head.Hexagon -> HeadDef(HeadKind.Rounded(HEXAGON, r = 3.6), 16.0, 16.5, 16.0, 6.1, 29.3)
-        Head.Tv -> HeadDef(HeadKind.Rounded(TV, r = 3.8), 16.0, 16.6, 16.1, 6.2, 28.2)
-        Head.Bean -> HeadDef(HeadKind.Bean(a = 14.2, b = 11.4, n = 2.6, dent = 2.2, dentWidth = 0.34), 16.0, 17.2, 17.2, 6.2, 28.6)
-        Head.Egg -> HeadDef(HeadKind.Egg(a = 13.0, b = 13.8, n = 2.2, taper = 0.12), 16.0, 16.4, 17.4, 5.5, 30.2)
-        Head.Eared -> HeadDef(HeadKind.Eared(a = 11.8, b = 11.8, n = 3.2, ear = 2.6, earY = -0.4, earWidth = 2.4), 16.0, 16.6, 16.4, 5.4, 28.4)
-        Head.Cloud -> HeadDef(HeadKind.Cloud(a = 13.0, b = 12.2, n = 3.6, puff = 0.028, puffs = 12.0), 16.0, 16.5, 16.0, 5.8, 28.9)
+        Head.Squircle -> HeadDef(HeadKind.Superellipse(a = 13.0, bTop = 12.3, bBottom = 12.3, nTop = 4.0, nBottom = 4.0), 16.0, 16.5, 15.6, 6.1, 28.8, 21.6)
+        Head.Dome -> HeadDef(HeadKind.Superellipse(a = 14.6, bTop = 11.6, bBottom = 7.6, nTop = 2.3, nBottom = 4.5), 16.0, 18.6, 17.4, 6.3, 26.2, 22.4)
+        Head.Pill -> HeadDef(HeadKind.Stadium(a = 14.6, r = 10.0), 16.0, 16.5, 16.2, 6.5, 26.5, 21.4)
+        Head.Circle -> HeadDef(HeadKind.Superellipse(a = 13.4, bTop = 13.4, bBottom = 13.4, nTop = 2.0, nBottom = 2.0), 16.0, 16.4, 15.4, 5.8, 29.8, 21.6)
+        Head.Hexagon -> HeadDef(HeadKind.Rounded(HEXAGON, r = 3.6), 16.0, 16.5, 16.0, 6.1, 29.3, 21.4)
+        Head.Tv -> HeadDef(HeadKind.Rounded(TV, r = 3.8), 16.0, 16.6, 16.1, 6.2, 28.2, 21.4)
+        Head.Bean -> HeadDef(HeadKind.Bean(a = 14.2, b = 11.4, n = 2.6, dent = 2.2, dentWidth = 0.34), 16.0, 17.2, 17.2, 6.2, 28.6, 22.2)
+        Head.Egg -> HeadDef(HeadKind.Egg(a = 13.0, b = 13.8, n = 2.2, taper = 0.12), 16.0, 16.4, 17.4, 5.5, 30.2, 23.1)
+        Head.Eared -> HeadDef(HeadKind.Eared(a = 11.8, b = 11.8, n = 3.2, ear = 2.6, earY = -0.4, earWidth = 2.4), 16.0, 16.6, 16.4, 5.4, 28.4, 22.4)
+        Head.Cloud -> HeadDef(HeadKind.Cloud(a = 13.0, b = 12.2, n = 3.6, puff = 0.028, puffs = 12.0), 16.0, 16.5, 16.0, 5.8, 28.9, 21.6)
     }
 
 /** JavaScript's `Math.sign`: 0 stays 0. */
@@ -575,7 +593,8 @@ enum class FaceSize(val side: Int) {
 
 /**
  * The tuning of one size, 22 dp first: eyes × `eye`, spread × `spread`, strokes × `weight`, yaw,
- * pitch and roll × `gain`, lid cuts × `lid`, glints × `glint` (none at 16 dp), the second glint only with `glint2`.
+ * pitch and roll × `gain`, lid cuts × `lid`, glints × `glint` (none at 16 dp), the second glint only with `glint2`,
+ * the mouth × `mouth` and its waves × `mouthWave` (a short line at 16 dp).
  */
 internal data class Detail(
     val eye: Double,
@@ -585,15 +604,17 @@ internal data class Detail(
     val lid: Double,
     val glint: Double,
     val glint2: Boolean,
+    val mouth: Double,
+    val mouthWave: Double,
 )
 
 internal fun detail(size: FaceSize): Detail =
     when (size) {
         // 14 dp is tuned as 16: no glint, the eyes and the stroke as large.
-        FaceSize.Mini, FaceSize.Tiny -> Detail(eye = 1.19, spread = 1.0, weight = 1.5, gain = 1.2, lid = 0.8, glint = 0.0, glint2 = false)
-        FaceSize.Small -> Detail(eye = 1.2, spread = 1.04, weight = 1.32, gain = 1.12, lid = 0.85, glint = 1.3, glint2 = false)
-        FaceSize.Medium -> Detail(eye = 1.05, spread = 1.0, weight = 1.08, gain = 1.04, lid = 0.95, glint = 1.0, glint2 = true)
-        FaceSize.Large -> Detail(eye = 1.0, spread = 1.0, weight = 1.0, gain = 1.0, lid = 1.0, glint = 1.0, glint2 = true)
+        FaceSize.Mini, FaceSize.Tiny -> Detail(eye = 1.19, spread = 1.0, weight = 1.5, gain = 1.2, lid = 0.8, glint = 0.0, glint2 = false, mouth = 1.25, mouthWave = 0.35)
+        FaceSize.Small -> Detail(eye = 1.2, spread = 1.04, weight = 1.32, gain = 1.12, lid = 0.85, glint = 1.3, glint2 = false, mouth = 1.35, mouthWave = 0.8)
+        FaceSize.Medium -> Detail(eye = 1.05, spread = 1.0, weight = 1.08, gain = 1.04, lid = 0.95, glint = 1.0, glint2 = true, mouth = 1.3, mouthWave = 1.0)
+        FaceSize.Large -> Detail(eye = 1.0, spread = 1.0, weight = 1.0, gain = 1.0, lid = 1.0, glint = 1.0, glint2 = true, mouth = 1.25, mouthWave = 1.0)
     }
 
 /** The eyes' near-black, in 0–255 sRGB. */
@@ -634,3 +655,144 @@ internal object Glint {
     const val FIT_FADE_FROM = 0.35
     const val FIT_FADE_BAND = 0.3
 }
+
+// ── Mouths ──────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A mouth: a band about a centre line, 24 points in the eyes' order, so that any mouth morphs into
+ * any other point by point. u runs −1 → 1 across: the centre line is
+ * `curve·u² + tilt·u + wave·sin(freq·π·u + phase)` (curve > 0 turns the corners down), the top edge
+ * `top·sin s` above it and the bottom edge `bottom·sin s` below, at x = w·u. With curve = wave = 0
+ * and top = bottom it is an ellipse: the "o".
+ */
+internal data class MouthShape(
+    val w: Double = 1.0,
+    val curve: Double = 0.0,
+    val tilt: Double = 0.0,
+    val top: Double = 0.1,
+    val bottom: Double = 0.1,
+    val wave: Double = 0.0,
+    val freq: Double = 2.0,
+    val phase: Double = 0.0,
+) {
+    fun outline(): List<P> {
+        fun mid(u: Double) = curve * u * u + tilt * u + wave * sin(freq * PI * u + phase)
+        return List(EYE_POINTS) { i ->
+            if (i <= TOP) {
+                val s = PI * i / TOP
+                val u = -cos(s)
+                P(w * u, mid(u) - top * sin(s))
+            } else {
+                val s = PI * (i - TOP) / TOP
+                val u = cos(s)
+                P(w * u, mid(u) + bottom * sin(s))
+            }
+        }
+    }
+}
+
+internal val MOUTH_BASE = MouthShape()
+
+/** How an expression's mouth moves, with every number it uses (seconds and units), as the window's. */
+internal sealed interface MouthMotion {
+    data class Breathe(val open: Double, val narrow: Double) : MouthMotion
+    data class Purse(val follow: Double, val rate: Double, val from: Double, val band: Double, val pursedW: Double, val pursedH: Double) : MouthMotion
+    data class Mutter(val follow: Double, val tick: Double, val open: Double, val narrow: Double) : MouthMotion
+    data class Pop(
+        val from: Double,
+        val duration: Double,
+        val s: Double,
+        val flip: Double,
+        val flipDuration: Double,
+        val breath: Double,
+        val breathe: Double,
+    ) : MouthMotion
+    data class Still(val narrow: Double, val period: Double) : MouthMotion
+    data class Ride(val lag: Double, val bob: Double, val open: Double) : MouthMotion
+    data class Wobble(val drift: Double, val shake: Double, val tremble: Double, val trembleFor: Double) : MouthMotion
+    data class Clench(val jitter: Double, val jitterHz: Double, val squeeze: Double, val press: Double) : MouthMotion
+    data object Settle : MouthMotion
+}
+
+/** An expression's mouth: its resting shape, stroke weight, opacity and motion. */
+internal data class MouthDef(val shape: MouthShape, val weight: Double, val alpha: Double, val motion: MouthMotion)
+
+internal fun mouthDef(expression: Expression): MouthDef =
+    when (expression) {
+        Expression.Asleep -> MouthDef(MouthShape(w = 0.8, top = 0.5, bottom = 0.5), 1.0, 1.0, MouthMotion.Breathe(open = 0.45, narrow = 0.1))
+        Expression.Thinking -> MouthDef(
+            MouthShape(w = 1.2, tilt = -0.22), 1.1, 1.0,
+            MouthMotion.Purse(follow = 2.2, rate = 0.3, from = 0.05, band = 0.35, pursedW = 0.6, pursedH = 0.5),
+        )
+        Expression.Busy -> MouthDef(
+            MouthShape(w = 1.8, top = 0.08, bottom = 0.08), 1.1, 1.0,
+            MouthMotion.Mutter(follow = 0.8, tick = 0.2, open = 0.35, narrow = 0.18),
+        )
+        Expression.Asking -> MouthDef(
+            MouthShape(w = 1.1, top = 1.25, bottom = 1.25), 1.1, 1.0,
+            MouthMotion.Pop(from = 0.45, duration = 0.38, s = 2.4, flip = 0.14, flipDuration = 0.42, breath = 1.7, breathe = 0.06),
+        )
+        Expression.Offline -> MouthDef(MouthShape(w = 1.4, top = 0.04, bottom = 0.04), 0.8, 0.6, MouthMotion.Still(narrow = 0.08, period = 9.0))
+        Expression.Loading -> MouthDef(MouthShape(w = 0.7, top = 0.65, bottom = 0.65), 1.0, 1.0, MouthMotion.Ride(lag = 0.075, bob = 0.7, open = 0.35))
+        Expression.Done -> DONE.def.let { MouthDef(it.shape, it.weight, 1.0, MouthMotion.Settle) }
+        Expression.Error -> MouthDef(
+            MouthShape(w = 2.1, curve = 0.7, top = 0.08, bottom = 0.08, wave = 0.2), 1.1, 1.0,
+            MouthMotion.Wobble(drift = 0.55, shake = 0.4, tremble = 0.25, trembleFor = 0.45),
+        )
+        Expression.Blocked -> MouthDef(
+            MouthShape(w = 1.75, curve = 0.25, top = 0.06, bottom = 0.06, wave = 0.11, freq = 4.0), 1.2, 1.0,
+            MouthMotion.Clench(jitter = 0.24, jitterHz = 9.0, squeeze = 0.35, press = 0.25),
+        )
+    }
+
+/** A bump of the time since done began, from `at` over `len`, and the two numbers it moves. */
+internal data class Beat(val at: Double, val len: Double, val a: Double, val b: Double)
+
+/** A done candidate, as the window's (`model.rs`, `DoneDef`). */
+internal data class DoneDef(
+    val shape: MouthShape = MouthShape(w = 1.0, top = 0.1, bottom = 0.1, curve = -0.16),
+    val weight: Double = 1.1,
+    val squash: Double = 0.6,
+    val breathe: Double = 0.25,
+    val narrow: Double = 0.05,
+    val puff: Beat? = null,
+    val press: Beat? = null,
+    val squint: Double = 0.75,
+    val squintAt: Double = 0.8,
+    val squintIn: Double = 0.5,
+    val nod: Beat? = null,
+    val sigh: Beat? = null,
+) {
+    /** When the last of its beats ends, after done began. */
+    val length: Double
+        get() = listOfNotNull(puff, press, nod, sigh).fold(squintAt + squintIn) { end, b -> maxOf(end, b.at + b.len) }
+}
+
+/** Done has no smile and no surprised "o": four candidates; [DONE] is the one drawn, the maintainer's pick. */
+internal enum class Done(val def: DoneDef) {
+    Settled(DoneDef(puff = Beat(0.78, 0.5, 0.62, 0.34), nod = Beat(0.85, 0.75, 0.22, 0.35))),
+    Exhale(
+        DoneDef(
+            shape = MouthShape(w = 1.05, top = 0.1, bottom = 0.1, curve = -0.2), breathe = 0.3,
+            puff = Beat(0.72, 0.6, 0.68, 0.42), squint = 0.35, squintAt = 0.9, sigh = Beat(0.72, 0.9, 0.035, 0.4),
+        ),
+    ),
+    Squint(
+        DoneDef(
+            shape = MouthShape(w = 0.95, top = 0.09, bottom = 0.09, curve = -0.12), breathe = 0.22, narrow = 0.04,
+            squint = 1.0, squintAt = 0.75, squintIn = 0.55,
+        ),
+    ),
+    Nod(
+        DoneDef(
+            shape = MouthShape(w = 1.1, top = 0.09, bottom = 0.09, curve = -0.1), breathe = 0.22,
+            press = Beat(0.85, 0.7, 0.78, 0.8), squint = 0.3, squintAt = 0.9, nod = Beat(0.85, 0.8, 0.32, 0.5),
+        ),
+    ),
+}
+
+/** The done candidate drawn. */
+internal val DONE = Done.Settled
+
+/** The content squint: the lower lid's line in eye units, `y + curve·x²`, rising towards the centre. */
+internal val DONE_SQUINT = doubleArrayOf(-0.55, 0.11)

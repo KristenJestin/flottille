@@ -13,7 +13,7 @@ import org.junit.Test
  * The phone's face is held to the fixture the window makes (`crates/flottille-window/src/face/phone.txt`,
  * `phone.rs`): every number of the model, by name, and the frames of scenarios through each
  * expression's entry beat and idle life (wake, alert, hop, shake, fume, breathing, pondering,
- * scanning, sway, tremble, loading, a morph). The window's test holds the window to the same file;
+ * scanning, sway, tremble, loading, a morph, each mouth and the mouth turned on and off). The window's test holds the window to the same file;
  * CI runs both when either face or the fixture changes.
  */
 class FaceFixtureTest {
@@ -32,6 +32,7 @@ class FaceFixtureTest {
     private val sizes = listOf(
         FaceSize.Mini to "mini", FaceSize.Tiny to "tiny", FaceSize.Small to "small", FaceSize.Medium to "medium", FaceSize.Large to "large",
     )
+    private val dones = listOf(Done.Settled to "settled", Done.Exhale to "exhale", Done.Squint to "squint", Done.Nod to "nod")
     private val idles = listOf(Idle.Breathe, Idle.Ponder, Idle.Scan, Idle.Ask, Idle.None, Idle.Wave, Idle.Sway, Idle.Tremble, Idle.Fume)
 
     private fun flat(points: List<P>): List<Double> = points.flatMap { listOf(it.x, it.y) }
@@ -39,6 +40,10 @@ class FaceFixtureTest {
     private fun opt(v: Double?): List<Double> = if (v == null) listOf(0.0, 0.0) else listOf(1.0, v)
 
     private fun flag(v: Boolean) = if (v) 1.0 else 0.0
+
+    private fun shape(m: MouthShape) = listOf(m.w, m.curve, m.tilt, m.top, m.bottom, m.wave, m.freq, m.phase)
+
+    private fun beat(b: Beat?) = if (b == null) List(5) { 0.0 } else listOf(1.0, b.at, b.len, b.a, b.b)
 
     private fun expressionNamed(name: String) = Expression.entries.first { it.name.lowercase() == name }
 
@@ -73,6 +78,8 @@ class FaceFixtureTest {
             put("STILL_GLANCE_EVERY", STILL_GLANCE_EVERY.toList())
             put("STILL_GLANCE_AREA", STILL_GLANCE_AREA.flatMap { it.toList() })
             put("COVER", COVER)
+            put("VARIANT", VARIANT); put("MOUTH_GROW_FROM", MOUTH_GROW_FROM); put("MOUTH_EYES_UP", MOUTH_EYES_UP)
+            put("MOUTH_BLINK_NUDGE", MOUTH_BLINK_NUDGE); put("MOUTH_BLINK_SQUASH", MOUTH_BLINK_SQUASH)
         }
         put("TOP", TOP.toDouble())
         put("EYE_POINTS", EYE_POINTS.toDouble())
@@ -91,6 +98,17 @@ class FaceFixtureTest {
             put("FIT_MARGIN", FIT_MARGIN); put("FIT_STEPS", FIT_STEPS.toDouble()); put("FIT_PUSH", FIT_PUSH)
             put("FIT_FADE_FROM", FIT_FADE_FROM); put("FIT_FADE_BAND", FIT_FADE_BAND)
         }
+        put("MOUTH_BASE", shape(MOUTH_BASE))
+        put("DONE", dones.indexOfFirst { it.first == DONE }.toDouble())
+        put("DONE_SQUINT", DONE_SQUINT.toList())
+        for ((done, name) in dones) {
+            val d = done.def
+            put(
+                "done.$name",
+                shape(d.shape) + listOf(d.weight, d.squash, d.breathe, d.narrow) + beat(d.puff) + beat(d.press) +
+                    listOf(d.squint, d.squintAt, d.squintIn) + beat(d.nod) + beat(d.sigh) + listOf(d.length),
+            )
+        }
         for (head in Head.entries) {
             val def = headDef(head)
             val values = when (val k = def.kind) {
@@ -101,7 +119,7 @@ class FaceFixtureTest {
                 is HeadKind.Bean -> listOf(4.0, k.a, k.b, k.n, k.dent, k.dentWidth)
                 is HeadKind.Eared -> listOf(5.0, k.a, k.b, k.n, k.ear, k.earY, k.earWidth)
                 is HeadKind.Cloud -> listOf(6.0, k.a, k.b, k.n, k.puff, k.puffs)
-            } + listOf(def.cx, def.cy, def.eyesY, def.spread, def.base)
+            } + listOf(def.cx, def.cy, def.eyesY, def.spread, def.base, def.mouthY)
             put("head.${head.key}", values)
             put("head.${head.key}.outline", flat(def.outline()))
         }
@@ -124,11 +142,25 @@ class FaceFixtureTest {
                     idles.indexOf(e.idle).toDouble(),
                 ) + blink + listOf(e.alpha, e.grey, e.glint, flag(e.calm)),
             )
+            val m = mouthDef(expression)
+            val motion = when (val k = m.motion) {
+                is MouthMotion.Breathe -> listOf(0.0, k.open, k.narrow)
+                is MouthMotion.Purse -> listOf(1.0, k.follow, k.rate, k.from, k.band, k.pursedW, k.pursedH)
+                is MouthMotion.Mutter -> listOf(2.0, k.follow, k.tick, k.open, k.narrow)
+                is MouthMotion.Pop -> listOf(3.0, k.from, k.duration, k.s, k.flip, k.flipDuration, k.breath, k.breathe)
+                is MouthMotion.Still -> listOf(4.0, k.narrow, k.period)
+                is MouthMotion.Ride -> listOf(5.0, k.lag, k.bob, k.open)
+                is MouthMotion.Wobble -> listOf(6.0, k.drift, k.shake, k.tremble, k.trembleFor)
+                is MouthMotion.Clench -> listOf(7.0, k.jitter, k.jitterHz, k.squeeze, k.press)
+                MouthMotion.Settle -> listOf(8.0)
+            }
+            put("mouth.$name", shape(m.shape) + listOf(m.weight, m.alpha) + motion)
+            put("mouth.$name.outline", flat(m.shape.outline()))
             for (to in Expression.entries) put("change.$name.${to.name.lowercase()}", changeLength(expression, to))
         }
         for ((size, name) in sizes) {
             val d = detail(size)
-            put("detail.$name", d.eye, d.spread, d.weight, d.gain, d.lid, d.glint, flag(d.glint2))
+            put("detail.$name", d.eye, d.spread, d.weight, d.gain, d.lid, d.glint, flag(d.glint2), d.mouth, d.mouthWave)
         }
         return out
     }
@@ -147,6 +179,8 @@ class FaceFixtureTest {
         v += d.glints.firstOrNull()?.let { listOf(it.first[0].x, it.first[0].y, it.second) } ?: listOf(0.0, 0.0, 0.0)
         v += d.shimmer.size.toDouble()
         v += d.shimmer.firstOrNull()?.let { listOf(it.first[0].x, it.first[0].y, it.second) } ?: listOf(0.0, 0.0, 0.0)
+        v += listOf(d.mouth.size.toDouble(), d.mouthAlpha)
+        v += if (d.mouth.isEmpty()) List(4) { 0.0 } else d.mouth[0].let { a -> d.mouth[d.mouth.size / 2].let { b -> listOf(a.x, a.y, b.x, b.y) } }
         return v
     }
 
@@ -211,6 +245,7 @@ class FaceFixtureTest {
             val alive = fields["alive"] == "1"
             val size = sizes.first { it.second == fields["size"] }.first
             val life = Life(seedOf(fields.getValue("seed")), expressionNamed(fields.getValue("from")), Head.of(fields.getValue("head")), teal, size)
+            if (fields["mouth"] == "1") life.setMouth(true, 0.0, true)
             val pre = fields.getValue("pre").toInt()
             val fine = fields.getValue("fine").toInt()
             val coarse = fields.getValue("coarse").toInt()
@@ -219,6 +254,7 @@ class FaceFixtureTest {
             life.set(expressionNamed(fields.getValue("to")), change, alive, false)
             fields["head2"]?.let { life.setHead(Head.of(it), change, false) }
             fields["colour2"]?.let { c -> life.setColour(c.split(',').map { it.toDouble() }.toDoubleArray(), change, false) }
+            fields["mouth2"]?.let { life.setMouth(it == "1", change, false) }
             val times = (0 until fine).map { change + it * 0.05 } + (0 until coarse).map { change + fine * 0.05 + it * 0.4 }
             times.forEachIndexed { k, t ->
                 val theirs = expected["$name $k"] ?: error("$name has no frame $k in the fixture")

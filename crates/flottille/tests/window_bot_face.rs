@@ -337,6 +337,70 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
     });
 }
 
+#[gpui_kit::test]
+fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the Bots section", |cx| {
+        present(cx, flottille_window::bots::new_bot_id())
+    });
+    click(&shell, cx, flottille_window::bots::new_bot_id());
+    assert!(
+        !present(cx, "new-bot-mouth"),
+        "no mouth to give without a face"
+    );
+    click(&shell, cx, "new-bot-face");
+    click(&shell, cx, "new-bot-face-dome");
+    assert!(present(cx, "new-bot-mouth"), "the mouth, beside the head");
+    assert_eq!(
+        seen("new-bot-face-preview-mouth"),
+        Some(0.0),
+        "none by default"
+    );
+    click(&shell, cx, "new-bot-mouth");
+    assert_eq!(
+        seen("new-bot-face-preview-mouth"),
+        Some(1.0),
+        "the preview shows it, grown in"
+    );
+    click(&shell, cx, "new-bot-name");
+    cx.simulate_input("Ada");
+    settle(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
+    assert_eq!(
+        bots(&user)[0]["look"],
+        json!({"face": {"head": "dome", "colour": "blue", "mouth": true}})
+    );
+    let id = bots(&user)[0]["id"].as_str().unwrap().to_owned();
+    until(&shell, cx, "its row", |cx| {
+        present(cx, flottille_window::bots::bot_row_id(&id))
+    });
+
+    // Its settings open with the mouth on, and turn it off.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(&id, window, cx)
+    });
+    until(&shell, cx, "the settings", |cx| {
+        present(cx, "bot-settings-face")
+    });
+    settle(&shell, cx);
+    assert!(present(cx, "bot-settings-mouth"), "the mouth, on");
+    assert_eq!(seen("bot-settings-face-preview-mouth"), Some(1.0));
+    click(&shell, cx, "bot-settings-mouth");
+    assert_eq!(
+        seen("bot-settings-face-preview-mouth"),
+        Some(0.0),
+        "the preview's mouth leaves"
+    );
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "the mouth off saved", |_| {
+        bots(&user)[0]["look"] == json!({"face": {"head": "dome", "colour": "blue"}})
+    });
+}
+
 /// A PNG of `side` px square, in the user's folder: its path.
 fn png_file(user: &User, side: u32) -> std::path::PathBuf {
     let path = user.path(&format!("avatar-{side}.png"));

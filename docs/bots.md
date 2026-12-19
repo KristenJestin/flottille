@@ -365,7 +365,8 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Look**: a colour, an icon of the window's set, a picture, kept as a 128 px square PNG and
   never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
   bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
-  teal, blue, purple; no free colour), drawn by the window ("Its face").
+  teal, blue, purple; no free colour), with a mouth or not (none by default), drawn by the window
+  ("Its face").
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
 - **Models**: of the sessions it launches, of its helpers.
@@ -377,8 +378,9 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 
 ## Its face
 
-A bot whose look is a face has round eyes on its head, in its colour, and no mouth; the face is the
-window's own (`crates/flottille-window/src/face`, its prototype `docs/research/face.html`). Its
+A bot whose look is a face has round eyes on its head, in its colour, and a mouth when its look
+says so (`"mouth": true`; none by default, and then the face is drawn as without the option); the
+face is the window's own (`crates/flottille-window/src/face`, its prototype `docs/research/face.html`). Its
 expression follows the bot's state:
 
 | The bot | Its face |
@@ -398,9 +400,22 @@ drawing when its pose did not change. The header's face is not alive (breathing,
 draws the view around a face again from its last frame only where nothing in it is deferred and it
 is in no layer, and a page with a composer is not such a view, so a face alive there would build
 the whole page on every frame. With reduced motion an expression is a still and a change jumps. New bot and its
-settings choose the head in a picker and the colour in the palette's swatches, the face chosen
-shown beside them, still too: a dialog is drawn in a layer, around which GPUI never draws from the
-last frame.
+settings choose the head in a picker, the colour in the palette's swatches and the mouth with a
+switch beside the head (it unfolds with a face), the face chosen shown beside them, still too: a
+dialog is drawn in a layer, around which GPUI never draws from the last frame.
+
+With a mouth, each expression has its own, with its own motion (the prototype v8's): asleep, a
+small "o" breathing with the head; thinking, a short slanted line pushed to the side, following
+the gaze and pursing now and then; busy, a flat line that mutters at each stop of the eyes; asking,
+a round "o" that pops at the alert and at each tilt of the head, and breathes; offline, a thin dim
+line, nearly still; loading, a small "o" riding the wave; done, a short soft line with its corners
+lifted a hair, after a short breath out while the head nods and the lower lids rise into a content
+squint (one constant, `model::DONE`, picks among four candidates); error, a drooping wavy line
+trembling with the shake; blocked, a tight zigzag that jitters with the fume and shortens at its
+puff. Every mouth is one band of 24 points, so each morphs into the next as the eyes do; it moves
+with the head, a blink pushes it down a little, and it never leaves the head. Turned on or off it
+grows in or out over 0.4 s while the eyes rise or sink by one unit. A still face's mouth moves
+only while the face does: the drift of error's and blocked's lines stops with the entry beat.
 
 The phone draws the same face (`apps/android/app/src/main/java/org/flottille/app/face`, #2027):
 the window's heads, palette, eyes, expressions, timing and life, ported number for number, drawn
