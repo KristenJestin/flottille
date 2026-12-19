@@ -984,7 +984,12 @@ fn icon_tiles<T: Looks>(
                 .justify_center()
                 .rounded(px(8.))
                 .border_1()
-                .child(icon(*glyph).size(px(16.)));
+                // The glyph carries its own ink: the chosen one's whole, the others' muted.
+                .child(
+                    icon(*glyph)
+                        .size(px(16.))
+                        .text_color(if chosen { p.text } else { p.mute }),
+                );
             if !chosen {
                 tile = tile.cursor_pointer().on_click(move |_, _, cx| {
                     picks
@@ -998,7 +1003,6 @@ fn icon_tiles<T: Looks>(
             let tile = gpui_design_system::selectable(tile, chosen, move |tile, hover, chosen| {
                 tile.bg(p.hover.opacity(hover.max(chosen)))
                     .border_color(mix(p.line2, p.text, chosen.max(hover * 0.5)))
-                    .text_color(mix(p.mute, p.text, chosen.max(hover)))
             });
             tipped(
                 div()
@@ -2365,35 +2369,36 @@ impl Render for BotSettings {
             &ElementId::Name("bot-settings-machine-leading".into()),
             tint,
         );
-        let machine = Field::new(
-            "bot-settings-machine-field",
-            "Machine",
-            div()
-                .id("bot-settings-machine")
-                .aria_label(shown.title.clone())
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .child(
-                    icon(crate::glyphs::device(&shown.icon))
-                        .size(px(16.))
-                        .text_color(tint),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(p.text)
-                        .child(shown.title.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(p.mute)
-                        .child(shown.line()),
-                )
-                .test_support(),
-        )
-        .into_any_element();
+        // Under its section's title, which names it once.
+        let machine = div()
+            .id("bot-settings-machine-field")
+            .child(
+                div()
+                    .id("bot-settings-machine")
+                    .aria_label(shown.title.clone())
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        icon(crate::glyphs::device(&shown.icon))
+                            .size(px(16.))
+                            .text_color(tint),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(shown.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(p.mute)
+                            .child(shown.detail()),
+                    )
+                    .test_support(),
+            )
+            .into_any_element();
         // One under the other: side by side, a model's name would be cut.
         let models = vec![
             model_field(

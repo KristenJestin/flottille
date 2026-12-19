@@ -1166,7 +1166,7 @@ impl Choice {
     }
 
     /// Its role and its state, without saying it is this machine: the second line of its row.
-    fn detail(&self) -> gpui_kit::SharedString {
+    pub(crate) fn detail(&self) -> gpui_kit::SharedString {
         let mut said: Vec<&str> = self.role.as_deref().into_iter().collect();
         said.push(&self.state);
         said.join(" · ").into()
