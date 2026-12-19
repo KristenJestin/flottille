@@ -1,7 +1,16 @@
 # Bots
 
-A bot is someone the user talks to, who manages and can do the work. It is **its own object, not
-a session**: it has a name, a look, a role, a mode, default models, a home project and a machine,
+**A bot manages; its sessions do the work** (`docs/research/bot.md`, "Decided", 39). What a bot is
+for is its role's business: a lead of a project, a reviewer, a watcher of the forge. Whatever its
+role, a bot knows what its role needs (the tracker, what runs, what waits, the user's decisions,
+the memory), delegates the work to sessions and checks it, does little itself, and tells the user
+only what needs them. A lead, for example, orders the work, launches a session per piece of it,
+checks what comes back and merges it. **The sessions are the teams**: each gets one piece of work
+and has every tool to do it (its own workspace, its sub-agents for the code, the tests and the
+review, its pull request), reports to the bot, asks it its questions, and cleans up once its work
+is merged. The user can look into any session or write to it. **The user talks to the bot.**
+
+A bot is **its own object, not a session**: it has a name, a look, a role, a mode, default models, a home project and a machine,
 and a conversation. It is in no project's tree: it is nobody's parent and nobody's child, it
 counts in no children cap, and the inactivity sweep never looks at it. The design is
 `docs/research/bot.md`; this page says what is built.
@@ -30,6 +39,14 @@ a project of its scope declares a forge or a tracker.
 Its process starts when it has something to answer and is released at rest, as an idle
 session's.
 
+**Its tools of work are at the margin.** It keeps `run`, the file writes and `workspace`, judged
+as any session's, but they are not its way of working: its instructions (`roles/bot.md`) tell it
+to launch one session per piece of work, with its own workspace, to check the result and never
+redo it, to ask the session to fix or to clean up, and to use those tools only to unblock what went
+wrong (a stuck workspace, a session that died mid-way), never for the work itself nor as routine
+housekeeping. Before an action that would lose anything (a workspace whose work is on no remote),
+it tells the user first and lets them decide.
+
 ## Its scope
 
 A bot covers a free list of projects, or all, and **the scope is its leave**
@@ -56,8 +73,10 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   the user every time as a session's launch in another project is, and the session takes the bot's
   mode there ("The sessions it launches").
 - **`forge`, `workspace` and `routine`** take `project`, **`tickets`** takes `in_project` (its `project` is
-  the tracker's): a project of its scope, acted on as from its main checkout, so that it closes a
-  ticket or removes a workspace anywhere it works without asking a session to.
+  the tracker's): a project of its scope, acted on as from its main checkout, so that it can close a
+  ticket or unblock a stuck workspace anywhere it works. Its own sessions remove their workspaces
+  themselves once their work is merged; a removal is the bot's only to unblock what went wrong
+  ("Its process").
 - **Outside it, refused before anything is asked**, with no request and nothing of that project
   listed: `refused: kit is not in this bot's scope (app, site): the user changes it in the bot's
   settings`.
