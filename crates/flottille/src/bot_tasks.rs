@@ -302,14 +302,14 @@ fn open_ones(daemon: &Daemon, bot: &str) -> String {
     }
 }
 
-/// Whether `id` is a session Flottille knows: a root of this machine, or one another machine
-/// lists.
+/// Whether `id` is a session of the user's Flottille knows (`tree::users_session`): of this
+/// machine, or one another machine lists.
 fn known_session(daemon: &Daemon, id: &str) -> bool {
     match daemon.read(|store| store.agent(id)) {
-        Ok(Some(agent)) => agent.parent_here().is_none() && !crate::bots::is_bot(daemon, id),
+        Ok(Some(agent)) => crate::tree::users_session(daemon, &agent),
         _ => crate::across::sessions_elsewhere(daemon, None)
             .iter()
-            .any(|away| away.session.id == id),
+            .any(|away| away.users && away.session.id == id),
     }
 }
 

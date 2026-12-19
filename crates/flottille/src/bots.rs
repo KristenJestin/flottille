@@ -447,6 +447,12 @@ fn scope_of(daemon: &Daemon, caller: &str) -> Option<(String, Scope)> {
         .flatten()
 }
 
+/// Whether the agent `caller` acts as a bot: one of this machine, or the stand-in of one of
+/// another.
+pub fn acts_as_bot(daemon: &Daemon, caller: &str) -> bool {
+    scope_of(daemon, caller).is_some()
+}
+
 /// Whether the agent `caller` is a bot whose scope covers `project`: there it reads, writes to and
 /// ends every root session with no leave of its own (`docs/bots.md`, "Its scope"), on its machine
 /// and on every other alike.
@@ -647,7 +653,8 @@ struct Sessions {
     project: Option<String>,
 }
 
-/// `sessions`: the root sessions of the bot's scope, or of one project of it, a line each with its
+/// `sessions`: the user's sessions of the bot's scope (`tree::users_session`), or of one project of
+/// it, a line each with its
 /// project, its place, its state, its ticket and its pull request, the most recently active first.
 pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crate::mcp::Outcome {
     use crate::mcp::Outcome;
@@ -666,7 +673,7 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
     let mut roots: Vec<Agent> = roots
         .into_iter()
         .filter(|agent| {
-            agent.parent_here().is_none()
+            crate::tree::users_session(daemon, agent)
                 && !agent.state.is_final()
                 && bot.scope.covers(&bot.home, &agent.project)
                 && wanted.is_none_or(|wanted| agent.project == wanted)
@@ -675,7 +682,8 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
     // Those other machines list, as theirs: a session is the same wherever it runs.
     let mut away = crate::across::sessions_elsewhere(daemon, None);
     away.retain(|away| {
-        bot.scope.covers(&bot.home, &away.session.project)
+        away.users
+            && bot.scope.covers(&bot.home, &away.session.project)
             && wanted.is_none_or(|wanted| away.session.project == wanted)
     });
     away.sort_by_key(|away| std::cmp::Reverse(away.session.exchanged_at));

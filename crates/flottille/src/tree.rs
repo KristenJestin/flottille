@@ -1119,7 +1119,10 @@ pub fn session_of(
                  never with session_send"
             )));
         }
-        Some(agent) => agent,
+        Some(agent) => match not_the_users(daemon, &caller.id, &agent) {
+            Some(why) => return Err(refused(why)),
+            None => agent,
+        },
     };
     let leave = || {
         daemon
@@ -1811,12 +1814,15 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
                  by you"
             )))
         }
-        Some(agent) if agent.state.is_final() => Err(refused(format!(
-            "refused: {} has {} already",
-            named(&agent),
-            agent.state.as_str()
-        ))),
-        Some(agent) => Ok(Stopped::Session(agent)),
+        Some(agent) => match not_the_users(daemon, &caller.id, &agent) {
+            Some(why) => Err(refused(why)),
+            None if agent.state.is_final() => Err(refused(format!(
+                "refused: {} has {} already",
+                named(&agent),
+                agent.state.as_str()
+            ))),
+            None => Ok(Stopped::Session(agent)),
+        },
     }
 }
 
@@ -1934,6 +1940,38 @@ fn session_ended(daemon: &Daemon, grant: &Grant, args: &Value) -> Option<bool> {
 /// (`docs/tools.md`, "Ending another session"). A handed one, or one the user opened, is not.
 pub fn leads(caller: &Agent, session: &Agent) -> bool {
     session.led && session.launched_by.as_deref() == Some(caller.id.as_str())
+}
+
+/// Whether `agent` is one of the user's sessions, those the sidebar holds (the window's
+/// `Snapshot::launched`): a root of this machine, no child an agent of another machine launched
+/// here, that no agent leads but a bot. One handed to the user or detached is theirs, and one a
+/// bot launched is the user's too (`docs/bots.md`, "The sessions it launches"); a session another
+/// session leads is that session's. A bot works on these only (`docs/bots.md`, "Its scope").
+pub fn users_session(daemon: &Daemon, agent: &Agent) -> bool {
+    agent.parent_here().is_none()
+        && !crate::bots::is_bot(daemon, &agent.id)
+        && !crate::across::remote_child(daemon, agent)
+        && (!agent.led
+            || agent.launched_by.is_none()
+            || crate::bot_sessions::led_by_bot(daemon, agent))
+}
+
+/// The refusal of a bot's call on `session` when it is no session of the user's: a session
+/// another session launched is its launcher's (`users_session`). `None` for any other caller,
+/// and for a child, which its own refusal names.
+pub fn not_the_users(daemon: &Daemon, caller: &str, session: &Agent) -> Option<String> {
+    (crate::bots::acts_as_bot(daemon, caller)
+        && session.parent_here().is_none()
+        && !crate::across::remote_child(daemon, session)
+        && !users_session(daemon, session))
+    .then(|| {
+        format!(
+            "refused: {} is a session another session launched: it is that session's, which \
+             reads, writes to and ends it; a bot works on the user's sessions only, those \
+             sessions lists",
+            session.id
+        )
+    })
 }
 
 /// `agent_stop`: one of the caller's children, or, once the user allowed it, a session of its

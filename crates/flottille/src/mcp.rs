@@ -3889,6 +3889,15 @@ fn verdict_of(
             Ok(false) => {}
         }
     }
+    // A bot's scope is its leave: its read of a session of the user's there is judged by nobody in
+    // Auto, and passes in Full as ever; Ask shows it (`docs/bots.md`, "Its scope").
+    if tool == "session_read"
+        && across.is_none()
+        && judge::mode(daemon, &grant.agent) != GateMode::Ask
+        && crate::session_read::bot_reads_in_scope(daemon, grant, args)
+    {
+        return gate::Verdict::Allow;
+    }
     if tool == "session_read"
         && across.is_none()
         && crate::session_read::needs_leave(daemon, grant, args)

@@ -2619,26 +2619,53 @@ impl Remote {
     }
 
     /// The live root sessions each other machine of the user's last listed, without those whose
-    /// close waits to be sent: each with its machine's key, as hex, and name. It reads the store.
+    /// close waits to be sent: each with its machine's key, as hex, and name, and whether it is
+    /// one of the user's (`tree::users_session`): no agent leads it, of its machine (`pilot`, a
+    /// bot being none of its list's) or of another (`pilots`), but a bot. It reads the store.
     pub(crate) fn sessions_elsewhere(
         &self,
         daemon: &Daemon,
-    ) -> Vec<(String, String, flottille_link::LightSession)> {
+    ) -> Vec<(String, String, flottille_link::LightSession, bool)> {
         let closing = crate::across::closing(daemon);
         let kept = daemon
             .read(|store| store.machine_sessions())
             .unwrap_or_default();
         let peers = self.peers().machines;
-        kept.into_iter()
+        let kept: Vec<_> = kept
+            .into_iter()
             .filter(|(machine, _, _, _)| peers.iter().any(|peer| hex_of(&peer.key) == *machine))
+            .collect();
+        let this = crate::across::own_name(daemon);
+        // Whether the agent `pilot` of the machine named `machine` is a bot, as this machine knows
+        // its own and each other one's list says its bots.
+        let is_bot = |machine: &str, pilot: &str| match this.as_deref() == Some(machine) {
+            true => crate::bots::is_bot(daemon, pilot),
+            false => kept.iter().any(|(_, name, list, _)| {
+                name == machine
+                    && serde_json::from_value::<Vec<flottille_link::LightBot>>(list["bots"].clone())
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|bot| bot.id == pilot)
+            }),
+        };
+        kept.iter()
             .flat_map(|(machine, name, list, _)| {
                 // The list kept may hold more than its sessions (its machine's projects).
                 let sessions: Vec<flottille_link::LightSession> =
                     serde_json::from_value(list["sessions"].clone()).unwrap_or_default();
+                let pilots: Vec<flottille_link::LightPilot> =
+                    serde_json::from_value(list["pilots"].clone()).unwrap_or_default();
                 sessions
                     .into_iter()
                     .filter(|session| !closing.contains(&(machine.clone(), session.id.clone())))
-                    .map(|session| (machine.clone(), name.clone(), session))
+                    .map(|session| {
+                        let users = session.pilot.is_none()
+                            && pilots
+                                .iter()
+                                .find(|pilot| pilot.session == session.id)
+                                .is_none_or(|pilot| is_bot(&pilot.machine, &pilot.pilot));
+                        (machine.clone(), name.clone(), session, users)
+                    })
                     .collect::<Vec<_>>()
             })
             .collect()
