@@ -216,9 +216,13 @@ impl<'de> Deserialize<'de> for Scope {
     }
 }
 
-/// The default models of what a bot launches; `None` is the provider's default.
+/// The models of a bot: its own and the defaults of what it launches; `None` is the provider's
+/// default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Models {
+    /// The model the bot itself runs on.
+    #[serde(default)]
+    pub bot: Option<String>,
     pub sessions: Option<String>,
     pub helpers: Option<String>,
 }

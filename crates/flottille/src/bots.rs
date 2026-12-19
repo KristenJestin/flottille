@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64::Engine as _;
-use flottille_core::agent::{Agent, AgentState, GateMode};
+use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
 use flottille_core::bot::{self, Bot, BotState, Look, Models, Scope};
 use flottille_core::project::Project;
 use flottille_core::store::{AgentChange, now_ms};
@@ -372,7 +372,7 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
             title: None,
             brief: String::new(),
             provider: None,
-            model: None,
+            model: bot.models.bot.clone(),
             effort: None,
             gate_mode: Some(bot.mode),
             launched_by: None,
@@ -830,6 +830,11 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     if let Some(mode) = mode {
         bot.mode = mode;
     }
+    // A model of its own changed: its next process opens on it.
+    let remodelled = asked
+        .models
+        .as_ref()
+        .is_some_and(|models| models.bot != bot.models.bot);
     if let Some(models) = asked.models {
         bot.models = models;
     }
@@ -874,6 +879,20 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
                 None,
             )?;
         }
+        if remodelled && let Some(record) = store.agent(&bot.id)? {
+            store.change_agent(
+                &bot.id,
+                AgentChange {
+                    chosen: Some(Choices {
+                        model: bot.models.bot.clone(),
+                        ..record.chosen
+                    }),
+                    pending: Some(Choices::default()),
+                    ..AgentChange::default()
+                },
+                None,
+            )?;
+        }
         if rewritten {
             store.place_bot_record(
                 &bot.id,
@@ -884,7 +903,7 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         }
         Ok(((), None::<flottille_core::protocol::Event>))
     })?;
-    if rewritten {
+    if rewritten || remodelled {
         crate::agents::release(daemon, &bot.id);
     }
     // Its scope gives it the forge and the tracker of the projects it covers.
@@ -1288,6 +1307,8 @@ struct CreateCall {
     #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
     look: Option<Look>,
     #[serde(default)]
     first_message: Option<String>,
@@ -1446,6 +1467,7 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
         "home": asked.home.unwrap_or_else(|| creator.home.clone()),
         "scope": asked.scope.unwrap_or_else(|| creator.scope.clone()),
         "mode": asked.mode.unwrap_or_else(|| creator.mode.as_str().to_owned()),
+        "models": {"bot": asked.model},
     });
     let made = match Box::pin(call(daemon.clone(), "bot.create", params)).await {
         Ok(made) => made,

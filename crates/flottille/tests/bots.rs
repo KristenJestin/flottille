@@ -613,3 +613,50 @@ fn bot_set_look_gives_a_bot_a_face_of_a_head_and_a_colour_of_the_palette() {
         json!({"face": {"head": "cloud", "colour": "purple"}})
     );
 }
+
+#[test]
+fn a_bot_runs_on_its_own_model_and_a_new_one_is_taken_by_its_next_process() {
+    let user = user();
+    user.fake_script(json!({"models": ["fake-small", "fake-large"], "turns": [
+        {"when": "hello", "do": [{"say": "Hello from the bot."}]}
+    ]}));
+    project(&user, "app");
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"},
+                "models": {"bot": "fake-large", "sessions": "fake-small"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(made["bot"]["models"]["bot"], "fake-large", "{made:#}");
+    send(&user, &id, "hello");
+    eventually("the bot's answer", || {
+        said(&user, &id).contains("Hello from the bot.")
+    });
+    let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+    assert_eq!(shown["agent"]["chosen"]["model"], "fake-large", "{shown:#}");
+
+    // Its own model changed: the others stay, and its next turn opens on the new one.
+    user.call(
+        "bot.set",
+        json!({"bot": id, "models": {"bot": "fake-small", "sessions": "fake-small"}}),
+    )
+    .unwrap();
+    let shown = user.call("bot.show", json!({"bot": id})).unwrap();
+    assert_eq!(shown["bot"]["models"]["bot"], "fake-small");
+    assert_eq!(shown["bot"]["models"]["sessions"], "fake-small");
+    let agent = user.call("agent.show", json!({"agent": id})).unwrap();
+    assert_eq!(agent["agent"]["chosen"]["model"], "fake-small", "{agent:#}");
+}
+
+#[test]
+fn a_bot_made_with_no_model_of_its_own_runs_on_its_providers_default() {
+    let user = user();
+    project(&user, "app");
+    let id = bot(&user, "Ada");
+    let shown = user.call("bot.show", json!({"bot": id})).unwrap();
+    assert_eq!(shown["bot"]["models"]["bot"], Value::Null, "{shown:#}");
+    let agent = user.call("agent.show", json!({"agent": id})).unwrap();
+    assert_eq!(agent["agent"]["chosen"]["model"], Value::Null, "{agent:#}");
+}
