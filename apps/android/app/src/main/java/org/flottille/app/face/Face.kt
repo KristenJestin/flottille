@@ -33,6 +33,10 @@ import kotlinx.coroutines.flow.collectLatest
 val FaceExpressionKey = SemanticsPropertyKey<String>("FaceExpression")
 private var SemanticsPropertyReceiver.faceExpression by FaceExpressionKey
 
+/** Whether a face has a mouth, for the tests. */
+val FaceMouthKey = SemanticsPropertyKey<Boolean>("FaceMouth")
+private var SemanticsPropertyReceiver.faceMouth by FaceMouthKey
+
 /** Told of each drawing a face builds: the tests count them. None in the app. */
 internal val LocalFaceFrames = staticCompositionLocalOf<((Drawing) -> Unit)?> { null }
 
@@ -112,6 +116,7 @@ private class FaceHolder(val life: Life, var alive: Boolean) {
         for ((slice, share) in drawing.shimmer) add(slice, colourOf(WHITE, share * alpha))
         for (eye in drawing.eyes) add(eye, colourOf(EYE_INK, alpha))
         for ((glint, share, _) in drawing.glints) add(glint, colourOf(WHITE, share * alpha))
+        add(drawing.mouth, colourOf(EYE_INK, drawing.mouthAlpha * alpha))
         version += 1
         frames?.invoke(drawing)
     }
@@ -133,7 +138,8 @@ private class FaceHolder(val life: Life, var alive: Boolean) {
  *
  * [id] is the stable identity of what the face stands for, never a place in a list: its life is
  * seeded by it. [label] says its expression to a screen reader; off where the state is said beside
- * it already (a bot's row, its page's header).
+ * it already (a bot's row, its page's header). [mouth] gives it a mouth, each expression's own with
+ * its own motion; turned on or off, it grows in or out while the eyes make room.
  */
 @Composable
 fun Face(
@@ -146,11 +152,13 @@ fun Face(
     side: Dp = size.side.dp,
     alive: Boolean = false,
     label: Boolean = true,
+    mouth: Boolean = false,
 ) {
     val rgb = rgbOf(colour)
-    val holder = remember(id, size) { FaceHolder(Life(seedOf(id), expression, head, rgb, size), alive) }
+    // A first look is simply there, its mouth with it.
+    val holder = remember(id, size) { FaceHolder(Life(seedOf(id), expression, head, rgb, size).apply { setMouth(mouth, 0.0, true) }, alive) }
     holder.frames = LocalFaceFrames.current
-    LaunchedEffect(holder, expression, head, colour, alive) {
+    LaunchedEffect(holder, expression, head, colour, alive, mouth) {
         val scale = coroutineContext[MotionDurationScale]
         // Read as state: the system's animations turned off while the face lives stop it.
         snapshotFlow { scale?.scaleFactor == 0f }.collectLatest { still ->
@@ -158,12 +166,13 @@ fun Face(
             holder.alive = alive
             val life = holder.life
             // The first frame anchors the face's time; a change starts on the frame it is seen.
-            if (holder.epoch < 0 || still || life.state != expression || !life.headIs(head) || !life.colourIs(rgb)) {
+            if (holder.epoch < 0 || still || life.state != expression || !life.headIs(head) || !life.colourIs(rgb) || !life.mouthIs(mouth)) {
                 withFrameNanos { nanos ->
                     val t = holder.at(nanos)
                     life.set(expression, t, alive && !still, still)
                     life.setHead(head, t, still)
                     life.setColour(rgb, t, still)
+                    life.setMouth(mouth, t, still)
                     holder.tick(nanos)
                 }
             }
@@ -192,6 +201,7 @@ fun Face(
             .graphicsLayer()
             .semantics {
                 faceExpression = expression.name
+                faceMouth = mouth
                 if (label) contentDescription = expression.label
             },
     ) {
