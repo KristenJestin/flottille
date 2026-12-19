@@ -239,7 +239,8 @@ class Drawing internal constructor(
 
 /** Whether a still face glances now and then in `e`: its eyes are open and nothing else moves. */
 private fun glancesWhenStill(e: Expression): Boolean =
-    e == Expression.Thinking || e == Expression.Busy || e == Expression.Asking || e == Expression.Done || e == Expression.Error
+    e == Expression.Thinking || e == Expression.Busy || e == Expression.Asking || e == Expression.Done ||
+        e == Expression.Error || e == Expression.Awake
 
 private fun sleepy(e: Expression): Boolean = e == Expression.Asleep || e == Expression.Offline
 
@@ -422,7 +423,11 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
         val e = expressionDef(state)
         val beat = entryLength(prev, state)
         val blinking = t - blink.start < ONE_BLINK + if (blink.double) Timing.BLINK_DOUBLE_GAP + ONE_BLINK else 0.0
-        val stillLife = if (e.idle == Idle.Fume) fuming(t) else glancesWhenStill(state) && t - idling.gaze.t0 < GLANCE
+        val stillLife = when (e.idle) {
+            Idle.Fume -> fuming(t)
+            Idle.Breathe -> breathing(t)
+            else -> glancesWhenStill(state) && t - idling.gaze.t0 < GLANCE
+        }
         return t - t0 < maxOf(len, beat) ||
             blinking ||
             stillLife ||
@@ -435,11 +440,11 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
     /** Whether it moves for ever (an alive face's life, a loading), not only for a while. */
     fun endless(alive: Boolean): Boolean = to.pose.load > 0.0 || (alive && expressionDef(state).idle != Idle.None)
 
-    /** When a still face's next event is due (a blink, a glance, a fume), if it has one. */
+    /** When a still face's next event is due (a blink, a glance, a fume, a breath), if it has one. */
     fun nextEvent(): Double? {
         val e = expressionDef(state)
         val life = when {
-            e.idle == Idle.Fume -> idling.eventAt
+            e.idle == Idle.Fume || e.idle == Idle.Breathe -> idling.eventAt
             glancesWhenStill(state) -> idling.glanceAt
             else -> Double.POSITIVE_INFINITY
         }
@@ -572,6 +577,14 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
                 out.sy += f.sy
             }
             Idle.Wave -> out.sy = 0.015 * sin(TAU * t / Timing.WAVE_PERIOD)
+            Idle.Glance -> {
+                val g = glance(t)
+                out.gx += g.gx
+                out.gy += g.gy
+                out.yaw = g.yaw
+                out.pitch = g.pitch
+                out.roll += g.roll
+            }
             Idle.None -> {}
         }
         return out to rollMul
@@ -599,16 +612,48 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
     /** Whether the fume at rest is under way at `t`. */
     private fun fuming(t: Double): Boolean = t - idling.eventStart + Timing.FUME_TREMBLE_FROM < FUME_LENGTH
 
+    /** Asleep and still, one slow breath every 7 to 13 s: in and out, nothing at both ends. */
+    private fun breatheAgain(t: Double): Pose {
+        if (t >= idling.eventAt) {
+            idling.eventStart = t
+            idling.eventAt = t + rand.within(Timing.STILL_BREATH_EVERY)
+        }
+        val out = Pose()
+        if (breathing(t)) {
+            // As deep as an alive face's breath, from its bottom to its top and back.
+            val b = 2.0 * bump((t - idling.eventStart) / Timing.BREATH_PERIOD)
+            out.sy = 0.028 * b
+            out.sx = -0.012 * b
+            out.bob = -0.3 * b
+            out.pitch = 0.04 * b
+        }
+        return out
+    }
+
+    /** Whether a still face's breath is under way at `t`. */
+    private fun breathing(t: Double): Boolean {
+        val d = t - idling.eventStart
+        return d >= 0.0 && d < Timing.BREATH_PERIOD
+    }
+
     /**
      * The life of a still face: no drift and no breathing, which would draw every frame, but now
-     * and then a glance with the head following (an expression with open eyes), or the fume
-     * (blocked). Between them it is at rest.
+     * and then a glance with the head following (an expression with open eyes), the fume
+     * (blocked) or a slow breath (asleep). Between them it is at rest.
      */
     private fun stillLife(t: Double): Pose {
         val e = expressionDef(state)
+        return when {
+            e.idle == Idle.Fume -> fumeAgain(t)
+            e.idle == Idle.Breathe -> breatheAgain(t)
+            glancesWhenStill(state) -> glance(t)
+            else -> Pose()
+        }
+    }
+
+    /** A glance now and then, every 3 to 8 s: the eyes elsewhere, the head following and tilting. */
+    private fun glance(t: Double): Pose {
         val out = Pose()
-        if (e.idle == Idle.Fume) return fumeAgain(t)
-        if (!glancesWhenStill(state)) return out
         if (t >= idling.glanceAt) {
             val to = P(rand.within(Timing.STILL_GLANCE_AREA[0]), rand.within(Timing.STILL_GLANCE_AREA[1]))
             idling.gaze.retarget(to, t)

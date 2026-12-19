@@ -32,7 +32,7 @@ class FaceFixtureTest {
     private val sizes = listOf(
         FaceSize.Mini to "mini", FaceSize.Tiny to "tiny", FaceSize.Small to "small", FaceSize.Medium to "medium", FaceSize.Large to "large",
     )
-    private val idles = listOf(Idle.Breathe, Idle.Ponder, Idle.Scan, Idle.Ask, Idle.None, Idle.Wave, Idle.Sway, Idle.Tremble, Idle.Fume)
+    private val idles = listOf(Idle.Breathe, Idle.Ponder, Idle.Scan, Idle.Ask, Idle.None, Idle.Wave, Idle.Sway, Idle.Tremble, Idle.Fume, Idle.Glance)
 
     private fun flat(points: List<P>): List<Double> = points.flatMap { listOf(it.x, it.y) }
 
@@ -72,6 +72,7 @@ class FaceFixtureTest {
             put("FUME_EVERY", FUME_EVERY.toList())
             put("STILL_GLANCE_EVERY", STILL_GLANCE_EVERY.toList())
             put("STILL_GLANCE_AREA", STILL_GLANCE_AREA.flatMap { it.toList() })
+            put("STILL_BREATH_EVERY", STILL_BREATH_EVERY.toList())
             put("COVER", COVER)
         }
         put("TOP", TOP.toDouble())

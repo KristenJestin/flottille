@@ -445,10 +445,10 @@ impl Life {
                 } else {
                     0.0
                 };
-        let still_life = if e.idle == Idle::Fume {
-            self.fuming(t)
-        } else {
-            glances_when_still(self.state) && t - self.idling.gaze.t0 < GLANCE
+        let still_life = match e.idle {
+            Idle::Fume => self.fuming(t),
+            Idle::Breathe => self.breathing(t),
+            _ => glances_when_still(self.state) && t - self.idling.gaze.t0 < GLANCE,
         };
         t - self.t0 < self.len.max(beat)
             || blinking
@@ -459,10 +459,10 @@ impl Life {
             || (alive && e.idle != Idle::None)
     }
 
-    /// When a still face's next event is due (a blink, a glance, a fume), if it has one.
+    /// When a still face's next event is due (a blink, a glance, a fume, a breath), if it has one.
     pub(crate) fn next_event(&self) -> Option<f64> {
         let e = expression_def(self.state);
-        let life = if e.idle == Idle::Fume {
+        let life = if matches!(e.idle, Idle::Fume | Idle::Breathe) {
             self.idling.event_at
         } else if glances_when_still(self.state) {
             self.idling.glance_at
@@ -633,6 +633,14 @@ impl Life {
             Idle::Wave => {
                 out.sy = 0.015 * (TAU_ * t / WAVE_PERIOD).sin();
             }
+            Idle::Glance => {
+                let g = self.glance(t);
+                out.gx += g.gx;
+                out.gy += g.gy;
+                out.yaw = g.yaw;
+                out.pitch = g.pitch;
+                out.roll += g.roll;
+            }
             Idle::None => {}
         }
         (out, roll_mul)
@@ -662,18 +670,47 @@ impl Life {
         t - self.idling.event_start + FUME_TREMBLE_FROM < FUME_LENGTH
     }
 
+    /// Asleep and still, one slow breath every 7 to 13 s: in and out, nothing at both ends.
+    fn breathe_again(&mut self, t: f64) -> Pose {
+        if t >= self.idling.event_at {
+            self.idling.event_start = t;
+            self.idling.event_at = t + self.rand.within(STILL_BREATH_EVERY);
+        }
+        let mut out = Pose::default();
+        if self.breathing(t) {
+            // As deep as an alive face's breath, from its bottom to its top and back.
+            let b = 2.0 * bump((t - self.idling.event_start) / BREATH_PERIOD);
+            out.sy = 0.028 * b;
+            out.sx = -0.012 * b;
+            out.bob = -0.3 * b;
+            out.pitch = 0.04 * b;
+        }
+        out
+    }
+
+    /// Whether a still face's breath is under way at `t`.
+    fn breathing(&self, t: f64) -> bool {
+        let d = t - self.idling.event_start;
+        (0.0..BREATH_PERIOD).contains(&d)
+    }
+
     /// The life of a still face: no drift and no breathing, which would draw every frame, but
-    /// now and then a glance with the head following (an expression with open eyes), or the
-    /// fume (blocked). Between them it is at rest.
+    /// now and then a glance with the head following (an expression with open eyes), the fume
+    /// (blocked) or a slow breath (asleep). Between them it is at rest.
     fn still_life(&mut self, t: f64) -> Pose {
         let e = expression_def(self.state);
+        match e.idle {
+            Idle::Fume => self.fume_again(t),
+            Idle::Breathe => self.breathe_again(t),
+            _ if glances_when_still(self.state) => self.glance(t),
+            _ => Pose::default(),
+        }
+    }
+
+    /// A glance now and then, every 3 to 8 s: the eyes to a point around their resting gaze, the
+    /// head following and tilting a little towards it.
+    fn glance(&mut self, t: f64) -> Pose {
         let mut out = Pose::default();
-        if e.idle == Idle::Fume {
-            return self.fume_again(t);
-        }
-        if !glances_when_still(self.state) {
-            return out;
-        }
         if t >= self.idling.glance_at {
             let to = [
                 self.rand.within(STILL_GLANCE_AREA[0]),
@@ -955,6 +992,7 @@ fn glances_when_still(e: Expression) -> bool {
             | Expression::Asking
             | Expression::Done
             | Expression::Error
+            | Expression::Awake
     )
 }
 

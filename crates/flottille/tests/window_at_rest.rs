@@ -4124,8 +4124,22 @@ fn face_bot(user: &User, default: bool) -> String {
         .to_owned()
 }
 
+/// Ten seconds of a window at rest but for a bot's face at rest, which lives (#2047): frames for
+/// its blinks and glances alone, and the shell not rendered again for them.
+fn only_the_faces_frames(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let before = shell.read_with(cx, |shell, _| shell.renders());
+    let (_, asked) = frames_at_rest(shell, cx);
+    assert!(asked > 0, "the face at rest lives");
+    assert!(asked < 625 / 2, "frames only for its events: {asked}");
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.renders()),
+        before,
+        "the shell is not rendered again for a face"
+    );
+}
+
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_face_bots_session_row_once_its_bot_rests(
+fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_row_once_its_bot_rests(
     cx: &mut TestAppContext,
 ) {
     let user = User::with_fake_agent();
@@ -4172,7 +4186,7 @@ fn the_window_draws_no_frame_at_rest_on_a_face_bots_session_row_once_its_bot_res
     });
     cx.update(|window, cx| window.click(session_id(&id), cx));
 
-    // Its turn ends: the bot rests, and so does the face on the row.
+    // Its turn ends: the bot rests, and the face on the row is awake.
     std::fs::write(user.path("fake").join("release"), "").unwrap();
     eventually("the bot at rest", || {
         user.call("bot.list", json!({})).unwrap()["bots"][0]["state"] == "at_rest"
@@ -4180,15 +4194,11 @@ fn the_window_draws_no_frame_at_rest_on_a_face_bots_session_row_once_its_bot_res
     settle(&shell, cx);
     past_the_pulse(&shell, cx);
 
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
+    only_the_faces_frames(&shell, cx);
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_face_bots_page(cx: &mut TestAppContext) {
+fn the_window_draws_only_the_faces_frames_on_a_face_bots_page_at_rest(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
     let bot = face_bot(&user, true);
@@ -4200,11 +4210,7 @@ fn the_window_draws_no_frame_at_rest_on_a_face_bots_page(cx: &mut TestAppContext
     settle(&shell, cx);
     past_the_pulse(&shell, cx);
 
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
+    only_the_faces_frames(&shell, cx);
 }
 
 #[gpui_kit::test]

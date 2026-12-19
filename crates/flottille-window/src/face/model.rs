@@ -167,6 +167,11 @@ pub(crate) mod timing {
     pub(crate) const STILL_GLANCE_AREA: [[f64; 2]; 2] = [[-0.45, 0.45], [-0.3, 0.25]];
     pub(crate) const STILL_GLANCE_ROLL: f64 = 5.0;
 
+    /// A still face's breath, Flottille's too: asleep, one slow breath (in and out over
+    /// `BREATH_PERIOD`, as deep as an alive face's) every 7 to 13 s, so that even it is not
+    /// frozen; nothing moves between two.
+    pub(crate) const STILL_BREATH_EVERY: [f64; 2] = [7.0, 13.0];
+
     pub(crate) const WAKE: f64 = 0.6;
     pub(crate) const BREATH_PERIOD: f64 = 4.3;
     pub(crate) const BREATH_DRIFT: f64 = 1.4;
@@ -700,6 +705,8 @@ pub(crate) enum Idle {
     Sway,
     Tremble,
     Fume,
+    /// A still face's glance, alive: now and then the eyes elsewhere, the head following.
+    Glance,
 }
 
 /// Where the head and the eyes rest: yaw, pitch in [-1, 1]; roll in degrees; gx, gy the gaze in
@@ -867,6 +874,13 @@ pub(crate) const fn expression_def(expression: super::Expression) -> ExpressionD
             },
             idle: Idle::Fume,
             glint: 0.8,
+            ..lively
+        },
+        // Flottille's and not the prototype's: a bot at rest is always on, so its face is
+        // awake, the eyes open on the resting look, blinking calmly and glancing now and then.
+        E::Awake => ExpressionDef {
+            idle: Idle::Glance,
+            blink: Some(([2.8, 7.0], 0.15)),
             ..lively
         },
     }

@@ -377,16 +377,23 @@ expression follows the bot's state:
 
 | The bot | Its face |
 |---|---|
-| at rest | asleep |
+| at rest | awake |
 | in a turn | thinking |
 | a question of its waits for the user | asking |
 | offline | offline |
 | its state not read yet | loading |
 
+A bot is always on and at rest most of the time, so at rest its face is awake: its eyes open on
+the resting look, blinking calmly and glancing now and then, its head following (an expression of
+Flottille's, not the prototype's). Asleep, the closed eyes breathing, is said by no state of a bot
+(none says its process was released), and offline keeps its dimmed face; a still face asleep, where
+it is drawn, takes one slow breath every 7 to 13 s, so that even it is not frozen.
+
 Its compaction is not seen, so it does not change the face. A face is still wherever a bot is
 shown: in the sidebar's rows (22 px), on its page's header (22 px) and beside a bell's group or a
 session's row it leads (14 px, the slot's own size). It blinks, now and then glances with its head
-following, and changes; asleep or offline, it draws no frame. Each face is a view of its own, so
+following, and changes, each face at its own times (its blinks and glances are seeded by its
+id); between two of them it draws no frame, and offline it draws none. Each face is a view of its own, so
 that a frame of it redraws it alone, not the list around it; a row drawn again keeps a face's built
 drawing when its pose did not change. The header's face is not alive (breathing, sways): GPUI
 draws the view around a face again from its last frame only where nothing in it is deferred and it
@@ -406,7 +413,7 @@ section's rows (22 dp) and alive on the bot's page (its header, 30 dp); its expr
 bot's state as in the window, and a screen reader hears the state once, in the words beside it.
 What a frame costs: a frame of a face draws its own layer again and recomposes nothing around it.
 A face keeps its drawing and its paths while what they are built from does not change, so a still
-face at rest builds nothing and asks for no frame. An alive face moves on every frame, so it builds
+face between its blinks and glances builds nothing and asks for no frame. An alive face moves on every frame, so it builds
 its outlines each time: about 65 µs on a desktop JVM (several times that on a phone) and a few
 thousand short-lived points, for the one face on the screen that lives; its paths are rewound, not
 made again. With the system's animations off it is a still, and it stops when they are turned off

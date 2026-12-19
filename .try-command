@@ -1,0 +1,1 @@
+bash -c cargo\ test\ -p\ flottille\ --test\ group_window_shell\ window_bot_face::\ 2\>\&1\ \|\ grep\ -E\ \"\^test\ \|test\ result\|panicked\|assert\"\ \|\ head\ -60\;\ cargo\ test\ -p\ flottille\ --test\ group_window_work\ --\ window_face::\ window_at_rest::the_window_draws_only_the_faces\ 2\>\&1\ \|\ grep\ -E\ \"\^test\ \|test\ result\|panicked\|assert\"\ \|\ head\ -80 
