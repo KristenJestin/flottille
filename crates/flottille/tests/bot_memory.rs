@@ -159,8 +159,56 @@ fn no_note_waiting(user: &User) {
     });
 }
 
+/// What the bot was told of how the user wants the wiki of `app` written, one note each:
+/// distinct enough that the writer finds none close to another.
+const DOCS_WAY: [&str; 3] = [
+    "The app wiki is written in French, in a wiki voice",
+    "Rewrite borrowed text, never copy it",
+    "Each draft waits for the user's validation",
+];
+
 #[test]
-fn a_bots_note_about_a_project_lands_in_its_memory_tagged_with_the_bot_and_a_session_recalls_it() {
+fn a_bots_three_notes_on_how_the_user_wants_a_projects_docs_written_are_its_own_memory() {
+    // The writer leaves the scope out, as its guide says of a bot's notes.
+    let writes: Vec<Value> = DOCS_WAY
+        .iter()
+        .enumerate()
+        .map(|(at, title)| {
+            memory(json!({"action": "write", "type": "lesson", "title": title,
+                "notes": [format!("N-{}", at + 1)]}))
+        })
+        .collect();
+    let notes: Vec<Value> = DOCS_WAY
+        .iter()
+        .map(|text| memory(json!({"action": "note", "text": text})))
+        .chain([json!({"say": "Noted the docs."})])
+        .collect();
+    let user = user(json!([
+        {"when": BATCH, "do": writes},
+        {"when": "NOTE-DOCS", "do": notes}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(&user, &ada, "NOTE-DOCS", "Noted the docs.");
+    no_note_waiting(&user);
+
+    let own = listed(&user, json!({"bot": ada}));
+    let mut titles: Vec<&str> = own.iter().filter_map(|e| e["title"].as_str()).collect();
+    titles.sort();
+    let mut expected = DOCS_WAY.to_vec();
+    expected.sort();
+    assert_eq!(titles, expected, "{own:#?}");
+    for entry in &own {
+        assert_eq!(entry["scope"], "bot", "{entry}");
+        assert_eq!(entry["noted_by"][0]["bot"], "Ada", "{entry}");
+    }
+    for project in ["app", "kit"] {
+        let entries = listed(&user, json!({"project": project, "scope": "project"}));
+        assert!(entries.is_empty(), "{project}: {entries:#?}");
+    }
+}
+
+#[test]
+fn a_bots_note_is_never_filed_into_a_projects_memory() {
     let user = user(json!([
         {"when": BATCH, "do": [memory(json!({"action": "write", "type": "decision",
             "scope": "project", "project": "kit",
@@ -171,39 +219,20 @@ fn a_bots_note_about_a_project_lands_in_its_memory_tagged_with_the_bot_and_a_ses
             memory(json!({"action": "note",
                 "text": "kit releases are cut on Fridays only",
                 "why": "the store reviews builds over the weekend"})),
-            {"say": "Noted about kit."}]},
-        {"when": "RECALL-FRIDAYS", "do": [
-            memory(json!({"action": "recall", "words": "Fridays"})),
-            {"say": "recalled"}]}
+            {"say": "Noted about kit."}]}
     ]));
     let ada = bot(&user, "Ada", json!("all"));
     tell(&user, &ada, "NOTE-KIT", "Noted about kit.");
-    no_note_waiting(&user);
-
-    // In kit's memory, though the bot's home is app, tagged with the bot.
-    let kit = listed(&user, json!({"project": "kit", "scope": "project"}));
-    assert_eq!(kit.len(), 1, "{kit:#?}");
-    let entry = &kit[0];
-    assert_eq!(entry["scope"], "project", "{entry}");
-    assert_eq!(entry["project"], "kit", "{entry}");
-    assert_eq!(entry["by"], "writer", "{entry}");
-    assert_eq!(entry["noted_by"][0]["agent"], ada.as_str(), "{entry}");
-    assert_eq!(entry["noted_by"][0]["bot"], "Ada", "{entry}");
-    assert!(
-        listed(&user, json!({"project": "app", "scope": "project"}))
+    eventually("the writer's write refused", || {
+        answers(&user)
             .iter()
-            .all(|entry| entry["type"] != "decision")
-    );
+            .any(|answer| answer.contains("nothing is filed into a project's memory"))
+    });
 
-    // A session of kit recalls it, said as noted by the bot.
-    let before = answers(&user).len();
-    session(&user, "kit", "RECALL-FRIDAYS");
-    let recalled = answers_since(&user, before);
-    assert!(
-        recalled.contains("Releases of kit are cut on Fridays only"),
-        "{recalled}"
-    );
-    assert!(recalled.contains("noted by Ada"), "{recalled}");
+    for project in ["app", "kit"] {
+        let entries = listed(&user, json!({"project": project, "scope": "project"}));
+        assert!(entries.is_empty(), "{project}: {entries:#?}");
+    }
 }
 
 #[test]
@@ -506,10 +535,9 @@ fn a_bots_session_lost_and_renewed_gets_a_digest_holding_what_it_noted_since_its
 }
 
 #[test]
-fn removing_a_bot_removes_its_own_memory_and_keeps_what_it_noted_in_projects() {
+fn removing_a_bot_removes_its_own_memory_and_keeps_the_projects() {
     let user = user(json!([
         {"when": BATCH, "do": [memory(json!({"action": "write", "type": "lesson",
-            "scope": "project", "project": "kit",
             "title": "The kit mirror is read only on Sundays", "notes": ["N-1"]}))]},
         {"when": "NOTE-KIT", "do": [
             memory(json!({"action": "note", "text": "The kit mirror is read only on Sundays"})),
@@ -518,26 +546,36 @@ fn removing_a_bot_removes_its_own_memory_and_keeps_what_it_noted_in_projects() {
     let ada = bot(&user, "Ada", json!("all"));
     tell(&user, &ada, "NOTE-KIT", "Noted about kit.");
     no_note_waiting(&user);
-    let own = user
+    user.call(
+        "memory.write",
+        json!({"scope": "bot", "bot": ada, "type": "memo",
+            "title": "Report to the user in three lines"}),
+    )
+    .unwrap();
+    let project = user
         .call(
             "memory.write",
-            json!({"scope": "bot", "bot": ada, "type": "memo",
-                "title": "Report to the user in three lines"}),
+            json!({"scope": "project", "project": "kit", "type": "memo",
+                "title": "The kit mirror lives on the backup host"}),
         )
         .unwrap()["entry"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let noted = listed(&user, json!({"project": "kit", "scope": "project"}));
-    assert_eq!(noted.len(), 1, "{noted:#?}");
+    let own: Vec<String> = listed(&user, json!({"bot": ada}))
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(own.len(), 2, "{own:#?}");
 
     user.call("bot.remove", json!({"bot": ada})).unwrap();
 
-    assert!(user.call("memory.show", json!({"id": own})).is_err());
+    for id in &own {
+        assert!(user.call("memory.show", json!({"id": id})).is_err(), "{id}");
+    }
     let kept = listed(&user, json!({"project": "kit", "scope": "project"}));
     assert_eq!(kept.len(), 1, "{kept:#?}");
-    assert_eq!(kept[0]["id"], noted[0]["id"]);
-    assert_eq!(kept[0]["noted_by"][0]["bot"], "Ada", "{}", kept[0]);
+    assert_eq!(kept[0]["id"], project.as_str());
 }
 
 /// The prompts of the memory writer's runs.

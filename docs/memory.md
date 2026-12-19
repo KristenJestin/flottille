@@ -659,26 +659,29 @@ confirm)**:
 A bot (`docs/bots.md`) works across projects for months. Its memory is built on the one above, and
 there are **three kinds of memory**, each with one role (#1967):
 
-1. **A project's memory**, shared by everything that works on the project, sessions and bots alike.
-   A bot's note about a project goes there, tagged with the bot: its entry's `noted_by` says the
-   bot's name, and the window says "noted by Dev". What a bot learns of a project serves its
-   sessions, and what the sessions learn serves the bot.
+1. **A project's memory**, shared by everything that works on the project, sessions and bots alike:
+   a bot reads it, and what the sessions learn serves the bot. Nothing of a bot's notes is filed
+   there (#2065); how a bot's knowledge could serve a project's sessions is an open question, to be
+   designed later.
 2. **The global memory**, read by every session and every bot, as above.
-3. **The bot's own memory**: what concerns that bot's role and way of working (how the user wants
-   it to report, what it may do alone, its habits). Only that bot reads it: no other bot and no
+3. **The bot's own memory**: how that bot works for the user (how the user wants a thing done, even
+   in a project, where things are, how it reports, what it may do alone, its habits). Only that bot reads it: no other bot and no
    session, in any recall, with any argument. Its entries are of the scope `bot`, of no project,
    kept on the bot's machine and never sent to the hub; their ids are `M-<n>`, as a project's.
-   Removing the bot removes them; what it noted in a project's memory stays there.
+   Removing the bot removes them; a project's memory stays as it is.
 
 The bot's notebook stays apart: it is its working state, not memory (`docs/bots.md`, "Its
 notebook").
 
-- **Where a note goes.** A bot notes as any agent does (`memory note`), and the memory writer files
-  it: a batch of a bot's notes says so, with the projects of its scope, and the writer sorts each
-  note to a project's memory (`scope: "project"`, with `project`, one of the projects of its scope,
-  its home when left out), the global memory, or the bot's own (`scope: "bot"`), by what the note is
-  about. When in doubt between the bot's own and a project's, it is the project's. An entry of the
-  bot's own has no files; the writer's search, updates, replacements and links stay within it.
+- **Where a note goes** (#2065). A bot notes as any agent does (`memory note`), and the memory writer
+  files it: a batch of a bot's notes says so, and each note goes to **the bot's own memory**
+  (`scope: "bot"`, the default of a bot's batch), even one that names a project: a bot told how the
+  user wants a project's wiki written (in French, rewritten rather than copied, a draft until
+  validated) and where its repository is keeps all of it as its own, since it is how it works for
+  the user. Only what holds for the user anywhere may go to the global memory, by its rule; a
+  write of a bot's note with `scope: "project"` is refused. When in doubt, it is the bot's own. An
+  entry of the bot's own has no files; the writer's search, updates, replacements and links stay
+  within it.
 - **What a bot recalls**: the projects of its scope this machine has whose memory is on, the global
   entries and its own (`recall`'s `scope`: `project`, `global`, `bot` or `both`, the default);
   `show` gives one of those, any other id unknown. The memory of its home project must be on, as a
@@ -706,10 +709,13 @@ notebook").
 - **Machines are one**: a bot runs on one machine, and its `memory` calls run there through the
   same code as on any machine; its own memory is in that machine's store, and the window asks that
   machine for it.
-- **In the window**: a project's Memory tab and the global list say "noted by <bot>" on an entry
-  filed from a bot's note. A bot's own memory is in its page's "⋯" → Memory: the list and the
-  actions of a project's Memory tab (Pin, Edit, Move, Copy to my rules, Remove, New entry), its
-  entries alone, with no Scope filter; a new entry there is of its memory.
+- **In the window**: a global entry filed from a bot's note says "noted by <bot>". A bot's own
+  memory is in its page's "⋯" → Memory: the list and the actions of a project's Memory tab (Pin,
+  Edit, Move, Copy to my rules, Remove, New entry), its entries alone, with no Scope filter; a new
+  entry there is of its memory. Above the list, what is pending, so that a note the bot made never
+  vanishes without a trace: its notes the writer has not filed yet (`3 notes waiting to be filed`),
+  why when a batch failed, and **File now**, as Settings' memory tab has them; the line unfolds
+  while notes wait and folds away once they are filed.
 - **On the command line** (`docs/cli.md`, "The memory"): `memory list --bot <bot>` lists its own
   memory, `memory write --bot <bot>` writes in it, and `memory move <id> --to-bot <bot>` moves an
   entry of its machine into it, each through the same methods as the window, asked of the bot's
