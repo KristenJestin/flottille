@@ -10514,7 +10514,7 @@ impl Shell {
             .actions_of(machine.as_deref())
             .unwrap_or_else(|| self.actions.clone());
         let reply = self.reply_for(&bot.id, &bot.id, &bot.home, machine.clone(), window, cx);
-        reply.update(cx, |reply, _| reply.to_bot());
+        reply.update(cx, |reply, cx| reply.to_bot(&bot.name, window, cx));
         let dock = self
             .docks
             .entry(bot.id.clone())

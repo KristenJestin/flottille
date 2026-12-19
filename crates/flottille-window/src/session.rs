@@ -58,8 +58,8 @@ use crate::browsers::{BrowserCard, BrowserList};
 use crate::commands::{CommandInfo, spaced};
 use crate::conversation::{
     Activity, Block, COMPACTED_KIND, COMPACTION_FAILED_KIND, Call, CallState, Change,
-    ConnectionReview, Conversation, DiffLine, Ending, MEMORY_KIND, MemoryCall,
-    STARTED_SESSION_KIND, Summary, TIME_LOGGING_KIND, USER, VaultAsk, WOKEN_BY_KIND, in_sight,
+    ConnectionReview, Conversation, DiffLine, Ending, MEMORY_KIND, MemoryCall, ROUTINE_KIND,
+    STARTED_SESSION_KIND, Summary, TIME_LOGGING_KIND, USER, VaultAsk, WAKE_KIND, WOKEN_BY_KIND,
     is_hidden,
 };
 use crate::end_led::{self, LedEnd};
@@ -115,6 +115,26 @@ pub fn end_sentence(count: usize) -> String {
 
 /// The reply field's placeholder and its send button's tooltip: the field writes to the root.
 pub const REPLY_PLACEHOLDER: &str = "Reply…";
+
+/// The placeholder of a bot's composer: `Write to Ada…`.
+pub fn bot_placeholder(name: &str) -> String {
+    format!("Write to {name}…")
+}
+
+/// What a bot's page says before anything was said: what to write to it.
+pub fn bot_empty(name: &str) -> String {
+    format!(
+        "Tell {name} what you want done: it launches sessions in its scope, follows them, and \
+         writes here when one lands or needs you."
+    )
+}
+
+/// What a bot's page says over its composer while its machine is off (`holding`: `server offline
+/// since 22:14`, as the pages of that machine say it).
+pub fn bot_off(name: &str, holding: &str) -> String {
+    let (machine, state) = holding.split_once(' ').unwrap_or((holding, "off"));
+    format!("{name} runs on {machine}, which is {state}: write to it once it is back.")
+}
 pub const SEND: &str = "Send";
 /// What the chip that resumes the session at its quota's reset does (its tooltip).
 const QUOTA_HINT: &str = "Its quota is spent: at the reset, Flottille tells it to continue where it stopped. Only this session; Settings, Agents holds the default.";
@@ -1048,6 +1068,10 @@ impl SessionPage {
         let machine = head.as_ref().and_then(|head| head.bot.machine.clone());
         self.bot_tasks
             .update(cx, |list, _| list.set_machine(machine));
+        // Once, when it becomes a bot's page: its head is set again at each change of its state.
+        if head.is_some() && self.bot.is_none() {
+            self.conversation.update(cx, |view, _| view.model.set_bot());
+        }
         self.bot = head;
         cx.notify();
     }
@@ -1064,6 +1088,11 @@ impl SessionPage {
 
     pub fn is_bot(&self) -> bool {
         self.bot.is_some()
+    }
+
+    /// The name of the bot whose page this is.
+    pub fn bot_name(&self) -> Option<&str> {
+        self.bot.as_ref().map(|head| head.bot.name.as_str())
     }
 
     pub fn project(&self) -> &str {
@@ -4325,6 +4354,36 @@ impl Render for SessionPage {
                 },
             ))
             .children(helpers)
+            // A bot whose machine is off: said over its composer while it is, folding away once
+            // it is back.
+            .child(presence_of(
+                "bot-off-line",
+                self.bot.as_ref().and_then(|head| {
+                    crate::machines::held(cx)
+                        .filter(|holding| holding.offline)
+                        .map(|holding| SharedString::from(bot_off(&head.bot.name, &holding.line)))
+                }),
+                move |said| {
+                    div()
+                        .id("bot-off")
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .pb(space::SM)
+                        .mono(12.)
+                        .text_color(p.faint)
+                        .aria_label(said.clone())
+                        .child(
+                            icon(Icon::Clock)
+                                .size(px(12.))
+                                .flex_none()
+                                .text_color(p.faint),
+                        )
+                        .child(div().min_w_0().child(said))
+                        .test_support()
+                        .into_any_element()
+                },
+            ))
             // While a reload waits for the turn to end; it folds away once it ended.
             .child(presence_of(
                 "session-reload-after-turn-line",
@@ -5286,7 +5345,7 @@ impl ConversationView {
     /// Places the row `at`, just added at the end: a row of its own, or the last group grows
     /// by it. Whether a new segment was made.
     fn place(&mut self, at: usize) -> bool {
-        let prose = in_sight(&self.model.blocks()[at]);
+        let prose = self.model.in_sight(at);
         if !prose
             && let Some(Segment::Group(group)) = self.segments.last_mut()
             && group.rows.end == at
@@ -6699,7 +6758,62 @@ impl Render for ConversationView {
         let p = palette(cx);
         let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let id = SharedString::from(format!("conversation-{}", self.id));
-        if self.rows.is_empty() && !self.earlier && self.pending.is_empty() {
+        let nothing = self.rows.is_empty() && !self.earlier && self.pending.is_empty();
+        // A bot's page says what to write to it until something is said, folding away at the
+        // first message.
+        if let Some(name) = self
+            .page
+            .upgrade()
+            .and_then(|page| page.read(cx).bot_name().map(str::to_owned))
+        {
+            let said = SharedString::from(bot_empty(&name));
+            let shown = nothing && self.is_read(cx);
+            return div()
+                .id(id)
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .child(presence(
+                    SharedString::from(format!("bot-empty-line-{}", self.id)),
+                    shown,
+                    div()
+                        .max_w(px(780.))
+                        .w_full()
+                        .mx_auto()
+                        .px(if narrow { space::LG } else { space::XXL })
+                        .pt(if narrow { space::XL } else { space::XXL })
+                        .child(
+                            div()
+                                .id("bot-empty")
+                                .text_color(p.mute)
+                                .whitespace_normal()
+                                .aria_label(said.clone())
+                                .child(said)
+                                .test_support(),
+                        ),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(
+                            list(
+                                self.list.clone(),
+                                cx.processor(|this, ix, window, cx| {
+                                    this.render_item(ix, window, cx)
+                                }),
+                            )
+                            .size_full(),
+                        )
+                        .child(self.to_end.clone()),
+                )
+                .child(self.loading.clone())
+                .test_support()
+                .into_any_element();
+        }
+        if nothing {
             // Nothing was said only once the history says so: until then it is being read.
             let read = self.is_read(cx);
             let empty = fade(
@@ -9280,6 +9394,75 @@ impl Row {
                     .test_support()
                     .into_any_element()
             }
+            // On a bot's page, as its prototype draws it: who it comes from, which opens that
+            // session, over the report, read whole.
+            Block::Report { session, .. }
+                if self
+                    .page
+                    .upgrade()
+                    .is_some_and(|page| page.read(cx).is_bot()) =>
+            {
+                let page = self.page.upgrade();
+                let opens = page
+                    .as_ref()
+                    .and_then(|page| page.read(cx).peer_session(session.as_deref(), cx));
+                let shell = page.as_ref().map(|page| page.read(cx).shell.clone());
+                let said = SharedString::from(self.label().unwrap_or_default());
+                let head = div()
+                    .id(id("report-open"))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .id(id("report-from"))
+                            .min_w_0()
+                            .aria_label(said.clone())
+                            .child(said)
+                            .test_support(),
+                    )
+                    .child(
+                        icon(Icon::Next)
+                            .size(px(12.))
+                            .flex_none()
+                            .text_color(p.faint),
+                    );
+                let head = match opens {
+                    Some(opens) => hoverable(
+                        head.cursor_pointer().on_click(move |_, window, cx| {
+                            if let Some(shell) = &shell {
+                                let opens = opens.clone();
+                                shell
+                                    .update(cx, |shell, cx| {
+                                        shell.open(Selection::Session(opens), window, cx)
+                                    })
+                                    .ok();
+                            }
+                        }),
+                        move |d, t| d.text_color(mix(p.mute, p.text, t)),
+                    )
+                    .into_any_element(),
+                    None => head.text_color(p.mute).into_any_element(),
+                };
+                div()
+                    .id(id("report"))
+                    .child(
+                        Card::new().title(head).child(
+                            div()
+                                .id(id("report-text"))
+                                .px(space::LG)
+                                .pb(space::MD)
+                                .child(markdown_view(
+                                    id("report-region"),
+                                    &self.markdown,
+                                    self.scope,
+                                ))
+                                .test_support(),
+                        ),
+                    )
+                    .test_support()
+                    .into_any_element()
+            }
             // Folded to its one line until a click opens it.
             Block::Report { .. } => {
                 let turn = turning(id("report-toggle"), self.open, window, cx);
@@ -9431,12 +9614,54 @@ impl Row {
                     false => line,
                 }
             }
+            // A bot's routine ran: its name in a quiet line, what it said under it.
+            Block::Notice { kind, text } if kind == ROUTINE_KIND => {
+                let (line, summary) = text.split_once("\n\n").unwrap_or((text, ""));
+                let line = SharedString::from(line.to_owned());
+                let summary = SharedString::from(summary.trim().to_owned());
+                div()
+                    .id(id("routine"))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id(id("notice"))
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .mono(12.)
+                            .text_color(p.faint)
+                            .aria_label(line.clone())
+                            .child(
+                                icon(Icon::Clock)
+                                    .size(px(12.))
+                                    .flex_none()
+                                    .text_color(p.faint),
+                            )
+                            .child(div().min_w_0().child(line))
+                            .test_support(),
+                    )
+                    .when(!summary.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id(id("routine-summary"))
+                                .pt(space::SM)
+                                .whitespace_normal()
+                                .aria_label(summary.clone())
+                                .child(summary)
+                                .test_support(),
+                        )
+                    })
+                    .test_support()
+                    .into_any_element()
+            }
             // A delivery is one line, its kind and its first words, its whole text folded under
             // it until a click opens it; what woke the agent is its own line, the forge's text
             // folded under it.
             Block::Notice { kind, text } => {
+                let woke = kind == WAKE_KIND;
                 let whole_first =
-                    kind == WOKEN_BY_KIND || kind == COMPACTED_KIND || kind == MEMORY_KIND;
+                    woke || kind == WOKEN_BY_KIND || kind == COMPACTED_KIND || kind == MEMORY_KIND;
                 let (first, rest) = match (whole_first, text.split_once('\n')) {
                     (true, Some((first, rest))) => (first.trim().to_owned(), rest.trim()),
                     (true, None) => (text.trim().to_owned(), ""),
@@ -9456,8 +9681,20 @@ impl Row {
                     .gap(space::SM)
                     .mono(12.)
                     .when(foldable, |d| d.cursor_pointer())
+                    // What woke a bot leads with the mark that turns as it opens, its words its own.
+                    .when(woke, |d| {
+                        d.child(
+                            icon(Icon::Chevron)
+                                .size(px(12.))
+                                .flex_none()
+                                .text_color(p.faint)
+                                .with_transformation(Transformation::rotate(radians(
+                                    -FRAC_PI_2 * turn,
+                                ))),
+                        )
+                    })
                     // The digest's line says its kind in its own words: `Memory: 6 lines`.
-                    .when(kind != MEMORY_KIND, |d| {
+                    .when(kind != MEMORY_KIND && !woke, |d| {
                         d.child(div().flex_none().child(SharedString::from(kind.clone())))
                     })
                     .child(
@@ -9472,15 +9709,17 @@ impl Row {
                             .test_support(),
                     )
                     .when(foldable, |d| {
-                        d.child(
-                            icon(Icon::Chevron)
-                                .size(px(12.))
-                                .flex_none()
-                                .text_color(p.faint)
-                                .with_transformation(Transformation::rotate(radians(
-                                    -FRAC_PI_2 * turn,
-                                ))),
-                        )
+                        d.when(!woke, |d| {
+                            d.child(
+                                icon(Icon::Chevron)
+                                    .size(px(12.))
+                                    .flex_none()
+                                    .text_color(p.faint)
+                                    .with_transformation(Transformation::rotate(radians(
+                                        -FRAC_PI_2 * turn,
+                                    ))),
+                            )
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open = !this.open;
                             cx.notify();
@@ -13709,9 +13948,14 @@ impl crate::quotes::HoldsQuotes for Reply {
 }
 
 impl Reply {
-    /// Makes the composer a bot's: its messages go with `bot.send`.
-    pub fn to_bot(&mut self) {
+    /// Makes the composer the bot `name`'s: its messages go with `bot.send`, and its field says
+    /// whom it writes to.
+    pub fn to_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.to_bot = true;
+        let placeholder = bot_placeholder(name);
+        self.field.update(cx, |field, cx| {
+            field.set_placeholder(placeholder, window, cx)
+        });
     }
 
     pub fn new(
