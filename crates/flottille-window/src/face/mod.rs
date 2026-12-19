@@ -2,8 +2,9 @@
 //!
 //! The design is the prototype's (`docs/research/face.html`, "The model"), and so are its
 //! numbers: ten heads, filled with the caller's colour, any of which morphs into any other; round,
-//! near-black eyes and no mouth, an expression moving only the lids, the size and the place of
-//! the eyes; a white glint in each eye from 22 px, a second from 40 px; blinks; a flat face. A
+//! near-black eyes, an expression moving only the lids, the size and the place of the eyes, and a
+//! mouth as an option (`.mouth(true)`, the prototype v8's: each expression's own, with its own
+//! motion, morphing into the next as the eyes do); a white glint in each eye from 22 px, a second from 40 px; blinks; a flat face. A
 //! change from any expression to any other starts from what is on screen, with anticipation and
 //! overshoot; loading is the wave, with its shimmer, and never leaves the head.
 //!
@@ -192,7 +193,8 @@ impl FaceSize {
 ///
 /// The element is `<id>`, labelled with its expression. With `test-support`, it notes for the tests in `seen`
 /// how far its change is under `<id>`, its blink under `<id>-blink`, its head's tilt in degrees
-/// under `<id>-tilt`, its head's morph and the colour of its head under `<id>-head`, how many
+/// under `<id>-tilt`, its mouth's opacity under `<id>-mouth` (0 without one), its head's morph and
+/// the colour of its head under `<id>-head`, how many
 /// drawings it built under `<id>-builds`, and its head, by its place in [`Head::ALL`], under
 /// `<id>-shape`.
 #[derive(Clone, IntoElement, PartialEq)]
@@ -203,6 +205,7 @@ pub struct Face {
     expression: Expression,
     size: FaceSize,
     alive: bool,
+    mouth: bool,
 }
 
 impl Face {
@@ -214,7 +217,15 @@ impl Face {
             expression,
             size: FaceSize::Small,
             alive: false,
+            mouth: false,
         }
+    }
+
+    /// With a mouth or without (the default). Turning it on or off morphs: it grows in and fades
+    /// in, the eyes rising to make room.
+    pub fn mouth(mut self, mouth: bool) -> Self {
+        self.mouth = mouth;
+        self
     }
 
     pub fn size(mut self, size: FaceSize) -> Self {
@@ -314,17 +325,26 @@ impl RenderOnce for Face {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        let (expression, head, size, alive) = (self.expression, self.head, self.size, self.alive);
+        let (expression, head, size, alive, mouth) = (
+            self.expression,
+            self.head,
+            self.size,
+            self.alive,
+            self.mouth,
+        );
         let rgb = rgb_of(self.colour);
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "face".into());
         let state = window.use_keyed_state(key.clone(), cx, move |window, _| {
             // The whole path of ids, as the keyed state has it, once: the same local id in two
             // rows of a list is two faces, which must not blink in step.
             let seed = window.with_global_id(key, |path, _| seed_of(&path.to_string()));
+            // A first look is simply there, its mouth with it.
+            let mut life = Life::new(seed, expression, head, rgb, size);
+            life.set_mouth(mouth, 0.0, true);
             FaceState {
                 epoch: now,
                 seed,
-                life: Life::new(seed, expression, head, rgb, size),
+                life,
                 drawn: None,
                 builds: 0,
                 wake: None,
@@ -335,6 +355,7 @@ impl RenderOnce for Face {
             let t = now.saturating_duration_since(face.epoch).as_secs_f64();
             if face.life.size() != size {
                 face.life = Life::new(face.seed, expression, head, rgb, size);
+                face.life.set_mouth(mouth, t, true);
                 face.drawn = None;
             }
             // With reduced motion, what changes jumps: the new expression, head or colour is a
@@ -342,6 +363,7 @@ impl RenderOnce for Face {
             face.life.set(expression, t, alive && !reduce, reduce);
             face.life.set_head(head, t, reduce);
             face.life.set_colour(rgb, t, reduce);
+            face.life.set_mouth(mouth, t, reduce);
 
             // Every face of a list is drawn again whenever its view is (one face's blink, a
             // row's hover): its outlines are built again only when what they are built from
@@ -363,6 +385,7 @@ impl RenderOnce for Face {
                     progress: if reduce { 1.0 } else { face.life.progress(t) },
                     blink: drawing.blink,
                     tilt: drawing.tilt(),
+                    mouth: drawing.mouth_alpha,
                     head: if reduce {
                         1.0
                     } else {
@@ -481,5 +504,12 @@ fn paint(bounds: Bounds<Pixels>, drawing: &Drawing, opacity: f64, window: &mut W
     }
     for (glint, share, _) in &drawing.glints {
         fill(glint, hsla_of(white, share * alpha), window);
+    }
+    if !drawing.mouth.is_empty() {
+        fill(
+            &drawing.mouth,
+            hsla_of(EYE_INK, drawing.mouth_alpha * alpha),
+            window,
+        );
     }
 }
