@@ -70,8 +70,14 @@ pub enum Look {
     /// Its picture, read with `bot.show`.
     Picture(bool),
     /// A face: one of [`FACE_HEADS`] in one of [`FACE_COLOURS`], whose expression follows the
-    /// bot's state.
-    Face { head: String, colour: String },
+    /// bot's state, with a mouth or not (none by default, and not written then: a look kept
+    /// before the mouth reads as it was).
+    Face {
+        head: String,
+        colour: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mouth: bool,
+    },
 }
 
 impl Look {
@@ -86,7 +92,7 @@ impl Look {
             Look::Icon(name) => (name.trim().is_empty() || name.len() > 64)
                 .then(|| "an icon is named by the kit's name for it".to_owned()),
             Look::Picture(_) => None,
-            Look::Face { head, colour } => {
+            Look::Face { head, colour, .. } => {
                 if !FACE_HEADS.contains(&head.as_str()) {
                     Some(format!(
                         "a face's head is one of {}, not {head}",
@@ -112,6 +118,7 @@ impl Look {
             (Some("face"), Some(head), Some(colour), None) => Look::Face {
                 head: head.trim().to_lowercase(),
                 colour: colour.trim().to_lowercase(),
+                mouth: false,
             },
             _ => return Err(format!("a look is face:<head>:<colour>, not {said}")),
         };
@@ -329,6 +336,7 @@ impl Bot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_look_is_a_colour_an_icon_or_a_picture() {
@@ -349,6 +357,7 @@ mod tests {
         let face = Look::Face {
             head: "dome".into(),
             colour: "teal".into(),
+            mouth: false,
         };
         assert_eq!(
             serde_json::to_value(&face).unwrap(),
@@ -367,6 +376,7 @@ mod tests {
                 let look = Look::Face {
                     head: head.into(),
                     colour: colour.into(),
+                    mouth: false,
                 };
                 assert!(look.refusal().is_none(), "{head} {colour}");
             }
@@ -376,6 +386,7 @@ mod tests {
             Look::Face {
                 head: head.into(),
                 colour: colour.into(),
+                mouth: false,
             }
             .refusal()
         };
@@ -388,10 +399,36 @@ mod tests {
     }
 
     #[test]
+    fn a_face_has_no_mouth_by_default_and_keeps_one_it_is_given() {
+        let kept = json!({"face": {"head": "dome", "colour": "teal"}});
+        let face: Look = serde_json::from_value(kept.clone()).unwrap();
+        assert_eq!(
+            face,
+            Look::Face {
+                head: "dome".into(),
+                colour: "teal".into(),
+                mouth: false,
+            },
+            "a look kept before the mouth has none"
+        );
+        assert_eq!(
+            serde_json::to_value(&face).unwrap(),
+            kept,
+            "a face without a mouth is written as before"
+        );
+        let with = json!({"face": {"head": "dome", "colour": "teal", "mouth": true}});
+        let face: Look = serde_json::from_value(with.clone()).unwrap();
+        assert!(matches!(face, Look::Face { mouth: true, .. }));
+        assert_eq!(serde_json::to_value(&face).unwrap(), with);
+        assert!(face.refusal().is_none());
+    }
+
+    #[test]
     fn a_face_look_is_written_and_read_as_face_head_colour() {
         let face = Look::Face {
             head: "cloud".into(),
             colour: "purple".into(),
+            mouth: false,
         };
         assert_eq!(Look::face_of("face:cloud:purple"), Ok(face));
         assert!(Look::face_of("face:cloud").is_err());
