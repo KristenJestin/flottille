@@ -451,7 +451,9 @@ fn the_results_name_the_bot(cx: &mut TestAppContext) {
     for _ in 0..400 {
         step(&shell, cx);
     }
-    until(&shell, cx, "the toast gone", |cx| toasts(&shell, cx).is_empty());
+    until(&shell, cx, "the toast gone", |cx| {
+        toasts(&shell, cx).is_empty()
+    });
     shell.update_in(cx, |shell, window, cx| {
         shell.open_bot_settings(&id, window, cx)
     });
