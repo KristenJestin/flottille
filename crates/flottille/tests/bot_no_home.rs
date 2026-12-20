@@ -283,6 +283,24 @@ fn a_bot_of_wiki_alone_takes_wiki_for_helper_and_agent_launch_naming_no_project(
 }
 
 #[test]
+fn a_bot_of_all_projects_with_no_project_yet_is_told_to_add_one_first() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hello from the bot."}]}
+    ]}));
+    let id = bot(&user, json!("all"));
+    let mcp = talked_to(&user, &id);
+
+    let answer = mcp.call("helper", json!({"brief": "Read the docs."}));
+
+    assert!(answer.error, "{}", answer.text);
+    assert_eq!(
+        answer.text,
+        "refused: there is no project yet: the user adds a project first"
+    );
+}
+
+#[test]
 fn a_bot_of_before_keeps_its_scope_and_starts_in_its_own_folder() {
     let user = user();
     let id = bot(&user, json!(["app", "wiki"]));

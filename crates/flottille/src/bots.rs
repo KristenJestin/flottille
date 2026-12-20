@@ -661,10 +661,10 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     }
     // A call of a project names it when its scope has more than one: no hidden default.
     if TAKE_A_PROJECT.contains(&tool) && project_named(tool, args).is_none() {
-        return Some(format!(
-            "refused: name the project: one of {}",
-            projects_in(daemon, &scope).join(", ")
-        ));
+        return Some(match projects_in(daemon, &scope).as_slice() {
+            [] => NO_PROJECT_YET.to_owned(),
+            projects => format!("refused: name the project: one of {}", projects.join(", ")),
+        });
     }
     if let Some(project) = project_named(tool, args)
         && !scope.covers(project)
@@ -680,6 +680,9 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     let project = project_of_session(daemon, id)?;
     (!scope.covers(&project)).then(|| outside(&scope, &project))
 }
+
+/// What a call that acts in a project is refused with while the user's machines have none.
+const NO_PROJECT_YET: &str = "refused: there is no project yet: the user adds a project first";
 
 /// The tools of a bot that act in a project, which it names unless its scope has only one.
 const TAKE_A_PROJECT: [&str; 6] = [
