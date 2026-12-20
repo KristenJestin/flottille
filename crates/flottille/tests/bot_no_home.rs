@@ -304,7 +304,30 @@ fn a_bot_of_all_projects_with_no_project_yet_is_told_to_add_one_first() {
 fn a_bot_of_before_keeps_its_scope_and_starts_in_its_own_folder() {
     let user = user();
     let id = bot(&user, json!(["app", "wiki"]));
-    talked_to(&user, &id);
+    let mcp = talked_to(&user, &id);
+    // What it had: its notebook, a task, an entry of its own memory.
+    let noted = mcp.call(
+        "notebook",
+        json!({"action": "write", "text": "Waiting for the docs review."}),
+    );
+    assert!(!noted.error, "{}", noted.text);
+    task(&mcp);
+    let written = user.run(&[
+        "memory",
+        "write",
+        "--bot",
+        "Ada",
+        "--type",
+        "memo",
+        "--title",
+        "Ask before a push",
+        "--json",
+    ]);
+    assert!(
+        written.status.success(),
+        "{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
     assert!(user.run(&["daemon", "stop"]).status.success());
 
     // The store as a build of before kept it: a home, and the bot's record in app's checkout.
@@ -339,8 +362,16 @@ fn a_bot_of_before_keeps_its_scope_and_starts_in_its_own_folder() {
     let folder = own_folder(&user, &id);
     assert_eq!(last["params"]["cwd"], folder.to_str().unwrap(), "{last}");
     assert!(folder.is_dir());
-    // Its conversation is untouched.
+    // Its conversation, notebook, tasks and memory are untouched.
     assert!(said(&user, &id).contains("Hello from the bot."));
+    assert_eq!(
+        user.call("bot.notebook", json!({"bot": id})).unwrap()["text"],
+        "Waiting for the docs review."
+    );
+    let tasks = user.call("bot.tasks", json!({"bot": id})).unwrap();
+    assert_eq!(tasks["open"][0]["title"], "Docs", "{tasks}");
+    let own = user.call("memory.list", json!({"bot": id})).unwrap()["entries"].clone();
+    assert_eq!(own[0]["title"], "Ask before a push", "{own}");
 }
 
 #[test]
