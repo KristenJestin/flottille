@@ -2172,6 +2172,10 @@ fn died(daemon: &Arc<Daemon>, id: &str, status: ExitStatus, turns: &mut Turns) -
     );
     // A bot asked for its checkpoint: its compaction failed, and it comes back as it was.
     crate::compaction::bot::died(daemon, id, &reason);
+    // A session its bot stops, asked for its handoff: it leaves none, and ends (#2077).
+    if crate::bot_handoff::died(daemon, id, &reason) {
+        return false;
+    }
     // Asked for its handoff: the new session starts without it, as a compacted one does.
     if let Some(compacted) = crate::compaction::handoff_failed(
         daemon,

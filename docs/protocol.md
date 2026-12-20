@@ -3818,7 +3818,10 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pull", "ticket", "proof", "reason", "stuck_days", "created_at", "updated_at"}`; `stuck_days` is
+"pull", "ticket", "proof", "reason", "handoff", "stuck_days", "created_at", "updated_at"}`;
+`handoff` is what the last session its bot stopped before its work was done left it, `null` when
+none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
+"at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is
 the days it had not moved when its bot was last woken for it, while it still has not (`stuck for
 6 days`), `null` otherwise (`docs/bots.md`, "Tasks that do not move"); each of its `sessions` is
 `{"id", "title", "state", "needs_you", "machine", "project", "model", "pull_request", "ticket"}`,

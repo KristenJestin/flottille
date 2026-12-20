@@ -242,6 +242,29 @@ task, but a note, a memory or a routine.
 - **`bot.tasks`** reads them, on the bot's machine: the open ones and the history;
   `bot_task.changed` says each change (`docs/events.md`).
 
+**A stopped task's handoff** (#2077). When the bot stops a session of this machine that serves
+one of its open tasks (`agent_stop`), the session is given one last turn, capped at 5 minutes like
+a compaction's, to write its handoff: a short text, **2,000 characters at most** (about 500
+tokens; a longer one is cut), of what is done, what is left, the branch, the pull request and its
+state, the traps met and the next step. It is **kept on the task, not in the session**
+(`handoff`), masked, and the session ends after that turn. The bot takes the task up with **a new
+session given that handoff in its brief**, never by resuming the old one (whose prompt cache has
+expired) and never from nothing (`docs/tools.md`, "A bot's sessions", the stop of a session serving an open task).
+
+- **What comes back for a stopped task** while no session holds it (its pull request's checks
+  ending, a review, a comment, a ticket's change, a run's end) reaches the bot about that task:
+  the session's subscriptions go to the bot as it is stopped, each delivery naming the task, and
+  to the next session launched for it.
+- **No handoff**: a session that cannot write one (killed, its turn failed, past its time, or
+  ended otherwise meanwhile) leaves none, and the task says so with why; the next session starts
+  from the ticket and the branch, its brief saying that none was left.
+- A session whose task is done or dropped ends at once, as ever.
+- **On the task's card**: a quiet line `Handoff from «Login»` (`«Login» is writing its handoff`
+  meanwhile, `No handoff from «Login»: <why>` when none), and under it, with **Show its work**,
+  the handoff's text. Each unfolds and fades in, cross-fades as it changes and folds away.
+- A session of another machine ends at once as before: its handoff, which its machine would have
+  to send back to the bot's, is not built yet.
+
 What a task is, splitting the user's request into tasks, done only with its proof, dropped only
 with its reason, and telling the user (`tell`) only what finishes or needs them, are in
 the bot role's fixed part (`crates/flottille/roles/bot.md`).

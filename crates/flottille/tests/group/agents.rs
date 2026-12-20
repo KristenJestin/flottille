@@ -23,6 +23,8 @@ mod approvals;
 mod bot_compaction;
 #[path = "../bot_create.rs"]
 mod bot_create;
+#[path = "../bot_handoff.rs"]
+mod bot_handoff;
 #[path = "../bot_helpers.rs"]
 mod bot_helpers;
 #[path = "../bot_memory.rs"]

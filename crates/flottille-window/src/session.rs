@@ -9991,14 +9991,17 @@ impl Row {
             Block::Answered { .. } => div().into_any_element(),
             // A bot's task's card, drawn from the task as its page last read it.
             Block::TaskCard { task, title } => {
-                let (found, shell, machine, bot) = match self.page.upgrade() {
+                let (found, shell, machine, bot, work) = match self.page.upgrade() {
                     Some(page) => {
                         let page = page.read(cx);
                         let machine = page.bot.as_ref().and_then(|head| head.bot.machine.clone());
                         let bot = page.bot.as_ref().map(|head| head.bot.name.clone());
-                        (page.bot_task(*task, cx), page.shell.clone(), machine, bot)
+                        // The handoff's text is its work: in sight with Show its work alone.
+                        let work = page.bot.as_ref().is_some_and(|head| head.bot.show_work);
+                        let found = page.bot_task(*task, cx);
+                        (found, page.shell.clone(), machine, bot, work)
                     }
-                    None => (None, WeakEntity::new_invalid(), None, None),
+                    None => (None, WeakEntity::new_invalid(), None, None, false),
                 };
                 crate::bot_tasks::card(
                     found.as_ref(),
@@ -10007,6 +10010,7 @@ impl Row {
                     shell,
                     machine,
                     bot,
+                    work,
                     *task,
                     cx,
                 )

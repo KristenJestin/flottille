@@ -6,10 +6,10 @@ use rusqlite::{OptionalExtension, params};
 use super::{Store, now_ms};
 use crate::Result;
 use crate::agent::GateMode;
-use crate::bot::{Bot, BotTask, Look, Models, Scope, TaskState};
+use crate::bot::{Bot, BotTask, Look, Models, Scope, TaskHandoff, TaskState};
 
 const TASK: &str = "id, bot, title, state, sessions, pull, ticket, proof, reason, carded, \
-    created_at, updated_at, woken_at, seen";
+    created_at, updated_at, woken_at, seen, handoff";
 
 fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
     let state: String = row.get(3)?;
@@ -29,6 +29,9 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
         updated_at: row.get(11)?,
         woken_at: row.get(12)?,
         seen: serde_json::from_str(&row.get::<_, String>(13)?).unwrap_or_default(),
+        handoff: row
+            .get::<_, Option<String>>(14)?
+            .and_then(|handoff| serde_json::from_str(&handoff).ok()),
     })
 }
 
@@ -341,6 +344,17 @@ impl Store {
         self.connection.execute(
             "UPDATE bot_tasks SET seen = ?2 WHERE id = ?1",
             params![id, serde_json::to_string(seen)?],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the handoff of the task `id` (#2077): nothing else of the task changes, its time of
+    /// change included.
+    pub fn bot_task_handoff(&mut self, id: u64, handoff: Option<&TaskHandoff>) -> Result<()> {
+        let handoff = handoff.map(serde_json::to_string).transpose()?;
+        self.connection.execute(
+            "UPDATE bot_tasks SET handoff = ?2 WHERE id = ?1",
+            params![id, handoff],
         )?;
         Ok(())
     }
