@@ -285,8 +285,18 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                     upload: None,
                     compact: (compact || no_compact).then_some(compact),
                     quotes: Vec::new(),
+                    delivery: None,
                 })?,
             )?;
+            // Its machine is off: the message waits here, sent once that machine is back, and
+            // there is no turn to follow yet.
+            if let Some(why) = sent["waits"].as_str() {
+                match json {
+                    true => println!("{sent}"),
+                    false => println!("Kept here until its machine is back: {why}."),
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             let mut code = ExitCode::SUCCESS;
             if following {
                 code = follow(

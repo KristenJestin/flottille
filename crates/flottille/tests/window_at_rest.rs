@@ -223,6 +223,31 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_question_waiting(
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_new_bots_page_saying_what_to_write(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its empty state", |cx| {
+        cx.update(|window, _| window.try_find("bot-empty").is_some())
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_bots_session_with_its_avatar_on_its_row(
     cx: &mut TestAppContext,
 ) {
@@ -4124,8 +4149,165 @@ fn face_bot(user: &User, default: bool) -> String {
         .to_owned()
 }
 
+/// How many times the shell and the session page shown were rendered.
+fn shell_and_page_renders(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (usize, usize) {
+    shell.read_with(cx, |shell, cx| {
+        let page = shell
+            .main()
+            .read(cx)
+            .session_page()
+            .map_or(0, |page| page.read(cx).renders());
+        (shell.renders(), page)
+    })
+}
+
+/// Lets the page come and what the daemon answers late arrive, with a bot's face on it, which is
+/// never quiet for long (`settle` waits for no frame at all): past the pulse of a wait, steps of
+/// the window's clock until the shell (and the page, with `page`) was not rendered for two seconds
+/// of it and one second of real time, which the daemon answers in. It waits only as long as they
+/// come.
+fn the_page_comes(shell: &Entity<Shell>, page: bool, cx: &mut VisualTestContext) {
+    let watched = |cx: &mut VisualTestContext| {
+        let (shell, shown) = shell_and_page_renders(shell, cx);
+        (shell, if page { shown } else { 0 })
+    };
+    step(shell, PULSE_SPAN, cx);
+    let began = Instant::now();
+    let (mut last, mut quiet, mut since) = (watched(cx), 0, Instant::now());
+    while quiet < 125 || since.elapsed() < Duration::from_secs(1) {
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "the shell or the page never stopped rendering"
+        );
+        step(shell, Duration::from_millis(16), cx);
+        std::thread::sleep(Duration::from_millis(2));
+        let now = watched(cx);
+        if now == last {
+            quiet += 1;
+        } else {
+            (quiet, since) = (0, Instant::now());
+        }
+        last = now;
+    }
+}
+
+/// The steps where a face's tilt differs from the step before: its head moves.
+fn turning(tilts: &[f32]) -> Vec<usize> {
+    (1..tilts.len())
+        .filter(|&i| (tilts[i] - tilts[i - 1]).abs() > 1e-4)
+        .collect()
+}
+
+/// The steps where a blink began: the lid leaves 0.
+fn blink_starts(lids: &[f32]) -> Vec<usize> {
+    (1..lids.len())
+        .filter(|&i| lids[i] > 0.0 && lids[i - 1] == 0.0)
+        .collect()
+}
+
+/// The runs of `steps` closer than 160 ms, as (first, last): one glance each.
+fn runs(steps: &[usize]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for &s in steps {
+        match out.last_mut() {
+            Some(run) if s <= run.1 + 10 => run.1 = s,
+            _ => out.push((s, s)),
+        }
+    }
+    out
+}
+
+/// The frames a blink asks at most: a double one, 0.64 s, and the frames that start and end it.
+const BLINK_FRAMES: usize = 42;
+/// The frames a glance asks at most: the eyes, then the head over 0.78 s, and the frame after.
+const GLANCE_FRAMES: usize = 52;
+
+/// Ten seconds of a window at rest but for the bot's faces `faces` (their element ids), which
+/// live (#2047): a frame is asked only while one of them blinks or glances, no more frames than
+/// their blinks and glances take, and the shell is not rendered for them: each face redraws itself
+/// alone. With `page`, the page is not rendered either; without, it is rendered for a frame at
+/// most: a conversation with messages renders again on any frame drawn, whatever moved
+/// (`gpui-base`'s text selection writes its scope's global as it lays out and paints, and the
+/// conversation's text reads it).
+fn only_the_faces_frames(
+    shell: &Entity<Shell>,
+    faces: &[String],
+    page: bool,
+    cx: &mut VisualTestContext,
+) {
+    use flottille_window::face::seen::seen;
+    let before = shell_and_page_renders(shell, cx);
+    let (mut asked, mut lids, mut tilts) = (
+        Vec::new(),
+        vec![Vec::new(); faces.len()],
+        vec![Vec::new(); faces.len()],
+    );
+    // The faces as they are before the first step: the frame asked at the first step may end a
+    // blink or a glance under way.
+    asked.push(0);
+    for (n, face) in faces.iter().enumerate() {
+        lids[n].push(seen(format!("{face}-blink")).unwrap_or(0.0));
+        tilts[n].push(seen(format!("{face}-tilt")).unwrap_or(0.0));
+    }
+    let mut rendered = Vec::new();
+    for i in 0..625 {
+        asked.push(step(shell, Duration::from_millis(16), cx));
+        let now = shell_and_page_renders(shell, cx);
+        if now != rendered.last().map_or(before, |&(_, r)| r) {
+            rendered.push((i, now));
+        }
+        for (n, face) in faces.iter().enumerate() {
+            lids[n].push(seen(format!("{face}-blink")).unwrap_or(0.0));
+            tilts[n].push(seen(format!("{face}-tilt")).unwrap_or(0.0));
+        }
+    }
+    let blinks: Vec<Vec<usize>> = lids.iter().map(|l| blink_starts(l)).collect();
+    let moves: Vec<Vec<usize>> = tilts.iter().map(|t| turning(t)).collect();
+    let glances: usize = moves.iter().map(|m| runs(m).len()).sum();
+    let blinked: usize = blinks.iter().map(Vec::len).sum();
+    assert!(blinked >= 2, "several blinks: {blinks:?}");
+    for (i, &n) in asked.iter().enumerate() {
+        // A blink asks for the frame that starts it and the one that ends it, and a double
+        // blink for the 120 ms (8 frames) between its two; a glance for each frame the head
+        // moves, the one after, and those of the eyes leading it.
+        let blinking = lids.iter().any(|l| {
+            l[i.saturating_sub(8)..(i + 3).min(l.len())]
+                .iter()
+                .any(|lid| *lid > 0.0)
+        });
+        let moving = moves
+            .iter()
+            .any(|m| m.iter().any(|&m| m + 2 >= i && m <= i + 10));
+        assert!(
+            n == 0 || blinking || moving,
+            "a frame asked at step {i}, out of a blink or a glance"
+        );
+    }
+    let total: usize = asked.iter().sum();
+    let need = blinked * BLINK_FRAMES + glances * GLANCE_FRAMES;
+    assert!(
+        total <= need,
+        "{total} frames for {blinked} blinks and {glances} glances (at most {need})"
+    );
+    let after = shell_and_page_renders(shell, cx);
+    let glances_seen: Vec<_> = moves.iter().map(|m| runs(m)).collect();
+    assert_eq!(
+        after.0, before.0,
+        "the shell is not rendered again for a face: rendered at {rendered:?}, blinks {blinks:?}, \
+         glances {glances_seen:?}"
+    );
+    if page {
+        assert_eq!(
+            after.1, before.1,
+            "nor the page: rendered at {rendered:?}, blinks {blinks:?}, glances {glances_seen:?}"
+        );
+    } else {
+        assert!(after.1 - before.1 <= total, "the page, for a frame at most");
+    }
+}
+
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_face_bots_session_row_once_its_bot_rests(
+fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_row_once_its_bot_rests(
     cx: &mut TestAppContext,
 ) {
     let user = User::with_fake_agent();
@@ -4172,23 +4354,27 @@ fn the_window_draws_no_frame_at_rest_on_a_face_bots_session_row_once_its_bot_res
     });
     cx.update(|window, cx| window.click(session_id(&id), cx));
 
-    // Its turn ends: the bot rests, and so does the face on the row.
+    // Its turn ends: the bot rests, and the face on the row is awake.
     std::fs::write(user.path("fake").join("release"), "").unwrap();
     eventually("the bot at rest", || {
         user.call("bot.list", json!({})).unwrap()["bots"][0]["state"] == "at_rest"
     });
-    settle(&shell, cx);
-    past_the_pulse(&shell, cx);
+    the_page_comes(&shell, false, cx);
 
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
+    // Its face in the sidebar's Bots and on the session's row; the session's page shows its
+    // conversation.
+    only_the_faces_frames(
+        &shell,
+        &[format!("bot-row-face-{bot}"), format!("bot-face-{bot}")],
+        false,
+        cx,
     );
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_face_bots_page(cx: &mut TestAppContext) {
+fn a_face_bots_page_at_rest_renders_neither_shell_nor_page_across_its_blinks(
+    cx: &mut TestAppContext,
+) {
     let user = User::with_fake_agent();
     idle_session(&user);
     let bot = face_bot(&user, true);
@@ -4197,13 +4383,17 @@ fn the_window_draws_no_frame_at_rest_on_a_face_bots_page(cx: &mut TestAppContext
     until(&shell, cx, "its page and its face", |cx| {
         cx.update(|window, _| window.try_find(face.clone()).is_some())
     });
-    settle(&shell, cx);
-    past_the_pulse(&shell, cx);
+    the_page_comes(&shell, true, cx);
 
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
+    // Its face in the sidebar's row and on its page's header, both awake.
+    only_the_faces_frames(
+        &shell,
+        &[
+            format!("bot-row-face-{bot}"),
+            format!("bot-page-face-{bot}"),
+        ],
+        true,
+        cx,
     );
 }
 

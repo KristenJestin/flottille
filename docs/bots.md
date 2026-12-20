@@ -411,34 +411,43 @@ expression follows the bot's state:
 
 | The bot | Its face |
 |---|---|
-| at rest | asleep |
+| at rest | awake |
 | in a turn | thinking |
 | a question of its waits for the user | asking |
 | offline | offline |
 | its state not read yet | loading |
 
+A bot is always on and at rest most of the time, so at rest its face is awake: its eyes open on
+the resting look, blinking calmly and glancing now and then, its head following (an expression of
+Flottille's, not the prototype's). Asleep, the closed eyes breathing, is said by no state of a bot
+(none says its process was released), and offline keeps its dimmed face; a still face asleep, where
+it is drawn, takes one slow breath every 7 to 13 s, so that even it is not frozen.
+
 Its compaction is not seen, so it does not change the face. A face is still wherever a bot is
 shown: in the sidebar's rows (22 px), on its page's header (22 px) and beside a bell's group or a
 session's row it leads (14 px, the slot's own size). It blinks, now and then glances with its head
-following, and changes; asleep or offline, it draws no frame. Each face is a view of its own, so
+following, and changes, each face at its own times (its blinks and glances are seeded by its
+id); between two of them it draws no frame, and offline it draws none. Each face is a view of its own, so
 that a frame of it redraws it alone, not the list around it; a row drawn again keeps a face's built
 drawing when its pose did not change. The header's face is not alive (breathing, sways): GPUI
 draws the view around a face again from its last frame only where nothing in it is deferred and it
-is in no layer, and a page with a composer is not such a view, so a face alive there would build
-the whole page on every frame. With reduced motion an expression is a still and a change jumps. New bot and its
+is in no layer, and a page with a composer is such a view only while its `/` list is closed (the
+list is drawn over the page, deferred, only while it is open or folds away), so a face alive there
+would build the whole page on every frame the list is open. Still, a blink or a glance of a face
+redraws that face alone: neither the page nor the shell around it. With reduced motion an expression is a still and a change jumps. New bot and its
 settings choose the head in a picker, the colour in the palette's swatches and the mouth with a
 switch beside the head (it unfolds with a face), the face chosen shown beside them, still too: a
 dialog is drawn in a layer, around which GPUI never draws from the last frame.
 
 With a mouth, each expression has its own, with its own motion (the prototype v8's): asleep, a
-small "o" breathing with the head; thinking, a short slanted line pushed to the side, following
+small "o" breathing with the head (still, it opens with the slow breath); thinking, a short slanted line pushed to the side, following
 the gaze and pursing now and then; busy, a flat line that mutters at each stop of the eyes; asking,
 a round "o" that pops at the alert and at each tilt of the head, and breathes; offline, a thin dim
 line, nearly still; loading, a small "o" riding the wave; done, a short soft line with its corners
 lifted a hair, after a short breath out while the head nods and the lower lids rise into a content
 squint (one constant, `model::DONE`, picks among four candidates); error, a drooping wavy line
 trembling with the shake; blocked, a tight zigzag that jitters with the fume and shortens at its
-puff. Every mouth is one band of 24 points, so each morphs into the next as the eyes do; it moves
+puff; awake (Flottille's), a short calm line, nearly still, following the head. Every mouth is one band of 24 points, so each morphs into the next as the eyes do; it moves
 with the head, a blink pushes it down a little, and it never leaves the head. Turned on or off it
 grows in or out over 0.4 s while the eyes rise or sink by one unit. A still face's mouth moves
 only while the face does: the drift of error's and blocked's lines stops with the entry beat.
@@ -453,7 +462,7 @@ section's rows (22 dp) and alive on the bot's page (its header, 30 dp); its expr
 bot's state as in the window, and a screen reader hears the state once, in the words beside it.
 What a frame costs: a frame of a face draws its own layer again and recomposes nothing around it.
 A face keeps its drawing and its paths while what they are built from does not change, so a still
-face at rest builds nothing and asks for no frame. An alive face moves on every frame, so it builds
+face between its blinks and glances builds nothing and asks for no frame. An alive face moves on every frame, so it builds
 its outlines each time: about 65 µs on a desktop JVM (several times that on a phone) and a few
 thousand short-lived points, for the one face on the screen that lives; its paths are rewound, not
 made again. With the system's animations off it is a still, and it stops when they are turned off
@@ -484,7 +493,22 @@ what waits for it waits there; it comes back by itself with its machine.
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
 - **Its page is its conversation**: the header says its avatar, its name and its state; the
-  messages; the composer.
+  messages; the composer, whose placeholder is `Write to Ada…`. Before anything is said, the page
+  says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
+  them, and writes here when one lands or needs you.`), which folds away at the first message
+  (#2043).
+- **What woke it reads as words**, a quiet line in sight between its messages, what it was told
+  folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
+  a helper: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
+  not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
+  names its session by its title, `Report from «Fix the login» ›`, which opens that session's
+  page (another machine's session by its id there), and is read whole.
+- **While its machine is off**, its header and its row say `server is off` with a dashed ring in
+  place of its dot, and a quiet line over its composer says `Ada runs on server, which is off: what
+  you write waits for it there.`; it unfolds as the machine goes off and folds away once it is
+  back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
+  22:14` where it was written, and reaches the bot once its machine is back, as a message to any
+  session of that machine does (`docs/remote.md`, "Machines are one").
 - **Its "⋯"**: Settings… (name, role, mode, models, home project, after how many days a task
   counts as not moving, scope, look, and the machine it
   runs on; its home is one of the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;

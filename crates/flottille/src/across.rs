@@ -1175,6 +1175,43 @@ pub(crate) fn keep_close(
     Ok(())
 }
 
+/// Keeps what the user wrote to a session or a bot of the machine `machine` (its key), named
+/// `name`, while it is off: sent once it links again, in order, each message on its own
+/// (`docs/remote.md`, "Machines are one").
+pub(crate) fn keep_write(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    name: &str,
+    request: flottille_link::Request,
+) -> Result<(), String> {
+    let outgoing = Outgoing {
+        seq: 0,
+        id: format!("write-{}-{}", &machine[..machine.len().min(16)], request.id),
+        machine: machine.to_owned(),
+        name: name.to_owned(),
+        launch: String::new(),
+        message: serde_json::to_value(MachineMessage::Write(Box::new(request))).unwrap_or_default(),
+        back: false,
+        at: now_ms(),
+    };
+    daemon
+        .write(|store| {
+            let kept = store.outgoing(Some(machine))?;
+            if kept.len() >= MOST_KEPT {
+                return Ok((
+                    Err(format!("{MOST_KEPT} messages wait for {name} already")),
+                    None,
+                ));
+            }
+            store
+                .replace_outgoing(std::slice::from_ref(&outgoing.id), &outgoing)
+                .map(|()| (Ok(()), None))
+        })
+        .map_err(|error| format!("it cannot be kept: {error}"))??;
+    send_kept(daemon, machine);
+    Ok(())
+}
+
 /// The sessions whose close waits to be sent, each by its machine's key and its id there.
 pub(crate) fn closing(daemon: &Daemon) -> std::collections::HashSet<(String, String)> {
     daemon
@@ -1428,6 +1465,16 @@ fn dropped(
             let agent = params["agent"].as_str().unwrap_or_default().to_owned();
             title = session_title(daemon, &outgoing.machine, &agent);
             ("close".to_owned(), agent)
+        }
+        Ok(MachineMessage::Write(request)) => {
+            let params: Value = serde_json::from_str(&request.signed.params).unwrap_or_default();
+            let agent = params["agent"]
+                .as_str()
+                .or(params["bot"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            title = session_title(daemon, &outgoing.machine, &agent);
+            ("message".to_owned(), agent)
         }
         _ => (String::new(), String::new()),
     };
