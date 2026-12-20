@@ -2607,9 +2607,10 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   `agent_stop` of a session it did not launch judged, `it ends a session of this bot's scope`,
   rather than held for the user every time). A child of another session is refused as ever.
 - **`agent_launch` starts sessions only** (`led` or `handed`; a child is refused: a bot is the
-  parent of no session), and takes `project`, a project of the scope: judged in the bot's mode as
-  a launch in its home is, never held for the user every time, the session in the bot's mode
-  there. What such a session wakes it with is `docs/bots.md`, "The sessions it launches".
+  parent of no session). A `led` one works for the bot: its instructions name the bot it reports
+  to and asks, and leave About you out (`docs/bots.md`, "The sessions it launches"). It takes
+  `project`, a project of the scope: judged in the bot's mode as a launch in its home is, never
+  held for the user every time, the session in the bot's mode there. What such a session wakes it with is `docs/bots.md`, "The sessions it launches".
 - **`agent_launch` requires `task`**, the id of one of the bot's open tasks (`bot_task`): the
   session is attached to it once started, on this machine or, with `machine`, on another. A launch
   without one, or naming a task done, dropped or another bot's, is refused before anything is

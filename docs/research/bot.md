@@ -26,7 +26,7 @@ documentation read on 2026-12-16, nothing installed or tested).
 - **It is woken by the user's messages and by the sessions it launched** (when one ends its work,
   asks a question or fails). Those sessions are real root sessions, the user's own, with the same
   page as any other, and they never close with the bot. Other sessions of its scope never
-  wake it; it reads them and acts on them when it wants. Sessions know nothing of any bot. No timed
+  wake it; it reads them and acts on them when it wants. The sessions it launched work for it. No timed
   wake, no triage.
 - **It is always on**: there is no stop; it can only be removed. When its machine is off or its
   process fails, it comes back by itself, `offline` meanwhile. To make it stop working, the user
@@ -61,8 +61,11 @@ The maintainer's list of decisions, as validated on 2026-12-16:
 11. **The bot has a session's tools**: files, commands.
 12. **No wake at a fixed interval.**
 13. **If there is any sorting, the user must see it.**
-14. **A session knows nothing of a bot above it.** Nothing is coupled, and a bot can be made at any
-    time.
+14. ~~**A session knows nothing of a bot above it.** Nothing is coupled, and a bot can be made at
+    any time.~~ **Replaced on 2026-12-19 (#2049): a session a bot launched works for the bot.** It
+    is told so by the bot's name, reports to it and asks it, is never given About you (the bot
+    keeps it: it talks to the user), writes its turns as a short work log, and answers the user
+    when they write to it. A session the user opened is unchanged.
 15. **A bot is someone the user talks to, who manages, and who can do everything**, as the lead
     does for the user. It uses the existing sessions as a means.
 16. **A bot is not a real session on the back side.**
@@ -306,8 +309,8 @@ Decision 20, and nothing else (decisions 12, 14):
 
 **Never**: the turn ends of a session it launched (only its end of work, its questions, its
 failures); any session it did not launch, whatever its scope; a timer at a fixed interval; a gate request (it is the
-user's). Sessions know nothing of any bot (decision 14): nothing in a session's tools or prompt
-names one. There is no sorting of what wakes it, so there is nothing hidden to show (decision 13).
+user's). A session the bot launched works for it (decision 14, replaced on 2026-12-19): its
+instructions name the bot it reports to and asks. There is no sorting of what wakes it, so there is nothing hidden to show (decision 13).
 
 **Using `led`, and what changes in it** (P9). A session the bot launches is `agent_launch` with
 `kind: led`, and the relation that exists today carries most of it: the session is a root of its

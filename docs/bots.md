@@ -127,8 +127,21 @@ launch names a model or a provider.
 - **What stays**: the user writes to it directly, as to any session; "no chain without the user"
   (a session the bot launched starts one of its own only as base); the fifty-message pause between
   it and the bot without the user.
-- **Sessions know nothing of any bot**: nothing in a session's prompt, tools or deliveries names
-  one. Its first message, a bot's message and the reminder say an agent, never a bot.
+- **It works for the bot** (#2049): its instructions say it works for the bot by its name, that
+  its result goes to the bot with `report` and its questions with `ask`, and that the user may
+  look in or write to it but is not the one it addresses: the text of its turns is a short work
+  log, since the bot reads only its `report`, its `ask`, its end and its failure. When the user
+  writes to it, it answers them, as any session does. It is told how it works: the workspace made
+  with it is its own, it organises the work with its own sub-agents (the code, the tests, the
+  review), and it removes its workspace once its work is merged (the bot's side: "Its
+  instructions", #2050).
+- **It is never given About you** (the user's name, how to refer to them, what every agent should
+  know): the bot keeps it, being the one that talks to the user. The rules (How to work, the
+  project's own rules and files) reach it as any session.
+- **The bot is named in it**: its first message, `"Ada" (agent 3d6a4748503a) started this session
+  for the user with this message:`, where its questions go (`this session is led by the bot Ada`),
+  and each of the bot's messages (`"Ada" (agent 3d6a4748503a) wrote to this session:`), which the
+  window shows `from Ada`. A bot of another machine is named as that machine lists it.
 - **Two bots on one session**: no lock. Each writes when it wants with `session_send`, the messages
   queue as any message does, each delivered under the line naming its sender, and `session_read`
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
