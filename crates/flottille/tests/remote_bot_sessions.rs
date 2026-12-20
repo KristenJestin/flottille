@@ -364,6 +364,73 @@ fn a_session_a_bot_of_another_machine_launched_works_for_the_bot_and_is_not_told
     assert!(!told.contains("Talk to me in French."), "{told}");
 }
 
+#[test]
+fn a_bot_s_launch_sent_again_on_the_link_kept_still_comes_after_its_bots() {
+    // pc offers no bots by itself; its bot's sends wait while `held` exists, as one sent just as
+    // both machines dial again.
+    let pc_user = runner_user().with_env("FLOTTILLE_TEST_HOLD_BOTS_OFFER", "1");
+    let held = pc_user.path("held-bot-send");
+    let pc_user = pc_user.with_env("FLOTTILLE_TEST_HELD_BOT_SEND_FILE", held.to_str().unwrap());
+    sign_in(&pc_user);
+    let (_hub, pc, server) =
+        pc_and_server_with("runner", pc_user, server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (_, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Finish the export");
+    std::fs::write(&held, "").unwrap();
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = launched(
+            &mcp,
+            json!({"kind": "led", "machine": "server", "task": task,
+                "title": "Finish the export", "brief": "Finish the export."}),
+        );
+        let _ = answered.send(answer);
+    });
+    eventually("the bot's launch held", || {
+        pc.log().contains("holds a bot's send")
+    });
+
+    // Both dial again: the link the launch was aimed at is let go for the new one, and what is
+    // sent on it is turned away, the list of bots as the launch, which goes again on the link
+    // kept.
+    let links = |machine: &Machine, other: &str| {
+        machine
+            .log()
+            .matches(&format!("linked to {other} (protocol "))
+            .count()
+    };
+    let before = (links(&pc, "server"), links(&server, "pc"));
+    let again = [pc.user.path("dial-again"), server.user.path("dial-again")];
+    for file in &again {
+        std::fs::write(file, "").unwrap();
+    }
+    eventually("a link made again", || {
+        links(&pc, "server") > before.0 && links(&server, "pc") > before.1
+    });
+    for file in &again {
+        let _ = std::fs::remove_file(file);
+    }
+    std::fs::remove_file(&held).unwrap();
+
+    let answer = answer
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the launch was not answered within a minute");
+    let session = id_in(done(&answer));
+    prompted(&server, "Finish the export.");
+    let told = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .agent(&session)
+        .unwrap()
+        .unwrap()
+        .instructions;
+    assert!(told.contains("You work for the bot Ada"), "{told}");
+}
+
 // Tasks that do not move (`docs/bots.md`, "Tasks that do not move"): a session of another machine
 // attached to a task moves it as one of this machine does.
 

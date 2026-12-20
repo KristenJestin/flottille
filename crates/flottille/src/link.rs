@@ -1593,6 +1593,20 @@ fn only(value: &Value, fields: &[&str]) -> Value {
         .into()
 }
 
+/// Whether a test holds a bot's launch or call before it is sent, as one sent just as both
+/// machines dial again: in a test build, while the file `FLOTTILLE_TEST_HELD_BOT_SEND_FILE` names
+/// exists. Said once in the log.
+fn holding_bot_send() -> bool {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let held = cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_HELD_BOT_SEND_FILE")
+            .is_some_and(|file| std::path::Path::new(&file).exists());
+    if held {
+        SAID.call_once(|| eprintln!("flottille daemon: holds a bot's send"));
+    }
+    held
+}
+
 /// Whether `message` is a launch or a call of one of this machine's bots: it carries the bot's
 /// scope.
 fn from_bot(message: &Message) -> bool {
@@ -3062,19 +3076,10 @@ impl Remote {
     }
 
     async fn sent(&self, link: &Link, message: &Message, again: bool) -> Result<Value, LinkError> {
-        // The other machine names a bot by this machine's list of bots, which its own offer may
-        // not have brought yet: a session a bot launches there works for it from its start, as
-        // on one machine, only if the list comes first. Sent on the same link and answered once
-        // kept, so it is there before the launch or the call is read; a machine that does not
-        // take it is told the rest as before.
-        if from_bot(message)
-            && let Some(bots) = self.daemon().and_then(|daemon| bots_of(&daemon))
-        {
-            let _ = link
-                .send(&Message::Machine(MachineMessage::Bots(bots)))
-                .await;
+        while from_bot(message) && holding_bot_send() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let failed = match link.send(message).await {
+        let failed = match self.with_bots(link, message).await {
             Err(failed) if unserved_for_another(&failed) => failed,
             Err(failed @ LinkError::Closed(_))
                 if again && link.closed_for().as_deref() == Some(LINKED_ALREADY) =>
@@ -3084,9 +3089,27 @@ impl Remote {
             sent => return sent,
         };
         match self.kept_instead_of(link).await {
-            Some(kept) => kept.send(message).await,
+            Some(kept) => self.with_bots(&kept, message).await,
             None => Err(failed),
         }
+    }
+
+    /// Sends `message` on `link`, after this machine's list of bots when it is a bot's launch or
+    /// call. The other machine names a bot by that list, which its own offer may not have brought
+    /// yet: a session a bot launches there works for it from its start, as on one machine, only
+    /// if the list comes first. Sent on the same link and answered once kept, so it is there
+    /// before the launch or the call is read; on every link the message goes on, since a link let
+    /// go turns the list away as it does the message. A machine that does not take it is told the
+    /// rest as before.
+    async fn with_bots(&self, link: &Link, message: &Message) -> Result<Value, LinkError> {
+        if from_bot(message)
+            && let Some(bots) = self.daemon().and_then(|daemon| bots_of(&daemon))
+        {
+            let _ = link
+                .send(&Message::Machine(MachineMessage::Bots(bots)))
+                .await;
+        }
+        link.send(message).await
     }
 
     /// The link to ask a stream again on, from its start (a bundle's bytes), when `link` was let
