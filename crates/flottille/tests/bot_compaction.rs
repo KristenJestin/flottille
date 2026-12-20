@@ -38,7 +38,9 @@ const SECRET: &str = "s3cr3t-history-value-7341";
 /// The bot's turns. The new session's first prompt (`<checkpoint>`) comes first, before those its
 /// kept messages would match; `FULL` reports a context past 70 % of its window, `HOLD` does too
 /// and waits for the test, `MORE` passes it again in a new session, `READ` reads the README,
-/// whose word only its tool result holds, `QUESTION` asks the user and passes the threshold.
+/// whose word only its tool result holds, `QUESTION` asks the user and passes the threshold,
+/// `WARM` reports a context worth compacting below the threshold (80k, past a third of 140k) and
+/// `SMALL` one that is not (30k).
 fn script(memory: Value) -> Value {
     json!({"turns": [
         {"when": "<checkpoint>", "do": [{"say": "Picking up."},
@@ -56,6 +58,10 @@ fn script(memory: Value) -> Value {
             {"usage": {"used": 180_000, "size": 200_000}}]},
         {"when": "FULL", "do": [{"say": "A long piece of work."},
             {"usage": {"used": 150_000, "size": 200_000}}]},
+        {"when": "WARM", "do": [{"say": "A fair piece of work."},
+            {"usage": {"used": 80_000, "size": 200_000}}]},
+        {"when": "SMALL", "do": [{"say": "A small piece of work."},
+            {"usage": {"used": 30_000, "size": 200_000}}]},
         {"when": "again", "do": [{"say": "Here again."}]}
     ]})
 }
@@ -76,8 +82,16 @@ fn user() -> User {
 /// A user with a project `app` whose README holds a word nothing else says, a bot's fake agent
 /// playing `script(memory)`, and `settings` as `compaction.toml`.
 fn user_with(memory: Value, settings: &str) -> User {
+    user_with_env(memory, settings, &[])
+}
+
+/// `user_with`, its daemon given `env` too.
+fn user_with_env(memory: Value, settings: &str, env: &[(&str, &str)]) -> User {
     // A secret of the daemon's environment, which `history` masks.
-    let user = User::with_fake_agent().with_env("HISTORY_SECRET", SECRET);
+    let mut user = User::with_fake_agent().with_env("HISTORY_SECRET", SECRET);
+    for (name, value) in env {
+        user = user.with_env(name, value);
+    }
     user.fake_script(script(memory));
     std::fs::create_dir_all(user.path("config/flottille")).unwrap();
     std::fs::write(user.path("config/flottille/compaction.toml"), settings).unwrap();
@@ -956,4 +970,180 @@ fn a_bot_whose_session_is_lost_restarts_with_the_most_recent_user_messages_withi
         assert!(!first.contains(left), "{left} kept");
     }
     assert!(first.contains("earlier messages"), "{first}");
+}
+
+// Around its cache's expiry and when the daemon stops (`docs/bots.md`, "Its compaction"): a bot
+// whose context is worth it, a third of the size that compacts it, compacts before its cache goes
+// cold. The fake bot stands for Claude signed in without an API key: its cache lives an hour. The
+// daemon's clock is moved ahead (`test.advance`).
+
+const MINUTE: u64 = 60_000;
+
+/// A user whose daemon's clock the test moves.
+fn clocked() -> User {
+    user_with_env(remembers(), "", &[("FLOTTILLE_TEST_CLOCK", "1")])
+}
+
+fn advance(user: &User, ms: u64) {
+    user.call("test.advance", json!({"ms": ms})).unwrap();
+}
+
+/// The bot `id` after a turn that reported `turn`'s context, at rest.
+fn worked(user: &User, id: &str, turn: &str) {
+    talked_to(user, id);
+    send(user, id, turn);
+    eventually("the turn's end", || turns_ended(user, id) == 2);
+}
+
+/// Whether the fake bot was asked for its memory-first turn.
+fn asked_to_remember(user: &User) -> bool {
+    prompts(user).iter().any(|p| p.contains(MEMORY_FIRST))
+}
+
+/// Whether the store holds a compaction of the bot's, read once the daemon stopped.
+fn stored_compactions(user: &User, id: &str) -> usize {
+    let store =
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap();
+    store
+        .last_agent_events(id, "agent.compacted", 10)
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn a_bot_at_rest_compacts_before_its_cache_expires() {
+    let user = clocked();
+    let id = bot(&user);
+    worked(&user, &id, "WARM");
+
+    advance(&user, 50 * MINUTE);
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(
+        !asked_to_remember(&user),
+        "compacted while its cache was far from cold"
+    );
+    advance(&user, 5 * MINUTE);
+    compacted(&user, &id);
+    assert_eq!(sessions_opened(&user), 2);
+    // Once: its new session, small, is not compacted again.
+    advance(&user, 61 * MINUTE);
+    std::thread::sleep(Duration::from_millis(1_500));
+    let asked = prompts(&user)
+        .iter()
+        .filter(|p| p.contains(MEMORY_FIRST))
+        .count();
+    assert_eq!(asked, 1);
+}
+
+#[test]
+fn a_bot_with_a_small_context_is_not_compacted_before_its_cache_expires() {
+    let user = clocked();
+    let id = bot(&user);
+    worked(&user, &id, "SMALL");
+
+    advance(&user, 55 * MINUTE);
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(!asked_to_remember(&user));
+    assert!(compacted_at(&user, &id).is_null());
+    assert_eq!(sessions_opened(&user), 1);
+}
+
+#[test]
+fn a_daemon_stop_compacts_a_bot_then_exits() {
+    let user = user();
+    let id = bot(&user);
+    worked(&user, &id, "WARM");
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    assert!(asked_to_remember(&user));
+    assert_eq!(stored_compactions(&user, &id), 1);
+    assert!(prompts(&user).iter().any(|p| p.contains("<checkpoint>")));
+}
+
+#[test]
+fn a_bot_with_a_small_context_is_not_compacted_at_a_daemon_stop() {
+    let user = user();
+    let id = bot(&user);
+    worked(&user, &id, "SMALL");
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    assert!(!asked_to_remember(&user));
+    assert_eq!(stored_compactions(&user, &id), 0);
+}
+
+#[test]
+fn a_compaction_past_the_cap_does_not_hold_the_daemon_stop() {
+    // Its memory-first turn never ends: the stop goes on past the cap, shortened here.
+    let held = json!([{"hold": "release"}, {"say": WRITTEN}]);
+    let user = user_with_env(held, "", &[("FLOTTILLE_STOP_COMPACTION_MS", "2000")]);
+    let id = bot(&user);
+    worked(&user, &id, "WARM");
+
+    let started = Instant::now();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    assert!(asked_to_remember(&user));
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(stored_compactions(&user, &id), 0);
+    // It starts again in the session it had, nothing lost.
+    send(&user, &id, "again");
+    eventually("its answer", || said(&user, &id).contains("Here again."));
+    assert!(said(&user, &id).contains("A fair piece of work."));
+}
+
+/// What the bot's conversation draws: its prompts, what it says and does, its turns' ends and any
+/// line of a compaction. What it is delivered and its processes are not drawn.
+fn lines(user: &User, bot: &str) -> Vec<Value> {
+    const DRAWN: [&str; 8] = [
+        "agent.prompted",
+        "agent.message",
+        "agent.tool_call",
+        "agent.tool_result",
+        "agent.turn_ended",
+        "agent.compacting",
+        "agent.compacted",
+        "agent.compaction_failed",
+    ];
+    shown(user, bot)
+        .into_iter()
+        .filter(|event| DRAWN.iter().any(|name| event["name"] == *name))
+        .collect()
+}
+
+#[test]
+fn neither_compaction_adds_anything_visible_to_the_bots_conversation() {
+    let user = clocked();
+    let id = bot(&user);
+    worked(&user, &id, "WARM");
+    let before = lines(&user, &id);
+
+    advance(&user, 55 * MINUTE);
+    compacted(&user, &id);
+    eventually("the bot at rest", || {
+        user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["state"] == "at_rest"
+    });
+    assert_eq!(lines(&user, &id), before);
+
+    // Worth it again: from its new session's 25k to 80k.
+    send(&user, &id, "WARM");
+    eventually("the next turn", || {
+        lines(&user, &id).len() == before.len() + 3
+    });
+    let worked = lines(&user, &id);
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    assert_eq!(stored_compactions(&user, &id), 2);
+    assert_eq!(lines(&user, &id), worked);
+    let text = serde_json::to_string(&shown(&user, &id)).unwrap();
+    for hidden in [
+        MEMORY_FIRST,
+        "Ship the CSV export.",
+        "Picking up.",
+        "<checkpoint>",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
 }
