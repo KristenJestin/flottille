@@ -1597,6 +1597,56 @@ fn guide_of(definition: &Definition) -> Option<String> {
     Some(guide_with(definition, whole))
 }
 
+/// What a bot reads on demand besides the families every agent does (`docs/bots.md`, "Its
+/// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
+/// and its own it calls now and then. Each is listed short, by the description here; its guide
+/// is its whole description and its arguments' sentences.
+const BOT_ON_DEMAND: [(&str, &str); 7] = [
+    (
+        "run",
+        "Runs one of the project's tasks or one line, without a shell: shell syntax is refused. \
+         {\"task\": \"test\"}; {\"line\": \"git status\", \"repository\": \"api\"}.",
+    ),
+    (
+        "run_status",
+        "With no run, lists your commands and their ids; with run, its output, or action stop \
+         or notify. {\"run\": \"<id>\", \"action\": \"stop\"}.",
+    ),
+    (
+        "fs_write",
+        "Writes a whole file of the place; an existing file only once read with fs_read and \
+         unchanged since.",
+    ),
+    (
+        "fs_edit",
+        "Replaces texts in a file of the place read with fs_read: each old text found exactly \
+         once, every edit applied or none.",
+    ),
+    (
+        "helper",
+        "Starts a helper that reads only, for a short read; its report comes to you as a \
+         message. {\"brief\": \"...\", \"project\": \"app\"}.",
+    ),
+    (
+        "history",
+        "Searches the exact text of your whole conversation, kept when your context is \
+         compacted. {\"action\": \"search\", \"words\": \"csv export\"}.",
+    ),
+    (
+        "bot_create",
+        "Creates a bot of the user's, never with more leave than yours. {\"name\": \"Ada\", \
+         \"instructions\": \"...\"}.",
+    ),
+];
+
+/// The name and the short description of a tool `name` a bot reads on demand.
+fn bot_on_demand(name: &str) -> Option<(&'static str, &'static str)> {
+    BOT_ON_DEMAND
+        .iter()
+        .find(|(family, _)| *family == name)
+        .copied()
+}
+
 /// The tool `name` as `agent` is given it: a bot's own `agent_launch`, else the served one.
 fn definition_for(daemon: &Daemon, agent: &str, name: &str) -> Option<&'static Definition> {
     match name == BOT_LAUNCH.name && crate::bots::is_bot(daemon, agent) {
@@ -1607,9 +1657,35 @@ fn definition_for(daemon: &Daemon, agent: &str, name: &str) -> Option<&'static D
 
 /// The guide of a family read on demand as `agent` is given it.
 fn guide_for(daemon: &Daemon, agent: &str, definition: &Definition) -> Option<String> {
-    match definition.name == BOT_LAUNCH.name && crate::bots::is_bot(daemon, agent) {
-        true => Some(guide_with(&BOT_LAUNCH, BOT_LAUNCH_WHOLE)),
-        false => guide_of(definition),
+    let bot = || crate::bots::is_bot(daemon, agent);
+    if definition.name == BOT_LAUNCH.name && bot() {
+        return Some(guide_with(&BOT_LAUNCH, BOT_LAUNCH_WHOLE));
+    }
+    guide_of(definition).or_else(|| {
+        (bot_on_demand(definition.name).is_some() && bot()).then(|| {
+            let guide = guide_with(definition, definition.description);
+            match ["run", "fs_write", "fs_edit"].contains(&definition.name) {
+                true => format!("{guide}\n\n{}", crate::roles::gate_detail()),
+                false => guide,
+            }
+        })
+    })
+}
+
+/// The family `name` that `agent` reads on demand, when it is one: every agent's, or a bot's own.
+fn on_demand_for(daemon: &Daemon, agent: &str, name: &str) -> Option<&'static str> {
+    on_demand(name).or_else(|| {
+        bot_on_demand(name)
+            .filter(|_| crate::bots::is_bot(daemon, agent))
+            .map(|(family, _)| family)
+    })
+}
+
+/// The tool `definition` as a bot is listed it: short when it reads it on demand.
+pub fn bot_tool(definition: &Definition) -> Tool {
+    match bot_on_demand(definition.name) {
+        Some((_, short)) => tool_with(definition, Some(short), true),
+        None => tool_of(definition, true),
     }
 }
 
@@ -1752,12 +1828,32 @@ pub fn listed_chars(tools: &[String]) -> usize {
         .sum()
 }
 
+/// The characters of the list of a bot's tools `names`, by Flottille's names, as it is listed
+/// them: its own `agent_launch`, and what it reads on demand listed short.
+#[cfg(test)]
+pub fn bot_listed_chars(names: &[&str]) -> usize {
+    names
+        .iter()
+        .filter_map(|name| match *name == BOT_LAUNCH.name {
+            true => Some(&BOT_LAUNCH),
+            false => definition(name),
+        })
+        .map(|definition| serde_json::to_string(&bot_tool(definition)).map_or(0, |l| l.len()))
+        .sum()
+}
+
 /// The tool as a client lists it. `always_load` loads it upfront in Claude Code instead of
 /// through tool search: for the agents Flottille runs, which have nothing else.
 pub fn tool_of(definition: &Definition, always_load: bool) -> Tool {
+    let short = on_demand(definition.name).map(|_| definition.description);
+    tool_with(definition, short, always_load)
+}
+
+/// The tool as a client lists it, listed short by `short` when it is read on demand.
+fn tool_with(definition: &Definition, short: Option<&str>, always_load: bool) -> Tool {
     let mut schema = (definition.schema)();
-    let mut description = definition.description.to_owned();
-    if on_demand(definition.name).is_some() {
+    let mut description = short.unwrap_or(definition.description).to_owned();
+    if short.is_some() {
         without_sentences(&mut schema);
         // Read, never indexed into: indexing would add `"action": {"enum": null}` to a family
         // with no action, a schema Claude Code drops its tool for (#1509).
@@ -2895,12 +2991,16 @@ impl ServerHandler for Handler {
                     .with_cache_scope(CacheScope::Private),
             );
         }
+        let bot = crate::bots::is_bot(&self.daemon, &grant.agent);
         let tools = grant
             .tools
             .iter()
             .filter_map(|name| definition_for(&self.daemon, &grant.agent, name))
             .map(|definition| {
-                let mut tool = tool_of(definition, true);
+                let mut tool = match bot {
+                    true => bot_tool(definition),
+                    false => tool_of(definition, true),
+                };
                 if definition.name == "ask" {
                     tool.description = Some(ask_goes(&self.daemon, &grant.agent).into());
                 }
@@ -2967,7 +3067,8 @@ impl ServerHandler for Handler {
             .iter()
             .find_map(|provider| provider.tool_of(&request.name))
             .unwrap_or(&request.name);
-        let family = on_demand(name).filter(|family| grant.tools.contains(family));
+        let family = on_demand_for(&self.daemon, &grant.agent, name)
+            .filter(|family| grant.tools.contains(family));
         let guide = family
             .and_then(|family| guide_for(&self.daemon, &grant.agent, definition(family)?))
             .map(|guide| with_title_rule(&self.daemon, &grant, family, guide));
@@ -5672,6 +5773,29 @@ mod tests {
             connections.contains("never a secret"),
             "connections lost: {connections}"
         );
+    }
+
+    #[test]
+    fn a_bot_lists_short_what_it_uses_at_the_margin_and_a_session_whole() {
+        for (name, short) in BOT_ON_DEMAND {
+            let definition = definition(name).unwrap();
+            let bot = bot_tool(definition);
+            let session = tool_of(definition, true);
+            let said = bot.description.as_deref().unwrap();
+            assert!(said.starts_with(short), "{name}: {said}");
+            assert!(
+                said.ends_with(GUIDE_SAID) || said.ends_with(GUIDE_SAID_FIRST),
+                "{name}: {said}"
+            );
+            let size = |tool: &Tool| serde_json::to_string(tool).unwrap().len();
+            assert!(size(&bot) < size(&session), "{name}");
+            // Nothing is lost: its guide is its whole text and each argument's sentence.
+            let guide = guide_with(definition, definition.description);
+            assert!(guide.starts_with(definition.description), "{name}");
+        }
+        // A family every agent reads on demand stays as it is.
+        let tasks = definition("tasks").unwrap();
+        assert_eq!(bot_tool(tasks), tool_of(tasks, true));
     }
 
     #[test]

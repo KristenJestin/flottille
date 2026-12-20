@@ -86,6 +86,9 @@ pub enum BotAction {
         /// The days after which a task that has not moved wakes it
         #[arg(long)]
         stale_days: Option<u32>,
+        /// The size of its context, in tokens, past which it compacts at rest (20000 at least)
+        #[arg(long)]
+        ceiling: Option<u64>,
         /// The bot the window opens at start
         #[arg(long, conflicts_with = "not_default")]
         default: bool,
@@ -191,6 +194,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             helpers_model,
             scope,
             stale_days,
+            ceiling,
             default,
             not_default,
             json,
@@ -228,6 +232,9 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             }
             if let Some(days) = stale_days {
                 params.insert("stale_days".into(), json!(days));
+            }
+            if let Some(tokens) = ceiling {
+                params.insert("ceiling".into(), json!(tokens));
             }
             if default || not_default {
                 params.insert("default".into(), json!(default));
