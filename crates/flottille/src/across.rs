@@ -1820,6 +1820,11 @@ fn delivered_stood_in(
         );
     }
     fits(deliver)?;
+    // What a session there its bot stopped left the bot's task, kept on it here (#2077).
+    if deliver.kind == crate::bot_handoff::TOLD {
+        crate::bot_handoff::told(daemon, &deliver.agent, &deliver.body);
+        return Ok(json!({}));
+    }
     // The sender's ids are its own: another machine's may be the same.
     let from: String = machine.chars().take(12).collect();
     stored(daemon, deliver, format!("{STOOD_IN}-{from}-{}", deliver.id))?;
@@ -3150,6 +3155,9 @@ async fn session_call(
     let agent = stand_in(daemon, &call, (&machine, &name, member.role), mode)?;
     // A bot's call is judged in its scope, its leave there as on its machine.
     crate::bots::stood_in(daemon, &agent.id, call.bot.as_ref());
+    if let Some(bot) = &call.bot {
+        crate::bot_handoff::carried_in(&agent.id, &call.agent, &bot.tasks);
+    }
     launches_recorded(daemon, &call, &agent.id, &machine, &name).await;
     // What another machine writes, masked of the secrets of the place of whom it is aimed at, as
     // every delivery from afar is.
@@ -3591,7 +3599,14 @@ fn call_of(
         mode: mode.to_owned(),
         switch: None,
         tools,
-        bot: crate::bots::carried(daemon, &caller.id),
+        // A bot's stop of a session names the tasks it serves: it writes its handoff (#2077).
+        bot: crate::bots::carried(daemon, &caller.id).map(|bot| flottille_link::BotScope {
+            tasks: match tool == "agent_stop" {
+                true => crate::bot_handoff::carried(daemon, &caller.id, agent),
+                false => Vec::new(),
+            },
+            ..bot
+        }),
     }
 }
 

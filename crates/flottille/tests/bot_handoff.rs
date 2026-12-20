@@ -1,5 +1,6 @@
 //! A stopped task's handoff (#2077; `docs/bots.md`, "Its tasks"): a session its bot stops before
-//! the work of its task is done writes a short handoff in its last turn, kept on the task; the
+//! the work of its task is done writes a short handoff with `report` in its last turn, kept on
+//! the task; the
 //! bot's next session for the task is a new one, given that handoff in its brief; what comes back
 //! for the task's pull request while no session holds it reaches the bot about that task; a session
 //! that cannot write it leaves none, and the task says so. Against the real daemon with the fake
@@ -27,20 +28,30 @@ fn user_with(user: User, handoff: Value) -> User {
             {"say": "Waiting on CI."}
         ]},
         {"when": "Take the login up again.", "do": [{"say": "Going on."}]},
+        {"when": "Work long.", "do": [{"hang": true}]},
         {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}}]}
     ]}));
     fixture(&user);
     user
 }
 
-/// A user whose sessions write `HANDOFF` when asked for it.
+/// The steps of a session that reports `text` as its handoff.
+fn reporting(text: &str) -> Value {
+    json!([
+        {"mcp": {"tool": "report", "arguments": {"text": text}}},
+        {"say": "Handed off."}
+    ])
+}
+
+fn plain() -> User {
+    User::with_fake_agent()
+        .with_fake_gh()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1")
+}
+
+/// A user whose sessions report `HANDOFF` when asked for it.
 fn user() -> User {
-    user_with(
-        User::with_fake_agent()
-            .with_fake_gh()
-            .with_env("FLOTTILLE_TEST_CLOCK", "1"),
-        json!([{"say": HANDOFF}]),
-    )
+    user_with(plain(), reporting(HANDOFF))
 }
 
 /// A project `app` of one repository, `api` on GitHub `acme/api`, declared, and its ready
@@ -422,4 +433,138 @@ fn a_session_whose_task_is_done_ends_at_once_with_no_handoff() {
         "{asked:?}"
     );
     assert!(task(&user, &bot, id)["handoff"].is_null());
+}
+
+#[test]
+fn a_handoff_over_2000_characters_is_cut_to_its_bound() {
+    let long = "The form is done and the error message is left. ".repeat(60);
+    assert!(long.chars().count() > 2_000);
+    let user = user_with(plain(), reporting(&long));
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let session = launch(&user, &mcp, "Login", "Fix the login.", id);
+
+    stopped(&user, &mcp, &session);
+
+    let kept = task(&user, &bot, id);
+    let text = kept["handoff"]["text"].as_str().unwrap();
+    assert!(text.chars().count() <= 2_000, "{}", text.chars().count());
+    assert!(long.starts_with(&text[..1_000]), "{text}");
+    assert!(text.contains("chars›"), "the cut is said: {text}");
+}
+
+#[test]
+fn a_turn_under_way_is_cut_for_the_handoff() {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "title": "Login", "brief": "Work long.", "project": "app",
+            "workspace": "login", "task": id}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let session = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .map(|agent| agent["id"].as_str().unwrap().to_owned())
+        .unwrap();
+    eventually("its turn under way", || state(&user, &session) == "working");
+
+    stopped(&user, &mcp, &session);
+
+    let cut = store(&user)
+        .last_agent_events(&session, "agent.turn_ended", 10)
+        .unwrap();
+    assert!(
+        cut.iter()
+            .any(|event| event.data["stop_reason"] == "cancelled"),
+        "{cut:?}"
+    );
+    assert_eq!(task(&user, &bot, id)["handoff"]["text"], HANDOFF);
+}
+
+#[test]
+fn a_session_serving_two_tasks_labels_what_it_waited_for_with_each() {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let other = add(&mcp, "Cover the logout");
+    let session = launch(&user, &mcp, "Login", "Fix the login.", id);
+    let attached = mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": other, "sessions": [session]}),
+    );
+    assert!(!attached.error, "{}", attached.text);
+    stopped(&user, &mcp, &session);
+    let handed = store(&user).subscriptions().unwrap();
+    let checks = handed
+        .iter()
+        .find(|s| s.source == "forge")
+        .unwrap_or_else(|| panic!("the checks handed to the bot: {handed:?}"));
+    let labelled: Vec<u64> = checks.target["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(labelled, vec![id, other]);
+}
+
+/// The task `id` as the store holds it, read once the daemon stopped.
+fn stored_task(user: &User, id: u64) -> flottille_core::bot::BotTask {
+    store(user).bot_task(id).unwrap().unwrap()
+}
+
+#[test]
+fn a_daemon_stop_lets_a_session_write_its_handoff_before_it_goes() {
+    let user = user_with(
+        plain(),
+        json!([
+            {"wait": 1500},
+            {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}},
+            {"say": "Handed off."}
+        ]),
+    );
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let session = launch(&user, &mcp, "Login", "Fix the login.", id);
+    let stop = mcp.call("agent_stop", json!({"agent_id": session}));
+    assert!(!stop.error, "{}", stop.text);
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    let handoff = stored_task(&user, id).handoff.expect("a handoff");
+    assert_eq!(handoff.text.as_deref(), Some(HANDOFF), "{handoff:?}");
+}
+
+#[test]
+fn a_daemon_stop_past_its_cap_leaves_no_handoff_and_says_why() {
+    let user = user_with(
+        plain().with_env("FLOTTILLE_STOP_COMPACTION_MS", "1000"),
+        json!([{"hang": true}]),
+    );
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let session = launch(&user, &mcp, "Login", "Fix the login.", id);
+    let stop = mcp.call("agent_stop", json!({"agent_id": session}));
+    assert!(!stop.error, "{}", stop.text);
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    let handoff = stored_task(&user, id).handoff.expect("a handoff");
+    assert_eq!(
+        handoff.state,
+        flottille_core::bot::HandoffState::None,
+        "{handoff:?}"
+    );
+    assert!(
+        handoff
+            .why
+            .as_deref()
+            .is_some_and(|why| why.contains("daemon stopped")),
+        "{handoff:?}"
+    );
 }

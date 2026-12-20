@@ -207,6 +207,9 @@ pub fn picked_at_stop(daemon: &Daemon) -> Vec<String> {
                 })
         })
         .map(|agent| agent.id)
+        // The sessions writing the handoff their bot asked as it stopped them go through the
+        // same phase, under the same cap (#2077).
+        .chain(crate::bot_handoff::handing(daemon))
         .collect();
     *picked = Some(bots.clone());
     bots
@@ -244,7 +247,19 @@ pub async fn at_stop(daemon: &Arc<Daemon>, picked: &[String], abort: impl Future
             .map_or(0, |event| event.seq)
     };
     let mut started: Vec<(String, u64)> = Vec::new();
-    for agent in picked {
+    // A session writing its handoff is done once it ended, with its handoff or without.
+    let (handing, picked): (Vec<String>, Vec<String>) = picked
+        .iter()
+        .cloned()
+        .partition(|agent| !crate::bots::is_bot(daemon, agent));
+    let ended = |agent: &str| {
+        daemon
+            .read(|store| store.agent(agent))
+            .ok()
+            .flatten()
+            .is_none_or(|found| found.state.is_final())
+    };
+    for agent in &picked {
         let since = last(agent, "agent.turn_ended");
         let found = daemon.read(|store| store.agent(agent)).ok().flatten();
         let goes = under_way(daemon, agent)
@@ -255,7 +270,7 @@ pub async fn at_stop(daemon: &Arc<Daemon>, picked: &[String], abort: impl Future
             false => let_go(daemon, agent),
         }
     }
-    if started.is_empty() {
+    if started.is_empty() && handing.is_empty() {
         return;
     }
     // Done once it failed, or once its new session's first turn ended.
@@ -265,7 +280,7 @@ pub async fn at_stop(daemon: &Arc<Daemon>, picked: &[String], abort: impl Future
             || (compacted > *since && last(agent, "agent.turn_ended") > compacted)
     };
     let all_done = async {
-        while !started.iter().all(done) {
+        while !started.iter().all(done) || !handing.iter().all(|agent| ended(agent)) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
@@ -277,6 +292,10 @@ pub async fn at_stop(daemon: &Arc<Daemon>, picked: &[String], abort: impl Future
     }
     for (agent, _) in started.iter().filter(|started| !done(started)) {
         cut(daemon, agent);
+    }
+    for agent in handing.iter().filter(|agent| !ended(agent)) {
+        let_go(daemon, agent);
+        crate::bot_handoff::cut_at_stop(daemon, agent);
     }
 }
 

@@ -1393,48 +1393,72 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     }
 }
 
-/// What a delivery of a subscription a bot holds for its task says first (#2077): the task it is
-/// about, which no session holds since its bot stopped it. Nothing for any other.
+/// What a delivery of a subscription a bot holds for its tasks says first (#2077): the tasks it
+/// is about, which no session holds since its bot stopped the session that served them. Nothing
+/// for any other.
 fn about(subscription: &Subscription) -> String {
-    match subscription.target["task"].as_u64() {
-        Some(task) => format!(
-            "About your task {task} \"{}\", which no session holds since you stopped its \
-             session. ",
-            subscription.target["task_title"]
-                .as_str()
-                .unwrap_or_default()
-        ),
-        None => String::new(),
-    }
+    let tasks: Vec<String> = subscription.target["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|task| {
+            let id = task["id"].as_u64()?;
+            Some(format!(
+                "{id} \"{}\"",
+                task["title"].as_str().unwrap_or_default()
+            ))
+        })
+        .collect();
+    let (word, its) = match tasks.len() {
+        0 => return String::new(),
+        1 => ("task", "its session"),
+        _ => ("tasks", "their session"),
+    };
+    format!(
+        "About your {word} {}, which no session holds since you stopped {its}. ",
+        tasks.join(", ")
+    )
 }
 
-/// The session `session`, which its bot `bot` stops before the work of its task `task` is done,
-/// hands the bot what it waited for (a pull request's events, a ticket's, a run's end), so that
-/// nothing that comes back for the task is lost while no session holds it (#2077). Its timer and
-/// the sessions it follows are its own, and end with it.
-pub fn hand_to_bot(daemon: &Daemon, session: &str, bot: &str, task: u64, title: &str) {
+/// The session `session`, which the bot `bot` (of this machine, or its stand-in here) stops
+/// before the work of its tasks `tasks` is done, hands the bot what it waited for (a pull
+/// request's events, a ticket's, a run's end), each labelled with those tasks, so that nothing
+/// that comes back for them is lost while no session holds them (#2077). Run where the
+/// subscriptions live, the session's machine: a stand-in's deliveries reach its bot as any do.
+/// Its timer and the sessions it follows are its own, and end with it.
+pub fn hand_to_bot(
+    daemon: &Daemon,
+    session: &str,
+    bot: &str,
+    tasks: &[flottille_link::BotTaskRef],
+) {
+    let labelled: Vec<Value> = tasks
+        .iter()
+        .map(|task| json!({"id": task.id, "title": task.title}))
+        .collect();
     for subscription in of(daemon, session) {
         if subscription.source == TIMER || subscription.source == SESSION {
             continue;
         }
         let mut target = subscription.target.clone();
-        target["task"] = json!(task);
-        target["task_title"] = json!(title);
+        target["tasks"] = json!(labelled);
         hand(daemon, &subscription, bot, target);
     }
 }
 
-/// The session `session` the bot `bot` launched for its task `task` takes over what the bot held
-/// for it since its previous session was stopped (`hand_to_bot`).
+/// The session `session` the bot `bot` (or its stand-in here) launched for its task `task` takes
+/// over what the bot held for that task since its last session was stopped (`hand_to_bot`).
 pub fn hand_to_session(daemon: &Daemon, bot: &str, task: u64, session: &str) {
     for subscription in of(daemon, bot) {
-        if subscription.target["task"].as_u64() != Some(task) {
+        let about_it = subscription.target["tasks"]
+            .as_array()
+            .is_some_and(|tasks| tasks.iter().any(|each| each["id"].as_u64() == Some(task)));
+        if !about_it {
             continue;
         }
         let mut target = subscription.target.clone();
         if let Some(target) = target.as_object_mut() {
-            target.remove("task");
-            target.remove("task_title");
+            target.remove("tasks");
         }
         hand(daemon, &subscription, session, target);
     }

@@ -2622,16 +2622,22 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   asked (`refused: a bot launches a session for one of its tasks: give task, its id (bot_task add
   makes one)`). Another agent's launch naming a `task` is refused.
 - **The stop of a session serving an open task** (#2077): an `agent_stop` of a bot that ends a
-  session of this machine attached to one of its open tasks does not end it at once. The session
+  session attached to one of its open tasks does not end it at once, on any machine (the call
+  names the tasks the session serves, and the session's machine plays it, the bot's stand-in its
+  caller). The session
   is given one more turn (the turn under way is cut), capped at 5 minutes, by a message of
   Flottille's (`handoff`): `The bot Ada is stopping this session before the work of its task
-  "Fix the login" is done; … Write your handoff now, as your whole last message, with no tool
-  call, in 2,000 characters at most: what is done, what is left, the branch, the pull request and
-  its state, the traps you met, and the next step.` Its last message of that turn, cut to 2,000
-  characters and masked, is the task's handoff (`bot_task`, `handoff`), and the session ends
+  "Fix the login" is done; … Write your handoff now with report, in 2,000 characters at most:
+  what is done, what is left, the branch, the pull request and its state, the traps you met, and
+  the next step. Then end your turn: this session ends with it.` Its `report` in that turn, cut to
+  2,000 characters (said in the answer) and masked, is the task's handoff (`bot_task`, `handoff`),
+  its last message when it reports none; it wakes no one as a report does, and the session ends
   (`ended by the bot Ada, its handoff kept on its task`). The bot is answered at once (`Asked
   "Login" for its handoff: …`). A session whose turn fails, that dies, ends otherwise or runs past
-  its time leaves none, and the task says why (`no handoff: it did not write it in its time`).
+  its time leaves none, and the task says why (`no handoff: it did not write it in its time`);
+  a daemon that stops lets it write it, as a bot compacts (`docs/bots.md`, "Its compaction").
+  The bot's machine is told each step (a delivery `handoff-told` to the bot, through its stand-in
+  when the session runs on another machine), and keeps it on the task.
   What the session waited for (its subscriptions to a pull request, a ticket, a run) goes to the
   bot meanwhile, its deliveries saying first `About your task 7 "Fix the login", which no session
   holds since you stopped its session.`, and to the next session launched for the task. **The

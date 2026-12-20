@@ -2100,6 +2100,10 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
     if asked.text.trim().is_empty() {
         return Err(refused("refused: the report is empty"));
     }
+    // The handoff its bot asked for as it stops it (#2077): kept on the task, cut to its bound.
+    if let Some(said) = crate::bot_handoff::reported(daemon, caller, &asked.text) {
+        return Ok(Outcome::Done(said));
+    }
     let length = asked.text.chars().count();
     if length > REPORT_CHARS {
         return Err(refused(format!(
