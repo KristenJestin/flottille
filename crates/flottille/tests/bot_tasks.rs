@@ -19,7 +19,9 @@ fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     user.fake_script(json!({"turns": [
         {"when": "Fix the login.", "do": [{"say": "On it."}]},
-        {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+        {"when": "Cover the logout.", "do": [{"say": "Covered."}]},
+        // The bot answers the user with `tell` (#2048): no reminder comes after.
+        {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}}]}
     ]}));
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -50,13 +52,13 @@ fn turns(user: &User, agent: &str) -> usize {
         .len()
 }
 
-/// The bot `name`, at home in `app`, in Full, once it answered its first message: its id and its
+/// The bot `name`, in Full, once it answered its first message: its id and its
 /// MCP session.
 fn bot(user: &User, name: &str) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": name, "look": {"colour": "#3b82f6"}, "home": "app", "mode": "full"}),
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": "full"}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -461,7 +463,7 @@ fn the_role_s_fixed_part_holds_what_a_task_is_and_that_what_waits_long_is_no_tas
     assert!(fixed.contains("only with its proof"), "{fixed}");
     assert!(fixed.contains("only with its reason"), "{fixed}");
     assert!(
-        fixed.contains("Report in the conversation only what finishes or needs the user"),
+        fixed.contains("Tell the user only what finishes or needs them"),
         "{fixed}"
     );
 }
@@ -563,7 +565,7 @@ fn in_ask_a_bot_s_launch_without_a_task_is_refused_before_the_gate_with_no_reque
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": "ask"}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "ask"}),
         )
         .unwrap();
     let bot = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -807,11 +809,13 @@ fn no_task_is_ever_dropped_by_flottille_and_nothing_reaches_the_inbox_for_it() {
     let inbox = user.call("inbox.list", json!({})).unwrap();
     assert!(inbox["entries"].as_array().unwrap().is_empty(), "{inbox}");
     let notifications = user.call("notifications.list", json!({})).unwrap();
+    // What the bot told the user of its own (#2048) is its message, not a task's.
     assert!(
         notifications["notifications"]
             .as_array()
             .unwrap()
-            .is_empty(),
+            .iter()
+            .all(|row| row["kind"] == "told"),
         "{notifications}"
     );
 }
@@ -865,7 +869,7 @@ fn a_session_whose_request_waits_for_the_user_says_it_needs_them() {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": "ask"}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "ask"}),
         )
         .unwrap();
     let bot = made["bot"]["id"].as_str().unwrap().to_owned();

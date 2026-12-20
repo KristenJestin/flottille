@@ -40,29 +40,33 @@ const SECRET: &str = "s3cr3t-history-value-7341";
 /// and waits for the test, `MORE` passes it again in a new session, `READ` reads the README,
 /// whose word only its tool result holds, `QUESTION` asks the user and passes the threshold,
 /// `WARM` reports a context worth compacting below the threshold (80k, past a third of 140k) and
-/// `SMALL` one that is not (30k).
+/// `SMALL` one that is not (30k). Each answers the user with `tell`.
 fn script(memory: Value) -> Value {
+    // The bot answers the user with `tell` (#2048): no reminder comes after.
+    let told = || json!({"mcp": {"tool": "tell", "arguments": {"text": "On it."}}});
     json!({"turns": [
         {"when": "<checkpoint>", "do": [{"say": "Picking up."},
             {"usage": {"used": 25_000, "size": 200_000}}]},
         {"when": MEMORY_FIRST, "do": memory},
-        {"when": "hello", "do": [{"say": "Hello from the bot."}]},
-        {"when": "READ", "do": [{"mcp": {"tool": "fs_read", "arguments": {"path": "README.md"}}},
+        {"when": "hello", "do": [told(), {"say": "Hello from the bot."}]},
+        {"when": "READ", "do": [told(), {"mcp": {"tool": "fs_read", "arguments": {"path": "README.md"}}},
             {"say": "Read it."}]},
-        {"when": "HOLD", "do": [{"usage": {"used": 190_000, "size": 200_000}},
+        {"when": "HOLD", "do": [told(), {"usage": {"used": 190_000, "size": 200_000}},
             {"hold": "release"}, {"say": "Done holding."}]},
         {"when": "QUESTION", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Which column comes first?"}}},
             {"usage": {"used": 150_000, "size": 200_000}}]},
-        {"when": "MORE", "do": [{"say": "More work."},
+        {"when": "MORE", "do": [told(), {"say": "More work."},
             {"usage": {"used": 180_000, "size": 200_000}}]},
-        {"when": "FULL", "do": [{"say": "A long piece of work."},
+        {"when": "FULL", "do": [told(), {"say": "A long piece of work."},
             {"usage": {"used": 150_000, "size": 200_000}}]},
-        {"when": "WARM", "do": [{"say": "A fair piece of work."},
+        {"when": "WARM", "do": [told(), {"say": "A fair piece of work."},
             {"usage": {"used": 80_000, "size": 200_000}}]},
-        {"when": "SMALL", "do": [{"say": "A small piece of work."},
+        {"when": "SMALL", "do": [told(), {"say": "A small piece of work."},
             {"usage": {"used": 30_000, "size": 200_000}}]},
-        {"when": "again", "do": [{"say": "Here again."}]}
+        {"when": "again", "do": [told(), {"say": "Here again."}]},
+        // Any other message of the user's.
+        {"when": "[flottille:user]", "do": [told(), {"say": "ok"}]}
     ]})
 }
 
@@ -79,7 +83,7 @@ fn user() -> User {
     user_with(remembers(), "")
 }
 
-/// A user with a project `app` whose README holds a word nothing else says, a bot's fake agent
+/// A user with a project `app`, a bot's fake agent
 /// playing `script(memory)`, and `settings` as `compaction.toml`.
 fn user_with(memory: Value, settings: &str) -> User {
     user_with_env(memory, settings, &[])
@@ -97,7 +101,7 @@ fn user_with_env(memory: Value, settings: &str, env: &[(&str, &str)]) -> User {
     std::fs::write(user.path("config/flottille/compaction.toml"), settings).unwrap();
     let folder = user.path("work/app");
     user.git_init(&folder);
-    std::fs::write(folder.join("README.md"), "app: the zebracorn importer\n").unwrap();
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
     user.git(&folder, &["add", "."]);
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
@@ -113,15 +117,23 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
+/// The bot Ada, its own folder holding a README with a word nothing else says: its id.
 fn bot(user: &User) -> String {
-    user.call(
-        "bot.create",
-        json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": ""}),
-    )
-    .unwrap()["bot"]["id"]
+    let id = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": ""}),
+        )
+        .unwrap()["bot"]["id"]
         .as_str()
         .unwrap()
-        .to_owned()
+        .to_owned();
+    std::fs::write(
+        user.path(&format!("data/flottille/bots/{id}/README.md")),
+        "app: the zebracorn importer\n",
+    )
+    .unwrap();
+    id
 }
 
 fn send(user: &User, bot: &str, message: &str) {
@@ -612,8 +624,13 @@ fn history_never_gives_a_place_secret_cut_by_a_passage_nor_finds_it() {
     let user = user();
     // A secret of the project's own files, which Flottille masks out of what it shows.
     let place = "pl4ce-s3cr3t-zz-91827364";
-    std::fs::write(user.path("work/app/.env"), format!("API_TOKEN={place}\n")).unwrap();
     let id = bot(&user);
+    // A secret of its place, its own folder.
+    std::fs::write(
+        user.path(&format!("data/flottille/bots/{id}/.env")),
+        format!("API_TOKEN={place}\n"),
+    )
+    .unwrap();
     talked_to(&user, &id);
     // The passage around `zebracorn` ends 290 characters after it, inside the secret.
     let message = format!(
@@ -1130,8 +1147,10 @@ fn neither_compaction_adds_anything_visible_to_the_bots_conversation() {
 
     // Worth it again: from its new session's 25k to 80k.
     send(&user, &id, "WARM");
+    // Its prompt, its `tell`'s call, its message and its end.
     eventually("the next turn", || {
-        lines(&user, &id).len() == before.len() + 3
+        let now = lines(&user, &id);
+        now.len() > before.len() && now.last().is_some_and(|l| l["name"] == "agent.turn_ended")
     });
     let worked = lines(&user, &id);
     assert!(user.run(&["daemon", "stop"]).status.success());

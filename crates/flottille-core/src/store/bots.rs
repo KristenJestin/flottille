@@ -32,9 +32,9 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
     })
 }
 
-const BOT: &str = "id, name, role, look, mode, session_model, helper_model, home, machine, \
-    is_default, created_at, updated_at, scope, stale_days, bot_model, bot_effort, session_effort, \
-    helper_effort";
+const BOT: &str = "id, name, role, look, mode, session_model, helper_model, machine, is_default, \
+    created_at, updated_at, scope, stale_days, bot_model, bot_effort, session_effort, helper_effort, \
+    show_work";
 
 /// The condition that leaves the bots' agent records out of what lists, counts or sweeps the
 /// sessions: a bot is in no project's tree.
@@ -50,20 +50,20 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
         look: serde_json::from_str(&look).unwrap_or(Look::Colour("#808080".to_owned())),
         mode: GateMode::parse(&mode).unwrap_or_default(),
         models: Models {
-            bot: row.get(14)?,
-            bot_effort: row.get(15)?,
-            sessions_effort: row.get(16)?,
-            helpers_effort: row.get(17)?,
+            bot: row.get(13)?,
+            bot_effort: row.get(14)?,
+            sessions_effort: row.get(15)?,
+            helpers_effort: row.get(16)?,
             sessions: row.get(5)?,
             helpers: row.get(6)?,
         },
-        home: row.get(7)?,
-        machine: row.get(8)?,
-        default: row.get(9)?,
-        created_at: row.get(10)?,
-        updated_at: row.get(11)?,
-        scope: serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or(Scope::All),
-        stale_days: row.get(13)?,
+        machine: row.get(7)?,
+        default: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+        scope: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or(Scope::All),
+        stale_days: row.get(12)?,
+        show_work: row.get(17)?,
     })
 }
 
@@ -88,7 +88,6 @@ impl Store {
                 bot.mode.as_str(),
                 bot.models.sessions,
                 bot.models.helpers,
-                bot.home,
                 bot.machine,
                 bot.default,
                 bot.created_at,
@@ -99,6 +98,7 @@ impl Store {
                 bot.models.bot_effort,
                 bot.models.sessions_effort,
                 bot.models.helpers_effort,
+                bot.show_work,
                 picture,
             ],
         )?;
@@ -118,9 +118,9 @@ impl Store {
         }
         transaction.execute(
             "UPDATE bots SET name = ?2, role = ?3, look = ?4, mode = ?5, session_model = ?6, \
-             helper_model = ?7, home = ?8, machine = ?9, is_default = ?10, updated_at = ?11, \
-             scope = ?12, stale_days = ?13, bot_model = ?14, bot_effort = ?15, \
-             session_effort = ?16, helper_effort = ?17 WHERE id = ?1",
+             helper_model = ?7, machine = ?8, is_default = ?9, updated_at = ?10, scope = ?11, \
+             stale_days = ?12, bot_model = ?13, bot_effort = ?14, session_effort = ?15, \
+             helper_effort = ?16, show_work = ?17 WHERE id = ?1",
             params![
                 bot.id,
                 bot.name,
@@ -129,7 +129,6 @@ impl Store {
                 bot.mode.as_str(),
                 bot.models.sessions,
                 bot.models.helpers,
-                bot.home,
                 bot.machine,
                 bot.default,
                 now_ms(),
@@ -139,6 +138,7 @@ impl Store {
                 bot.models.bot_effort,
                 bot.models.sessions_effort,
                 bot.models.helpers_effort,
+                bot.show_work,
             ],
         )?;
         if let Some(picture) = picture {
@@ -234,6 +234,26 @@ impl Store {
             params![id, text],
         )?;
         Ok(changed > 0)
+    }
+
+    /// Where the bot stands with a message of the user's it has not answered (`bot_tell`): `None`
+    /// when it owes nothing, or there is no such bot.
+    pub fn bot_owed(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row("SELECT owed FROM bots WHERE id = ?1", params![id], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
+    /// Sets where the bot stands with a message of the user's it has not answered; `None` once
+    /// it is answered.
+    pub fn set_bot_owed(&mut self, id: &str, owed: Option<&str>) -> Result<()> {
+        self.connection
+            .execute("UPDATE bots SET owed = ?2 WHERE id = ?1", params![id, owed])?;
+        Ok(())
     }
 
     /// Keeps a new task of the bot `bot`, `to do` unless `state` says otherwise: the task as kept,
@@ -392,11 +412,11 @@ mod tests {
             look: Look::Colour("#3b82f6".to_owned()),
             mode: GateMode::Ask,
             models: Models::default(),
-            home: "app".to_owned(),
             scope: Scope::Projects(vec!["app".to_owned(), "site".to_owned()]),
             machine: None,
             default,
             stale_days: crate::bot::STALE_DAYS,
+            show_work: false,
             created_at: 1,
             updated_at: 1,
         }

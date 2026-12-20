@@ -115,13 +115,13 @@ fn led_by(user: &User, lead: &Mcp, title: &str) -> String {
     id
 }
 
-/// The bot Ada, at home in `app`, in `mode`, once it answered its first message: its id and its
+/// The bot Ada, in `mode`, once it answered its first message: its id and its
 /// MCP session.
 fn bot(user: &User, mode: &str) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": mode}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": mode}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();

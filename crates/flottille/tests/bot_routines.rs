@@ -68,13 +68,13 @@ fn turns(user: &User, agent: &str) -> usize {
         .len()
 }
 
-/// The bot `name`, at home in `app`, in Full, once it answered its first message: its id and its
+/// The bot `name`, in Full, once it answered its first message: its id and its
 /// MCP session.
 fn bot(user: &User, name: &str) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": name, "look": {"colour": "#3b82f6"}, "home": "app", "mode": "full"}),
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": "full"}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -159,20 +159,6 @@ fn wakes(user: &User) -> Vec<(String, String)> {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
-}
-
-/// Every session the fake agent opened, new or resumed, oldest first.
-fn opened(user: &User) -> Vec<Value> {
-    user.received()
-        .into_iter()
-        .filter(|entry| {
-            matches!(
-                entry["received"]["method"].as_str(),
-                Some("session/new" | "session/resume" | "session/load")
-            )
-        })
-        .map(|entry| entry["received"].clone())
-        .collect()
 }
 
 fn prompts(user: &User) -> Vec<String> {
@@ -409,11 +395,20 @@ fn a_bot_s_edit_of_the_user_s_routine_leaves_it_the_user_s() {
 }
 
 #[test]
-fn a_bot_makes_a_routine_in_another_project_of_its_scope_and_keeps_both_after_its_home_moves() {
+fn a_bot_makes_a_routine_in_each_project_of_its_scope_naming_it() {
     let user = user();
     project(&user, "site");
     let (bot, mcp) = bot(&user, "Ada");
-    make(&mcp, "Reviews", LIST_REVIEWS);
+    // Two projects in its scope: a call names one.
+    let unnamed = mcp.call("routine", json!({"action": "list"}));
+    assert!(unnamed.error, "{}", unnamed.text);
+    assert_eq!(unnamed.text, "refused: name the project: one of app, site");
+    let made = mcp.call(
+        "routine",
+        json!({"action": "create", "project": "app", "name": "Reviews",
+            "prompt": LIST_REVIEWS, "schedule": "every day 07:00", "zone": "UTC"}),
+    );
+    assert!(!made.error, "{}", made.text);
     let made = mcp.call(
         "routine",
         json!({"action": "create", "project": "site", "name": "Site nightly",
@@ -423,33 +418,12 @@ fn a_bot_makes_a_routine_in_another_project_of_its_scope_and_keeps_both_after_it
     let site = listed(&user, "Site nightly");
     assert_eq!(site["project"], "site", "{site}");
     assert_eq!(site["bot"]["id"], bot.as_str(), "{site}");
+    assert_eq!(listed(&user, "Reviews")["project"], "app");
     let listing = mcp.call("routine", json!({"action": "list", "project": "site"}));
     assert!(!listing.error, "{}", listing.text);
     assert!(listing.text.contains("Site nightly"), "{}", listing.text);
     assert!(!listing.text.contains("\"Reviews\""), "{}", listing.text);
 
-    // Its home moves to site: its process starts again, with site's main checkout.
-    user.call("bot.set", json!({"bot": bot, "home": "site"}))
-        .unwrap();
-    let before = (opened(&user).len(), turns(&user, &bot));
-    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
-        .unwrap();
-    eventually("the bot's answer", || turns(&user, &bot) > before.1);
-    let resumed = opened(&user)
-        .get(before.0)
-        .cloned()
-        .expect("its process started again");
-    let server = &resumed["params"]["mcpServers"][0];
-    let authorization = server["headers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|h| h["name"] == "Authorization")
-        .and_then(|h| h["value"].as_str())
-        .unwrap_or_default();
-    let mcp = Mcp::initialize(server["url"].as_str().unwrap(), authorization);
-
-    // Its routine of its old home, named with its project.
     let edited = mcp.call(
         "routine",
         json!({"action": "edit", "project": "app", "routine": "Reviews",
@@ -457,24 +431,9 @@ fn a_bot_makes_a_routine_in_another_project_of_its_scope_and_keeps_both_after_it
     );
     assert!(!edited.error, "{}", edited.text);
     assert_eq!(listed(&user, "Reviews")["schedule"], "weekdays 08:30");
-    let removed = mcp.call(
-        "routine",
-        json!({"action": "remove", "project": "app", "routine": "Reviews"}),
-    );
-    assert!(!removed.error, "{}", removed.text);
-    let all = user.call("routine.list", json!({})).unwrap();
-    assert!(
-        !all["routines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|routine| routine["name"] == "Reviews"),
-        "{all}"
-    );
-    // The one of its new home, without one.
     let paused = mcp.call(
         "routine",
-        json!({"action": "pause", "routine": "Site nightly"}),
+        json!({"action": "pause", "project": "site", "routine": "Site nightly"}),
     );
     assert!(!paused.error, "{}", paused.text);
     assert_eq!(listed(&user, "Site nightly")["paused"], true);

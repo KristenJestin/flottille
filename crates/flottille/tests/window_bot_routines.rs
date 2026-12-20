@@ -51,7 +51,7 @@ fn bot(user: &User) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"},
                 "mode": "full", "default": true}),
         )
         .unwrap();
@@ -310,7 +310,7 @@ fn the_routines_of_a_bot_are_its_own_by_id_not_those_of_a_bot_of_the_same_name(
     let twin = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app"}),
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
         )
         .unwrap()["bot"]["id"]
         .as_str()

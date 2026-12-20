@@ -1633,12 +1633,12 @@ bot of another machine as any command does.
 
 ### `flottille bot list`
 
-Each bot on a line: its id, its name, its state (`in a turn`, `at rest`, `offline`), its home
-project, its machine when it is another, and `(default)` for the one the window opens at start.
+Each bot on a line: its id, its name, its state (`in a turn`, `at rest`, `offline`), its machine
+when it is another, and `(default)` for the one the window opens at start.
 
 ```
 $ flottille bot list
-3f9a1c2b7d04  Ada  at rest, in app (default)
+3f9a1c2b7d04  Ada  at rest (default)
 ```
 
 ### `flottille bot show <bot>`
@@ -1653,21 +1653,22 @@ as a 128 px square and never given to an agent, or a face, `--look face:<head>:<
 the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `egg`, `eared`,
 `cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
 `purple`), as `face:dome:teal`, with a mouth when `:mouth` ends it, `face:dome:teal:mouth`
-(`docs/bots.md`, "Its face"). Another head or colour is refused with the list. Its role starts empty; its home project is the
-first registered, its mode the one new sessions start in: `bot set` changes them.
+(`docs/bots.md`, "Its face"). Another head or colour is refused with the list. Its role starts empty, its scope all projects,
+its mode the one new sessions start in: `bot set` changes them. It runs in a folder of its own
+under Flottille's data, in no project (`docs/bots.md`, "Its process").
 
 ### `flottille bot send <bot> <message>`
 
 Writes to the bot. Its process starts when it has something to answer; `flottille watch` follows
 its answer, which is its conversation.
 
-### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--mode ask|auto|full] [--sessions-model M] [--helpers-model M] [--home <project>] [--scope all|<project>,…] [--stale-days N] [--default | --not-default]`
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--mode ask|auto|full] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--default | --not-default]`
 
 Changes what is given and nothing else. `--default` marks the bot the window opens at start and
-unmarks the one that was. A new role or home project is taken by its next process, on its same
+unmarks the one that was. A new role is taken by its next process, on its same
 conversation. `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
-`all`, which follows the projects as they are registered, or their names, comma-separated; its
-home project is always in it, and a project that is not registered is refused. `--stale-days` is
+`all`, which follows the projects as they are registered, or their names, comma-separated, one at
+least, none forced; a project that is not registered is refused. `--stale-days` is
 the days after which a task of the bot's that has not moved wakes it, 1 to 30, 3 until set
 (`docs/bots.md`, "Tasks that do not move").
 

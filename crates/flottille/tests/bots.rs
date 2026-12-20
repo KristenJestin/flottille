@@ -1,6 +1,6 @@
 //! The scenarios of a bot (`docs/bots.md`): someone the user talks to, its own object and not a
-//! session, whose agent process runs through the runner of every agent, in its home project's
-//! main checkout, under the gate in its mode, always on. The agents are fake ACP agents
+//! session, whose agent process runs through the runner of every agent, in a folder of its own,
+//! under the gate in its mode, always on. The agents are fake ACP agents
 //! (`crates/flottille-fake-agent`), in throwaway repositories and temporary XDG folders.
 
 use crate::common;
@@ -105,8 +105,7 @@ fn talked_to(user: &User, id: &str) -> Mcp {
 }
 
 #[test]
-fn a_bot_made_with_a_name_a_colour_and_an_empty_role_works_in_the_first_project_in_the_new_session_mode()
- {
+fn a_bot_made_with_a_name_a_colour_and_an_empty_role_covers_all_projects_in_the_new_session_mode() {
     let user = user();
     project(&user, "zeta");
     std::thread::sleep(Duration::from_millis(20));
@@ -122,18 +121,20 @@ fn a_bot_made_with_a_name_a_colour_and_an_empty_role_works_in_the_first_project_
     assert_eq!(bots[0]["name"], "Ada");
     assert_eq!(bots[0]["role"], "");
     assert_eq!(bots[0]["look"], json!({"colour": "#3b82f6"}));
-    assert_eq!(bots[0]["home"], "zeta");
+    assert_eq!(bots[0]["scope"], "all");
+    assert!(bots[0].get("home").is_none(), "{:#}", bots[0]);
     assert_eq!(bots[0]["mode"], "ask");
     assert_eq!(bots[0]["machine"], Value::Null);
     assert_eq!(bots[0]["state"], "at_rest");
 }
 
 #[test]
-fn a_message_to_the_bot_is_answered_in_its_conversation_from_the_main_checkout_and_no_session_is_made()
- {
+fn a_message_to_the_bot_is_answered_in_its_conversation_from_its_own_folder_and_no_session_is_made()
+{
     let user = user();
-    let folder = project(&user, "app");
+    project(&user, "app");
     let id = bot(&user, "Ada");
+    let folder = user.path(&format!("data/flottille/bots/{id}"));
 
     talked_to(&user, &id);
 
@@ -152,7 +153,7 @@ fn a_message_to_the_bot_is_answered_in_its_conversation_from_the_main_checkout_a
 #[test]
 fn the_bots_fs_read_fs_write_and_run_go_through_the_gate_in_its_mode() {
     let user = user();
-    let folder = project(&user, "app");
+    project(&user, "app");
     let made = user
         .call(
             "bot.create",
@@ -160,6 +161,9 @@ fn the_bots_fs_read_fs_write_and_run_go_through_the_gate_in_its_mode() {
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    // Its own folder, where its file tools and its runs are.
+    let folder = user.path(&format!("data/flottille/bots/{id}"));
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
     let mcp = talked_to(&user, &id);
 
     // Ask: reading is the gate's to judge, writing a card for the user.
@@ -174,7 +178,7 @@ fn the_bots_fs_read_fs_write_and_run_go_through_the_gate_in_its_mode() {
     assert_eq!(requests[0]["agent"], id.as_str());
     assert_eq!(requests[0]["tool"], "fs_write");
     assert!(!folder.join("NOTES.md").exists());
-    let ran = mcp.call("run", json!({"line": "git status --short"}));
+    let ran = mcp.call("run", json!({"line": "ls"}));
     assert!(!ran.error, "{}", ran.text);
 
     // Full: it passes.
@@ -213,17 +217,22 @@ fn the_bots_instructions_hold_its_fixed_part_before_the_boundary_and_its_role_af
 #[test]
 fn an_empty_role_adds_nothing_to_the_bots_instructions() {
     let user = user();
-    let folder = project(&user, "app");
+    project(&user, "app");
     let id = bot(&user, "Ada");
+    let folder = user.path(&format!("data/flottille/bots/{id}"));
 
     let record = store(&user).agent(&id).unwrap().unwrap();
     let (_, after) = record.instructions.split_once(BOUNDARY).unwrap();
-    assert_eq!(
-        after.trim(),
-        format!(
-            "You work for the project app, in main: the folder {}.",
+    assert!(
+        after.trim().starts_with(&format!(
+            "You work for no project: your own folder is {}.",
             folder.display()
-        )
+        )),
+        "{after}"
+    );
+    assert!(
+        !after.contains("# Your role, as the user wrote it"),
+        "{after}"
     );
 }
 
@@ -431,14 +440,15 @@ fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
         "report",
         "wake",
     ];
-    // It ends a session of its scope and lists them; its notebook, helpers, tasks, history and the
-    // bots it creates no root has.
+    // It ends a session of its scope and lists them; its `tell`, notebook, helpers, tasks, history
+    // and the bots it creates no root has.
     let expected: std::collections::BTreeSet<String> = root
         .iter()
         .filter(|tool| !left_out.contains(&tool.as_str()))
         .cloned()
         .chain([
             "sessions".to_owned(),
+            "tell".to_owned(),
             "notebook".to_owned(),
             "helper".to_owned(),
             "bot_task".to_owned(),
@@ -454,7 +464,7 @@ fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
 #[test]
 fn the_bots_fs_edit_is_held_for_the_user_in_ask() {
     let user = user();
-    let folder = project(&user, "app");
+    project(&user, "app");
     let made = user
         .call(
             "bot.create",
@@ -462,6 +472,8 @@ fn the_bots_fs_edit_is_held_for_the_user_in_ask() {
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let folder = user.path(&format!("data/flottille/bots/{id}"));
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
     let mcp = talked_to(&user, &id);
     assert!(!mcp.call("fs_read", json!({"path": "README.md"})).error);
 
@@ -529,7 +541,7 @@ fn a_question_of_the_bot_counts_as_waiting_for_the_user() {
 }
 
 #[test]
-fn a_change_of_the_home_project_gives_a_live_bot_its_tools_now() {
+fn a_change_of_a_project_of_its_scope_gives_a_live_bot_its_tools_now() {
     let user = user();
     let folder = project(&user, "app");
     let id = bot(&user, "Ada");

@@ -41,8 +41,11 @@ fn set_up(user: &User) {
             {"mcp": {"tool": "ask", "arguments": {"question": "Q1: which chart?"}}},
             {"mcp": {"tool": "ask", "arguments": {"question": "Q2: which colour?"}}},
             {"say": "Asked."}]},
-        {"when": "Merge", "do": [{"say": "Merging."}]},
-        {"when": "Bars, blue", "do": [{"say": "Fine."}]}
+        // The bot answers the user with `tell` (#2048).
+        {"when": "Merge", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Merging."}}}, {"say": "Merging."}]},
+        {"when": "Bars, blue", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Fine."}}}, {"say": "Fine."}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
@@ -198,6 +201,8 @@ fn bell_unresolved(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) 
         s.snapshot()
             .bell
             .iter()
+            // What the bot tells the user is in the bell too (#2048): its questions are counted.
+            .filter(|item| item.kind == "question")
             .filter(|item| item.session.as_deref() == Some(id) && !item.resolved)
             .count()
     })

@@ -68,10 +68,9 @@ pub struct Bot {
     /// `working`, `at_rest` or `offline`.
     pub state: String,
     pub mode: String,
-    pub home: String,
     /// Its scope (`docs/bots.md`, "Its scope"): `None` for all projects, else the projects it
-    /// covers, its home among them. A light list of another machine says none: its home alone
-    /// until `bot.show` reads it.
+    /// covers. A light list of another machine says none, read with `bot.show` when its settings
+    /// open.
     pub scope: Option<Vec<String>>,
     /// Its machine when it is another; `None` for the one read.
     pub machine: Option<String>,
@@ -86,6 +85,8 @@ pub struct Bot {
     pub helpers_effort: Option<String>,
     /// The days after which a task of its that has not moved wakes it.
     pub stale_days: u32,
+    /// Its page shows its work beside what it tells (`docs/bots.md`, "What the user sees").
+    pub show_work: bool,
 }
 
 /// What a bot's avatar is.
@@ -147,7 +148,6 @@ impl Bot {
             look,
             state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
             mode: text("mode").unwrap_or_default(),
-            home: text("home").unwrap_or_default(),
             scope: match &value["scope"] {
                 Value::String(all) if all == "all" => None,
                 Value::Array(projects) => Some(
@@ -157,7 +157,7 @@ impl Bot {
                         .map(str::to_owned)
                         .collect(),
                 ),
-                _ => Some(text("home").into_iter().collect()),
+                _ => None,
             },
             machine: text("machine"),
             default: value["default"] == true,
@@ -176,6 +176,7 @@ impl Bot {
                 .as_u64()
                 .and_then(|days| u32::try_from(days).ok())
                 .unwrap_or(flottille_core::bot::STALE_DAYS),
+            show_work: value["show_work"] == true,
         })
     }
 

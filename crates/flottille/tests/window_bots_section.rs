@@ -149,13 +149,12 @@ fn right_click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<
     settle(shell, cx);
 }
 
-/// A bot named `name` made through the daemon, at home in `app`: its id.
+/// A bot named `name` made through the daemon: its id.
 fn made(user: &User, name: &str, default: bool) -> String {
     let made = user
         .call(
             "bot.create",
-            json!({"name": name, "look": {"colour": "#4f8cf7"}, "home": "app",
-                "default": default}),
+            json!({"name": name, "look": {"colour": "#4f8cf7"}, "default": default}),
         )
         .unwrap();
     made["bot"]["id"].as_str().unwrap().to_owned()
@@ -525,7 +524,7 @@ fn after_a_removal_the_next_bots_page_opens(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn after_removing_the_last_bot_its_home_project_opens(cx: &mut TestAppContext) {
+fn after_removing_the_last_bot_the_first_project_opens(cx: &mut TestAppContext) {
     let user = user();
     made(&user, "Ada", true);
     let (shell, cx) = window(&user, cx);
@@ -534,7 +533,7 @@ fn after_removing_the_last_bot_its_home_project_opens(cx: &mut TestAppContext) {
 
     remove_open_bot(&shell, &user, cx);
 
-    until(&shell, cx, "the home project's page", |cx| {
+    until(&shell, cx, "the first project's page", |cx| {
         shell.read_with(cx, |s, cx| {
             s.main()
                 .read(cx)

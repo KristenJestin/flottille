@@ -140,6 +140,19 @@ The maintainer's list of decisions, as validated on 2026-12-16:
     up once merged; the user can look into any session or write to it. **The user talks to the
     bot.** It refines 11 and 15: the bot keeps a session's tools, but it manages, it does not do
     the work.
+40. **A bot speaks to the user only through `tell`** (2026-12-19, #2048). Each turn it ended
+    with text used to become a message to the user, so every wake (a session's report, a review
+    sent back, a ticket filed) wrote to them, most of it of no use. Its message is now its `tell`,
+    rendered whole (Markdown, tables, code, Mermaid), with its notification; everything else of a
+    turn is its work, hidden on its page unless "Show its work" is on (its ⋯, remembered per bot).
+    It answers every message of the user's with `tell`, a message of theirs read first and, mid
+    turn, answered first; a turn the user started that ends without one is reminded once, then its
+    last text is shown as its answer. When to tell is in its instructions, the role tunes it.
+41. **A bot has no home project** (2026-12-20, #2072). Its scope is free: `all`, or a list of one
+    or more projects, none forced. It runs in a folder of its own under Flottille's data, never a
+    project's checkout; any work in a project goes through the sessions it launches. A call that
+    names no project takes the only one of its scope, or is refused with those it may name. It
+    replaces P2.
 
 **Rejected**: a single bot; one pilot per session, "Give to", detach; the bot following sessions
 (it would miss some); a wake every N minutes; a button to stop a bot; a bot without tools; and, from earlier versions of
@@ -178,7 +191,7 @@ woken by deliveries instead of polling. The pilot door stays as it is.
 
 **Its own object, not a session** (decisions 15 to 17). A bot is kept in a table of its own
 (`bots`, P1): its name, its role text, its scope, its look, its mode, its notebook, its default
-models, its home place and its machine; its tasks beside it. Its conversation is stored as a
+models, its own folder and its machine; its tasks beside it. Its conversation is stored as a
 session's events are, so the window draws it with the conversation the session page already has,
 but it has **no row in any project's tree**: it is not in a project's sidebar list, it counts in no
 children cap, it is nobody's parent and nobody's child, and the inactivity sweep never looks at it.
@@ -188,9 +201,8 @@ Flottille's tools only, every call through the gate, in the mode the user sets o
 Auto or Full, decision 22). Its process is started when it has something to answer, and released
 when it is at rest, as an idle session's is.
 
-**Its place.** Its files and commands need a folder: the bot works in the main checkout of a
-project of its scope, its **home project**, picked in its settings, with no worktree made (P2). A
-place in no project, with no folder, is for later.
+**Its place.** Its files and commands need a folder: the bot works in a folder of its own under
+Flottille's data, in no project (decision 41, which replaced P2's home project).
 
 **Its tools** (decision 11) are a root session's, with these differences (P3):
 
@@ -263,7 +275,7 @@ in a routine that comes back to it. Its default role says so ("What it may do al
 its state, and its sessions with their states (`Sessions · 2 launched · 2 running`), each a link to
 its page. It **updates in place**: a session that ends, a state the bot changes, a pull request
 linked, "done" with its proof. The bot does not post a new message for what the card already says;
-it writes in the conversation only what finishes or needs the user.
+it tells the user (`tell`, decision 40) only what finishes or needs them.
 
 **The light list at the top of the conversation** shows the open tasks, one line each (title,
 state), each with its sessions folded under it. It **shows nothing when there is none**: no empty
@@ -312,8 +324,9 @@ Decision 20, and nothing else (decisions 12, 14):
 **Never**: the turn ends of a session it launched (only its end of work, its questions, its
 failures); any session it did not launch, whatever its scope; a timer at a fixed interval; a gate request (it is the
 user's). A session the bot launched works for it (decision 14, replaced on 2026-12-19): its
-instructions name the bot it reports to and asks. There is no sorting of what wakes it, so there
-is nothing hidden to show (decision 13).
+instructions name the bot it reports to and asks. There is no sorting of what wakes it (decision
+13): everything that wakes it reaches it. What the user sees of it is what it tells (decision 40);
+what woke it, and the rest of its turns, is its work, shown with "Show its work".
 
 **Using `led`, and what changes in it** (P9). A session the bot launches is `agent_launch` with
 `kind: led`, and the relation that exists today carries most of it: the session is a root of its
@@ -354,7 +367,8 @@ A free list of projects, or all (decisions 4, 21), set in the bot's settings.
 - **"All"** follows the projects as they are registered.
 - **The home project** is always in the scope; its other tools (`tickets`, `forge`, `workspace`)
   take a `project` of its scope (P12), so that it closes a ticket or removes a workspace anywhere it
-  works without asking a session to.
+  works without asking a session to. (Replaced by decision 41: no home project; a call names its
+  project unless the scope has only one.)
 
 **By project or by role, still open.** Nothing at creation asks the user to choose. The references
 lean one way: the products cited split their agents by role or by job, rarely by project (a single
@@ -386,8 +400,8 @@ the card or the notification without opening the session (decision 10).
 **What Flottille tells every bot** (its default role's fixed part, before the user's role, P13):
 what a task is (work under way, to its end, blocked a few days at most; what is meant to wait long
 is no task, but a note, a memory or a routine, decision 37); split the user's request into tasks and
-keep them; act when a task has not moved (carry it on or drop it with its reason); report in the
-conversation only what finishes or needs the user; call a task done only with its proof; it
+keep them; act when a task has not moved (carry it on or drop it with its reason); tell the user
+(`tell`, decision 40) only what finishes or needs them; call a task done only with its proof; it
 manages and does little itself (decision 39): one piece of work, one session, launched with its
 own workspace, in order of priority and within the limits its role sets, which organises itself,
 reports, asks and removes its workspace once merged; it answers a session's question itself when
@@ -402,7 +416,8 @@ One-shot helpers of its own (decision 6): a lookup, a summary, reading many file
 agent of the bot's, **not a session** (P14): worker tools, read only by default, a cheap model, in
 the bot's home place, ended by its `report`, which is the bot's next prompt. It has no row in the
 sidebar; a quiet line in the conversation says it runs and folds away when it reports. It counts in
-the home project's children cap, as an extension's agents do.
+the home project's children cap, as an extension's agents do. (Replaced by decision 41: it runs in
+the main checkout of the project it names, counted in that project's cap.)
 
 **The model and effort** of what it launches: a default per kind in the bot's settings (sessions:
 the strong model the user picks; helpers: a small one), passed as `model` and `effort`, which
@@ -487,7 +502,7 @@ Variant A, in the application's real design (decisions 1, 28, 32):
   a count of its questions waiting, its state (in a turn, at rest, `offline`). "New bot" opens
   the creation dialog: a name, a look, and the role, an empty field with its placeholder; the rest
   has defaults (its scope all projects, its mode the one of new sessions, its home project the first
-  of its scope), changed in its settings. The section folds as the others do.
+  of its scope; the home replaced by decision 41: none), changed in its settings. The section folds as the others do.
 - **The default bot opens at start**; the user marks it from its row's menu. With no bot, the
   window opens as today.
 - **The page is its conversation**: the header says its name, its avatar and its state, nothing
@@ -495,7 +510,8 @@ Variant A, in the application's real design (decisions 1, 28, 32):
   none; the conversation holds its messages, its task cards and its ask cards; the composer at the
   bottom.
 - **Its settings** (the header's ⋯ menu): its role, its scope, its mode, its models (sessions,
-  helpers), its home project, its look, its routines, the days before a task counts as not moving;
+  helpers), its home project (replaced by decision 41: none), its look, its routines, the days
+  before a task counts as not moving;
   a read-only "Notebook" and the task history; and "Remove bot…". There is no Stop and no Start
   (decision 34).
 - **Motion**: a task's line unfolds and fades in, its state and its sessions' states cross-fade, a
@@ -550,7 +566,7 @@ machine. No rule of its own.
 | | Proposal | Section |
 |---|---|---|
 | P1 | A bot is a row of a `bots` table, its conversation stored as a session's events, with no row in any project's tree | "What a bot is" |
-| P2 | Its home is the main checkout of a project of its scope | "What a bot is" |
+| P2 | Its home is the main checkout of a project of its scope (replaced by decision 41: no home project) | "What a bot is" |
 | P3 | Its tools: a root's, reaching every root of its scope, plus `sessions`, `bot_task`, `notebook`, `helper` | "What a bot is" |
 | P4 | Its picture stored small, never sent to an agent | "What a bot is" |
 | P5 | Pinning a session: `agent.pin`, "Stays open: never closed for inactivity" | "What a bot is" |
@@ -577,7 +593,7 @@ Small tickets, in this order, each usable on its own, each with its tests on the
    its agent process with a root's tools in its home project, the sidebar's "Bots" section, its
    page as its conversation with its header, its settings, the default bot at start; always on,
    `offline` and back by itself, "Remove bot…", no Stop. Usable alone: a bot that reads and acts in
-   its home project.
+   its home project. (The home replaced by decision 41: it runs in a folder of its own.)
 3. **Its scope** (P3, P11, P12): the scope in its settings; `sessions`; `session_read`,
    `session_send` and `agent_stop` across the scope with no leave of its own; launches and closes
    judged; refused outside.

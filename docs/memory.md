@@ -686,8 +686,10 @@ notebook").
   within it.
 - **What a bot recalls**: the projects of its scope this machine has whose memory is on, the global
   entries and its own (`recall`'s `scope`: `project`, `global`, `bot` or `both`, the default);
-  `show` gives one of those, any other id unknown. The memory of its home project must be on, as a
-  session's project's must, for it to have the tool.
+  `show` gives one of those, any other id unknown. It has the tool while the memory is on on its
+  machine, whatever its projects' switches: it has no project of its own (`docs/bots.md`, "Its
+  process"), and its own memory and the writer of its notes follow the memory of its machine and
+  the machine's writer settings. A batch of its notes the writer failed is said on its Memory page.
 - **It is bounded as the others are** (#2011): at the cut ("On disk"), its entries older than the
   days of a project's go, as a project's do, and above 1,000 entries its oldest go first, never a
   pinned one, one another entry links to, nor one that replaces another; `memory.cut` says how many

@@ -157,6 +157,12 @@ impl Paths {
         self.data.join("images").join(agent)
     }
 
+    /// The folder a bot runs in, its own: never a project's checkout (`docs/bots.md`, "Its
+    /// process").
+    pub fn bot(&self, id: &str) -> PathBuf {
+        self.data.join("bots").join(id)
+    }
+
     /// The pictures and pasted texts of messages that came in chunks and wait for their message
     /// (`agent.upload`), one folder per upload: never the project's.
     pub fn uploads(&self) -> PathBuf {

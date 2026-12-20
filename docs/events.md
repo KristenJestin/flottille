@@ -1517,6 +1517,18 @@ lists it (`docs/cli.md`), and a pilot sees it with `events_since`.
 | `agent` | |
 | `text` | Its report, masked. |
 
+#### `agent.told`
+
+A bot told the user something with `tell` (`docs/bots.md`, "What the user sees"): its message in
+its conversation, the only one its page shows by default, and a row of the notification centre
+(`told`, which the user's settings treat as a report). Its other events are its work.
+
+| Field | |
+|---|---|
+| `agent` | The bot's id. |
+| `text` | What it told, masked: Markdown. |
+| `fallback` | `true` when the bot left a message of the user's unanswered after its reminder: its turn's last message, told for it. Absent otherwise. |
+
 #### `agent.asked`
 
 The agent asked a question with `ask` (or `ask_user`, `ask_parent`, its old names): a child of its

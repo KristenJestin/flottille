@@ -80,16 +80,11 @@ fn eventually(what: &str, mut check: impl FnMut() -> bool) {
     }
 }
 
-/// A bot `name` of home `app`, covering `scope`.
+/// A bot `name`, covering `scope`.
 fn bot(user: &User, name: &str, scope: Value) -> String {
-    bot_of(user, name, "app", scope)
-}
-
-fn bot_of(user: &User, name: &str, home: &str, scope: Value) -> String {
     user.call(
         "bot.create",
-        json!({"name": name, "look": {"colour": "#3b82f6"}, "role": "", "home": home,
-            "scope": scope}),
+        json!({"name": name, "look": {"colour": "#3b82f6"}, "role": "", "scope": scope}),
     )
     .unwrap()["bot"]["id"]
         .as_str()
@@ -254,9 +249,8 @@ fn a_sessions_note_in_a_project_of_the_bots_scope_is_recalled_by_the_bot() {
             memory(json!({"action": "recall", "words": "upload"})),
             {"say": "Recalled the uploads."}]}
     ]));
-    // Its home is kit: app is read as a project of its scope.
-    let in_scope = bot_of(&user, "Ada", "kit", json!(["kit", "app"]));
-    let out_of_scope = bot_of(&user, "Bea", "kit", json!(["kit"]));
+    let in_scope = bot(&user, "Ada", json!(["kit", "app"]));
+    let out_of_scope = bot(&user, "Bea", json!(["kit"]));
     session(&user, "app", "NOTE-UPLOADS");
     no_note_waiting(&user);
 
@@ -332,6 +326,41 @@ fn a_bots_note_about_its_way_of_working_lands_in_its_own_memory_that_only_it_rec
     let shown = answers_since(&user, before);
     assert!(!shown.contains(title), "{shown}");
     assert!(shown.contains(&format!("no entry {id}")), "{shown}");
+}
+
+#[test]
+fn a_bots_own_memory_works_with_every_projects_memory_off() {
+    let user = user(json!([
+        {"when": BATCH, "do": [memory(json!({"action": "write", "type": "lesson",
+            "scope": "bot", "title": "Report to the user in three lines at most",
+            "notes": ["N-1"]}))]},
+        {"when": "NOTE-WAY", "do": [
+            memory(json!({"action": "note",
+                "text": "The user wants my reports in three lines at most"})),
+            {"say": "Noted my way."}]},
+        {"when": "RECALL-WAY", "do": [
+            memory(json!({"action": "recall", "words": "three lines"})),
+            {"say": "Recalled my way."}]}
+    ]));
+    for project in ["app", "kit"] {
+        user.call("memory.set", json!({"project": project, "on": false}))
+            .unwrap();
+    }
+    let ada = bot(&user, "Ada", json!(["app"]));
+    tell(&user, &ada, "NOTE-WAY", "Noted my way.");
+    no_note_waiting(&user);
+
+    let own = listed(&user, json!({"bot": ada}));
+    assert_eq!(own.len(), 1, "{own:#?}");
+    assert_eq!(own[0]["scope"], "bot", "{}", own[0]);
+    let before = answers(&user).len();
+    tell(&user, &ada, "RECALL-WAY", "Recalled my way.");
+    let recalled = answers_since(&user, before);
+    assert!(
+        recalled.contains("Report to the user in three lines at most"),
+        "{recalled}"
+    );
+    assert!(!recalled.contains("the memory is off"), "{recalled}");
 }
 
 #[test]

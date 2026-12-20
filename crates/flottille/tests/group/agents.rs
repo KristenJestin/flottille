@@ -29,6 +29,8 @@ mod bot_helpers;
 mod bot_memory;
 #[path = "../bot_memory_cli.rs"]
 mod bot_memory_cli;
+#[path = "../bot_no_home.rs"]
+mod bot_no_home;
 #[path = "../bot_notebook.rs"]
 mod bot_notebook;
 #[path = "../bot_questions.rs"]
@@ -41,6 +43,8 @@ mod bot_scope;
 mod bot_sessions;
 #[path = "../bot_tasks.rs"]
 mod bot_tasks;
+#[path = "../bot_tell.rs"]
+mod bot_tell;
 #[path = "../bot_user_sessions.rs"]
 mod bot_user_sessions;
 #[path = "../bots.rs"]

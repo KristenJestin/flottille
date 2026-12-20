@@ -313,7 +313,7 @@ fn with_the_writer_failing_the_bots_memory_page_shows_the_waiting_notes_and_the_
     user.call("bot.send", json!({"bot": ada, "message": "NOTE-DOCS"}))
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !user.call("memory.notes", json!({})).unwrap()["projects"]["app"]["why"]
+    while !user.call("memory.notes", json!({})).unwrap()["projects"][""]["why"]
         .as_str()
         .is_some_and(|why| why.contains("overloaded"))
     {

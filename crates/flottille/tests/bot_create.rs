@@ -17,8 +17,12 @@ use serde_json::{Value, json};
 fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
-        {"when": "hello", "do": [{"say": "Hello from the agent."}]},
-        {"when": "Watch the nightly build", "do": [{"say": "I will watch it."}]}
+        // A bot answers the user with `tell` (#2048): no reminder comes after.
+        {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}},
+            {"say": "Hello from the agent."}]},
+        {"when": "Watch the nightly build", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "I will watch it."}}},
+            {"say": "I will watch it."}]}
     ]}));
     for name in ["app", "site", "kit"] {
         project(&user, name);
@@ -50,13 +54,13 @@ fn store(user: &User) -> Store {
     Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap()
 }
 
-/// The bot Ada, at home in `app`, in `mode`, its scope `scope`, once it answered its first
+/// The bot Ada, in `mode`, its scope `scope`, once it answered its first
 /// message: its id and its MCP session.
 fn bot(user: &User, mode: &str, scope: Value) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": mode,
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": mode,
                 "scope": scope}),
         )
         .unwrap();
@@ -134,12 +138,13 @@ fn a_bot_creates_a_bot_the_users_own() {
     let user = user();
     let (ada, mcp) = bot(&user, "full", json!("all"));
 
-    let answer = mcp.call("bot_create", nova(json!({"home": "site"})));
+    let answer = mcp.call("bot_create", nova(json!({"scope": ["site"]})));
     passed(&answer);
 
     let made = named(&user, "Nova").expect("Nova in the user's list");
     let id = made["id"].as_str().unwrap().to_owned();
-    assert_eq!(made["home"], "site");
+    assert_eq!(made["scope"], json!(["site"]));
+    assert!(made.get("home").is_none(), "{made}");
     assert_eq!(made["role"], "Watch the nightly build.");
     // Nobody's child: its record has no parent, and it is in no tree of Ada's.
     let record = store(&user).agent(&id).unwrap().unwrap();
@@ -169,7 +174,7 @@ fn a_created_bot_cannot_have_a_wider_scope_than_its_creator() {
     for args in [
         nova(json!({"scope": "all"})),
         nova(json!({"scope": ["app", "kit"]})),
-        nova(json!({"home": "kit"})),
+        nova(json!({"scope": ["kit"]})),
     ] {
         let answer = mcp.call("bot_create", args.clone());
         assert!(answer.error, "{args}: {}", answer.text);
@@ -182,10 +187,9 @@ fn a_created_bot_cannot_have_a_wider_scope_than_its_creator() {
     passed(&mcp.call("bot_create", nova(json!({}))));
     let made = named(&user, "Nova").unwrap();
     assert_eq!(made["scope"], json!(["app", "site"]));
-    assert_eq!(made["home"], "app");
     passed(&mcp.call(
         "bot_create",
-        json!({"name": "Iris", "instructions": "Docs.", "home": "site", "scope": ["site"]}),
+        json!({"name": "Iris", "instructions": "Docs.", "scope": ["site"]}),
     ));
     assert_eq!(named(&user, "Iris").unwrap()["scope"], json!(["site"]));
 }
@@ -328,7 +332,7 @@ fn the_creator_is_not_woken_by_the_bot_it_created() {
 fn a_bot_create_held_for_the_user_is_refused_if_its_creator_was_narrowed_meanwhile() {
     let user = user();
     let (ada, mcp) = bot(&user, "ask", json!("all"));
-    let answer = mcp.call("bot_create", nova(json!({"home": "site"})));
+    let answer = mcp.call("bot_create", nova(json!({"scope": ["site"]})));
     assert!(answer.text.starts_with("Waiting for"), "{}", answer.text);
     let number = requests(&user)[0]["number"].clone();
 
@@ -354,9 +358,9 @@ fn a_bot_create_s_card_shows_the_bot_that_will_be_created() {
     let answer = mcp.call("bot_create", nova(json!({})));
     assert!(answer.text.starts_with("Waiting for"), "{}", answer.text);
 
-    // What it left out, made explicit: Ada's home, scope and mode, the look of a bot made with none.
+    // What it left out, made explicit: Ada's scope and mode, the look of a bot made with none.
     let call = requests(&user)[0]["call"].clone();
-    assert_eq!(call["home"], "app", "{call}");
+    assert!(call.get("home").is_none(), "{call}");
     assert_eq!(call["scope"], json!(["app", "site"]), "{call}");
     assert_eq!(call["mode"], "ask", "{call}");
     assert!(call["look"]["colour"].is_string(), "{call}");

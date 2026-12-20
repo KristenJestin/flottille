@@ -9138,7 +9138,8 @@ impl Shell {
         let project = match &self.selected {
             Some(Selection::Project(name)) => Some(name.clone()),
             Some(Selection::Session(id)) => self.snapshot.session(id).map(|s| s.project.clone()),
-            Some(Selection::Bot(id)) => self.snapshot.bot(id).map(|bot| bot.home.clone()),
+            // A bot has no project: the first shown is the composer's.
+            Some(Selection::Bot(_)) => None,
             Some(Selection::ProjectSettings(name)) => Some(name.clone()),
             Some(Selection::Spec { project, .. }) => Some(project.clone()),
             Some(Selection::Settings | Selection::Services | Selection::WhatsNew) | None => None,
@@ -10556,6 +10557,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Entity<gpui_design_system::Menu> {
         let routines = self.bot_routines.get(id).map_or(0, Vec::len);
+        let show_work = self.snapshot.bot(id).is_some_and(|bot| bot.show_work);
         let menus = match row {
             true => &self.bot_row_menus,
             false => &self.bot_menus,
@@ -10563,10 +10565,17 @@ impl Shell {
         if let Some((count, menu)) = menus.get(id)
             && *count == routines
         {
-            return menu.clone();
+            // Another client may have changed it: the switch follows the bot.
+            let switch = match row {
+                true => crate::bots::bot_row_work_entry_id(id),
+                false => crate::bots::bot_work_entry_id(),
+            };
+            let menu = menu.clone();
+            menu.update(cx, |menu, cx| menu.set_switch(&switch, show_work, cx));
+            return menu;
         }
         let shell = cx.entity().downgrade();
-        let menu = crate::bots::menu(shell, id, routines, row, cx);
+        let menu = crate::bots::menu(shell, id, routines, show_work, row, cx);
         let menus = match row {
             true => &mut self.bot_row_menus,
             false => &mut self.bot_menus,
@@ -10647,19 +10656,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<SessionPage> {
-        let folder = self
-            .snapshot
-            .projects
-            .iter()
-            .find(|project| project.name == bot.home)
-            .map(|project| project.folder.clone());
+        // A bot has no project: its page names none, and holds no folder.
         let opened = Opened {
             id: bot.id.clone(),
             title: bot.name.clone(),
             header: bot.name.clone(),
-            project: bot.home.clone(),
+            project: String::new(),
             place: None,
-            folder: folder.map(Into::into),
+            folder: None,
             started_by: None,
             led_by: None,
             child_of: None,
@@ -10677,7 +10681,7 @@ impl Shell {
             Some(machine) => crate::model::elsewhere_id(machine, &bot.id),
             None => bot.id.clone(),
         };
-        let reply = self.reply_for(&row, &bot.id, &bot.home, machine.clone(), window, cx);
+        let reply = self.reply_for(&row, &bot.id, "", machine.clone(), window, cx);
         reply.update(cx, |reply, cx| reply.to_bot(&bot.name, window, cx));
         let dock = self
             .docks
@@ -10813,7 +10817,7 @@ impl Shell {
     }
 
     /// Opens the Routines showing the bot `id`'s own: those of the project of its first routine,
-    /// else of its home project, where one for it would go.
+    /// else of the first project of its scope, else of the first project.
     pub fn open_bot_routines(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bot) = self.snapshot.bot(id).cloned() else {
             return;
@@ -10822,7 +10826,8 @@ impl Shell {
             .bot_routines
             .get(id)
             .and_then(|projects| projects.first().cloned())
-            .or_else(|| Some(bot.home.clone()).filter(|home| !home.is_empty()))
+            .or_else(|| bot.scope.as_ref().and_then(|scope| scope.first().cloned()))
+            .or_else(|| self.project_names().into_iter().next())
         else {
             return;
         };
@@ -10846,7 +10851,7 @@ impl Shell {
     }
 
     /// Asks its machine to remove `bot`: its name and what opens after it (the next bot's page,
-    /// the one before it for the last, else its home project's) are taken now.
+    /// the one before it for the last) are taken now; with no other bot, the first project's opens.
     pub fn remove_bot(&mut self, bot: &crate::model::Bot, cx: &mut Context<Self>) {
         let bots = &self.snapshot.bots;
         let at = bots.iter().position(|listed| listed.id == bot.id);
@@ -10854,12 +10859,7 @@ impl Shell {
             bots.get(at + 1)
                 .or_else(|| at.checked_sub(1).and_then(|before| bots.get(before)))
         });
-        let then = match next {
-            Some(next) => Some(Selection::Bot(next.id.clone())),
-            None => Some(bot.home.clone())
-                .filter(|home| !home.is_empty())
-                .map(Selection::Project),
-        };
+        let then = next.map(|next| Selection::Bot(next.id.clone()));
         self.bot_removals
             .insert(bot.id.clone(), (bot.name.clone(), then));
         self.ask_bot(
@@ -10869,6 +10869,45 @@ impl Shell {
             bot.machine.clone(),
             cx,
         );
+    }
+
+    /// "Show its work" of a bot's ⋯: its page shows or folds its work at once, and the bot keeps
+    /// the choice (`bot.set`), on its machine.
+    pub fn toggle_bot_work(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        let shown = !bot.show_work;
+        self.show_bot_work(id, shown, cx);
+        self.ask_bot(
+            "bot.set",
+            serde_json::json!({"bot": id, "show_work": shown}),
+            crate::bots::Then::ShowWork(id.to_owned()),
+            bot.machine.clone(),
+            cx,
+        );
+    }
+
+    /// The bot's page and its menu say whether its work is shown.
+    fn show_bot_work(&mut self, id: &str, shown: bool, cx: &mut Context<Self>) {
+        if let Some(bot) = self.snapshot.bots.iter_mut().find(|bot| bot.id == id) {
+            bot.show_work = shown;
+        }
+        if let Some((_, menu)) = self.bot_menus.get(id) {
+            menu.update(cx, |menu, cx| {
+                menu.set_switch(&crate::bots::bot_work_entry_id(), shown, cx)
+            });
+        }
+        if let Some((_, menu)) = self.bot_row_menus.get(id) {
+            menu.update(cx, |menu, cx| {
+                menu.set_switch(&crate::bots::bot_row_work_entry_id(id), shown, cx)
+            });
+        }
+        if let Some(page) = self.session_page.clone()
+            && page.read(cx).id() == id
+        {
+            page.update(cx, |page, cx| page.show_bot_work(shown, cx));
+        }
     }
 
     pub fn open_bot_removal(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -10901,6 +10940,17 @@ impl Shell {
                     self.sync_bots(window, cx);
                 }
             }
+            // Refused: its page and its menu go back to what the bot keeps.
+            crate::bots::Then::ShowWork(id) => {
+                if let Some(why) = refused {
+                    let kept = self.snapshot.bot(&id).is_some_and(|bot| !bot.show_work);
+                    self.show_bot_work(&id, kept, cx);
+                    toast(
+                        Toast::failure("Its work could not be shown").detail(why),
+                        cx,
+                    );
+                }
+            }
             crate::bots::Then::Set(id) => {
                 let open = self.bot_settings.read(cx).is_open();
                 // Its name as it was saved: a rename says the new one.
@@ -10930,10 +10980,15 @@ impl Shell {
                         Toast::success(format!("{name} removed. Its sessions stay yours.")),
                         cx,
                     );
-                    if self.selected == Some(Selection::Bot(id.clone()))
-                        && let Some(then) = then
-                    {
-                        self.open(then, window, cx);
+                    // Its page gives way to the next bot's, else to the first project's.
+                    if self.selected == Some(Selection::Bot(id.clone())) {
+                        match then {
+                            Some(then) => self.open(then, window, cx),
+                            None => {
+                                let next = self.first_shown();
+                                self.show_next(next, window, cx);
+                            }
+                        }
                     }
                     self.bot_menus.remove(&id);
                     self.bot_row_menus.remove(&id);
@@ -10947,12 +11002,12 @@ impl Shell {
                         if let Some(mut bot) = crate::model::Bot::of(&shown["bot"]) {
                             // Its machine as this window knows it: the bot says none of its own.
                             bot.machine = listed.machine;
-                            // Its homes are the projects of its machine, read there.
+                            // Its scope offers the projects of its machine, read there.
                             let machine = bot.machine.clone();
                             self.ask_bot(
                                 "project.list",
                                 serde_json::json!({}),
-                                crate::bots::Then::Homes(Box::new(bot)),
+                                crate::bots::Then::Projects(Box::new(bot)),
                                 machine,
                                 cx,
                             );
@@ -10965,7 +11020,7 @@ impl Shell {
                     (Ok(_), None) => {}
                 }
             }
-            crate::bots::Then::Homes(bot) => match answer {
+            crate::bots::Then::Projects(bot) => match answer {
                 Ok(listed) => {
                     let projects: Vec<String> = listed["projects"]
                         .as_array()

@@ -108,13 +108,13 @@ fn root(user: &User, project: &str, title: &str) -> String {
     id
 }
 
-/// The bot Ada, at home in `app`, in `mode`, its scope `scope`, once it answered its first
+/// The bot Ada, in `mode`, its scope `scope`, once it answered its first
 /// message: its id and its MCP session.
 fn bot(user: &User, mode: &str, scope: Value) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": mode}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": mode}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -182,12 +182,12 @@ fn refused_outside(user: &User, answer: &Answer) {
 }
 
 #[test]
-fn bot_set_takes_a_scope_and_bot_show_gives_it_with_the_home_always_in_it() {
+fn bot_set_takes_a_scope_and_bot_show_gives_it_as_it_was_set() {
     let user = user();
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app"}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -198,7 +198,7 @@ fn bot_set_takes_a_scope_and_bot_show_gives_it_with_the_home_always_in_it() {
         .unwrap();
     let scope =
         |user: &User| user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["scope"].clone();
-    assert_eq!(scope(&user), json!(["app", "site"]));
+    assert_eq!(scope(&user), json!(["site"]));
 
     user.call("bot.set", json!({"bot": id, "scope": "all"}))
         .unwrap();
@@ -209,13 +209,6 @@ fn bot_set_takes_a_scope_and_bot_show_gives_it_with_the_home_always_in_it() {
         .unwrap_err();
     assert_eq!(code, "not-found", "{said}");
     assert_eq!(scope(&user), "all");
-
-    // A new home joins the scope; the old one stays, as the user left it.
-    user.call("bot.set", json!({"bot": id, "scope": ["site"]}))
-        .unwrap();
-    user.call("bot.set", json!({"bot": id, "home": "kit"}))
-        .unwrap();
-    assert_eq!(scope(&user), json!(["kit", "app", "site"]));
 }
 
 #[test]
@@ -527,7 +520,7 @@ fn a_bot_cannot_read_write_to_or_end_another_bot() {
     let other = user
         .call(
             "bot.create",
-            json!({"name": "Grace", "look": {"colour": "#3b82f6"}, "home": "app"}),
+            json!({"name": "Grace", "look": {"colour": "#3b82f6"}}),
         )
         .unwrap()["bot"]["id"]
         .as_str()

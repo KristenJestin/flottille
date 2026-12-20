@@ -447,6 +447,15 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             asked.role.as_deref().unwrap_or_default()
         ))
     })?;
+    // A bot has no place of its own to copy: on another machine, its session works in a copy of
+    // the main checkout of the project it names (`docs/bots.md`, "The sessions it launches").
+    let copied = match (&asked.machine, crate::bots::is_bot(daemon, &caller.id)) {
+        (Some(_), true) => asked
+            .project
+            .take()
+            .map(|project| project.trim().to_owned()),
+        _ => None,
+    };
     asked.machine_refusal()?;
     if let Some(machine) = &asked.machine {
         let remote = crate::launches::Asked {
@@ -459,7 +468,8 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             role: role.name.to_owned(),
             task,
         };
-        return crate::launches::launch(daemon, caller, machine, remote).await;
+        let project = copied.as_deref().unwrap_or(&caller.project);
+        return crate::launches::launch(daemon, caller, project, machine, remote).await;
     }
     let project = match &elsewhere {
         Some(name) => projects::load_project(daemon, name)
@@ -3142,6 +3152,7 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if agent.parent_here().is_none() && !crate::across::remote_child(daemon, &agent) {
         crate::subscriptions::turn_ended(daemon, &agent, stop_reason);
         crate::bot_sessions::turn_ended(daemon, &agent, stop_reason);
+        crate::bot_tell::turn_ended(daemon, &agent.id, stop_reason);
         remind_integrated(daemon, &agent);
         crate::routines::turn_ended(daemon, &agent, stop_reason);
         return;

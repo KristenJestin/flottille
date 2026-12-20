@@ -249,7 +249,7 @@ pub struct Call {
     /// (`docs/remote.md`, "Machines are one"). Left out by a machine of before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
-    /// The caller is a bot (`docs/bots.md`, "Its scope"): its home and the projects it covers,
+    /// The caller is a bot (`docs/bots.md`, "Its scope"): the projects it covers,
     /// its leave on the receiver as on its own machine. Left out for a session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<BotScope>,
@@ -259,12 +259,15 @@ pub struct Call {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotScope {
-    /// Its home project, always covered.
-    pub home: String,
+    /// What a machine of an earlier 0.7 build reads as the bot's home project, which it covers
+    /// and requires: a project of the scope, said for it alone and read by none here (a bot has no
+    /// home since #2072). Empty when no project is known.
+    #[serde(rename = "home", default, skip_serializing_if = "String::is_empty")]
+    pub home_of_before: String,
     /// It covers every project, as they are registered.
     #[serde(default)]
     pub all: bool,
-    /// The projects it covers besides its home, when not all.
+    /// The projects it covers, when not all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<String>,
 }
@@ -281,7 +284,7 @@ impl BotScope {
                 && !name.contains(char::is_control)
         };
         if self.projects.len() > MOST_SCOPE_PROJECTS
-            || !line(&self.home)
+            || !(self.home_of_before.is_empty() || line(&self.home_of_before))
             || !self.projects.iter().all(|project| line(project))
         {
             return Err(format!(
@@ -1462,6 +1465,23 @@ fn answer(answered: Result<Value, String>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_scope_reads_both_ways_with_a_machine_of_an_earlier_build() {
+        // An earlier 0.7 build says the bot's home, covered, and requires it.
+        let before = serde_json::json!({"home": "app", "projects": ["app", "site"]});
+        let read: BotScope = serde_json::from_value(before).unwrap();
+        assert_eq!(read.check(), Ok(()));
+        assert_eq!(read.projects, ["app", "site"]);
+        let said = serde_json::to_value(&read).unwrap();
+        assert_eq!(said["home"], "app", "{said}");
+        let none = BotScope {
+            all: true,
+            ..BotScope::default()
+        };
+        assert_eq!(none.check(), Ok(()));
+        assert!(serde_json::to_value(&none).unwrap().get("home").is_none());
+    }
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
