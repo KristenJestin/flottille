@@ -4133,7 +4133,9 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_memory_open(cx: &mut TestAppConte
 /// file `release` is in the fake agent's folder: its id.
 fn face_bot(user: &User, default: bool) -> String {
     user.fake_script(json!({"turns": [
-        {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"}, {"say": "Done."}]},
+        // It answers the user with `tell` (#2048): no reminder wakes it again.
+        {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"},
+            {"mcp": {"tool": "tell", "arguments": {"text": "Done."}}}, {"say": "Done."}]},
         {"when": "ship it", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Merge the export pull request now?"}}},
             {"say": "Asked."}]}
