@@ -151,12 +151,27 @@ class FaceModelTest {
 
     @Test
     fun a_still_face_draws_no_frame_at_rest_and_wakes_for_its_next_event() {
-        // Asleep: no blink, no glance; nothing to wake for.
+        // Offline: no blink, no glance, no breath; nothing to wake for.
+        val offline = Life(2, Expression.Offline, Head.Egg, teal, FaceSize.Small)
+        offline.draw(5.0, false, false)
+        assertFalse(offline.moving(5.0, false))
+        assertNull(offline.nextEvent())
+
+        // Asleep: a slow breath now and then, at rest between two, and always alive.
         val asleep = Life(2, Expression.Asleep, Head.Egg, teal, FaceSize.Small)
-        asleep.draw(5.0, false, false)
-        assertFalse(asleep.moving(5.0, false))
-        assertNull(asleep.nextEvent())
         assertTrue("an alive face breathes", asleep.moving(5.0, true))
+        var breaths = 0
+        var at = 0.0
+        var was = false
+        while (at < 40.0) {
+            asleep.draw(at, false, false)
+            val moving = asleep.moving(at, false)
+            if (moving && !was) breaths++
+            if (!moving) assertTrue("its next breath is ahead", asleep.nextEvent()!! > at)
+            was = moving
+            at += 0.02
+        }
+        assertTrue("it breathes now and then: $breaths", breaths >= 3)
 
         // Thinking: it blinks and glances now and then, and is at rest between.
         val thinking = Life(2, Expression.Thinking, Head.Egg, teal, FaceSize.Small)

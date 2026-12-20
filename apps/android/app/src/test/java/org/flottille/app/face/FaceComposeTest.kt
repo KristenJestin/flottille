@@ -74,17 +74,17 @@ class FaceComposeTest {
     }
 
     @Test
-    fun an_asleep_face_asks_for_no_frame() {
+    fun an_offline_face_asks_for_no_frame() {
         rule.mainClock.autoAdvance = false
         rule.setContent {
             CompositionLocalProvider(LocalFaceFrames provides { drawings += it }) {
-                Face("row", Head.Egg, Color(0xFF4F8CF7), Expression.Asleep)
+                Face("row", Head.Egg, Color(0xFF4F8CF7), Expression.Offline)
             }
         }
         advance(0.1)
         val drawn = drawings.size
         advance(20.0)
-        assertEquals("nothing drawn again while it sleeps", drawn, drawings.size)
+        assertEquals("nothing drawn again while it is offline", drawn, drawings.size)
     }
 
     @Test

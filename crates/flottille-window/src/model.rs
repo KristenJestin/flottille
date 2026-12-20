@@ -179,13 +179,20 @@ impl Bot {
         })
     }
 
-    /// What its state is called on its row and its page.
-    pub fn state_word(&self) -> &'static str {
-        match self.state.as_str() {
-            "working" => "In a turn",
-            "offline" => "Offline",
-            _ => "At rest",
+    /// What its state is called on its row and its page: `server is off` while the machine it
+    /// runs on is.
+    pub fn state_word(&self) -> String {
+        match (self.state.as_str(), &self.machine) {
+            ("working", _) => "In a turn".to_owned(),
+            ("offline", Some(machine)) => format!("{machine} is off"),
+            ("offline", None) => "Offline".to_owned(),
+            _ => "At rest".to_owned(),
         }
+    }
+
+    /// Whether the machine it runs on, another, is off.
+    pub fn off(&self) -> bool {
+        self.state == "offline" && self.machine.is_some()
     }
 }
 

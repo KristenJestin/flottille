@@ -37,7 +37,7 @@ const SIZES: [(FaceSize, &str); 5] = [
     (FaceSize::Large, "large"),
 ];
 
-const IDLES: [Idle; 9] = [
+const IDLES: [Idle; 10] = [
     Idle::Breathe,
     Idle::Ponder,
     Idle::Scan,
@@ -47,6 +47,7 @@ const IDLES: [Idle; 9] = [
     Idle::Sway,
     Idle::Tremble,
     Idle::Fume,
+    Idle::Glance,
 ];
 
 /// The head's colour the scenarios start with, and the one some change to.
@@ -74,6 +75,9 @@ const SCENARIOS: &[&str] = &[
     "s fume-alive seed=fume2 from=thinking to=blocked head=tv size=large alive=1 pre=5 fine=40 coarse=40",
     "s loading seed=x from=asleep to=loading head=bean size=small alive=0 pre=5 fine=40 coarse=10",
     "s offline seed=off from=busy to=offline head=eared size=tiny alive=0 pre=5 fine=40 coarse=5",
+    "s awake seed=bot-row-face-ada from=asleep to=awake head=dome size=small alive=0 pre=5 fine=30 coarse=60",
+    "s awake-alive seed=calm from=thinking to=awake head=cloud size=large alive=1 pre=5 fine=30 coarse=40",
+    "s still-breath seed=nap from=thinking to=asleep head=pill size=small alive=0 pre=5 fine=40 coarse=60",
     "s morph seed=morph from=asking to=asking head=circle size=medium alive=1 pre=5 fine=20 coarse=5 head2=cloud colour2=229,83,75",
     "s mouth-ask seed=mo1 from=busy to=asking head=cloud size=large alive=1 mouth=1 pre=5 fine=30 coarse=30",
     "s mouth-done seed=mo2 from=thinking to=done head=dome size=small alive=1 mouth=1 pre=5 fine=40 coarse=20",
@@ -87,6 +91,8 @@ const SCENARIOS: &[&str] = &[
     "s mouth-ponder seed=mo8 from=busy to=thinking head=circle size=medium alive=1 mouth=1 pre=5 fine=30 coarse=40",
     "s mouth-offline seed=mo9 from=busy to=offline head=eared size=large alive=1 mouth=1 pre=5 fine=30 coarse=30",
     "s mouth-on seed=mo10 from=asking to=done head=hexagon size=large alive=1 pre=5 fine=20 coarse=10 mouth2=1",
+    "s mouth-still-breath seed=mo12 from=thinking to=asleep head=pill size=medium alive=0 mouth=1 pre=5 fine=40 coarse=60",
+    "s mouth-awake seed=mo13 from=asleep to=awake head=dome size=large alive=0 mouth=1 pre=5 fine=30 coarse=40",
     "s mouth-off seed=mo11 from=done to=busy head=cloud size=small alive=1 mouth=1 pre=5 fine=20 coarse=10 mouth2=0",
 ];
 
@@ -200,6 +206,7 @@ fn numbers(out: &mut String) {
     put(out, "FUME_EVERY", &FUME_EVERY);
     put(out, "STILL_GLANCE_EVERY", &STILL_GLANCE_EVERY);
     put(out, "STILL_GLANCE_AREA", &flat(&STILL_GLANCE_AREA));
+    put(out, "STILL_BREATH_EVERY", &STILL_BREATH_EVERY);
     put(
         out,
         "COVER",

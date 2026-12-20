@@ -3882,6 +3882,11 @@ impl Shell {
             .get(&(name.to_owned(), machine.map(str::to_owned)))
     }
 
+    /// The name of this machine among the user's, once its daemon said it.
+    pub fn this_machine(&self, cx: &App) -> Option<String> {
+        self.machines.read(cx).machines()?.this.clone()
+    }
+
     pub fn session(&self, id: &str) -> Option<&Entity<SessionRow>> {
         self.sessions.get(id)
     }
@@ -7321,7 +7326,13 @@ impl Shell {
         let in_list = |id: &String| {
             snapshot.sessions.iter().any(|s| &s.id == id)
                 || snapshot.elsewhere.iter().any(|s| &s.id == id)
-                || snapshot.bots.iter().any(|bot| &bot.id == id)
+                || snapshot.bots.iter().any(|bot| {
+                    // Another machine's bot's composer is kept under its id there.
+                    &bot.id == id
+                        || bot.machine.as_ref().is_some_and(|machine| {
+                            crate::model::elsewhere_id(machine, &bot.id) == *id
+                        })
+                })
         };
         // Listed, a session just started is a session as any other.
         if self.just_started.as_ref().is_some_and(|s| in_list(&s.row)) {
@@ -10513,8 +10524,14 @@ impl Shell {
         let asks = self
             .actions_of(machine.as_deref())
             .unwrap_or_else(|| self.actions.clone());
-        let reply = self.reply_for(&bot.id, &bot.id, &bot.home, machine.clone(), window, cx);
-        reply.update(cx, |reply, _| reply.to_bot());
+        // Kept under the row its answers name, as a session's of that machine is: another
+        // machine's by its id there.
+        let row = match &machine {
+            Some(machine) => crate::model::elsewhere_id(machine, &bot.id),
+            None => bot.id.clone(),
+        };
+        let reply = self.reply_for(&row, &bot.id, &bot.home, machine.clone(), window, cx);
+        reply.update(cx, |reply, cx| reply.to_bot(&bot.name, window, cx));
         let dock = self
             .docks
             .entry(bot.id.clone())

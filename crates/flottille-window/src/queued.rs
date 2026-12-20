@@ -32,6 +32,11 @@ use crate::shell::Shell;
 /// A message waits only while the root's turn runs, so it is always "after this step".
 pub const WAITS: &str = "Queued · after this step";
 pub const WAITS_FULL: &str = "Sent when the agent finishes its step";
+/// What a message says of itself while the machine it is for is off (`why`: `server is offline
+/// since 22:14`): it waits on this machine, sent once that one is back.
+pub fn waits_for_machine(why: &str) -> String {
+    format!("Queued · {why}")
+}
 /// The same, while the conversation is compacted: the root has no step to finish.
 pub const WAITS_COMPACTION: &str = "Queued · after the compaction";
 pub const WAITS_COMPACTION_FULL: &str = "Sent when the compaction of the conversation is over";

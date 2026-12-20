@@ -2719,7 +2719,7 @@ A message `/name rest`, where name is one of the project's commands, is sent as 
 
 #### `agent.send`
 
-`{"agent", "message", "images"?, "texts"?, "compact"?, "quotes"?}`. Gives the agent a message (a `user` delivery), played after the turn that
+`{"agent", "message", "images"?, "texts"?, "compact"?, "quotes"?, "delivery"?}`. Gives the agent a message (a `user` delivery), played after the turn that
 runs if one does, starting its process again when it was released: `{"agent", "after",
 "delivery"}`. `delivery` is the id of the delivery stored for the message: its `delivery.queued`
 event (numbered after `after`), then `delivery.sent` when a prompt takes it (`docs/events.md`), name
@@ -2740,6 +2740,13 @@ beside what the agent read (`typed` of `agent.prompted`), and the window draws e
 block quote above that text, a click on it showing where it was written. With quotes, the message
 may be empty. `refused` for more than 20 quotes, an empty passage, a passage or an answer over 64
 KiB, or a `from` with no agent; `invalid-params` for another field.
+
+`delivery` is the id the client chooses for its delivery, `user-` and 1 to 64 hexadecimal digits
+(`invalid-params` otherwise): the answer and the events name it, and a message sent again with the
+same id is stored once. The window names each message it sends, so that one written to a machine
+that is off, which waits on the window's machine and is answered `{"waits": "<machine> is offline
+since 22:14"}` (`docs/remote.md`, "Machines are one"), is known when its record comes (#2043).
+`bot.send` takes it too.
 
 `compact` is the composer's **Compact** chip (compact before sending): when the agent's prompt cache expired
 (`agent.cache_expired`), `true` compacts it before the turn the message starts and `false` sends it
