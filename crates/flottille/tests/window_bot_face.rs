@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
-        {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"}, {"say": "Done."}]},
+        // It answers the user with `tell` (#2048): no reminder wakes it again.
+        {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"},
+            {"mcp": {"tool": "tell", "arguments": {"text": "Done."}}}, {"say": "Done."}]},
         {"when": "ship it", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Merge the export pull request now?"}}},
             {"say": "Asked."}]}
