@@ -256,6 +256,37 @@ fn a_user_started_turn_that_asks_the_user_is_answered_and_not_reminded() {
 }
 
 #[test]
+fn a_restart_of_the_daemon_forgets_no_unanswered_message() {
+    let user = user();
+    // Its reminder's turn waits for the test, so that the daemon stops in the middle of it.
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Hello, I am Ada."}}},
+            {"say": "Greeted the user."}]},
+        {"when": "quiet", "do": [{"say": "Nothing to say."}]},
+        {"when": "did not answer the user", "do": [{"hold": "release"}]}
+    ]}));
+    let id = bot(&user);
+    greeted(&user, &id);
+    send(&user, &id, "quiet");
+    eventually("its reminder read", || {
+        store(&user).bot_owed(&id).unwrap().as_deref() == Some("last")
+    });
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    // A call starts it again; the bot comes back on its conversation.
+    user.call("bot.list", json!({})).unwrap();
+
+    eventually("its answer shown", || told(&user, &id).len() == 2);
+    // The turn it came back with, whatever it said, is told for it: the store kept that the
+    // reminder was read.
+    let answer = &told(&user, &id)[1];
+    assert_eq!(answer["fallback"], true, "{answer}");
+    assert_eq!(store(&user).bot_owed(&id).unwrap(), None);
+}
+
+#[test]
 fn a_user_message_goes_ahead_of_every_delivery_waiting_for_the_bot() {
     let user = user();
     let id = bot(&user);

@@ -1835,6 +1835,9 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- A bot speaks to the user through `tell` (`docs/bots.md`, "What the user sees"): its page
     -- shows the rest of its turns, its work, only when the user turned this on for it.
     ALTER TABLE bots ADD COLUMN show_work INTEGER NOT NULL DEFAULT 0;
+    -- A message of the user's the bot has not answered yet, and where its reminder stands
+    -- (`owed`, `reminded`, `last`): kept so that a restart of the daemon forgets none.
+    ALTER TABLE bots ADD COLUMN owed TEXT;
 "#,
     ),
 ];

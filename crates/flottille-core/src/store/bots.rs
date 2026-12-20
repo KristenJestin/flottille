@@ -239,6 +239,26 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Where the bot stands with a message of the user's it has not answered (`bot_tell`): `None`
+    /// when it owes nothing, or there is no such bot.
+    pub fn bot_owed(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row("SELECT owed FROM bots WHERE id = ?1", params![id], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
+    /// Sets where the bot stands with a message of the user's it has not answered; `None` once
+    /// it is answered.
+    pub fn set_bot_owed(&mut self, id: &str, owed: Option<&str>) -> Result<()> {
+        self.connection
+            .execute("UPDATE bots SET owed = ?2 WHERE id = ?1", params![id, owed])?;
+        Ok(())
+    }
+
     /// Keeps a new task of the bot `bot`, `to do` unless `state` says otherwise: the task as kept,
     /// its id given.
     pub fn add_bot_task(&mut self, bot: &str, title: &str, state: TaskState) -> Result<BotTask> {

@@ -6,7 +6,6 @@
 //! ends without a `tell` (or a question of its to the user) is reminded once; when the turn of
 //! that reminder ends without one too, its last message is told for it.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use flottille_core::approval;
@@ -34,7 +33,8 @@ struct Call {
     text: String,
 }
 
-/// Where a bot that owes the user an answer stands with its reminder.
+/// Where a bot that owes the user an answer stands with its reminder, as the store keeps it
+/// (`bots.owed`), so that a restart of the daemon forgets no message of the user's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reminder {
     /// Not sent: the turn that took the user's message has not ended yet.
@@ -45,10 +45,42 @@ enum Reminder {
     Taken,
 }
 
-/// The bots that took a message of the user's and have not told them anything since.
-#[derive(Default)]
-pub struct Owed {
-    owed: crate::locks::Lock<HashMap<String, Reminder>>,
+impl Reminder {
+    fn word(self) -> &'static str {
+        match self {
+            Reminder::None => "owed",
+            Reminder::Queued => "reminded",
+            Reminder::Taken => "last",
+        }
+    }
+
+    fn of(word: &str) -> Option<Reminder> {
+        match word {
+            "owed" => Some(Reminder::None),
+            "reminded" => Some(Reminder::Queued),
+            "last" => Some(Reminder::Taken),
+            _ => None,
+        }
+    }
+}
+
+/// Where the bot stands with a message of the user's: `None` when it owes nothing.
+fn owed(daemon: &Daemon, bot: &str) -> Option<Reminder> {
+    daemon
+        .read(|store| store.bot_owed(bot))
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(Reminder::of)
+}
+
+fn set_owed(daemon: &Daemon, bot: &str, reminder: Option<Reminder>) {
+    if let Err(error) = daemon.write(|store| {
+        store.set_bot_owed(bot, reminder.map(Reminder::word))?;
+        Ok(((), None::<flottille_core::protocol::Event>))
+    }) {
+        eprintln!("flottille daemon: bot {bot}: {error}");
+    }
 }
 
 /// `tell {text}`: the text becomes a message of the bot's to the user, masked.
@@ -76,7 +108,7 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
 
 /// Records what the bot told the user; `fallback` when it is a turn's last message, told for it.
 fn told(daemon: &Daemon, bot: &str, text: &str, fallback: bool) {
-    daemon.tells.owed.lock().unwrap().remove(bot);
+    set_owed(daemon, bot, None);
     let mut data = json!({"text": text});
     if fallback {
         data["fallback"] = true.into();
@@ -94,12 +126,23 @@ pub fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
     if !(user || reminded) || !crate::bots::is_bot(daemon, agent) {
         return;
     }
-    let mut owed = daemon.tells.owed.lock().unwrap();
-    if reminded && let Some(reminder) = owed.get_mut(agent) {
-        *reminder = Reminder::Taken;
-    }
-    if user {
-        owed.entry(agent.to_owned()).or_insert(Reminder::None);
+    // Read and written in one hold of the store: a turn's end in between changes nothing.
+    let changed = daemon.write(|store| {
+        let now = store.bot_owed(agent)?;
+        let now = now.as_deref().and_then(Reminder::of);
+        let next = match now {
+            Some(_) if reminded => Some(Reminder::Taken),
+            Some(now) => Some(now),
+            None if user => Some(Reminder::None),
+            None => None,
+        };
+        if next != now {
+            store.set_bot_owed(agent, next.map(Reminder::word))?;
+        }
+        Ok(((), None::<flottille_core::protocol::Event>))
+    });
+    if let Err(error) = changed {
+        eprintln!("flottille daemon: bot {agent}: {error}");
     }
 }
 
@@ -110,20 +153,15 @@ pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str, stop_reason: &str) {
     if matches!(stop_reason, "cancelled" | "failed") {
         return;
     }
-    let reminder = daemon.tells.owed.lock().unwrap().get(agent).copied();
+    let reminder = owed(daemon, agent);
     // A question of its to the user is an answer too: its card reaches them.
     if reminder.is_some() && asked_the_user(daemon, agent) {
-        daemon.tells.owed.lock().unwrap().remove(agent);
+        set_owed(daemon, agent, None);
         return;
     }
     match reminder {
         Some(Reminder::None) => {
-            daemon
-                .tells
-                .owed
-                .lock()
-                .unwrap()
-                .insert(agent.to_owned(), Reminder::Queued);
+            set_owed(daemon, agent, Some(Reminder::Queued));
             crate::deliveries::deliver(
                 daemon,
                 agent,
@@ -139,9 +177,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str, stop_reason: &str) {
                 .filter(|text| !text.trim().is_empty());
             match last {
                 Some(text) => told(daemon, agent, &text, true),
-                None => {
-                    daemon.tells.owed.lock().unwrap().remove(agent);
-                }
+                None => set_owed(daemon, agent, None),
             }
         }
         Some(Reminder::Queued) | None => {}
