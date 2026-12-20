@@ -342,6 +342,11 @@ pub struct LightBot {
     pub look: String,
     /// `working`, `at_rest` or `offline`.
     pub state: String,
+    /// What a machine of an earlier 0.7 build reads as the bot's home project, which it covers
+    /// and requires: a project of the scope, said for it alone and read by none here (a bot has no
+    /// home since #2072). Empty when no project is known.
+    #[serde(rename = "home", default, skip_serializing_if = "String::is_empty")]
+    pub home_of_before: String,
     pub mode: String,
     /// The bot the windows open at start.
     pub default: bool,
@@ -367,6 +372,12 @@ impl BotList {
                 return Err(
                     "an id of a list is 1 to 64 letters, digits, dashes or underscores".to_owned(),
                 );
+            }
+            if !bot.home_of_before.is_empty() && !showable(&bot.home_of_before, NAME_LIMIT) {
+                return Err(format!(
+                    "a bot's project is 1 to {NAME_LIMIT} characters, none of them a control or \
+                     an invisible one"
+                ));
             }
             for text in [&bot.name, &bot.look] {
                 if text.is_empty() || !showable(text, NAME_LIMIT) {
@@ -423,6 +434,29 @@ impl PilotList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_list_reads_both_ways_with_a_machine_of_an_earlier_build() {
+        // An earlier 0.7 build says each bot's home, and requires it.
+        let before = serde_json::json!({"bots": [{"id": "b1", "name": "Ada",
+            "look": "{\"colour\":\"#3b82f6\"}", "state": "at_rest", "home": "app",
+            "mode": "ask", "default": false}]});
+        let read: BotList = serde_json::from_value(before.clone()).unwrap();
+        assert_eq!(read.check(), Ok(()));
+        // This build says the first project of the scope there, which such a machine reads.
+        assert_eq!(serde_json::to_value(&read).unwrap(), before);
+        let none = LightBot {
+            home_of_before: String::new(),
+            ..read.bots[0].clone()
+        };
+        let list = BotList { bots: vec![none] };
+        assert_eq!(list.check(), Ok(()));
+        assert!(
+            serde_json::to_value(&list).unwrap()["bots"][0]
+                .get("home")
+                .is_none()
+        );
+    }
 
     fn session(id: &str) -> LightSession {
         LightSession {

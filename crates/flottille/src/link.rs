@@ -1636,6 +1636,7 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
                 name: bot.name.clone(),
                 look: serde_json::to_string(&bot.look).unwrap_or_default(),
                 state: crate::bots::state(daemon, &bot.id).as_str().to_owned(),
+                home_of_before: crate::bots::said_to_before(daemon, &bot.scope),
                 mode: bot.mode.as_str().to_owned(),
                 default: bot.default,
                 show_work: bot.show_work,

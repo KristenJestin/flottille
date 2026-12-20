@@ -259,6 +259,11 @@ pub struct Call {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotScope {
+    /// What a machine of an earlier 0.7 build reads as the bot's home project, which it covers
+    /// and requires: a project of the scope, said for it alone and read by none here (a bot has no
+    /// home since #2072). Empty when no project is known.
+    #[serde(rename = "home", default, skip_serializing_if = "String::is_empty")]
+    pub home_of_before: String,
     /// It covers every project, as they are registered.
     #[serde(default)]
     pub all: bool,
@@ -279,6 +284,7 @@ impl BotScope {
                 && !name.contains(char::is_control)
         };
         if self.projects.len() > MOST_SCOPE_PROJECTS
+            || !(self.home_of_before.is_empty() || line(&self.home_of_before))
             || !self.projects.iter().all(|project| line(project))
         {
             return Err(format!(
@@ -1459,6 +1465,23 @@ fn answer(answered: Result<Value, String>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_scope_reads_both_ways_with_a_machine_of_an_earlier_build() {
+        // An earlier 0.7 build says the bot's home, covered, and requires it.
+        let before = serde_json::json!({"home": "app", "projects": ["app", "site"]});
+        let read: BotScope = serde_json::from_value(before).unwrap();
+        assert_eq!(read.check(), Ok(()));
+        assert_eq!(read.projects, ["app", "site"]);
+        let said = serde_json::to_value(&read).unwrap();
+        assert_eq!(said["home"], "app", "{said}");
+        let none = BotScope {
+            all: true,
+            ..BotScope::default()
+        };
+        assert_eq!(none.check(), Ok(()));
+        assert!(serde_json::to_value(&none).unwrap().get("home").is_none());
+    }
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()

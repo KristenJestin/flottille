@@ -525,12 +525,23 @@ pub fn covers(daemon: &Daemon, caller: &str, project: &str) -> bool {
 pub fn carried(daemon: &Daemon, caller: &str) -> Option<flottille_link::BotScope> {
     let bot = of_record(daemon, caller)?;
     Some(flottille_link::BotScope {
+        home_of_before: said_to_before(daemon, &bot.scope),
         all: bot.scope == Scope::All,
         projects: match bot.scope {
             Scope::All => Vec::new(),
             Scope::Projects(projects) => projects,
         },
     })
+}
+
+/// The project a machine of an earlier 0.7 build is told is the bot's home, which it requires and
+/// takes as covered: the first of its scope, so that it covers no more than the scope does.
+pub fn said_to_before(daemon: &Daemon, scope: &Scope) -> String {
+    match scope {
+        Scope::Projects(projects) => projects.first().cloned(),
+        Scope::All => known_projects(daemon).into_iter().next(),
+    }
+    .unwrap_or_default()
 }
 
 /// The stand-in `stand_in` of a caller of another machine called with `bot`: the scope its bot

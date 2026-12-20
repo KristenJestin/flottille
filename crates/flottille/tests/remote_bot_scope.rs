@@ -372,6 +372,7 @@ fn forged(caller: &str, night: &str, tool: &str, args: Value, bot: bool) -> Mach
         switch: None,
         tools: vec![tool.into()],
         bot: bot.then(|| BotScope {
+            home_of_before: String::new(),
             all: true,
             projects: Vec::new(),
         }),
@@ -604,6 +605,7 @@ fn forged_create_as(caller: &str, night: &str, args: Value, bot: bool) -> Machin
         switch: None,
         tools: vec!["bot_create".into()],
         bot: bot.then(|| BotScope {
+            home_of_before: String::new(),
             all: false,
             projects: vec!["app".into()],
         }),
