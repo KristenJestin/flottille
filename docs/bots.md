@@ -426,8 +426,10 @@ id); between two of them it draws no frame, and offline it draws none. Each face
 that a frame of it redraws it alone, not the list around it; a row drawn again keeps a face's built
 drawing when its pose did not change. The header's face is not alive (breathing, sways): GPUI
 draws the view around a face again from its last frame only where nothing in it is deferred and it
-is in no layer, and a page with a composer is not such a view, so a face alive there would build
-the whole page on every frame. With reduced motion an expression is a still and a change jumps. New bot and its
+is in no layer, and a page with a composer is such a view only while its `/` list is closed (the
+list is drawn over the page, deferred, only while it is open or folds away), so a face alive there
+would build the whole page on every frame the list is open. Still, a blink or a glance of a face
+redraws that face alone: neither the page nor the shell around it. With reduced motion an expression is a still and a change jumps. New bot and its
 settings choose the head in a picker, the colour in the palette's swatches and the mouth with a
 switch beside the head (it unfolds with a face), the face chosen shown beside them, still too: a
 dialog is drawn in a layer, around which GPUI never draws from the last frame.
