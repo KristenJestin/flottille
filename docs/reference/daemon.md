@@ -90,9 +90,10 @@ such a client. One that answered is stopping its agents, one after
 another and up to 4 s each, so it is given 30 s more and 5 s for each process it runs before it is
 ended in turn, and 90 s more when it said its bots compact first (`compacting`).
 
-The order of a stop: the socket goes, the daemon says `daemon.stopping` and its connections, sweep
-and routines end, the link closes, every agent but the bots picked to compact is stopped, with the
-runs and the extensions; then those bots compact, together, 90 s in all at most, the MCP server
+The order of a stop: the socket goes, the link closes, the daemon takes nothing more (its
+connections, sweep, routines and hub session end), every agent but the bots picked to compact is stopped, with the
+runs and the extensions, and it says `daemon.stopping` (after their `run.ended`); then those bots
+compact, together, 90 s in all at most, the MCP server
 serving them alone (any other caller is answered "Flottille is stopping"), while
 `daemon.finishing` tells a client to wait; a second `SIGTERM` or `SIGINT` cuts it at once. Then the
 bots are stopped and the daemon exits.

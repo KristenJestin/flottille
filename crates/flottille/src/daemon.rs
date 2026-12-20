@@ -1090,13 +1090,17 @@ async fn serve(
     if !bots.is_empty() {
         mark_finishing(&daemon.paths);
     }
-    say_stopping(&daemon, reason)?;
     if let Some(Ok(remote)) = daemon.link() {
         remote.close().await;
     }
+    // Nothing more is taken: the connections, the sweep, the routines and the hub's session end,
+    // and the MCP server serves those bots alone.
+    daemon.stopping.send_replace(true);
     agents::stop_all_but(&daemon, &bots).await;
     runs::stop_all(&daemon).await;
     extensions::stop_all(&daemon).await;
+    // Said once what it ran ended (`run.ended` comes before it).
+    daemon.emit("daemon.stopping", json!({"reason": reason}))?;
     // A second signal ends the wait at once.
     crate::compaction::bot::at_stop(&daemon, &bots, async {
         tokio::select! {
@@ -1106,20 +1110,9 @@ async fn serve(
     })
     .await;
     agents::stop_all(&daemon).await;
-    wind_down(&daemon, &mut connections, reason).await?;
+    wind_down(&daemon, &mut connections).await?;
     let _ = std::fs::remove_file(daemon.paths.finishing());
     eprintln!("flottille daemon stopped ({reason})");
-    Ok(())
-}
-
-/// Says once that the daemon stops: the event, then `stopping`, which ends the connections, the
-/// sweep and the rest. The MCP server goes on for the bots that compact (`closed`).
-fn say_stopping(daemon: &Daemon, reason: &str) -> Result<()> {
-    if *daemon.stopping.borrow() {
-        return Ok(());
-    }
-    daemon.emit("daemon.stopping", json!({"reason": reason}))?;
-    daemon.stopping.send_replace(true);
     Ok(())
 }
 
@@ -1133,13 +1126,9 @@ fn mark_finishing(paths: &Paths) {
 
 /// Tells the subscribers and the connections the daemon stops, waits for them `GRACE` at most,
 /// and commits what the sessions said meanwhile.
-async fn wind_down(
-    daemon: &Arc<Daemon>,
-    connections: &mut JoinSet<()>,
-    reason: &str,
-) -> Result<()> {
-    say_stopping(daemon, reason)?;
+async fn wind_down(daemon: &Arc<Daemon>, connections: &mut JoinSet<()>) -> Result<()> {
     daemon.events.lock().unwrap().bus = None;
+    daemon.stopping.send_replace(true);
     daemon.closed.send_replace(true);
     let _ = tokio::time::timeout(GRACE, async {
         while connections.join_next().await.is_some() {}
@@ -2131,9 +2120,7 @@ pub(crate) mod tests {
             ));
         });
 
-        wind_down(&daemon, &mut connections, "request")
-            .await
-            .unwrap();
+        wind_down(&daemon, &mut connections).await.unwrap();
 
         assert_eq!(stored_texts(&daemon, "a"), ["the last word"]);
     }
