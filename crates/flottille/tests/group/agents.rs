@@ -41,6 +41,8 @@ mod bot_scope;
 mod bot_sessions;
 #[path = "../bot_tasks.rs"]
 mod bot_tasks;
+#[path = "../bot_tell.rs"]
+mod bot_tell;
 #[path = "../bot_user_sessions.rs"]
 mod bot_user_sessions;
 #[path = "../bots.rs"]

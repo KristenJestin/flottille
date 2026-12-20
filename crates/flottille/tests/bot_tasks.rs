@@ -461,7 +461,7 @@ fn the_role_s_fixed_part_holds_what_a_task_is_and_that_what_waits_long_is_no_tas
     assert!(fixed.contains("only with its proof"), "{fixed}");
     assert!(fixed.contains("only with its reason"), "{fixed}");
     assert!(
-        fixed.contains("Report in the conversation only what finishes or needs the user"),
+        fixed.contains("Tell the user only what finishes or needs them"),
         "{fixed}"
     );
 }

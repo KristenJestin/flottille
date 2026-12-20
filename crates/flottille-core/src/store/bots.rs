@@ -34,7 +34,7 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
 
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, home, machine, \
     is_default, created_at, updated_at, scope, stale_days, bot_model, bot_effort, session_effort, \
-    helper_effort";
+    helper_effort, show_work";
 
 /// The condition that leaves the bots' agent records out of what lists, counts or sweeps the
 /// sessions: a bot is in no project's tree.
@@ -64,6 +64,7 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
         updated_at: row.get(11)?,
         scope: serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or(Scope::All),
         stale_days: row.get(13)?,
+        show_work: row.get(18)?,
     })
 }
 
@@ -78,7 +79,7 @@ impl Store {
         transaction.execute(
             &format!(
                 "INSERT INTO bots ({BOT}, picture) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
+                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
             ),
             params![
                 bot.id,
@@ -99,6 +100,7 @@ impl Store {
                 bot.models.bot_effort,
                 bot.models.sessions_effort,
                 bot.models.helpers_effort,
+                bot.show_work,
                 picture,
             ],
         )?;
@@ -120,7 +122,7 @@ impl Store {
             "UPDATE bots SET name = ?2, role = ?3, look = ?4, mode = ?5, session_model = ?6, \
              helper_model = ?7, home = ?8, machine = ?9, is_default = ?10, updated_at = ?11, \
              scope = ?12, stale_days = ?13, bot_model = ?14, bot_effort = ?15, \
-             session_effort = ?16, helper_effort = ?17 WHERE id = ?1",
+             session_effort = ?16, helper_effort = ?17, show_work = ?18 WHERE id = ?1",
             params![
                 bot.id,
                 bot.name,
@@ -139,6 +141,7 @@ impl Store {
                 bot.models.bot_effort,
                 bot.models.sessions_effort,
                 bot.models.helpers_effort,
+                bot.show_work,
             ],
         )?;
         if let Some(picture) = picture {
@@ -397,6 +400,7 @@ mod tests {
             machine: None,
             default,
             stale_days: crate::bot::STALE_DAYS,
+            show_work: false,
             created_at: 1,
             updated_at: 1,
         }

@@ -98,6 +98,8 @@ struct Set {
     #[serde(default)]
     stale_days: Option<u32>,
     #[serde(default)]
+    show_work: Option<bool>,
+    #[serde(default)]
     default: Option<bool>,
 }
 
@@ -418,6 +420,7 @@ pub fn bot_tools(
         (forge, "forge"),
         (tracker, "tickets"),
         (true, SESSIONS),
+        (true, crate::bot_tell::TOOL),
         (true, NOTEBOOK),
         (true, HELPER),
         (true, crate::bot_tasks::TOOL),
@@ -776,6 +779,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         machine: None,
         default: asked.default,
         stale_days: bot::STALE_DAYS,
+        show_work: false,
         created_at: now,
         updated_at: now,
     };
@@ -842,6 +846,9 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
             return Err(Failure::new("invalid-params", why));
         }
         bot.stale_days = days;
+    }
+    if let Some(shown) = asked.show_work {
+        bot.show_work = shown;
     }
     if let Some(default) = asked.default {
         bot.default = default;

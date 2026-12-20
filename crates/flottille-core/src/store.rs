@@ -1829,6 +1829,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE bots ADD COLUMN helper_effort TEXT;
 "#,
     ),
+    (
+        "bot_show_work",
+        r#"
+    -- A bot speaks to the user through `tell` (`docs/bots.md`, "What the user sees"): its page
+    -- shows the rest of its turns, its work, only when the user turned this on for it.
+    ALTER TABLE bots ADD COLUMN show_work INTEGER NOT NULL DEFAULT 0;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

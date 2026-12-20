@@ -113,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 42] = [
+const SERVED: [Definition; 43] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -933,6 +933,22 @@ const SERVED: [Definition; 42] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "text": {"type": "string"}
+            }, "required": ["text"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "tell",
+        title: "Tell the user",
+        description: "The only way you speak to the user: the text becomes your message in your \
+            conversation, in Markdown (headings, lists, tables, code, Mermaid, links), and \
+            notifies them. Everything else you write is your work, which the user does not see. \
+            Tell what needs them, what they asked to be told, and every answer to their message.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "text": {"type": "string", "description": "What the user reads, in Markdown."}
             }, "required": ["text"], "additionalProperties": false})
         },
     },
@@ -4841,6 +4857,7 @@ async fn performed_once(
         "session_title" => crate::titles::session_title(daemon, grant, args),
         crate::memory_tool::TOOL => crate::memory_tool::tool(daemon, grant, args),
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
+        crate::bot_tell::TOOL => crate::bot_tell::tool(daemon, grant, args),
         crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
         crate::bots::HELPER => crate::bots::helper(daemon, grant, args),
         crate::bot_tasks::TOOL => crate::bot_tasks::tool(daemon, grant, args),
@@ -5153,6 +5170,7 @@ mod tests {
                         | "routine_result"
                         | "memory"
                         | "sessions"
+                        | "tell"
                         | "notebook"
                         | "helper"
                         | "bot_task"

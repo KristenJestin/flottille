@@ -138,6 +138,14 @@ The maintainer's list of decisions, as validated on 2026-12-16:
     up once merged; the user can look into any session or write to it. **The user talks to the
     bot.** It refines 11 and 15: the bot keeps a session's tools, but it manages, it does not do
     the work.
+40. **A bot speaks to the user only through `tell`** (2026-12-19, #2048). Each turn it ended
+    with text used to become a message to the user, so every wake (a session's report, a review
+    sent back, a ticket filed) wrote to them, most of it of no use. Its message is now its `tell`,
+    rendered whole (Markdown, tables, code, Mermaid), with its notification; everything else of a
+    turn is its work, hidden on its page unless "Show its work" is on (its ⋯, remembered per bot).
+    It answers every message of the user's with `tell`, a message of theirs read first and, mid
+    turn, answered first; a turn the user started that ends without one is reminded once, then its
+    last text is shown as its answer. When to tell is in its instructions, the role tunes it.
 
 **Rejected**: a single bot; one pilot per session, "Give to", detach; the bot following sessions
 (it would miss some); a wake every N minutes; a button to stop a bot; a bot without tools; and, from earlier versions of

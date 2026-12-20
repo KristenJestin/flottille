@@ -1,0 +1,153 @@
+//! `tell` (`docs/bots.md`, "What the user sees"): a bot speaks to the user only through it. Its
+//! text is a message of the bot's in its conversation (`agent.told`), with its notification; the
+//! rest of a turn, its text included, is its work, which its page hides unless the user shows it.
+//!
+//! So that a bot never leaves the user unanswered, a turn that took a message of the user's and
+//! ends without a `tell` is reminded once; when the turn of that reminder ends without one too, its
+//! last message is told for it.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use flottille_core::approval;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::daemon::Daemon;
+use crate::mcp::{Grant, Outcome};
+
+/// The tool only a bot has.
+pub const TOOL: &str = "tell";
+
+/// The event of what a bot told the user: a message of its in its conversation.
+pub const TOLD: &str = "agent.told";
+
+/// The kind of the reminder of an unanswered message of the user's.
+pub const REMINDER: &str = "tell-reminder";
+
+/// What the reminder says.
+pub const REMINDER_TEXT: &str = "You did not answer the user: answer with tell.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    text: String,
+}
+
+/// Where a bot that owes the user an answer stands with its reminder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reminder {
+    /// Not sent: the turn that took the user's message has not ended yet.
+    None,
+    /// Sent, not read yet.
+    Queued,
+    /// Read: the turn under way is the last chance to tell.
+    Taken,
+}
+
+/// The bots that took a message of the user's and have not told them anything since.
+#[derive(Default)]
+pub struct Owed {
+    owed: crate::locks::Lock<HashMap<String, Reminder>>,
+}
+
+/// `tell {text}`: the text becomes a message of the bot's to the user, masked.
+pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+    let call: Call = match crate::mcp::arguments(TOOL, args) {
+        Ok(call) => call,
+        Err(refused) => return refused,
+    };
+    if !crate::bots::is_bot(daemon, &grant.agent) {
+        return Outcome::Refused(
+            "refused: only a bot tells the user: a session's messages are its own".into(),
+        );
+    }
+    if call.text.trim().is_empty() {
+        return Outcome::Invalid("refused: tell takes the text the user reads".into());
+    }
+    told(
+        daemon,
+        &grant.agent,
+        &crate::mcp::masked(&call.text, &grant.place),
+        false,
+    );
+    Outcome::Done("The user has it in your conversation.".into())
+}
+
+/// Records what the bot told the user; `fallback` when it is a turn's last message, told for it.
+fn told(daemon: &Daemon, bot: &str, text: &str, fallback: bool) {
+    daemon.tells.owed.lock().unwrap().remove(bot);
+    let mut data = json!({"text": text});
+    if fallback {
+        data["fallback"] = true.into();
+    }
+    crate::agents::record(daemon, bot, TOLD, data, true);
+}
+
+/// What a bot taking deliveries changes: a message of the user's is owed an answer, and the
+/// reminder read makes this turn the last before its text is told for it.
+pub fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
+    let user = taken
+        .iter()
+        .any(|(kind, id)| kind == approval::USER && !flottille_core::prompt::is_replay(id));
+    let reminded = taken.iter().any(|(kind, _)| kind == REMINDER);
+    if !(user || reminded) || !crate::bots::is_bot(daemon, agent) {
+        return;
+    }
+    let mut owed = daemon.tells.owed.lock().unwrap();
+    if reminded && let Some(reminder) = owed.get_mut(agent) {
+        *reminder = Reminder::Taken;
+    }
+    if user {
+        owed.entry(agent.to_owned()).or_insert(Reminder::None);
+    }
+}
+
+/// At the end of a bot's turn: a message of the user's left unanswered is reminded once, then
+/// the last message of the reminder's turn is told for it. A turn cancelled or failed decides
+/// nothing: what it carried comes again.
+pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str, stop_reason: &str) {
+    if matches!(stop_reason, "cancelled" | "failed") {
+        return;
+    }
+    let reminder = daemon.tells.owed.lock().unwrap().get(agent).copied();
+    match reminder {
+        Some(Reminder::None) => {
+            daemon
+                .tells
+                .owed
+                .lock()
+                .unwrap()
+                .insert(agent.to_owned(), Reminder::Queued);
+            crate::deliveries::deliver(
+                daemon,
+                agent,
+                REMINDER,
+                None,
+                REMINDER_TEXT,
+                approval::BETWEEN_TURNS,
+            );
+        }
+        Some(Reminder::Taken) => {
+            let last = crate::tree::last_messages_after(daemon, agent, turn_start(daemon, agent))
+                .pop()
+                .filter(|text| !text.trim().is_empty());
+            match last {
+                Some(text) => told(daemon, agent, &text, true),
+                None => {
+                    daemon.tells.owed.lock().unwrap().remove(agent);
+                }
+            }
+        }
+        Some(Reminder::Queued) | None => {}
+    }
+}
+
+/// The event that started the agent's last turn: its last prompt.
+fn turn_start(daemon: &Daemon, agent: &str) -> u64 {
+    daemon
+        .read(|store| store.last_agent_events(agent, "agent.prompted", 1))
+        .ok()
+        .and_then(|events| events.first().map(|event| event.seq))
+        .unwrap_or(0)
+}

@@ -49,6 +49,34 @@ unblock what went wrong (a stuck workspace, a session that died mid-way), never 
 itself nor as routine housekeeping. Before an action that would lose anything (a workspace whose
 work is on no remote), it tells the user first and lets them decide.
 
+## What the user sees
+
+A bot thinks and acts in every turn, but **it speaks to the user only through `tell {text}`**
+(`docs/research/bot.md`, "Decided", 40; `docs/tools.md`, "The tree's tools").
+
+- **A `tell` is its message**: an event of its conversation (`agent.told`, `docs/events.md`),
+  rendered as any agent message is (Markdown whole: headings, lists, tables, code, Mermaid,
+  links), with a row of the notification centre (`told`, ringing as a report does). Nothing else
+  of the bot notifies: a turn that ends with text and no `tell` rings nothing.
+- **Everything else is its work**: its steps and tool calls, its thoughts, the text it ends a turn
+  with, what woke it (a session's report, a helper's, a task that does not move) and the messages
+  it sends to sessions. They are kept in its conversation's record, and its page hides them unless
+  **Show its work** is on (its "⋯", remembered per bot: `show_work`, `bot.set`). The user's own
+  messages, its questions' cards, its tasks' cards and Flottille's lines stay in sight.
+- **The user's message comes first**: it goes ahead of every delivery waiting for the bot (a
+  session's report, a wake), read first in the prompt that takes them. One that reaches it in the
+  middle of a turn enters after the step under way (Send now cuts the step), and its instructions
+  tell it to answer it first with `tell`, even briefly, then carry on.
+- **It never leaves the user unanswered**: a turn that took a message of the user's and ends
+  without a `tell` is reminded once (`You did not answer the user: answer with tell.`, a delivery
+  of `tell-reminder`); when the turn of that reminder ends without one too, its last message is
+  told for it (`fallback`). A turn cancelled or failed decides nothing.
+- **When to tell** is in its instructions (`roles/bot.md`): what needs the user (a product
+  decision, a question it cannot answer from the ticket, the docs, the decisions or the code), a
+  failure it cannot fix alone, something usable delivered (a merge, a milestone done), and what the
+  user asked to be told. Its role tunes the threshold in the user's words ("tell me only what
+  needs me").
+
 ## Its scope
 
 A bot covers a free list of projects, or all, and **the scope is its leave**
@@ -557,7 +585,8 @@ what waits for it waits there; it comes back by itself with its machine.
   runs on; its home is one of the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
   nothing of it is on its page), Tasks (its task history: each task done with its proof, each
   dropped with its reason, the latest first, read from its machine), Memory (its own memory, read
-  from its machine: the list and actions of a project's Memory tab, its entries alone), Mark as
+  from its machine: the list and actions of a project's Memory tab, its entries alone), Show its
+  work (a check that shows its work beside what it tells, "What the user sees"), Mark as
   default, Remove bot… (the one confirmation, which says that its conversation, its settings and
   its own memory go with it, and that what it noted in a project's memory and the sessions it
   launched stay). No Stop, no Start. Save sends only what

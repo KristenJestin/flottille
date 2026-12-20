@@ -414,6 +414,8 @@ pub struct Daemon {
     pub judge_chose_none: Lock<Option<bool>>,
     /// Where each agent's compaction by Flottille stands.
     pub compactions: crate::compaction::Live,
+    /// The bots that owe the user an answer (`bot_tell`).
+    pub tells: crate::bot_tell::Owed,
     /// What fills each agent's context, kept for its turns' rows (`filled`).
     pub filled: crate::filled::Live,
     /// The models each provider's agents listed last, with the version they were read from: the
@@ -625,6 +627,7 @@ impl Daemon {
             incidents: crate::incidents::Incidents::default(),
             judge_chose_none: Lock::named("judge_chose_none", None),
             compactions: crate::compaction::Live::default(),
+            tells: crate::bot_tell::Owed::default(),
             filled: crate::filled::Live::default(),
             provider_models: Lock::named("provider_models", provider_models),
             shared_connections: std::sync::Mutex::new(extensions::shared_connection_names(paths)),
