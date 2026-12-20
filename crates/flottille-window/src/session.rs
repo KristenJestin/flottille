@@ -9448,14 +9448,15 @@ impl Row {
                     ),
                 };
                 // A bot's digest is its context, not a count of lines for the user.
-                let first = match kind == MEMORY_KIND
+                let first = if kind == MEMORY_KIND
                     && self
                         .page
                         .upgrade()
                         .is_some_and(|page| page.read(cx).is_bot())
                 {
-                    true => BOTS_DIGEST.to_owned(),
-                    false => first,
+                    BOTS_DIGEST.to_owned()
+                } else {
+                    first
                 };
                 let summary = SharedString::from(first);
                 let detail = SharedString::from(rest.to_owned());

@@ -329,6 +329,11 @@ fn with_the_writer_failing_the_bots_memory_page_shows_the_waiting_notes_and_the_
         "3 notes waiting to be filed",
     );
     shows(&shell, cx, "memory-bot-notes-why", "overloaded");
+    // It says that it files every note waiting, not this bot's alone.
+    assert_eq!(
+        label(cx, "memory-bot-file-now-said").as_deref(),
+        Some(flottille_window::memory::tab::FILE_NOW_ALL)
+    );
     click(&shell, cx, "memory-bot-file-now");
     until(&shell, cx, "the notes are filed", |_| {
         own_ids(&user, &ada).len() == DOCS_WAY.len()

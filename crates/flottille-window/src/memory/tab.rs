@@ -61,6 +61,10 @@ pub enum Then {
     Filed,
 }
 
+/// What File now on a bot's memory does: the writer files every note waiting, not this bot's alone.
+pub const FILE_NOW_ALL: &str =
+    "File now files every note waiting: this bot's, and those of the other bots and sessions.";
+
 /// The entries a page of the list holds.
 pub const PAGE: usize = 50;
 
@@ -1556,6 +1560,16 @@ impl MemoryTab {
                             },
                         )
                         .space(space::XS),
+                    )
+                    .child(
+                        div()
+                            .id("memory-bot-file-now-said")
+                            .pt(space::XS)
+                            .aria_label(FILE_NOW_ALL)
+                            .text_size(px(12.5))
+                            .text_color(p.mute)
+                            .child(FILE_NOW_ALL)
+                            .test_support(),
                     ),
             )
             .child(
