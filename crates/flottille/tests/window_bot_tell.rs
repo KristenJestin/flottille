@@ -16,7 +16,7 @@ use flottille_window::session::SessionPage;
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// What the bot tells: a heading, a table and a Mermaid diagram.
 const TOLD: &str = "## Where things stand\n\n| Task | State |\n|---|---|\n| Export | merged |\n\n\
@@ -284,8 +284,7 @@ fn show_its_work_reveals_the_hidden_steps_and_text_folded_and_is_remembered(
     let mut heights = Vec::new();
     for _ in 0..30 {
         step(&shell, cx);
-        let item = item_of(&page, cx, work);
-        heights.push(height(cx, format!("work-{id}-{item}")));
+        heights.push(height(cx, format!("work-{id}-row-{work}-0")));
     }
     let full = *heights.last().unwrap();
     assert!(full > 0., "{heights:?}");
@@ -322,7 +321,101 @@ fn show_its_work_reveals_the_hidden_steps_and_text_folded_and_is_remembered(
     assert!(!present(cx, format!("row-{work}-text")), "it stays folded");
 }
 
-/// The list's item of the row `at`, which its fold is named by.
-fn item_of(page: &Entity<SessionPage>, cx: &mut VisualTestContext, at: usize) -> usize {
-    page.read_with(cx, |page, cx| page.conversation().read(cx).item_at(at))
+/// Gives the bot's page an event of its, as its link would.
+fn live(page: &Entity<SessionPage>, cx: &mut VisualTestContext, seq: u64, name: &str, data: Value) {
+    let event = flottille_core::protocol::Event {
+        seq,
+        at: seq,
+        name: name.into(),
+        data,
+    };
+    page.update(cx, |p, cx| {
+        let token = p.token().unwrap();
+        p.apply(token, SessionUpdate::Live(event), cx)
+    });
+}
+
+#[gpui_kit::test]
+fn its_messages_to_sessions_and_the_reports_it_reads_are_hidden_by_default_and_shown_with_its_work(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    told(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+
+    // A session's report wakes it, and it writes to that session (`session_send`).
+    live(
+        &page,
+        cx,
+        900_000,
+        "agent.prompted",
+        json!({"text": "[flottille:child-report]\nYour child \"Login\" (agent 0123456789ab) \
+            reported:\n\nThe redirect keeps the page you came from; its checks pass."}),
+    );
+    let send = |seq: u64, status: &str, output: Value| {
+        json!({"id": "s1", "title": "mcp__flottille__session_send", "update": seq > 900_001,
+            "status": status,
+            "raw_input": {"session": "0123456789ab", "text": "Merge it once the review is in."},
+            "raw_output": output})
+    };
+    live(
+        &page,
+        cx,
+        900_001,
+        "agent.tool_call",
+        send(900_001, "in_progress", Value::Null),
+    );
+    live(
+        &page,
+        cx,
+        900_002,
+        "agent.tool_call",
+        send(
+            900_002,
+            "completed",
+            json!({"result": {"content": [{"type": "text", "text":
+                "Sent to \"Login\" (agent 0123456789ab): it reaches it on its next tool result, \
+                 or as a new turn."}]}}),
+        ),
+    );
+    live(
+        &page,
+        cx,
+        900_003,
+        "agent.turn_ended",
+        json!({"stop_reason": "end_turn"}),
+    );
+    let rows = |cx: &mut VisualTestContext| {
+        let shown = blocks(&page, cx);
+        let relayed = shown
+            .iter()
+            .position(|b| matches!(b, Block::Relayed { sent: true, .. }));
+        let report = shown.iter().position(|b| matches!(b, Block::Report { .. }));
+        (relayed, report)
+    };
+    until(&shell, cx, "its message and the report kept", |cx| {
+        matches!(rows(cx), (Some(_), Some(_)))
+    });
+    settle(&shell, cx);
+    let (Some(relayed), Some(report)) = rows(cx) else {
+        unreachable!()
+    };
+
+    // Hidden by default.
+    assert!(
+        !present(cx, format!("row-{relayed}-relayed")),
+        "its message to the session"
+    );
+    assert!(!present(cx, format!("row-{report}-report")), "the report");
+
+    // Shown with its work.
+    click(&shell, cx, flottille_window::bots::bot_menu_id());
+    cx.update(|window, cx| window.click(flottille_window::bots::bot_work_entry_id(), cx));
+    settle(&shell, cx);
+    assert!(
+        present(cx, format!("row-{relayed}-relayed")),
+        "its message to the session"
+    );
+    assert!(present(cx, format!("row-{report}-report")), "the report");
 }
