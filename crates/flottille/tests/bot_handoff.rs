@@ -151,13 +151,13 @@ fn state(user: &User, agent: &str) -> String {
         .to_owned()
 }
 
-/// The bot `Ada`, at home in `app`, in Full, once it answered its first message.
+/// The bot `Ada`, in Full, once it answered its first message.
 fn bot(user: &User) -> (String, Mcp) {
     a_round(user);
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": "full"}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "full"}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -184,8 +184,8 @@ fn add(mcp: &Mcp, title: &str) -> u64 {
 fn launch(user: &User, mcp: &Mcp, title: &str, brief: &str, task: u64) -> String {
     let answer = mcp.call(
         "agent_launch",
-        json!({"kind": "led", "title": title, "brief": brief, "workspace": "login",
-            "task": task}),
+        json!({"kind": "led", "title": title, "brief": brief, "project": "app",
+            "workspace": "login", "task": task}),
     );
     assert!(!answer.error, "{}", answer.text);
     let id = user.call("agent.list", json!({})).unwrap()["agents"]
