@@ -8,8 +8,8 @@ use std::sync::Arc;
 use gpui_design_system::color::mix;
 use gpui_design_system::{
     Button, ChipOption, ChipPicker, ChoiceRow, Chosen, Field, Icon, Item, ListCard, ListRow,
-    Listing, Menu, ModelChoice, Segmented, Select, SelectOption, Swatch, Swatches, Switch, TreeRow,
-    Type as _, changed, changing, icon, palette, presence, presence_of, space, tipped,
+    Listing, Menu, ModelChoice, Segmented, Select, SelectOption, Swatch, Swatches, Switch, Toast,
+    TreeRow, Type as _, changed, changing, icon, palette, presence, presence_of, space, tipped,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1346,6 +1346,20 @@ fn scope_fields<V: 'static>(
         .into_any_element()
 }
 
+/// What a scope left with no project is refused with: a bot covers one project at least, or all
+/// (`docs/bots.md`, "Its scope"). The daemon refuses it too.
+pub const PICK_A_PROJECT: &str = "Pick at least one project, or All projects.";
+
+/// The scope as `chosen` leaves it: `None` when it would cover no project, which is refused at once
+/// with its toast, the chips as they were.
+fn kept_scope(projects: Vec<String>, cx: &mut App) -> Option<Vec<String>> {
+    if projects.is_empty() {
+        gpui_design_system::toast(Toast::failure(PICK_A_PROJECT), cx);
+        return None;
+    }
+    Some(projects)
+}
+
 /// The dialog that makes a bot: a name, a look and its role, an empty field with its placeholder,
 /// and the machine it runs on when there is more than one. The rest has defaults, changed in its
 /// settings.
@@ -1465,11 +1479,21 @@ impl NewBot {
 
     fn set_all(&mut self, all: bool, cx: &mut Context<Self>) {
         self.scope_all = all;
+        // Switched off with none chosen, it covers the first project: never none.
+        if !all && self.scope.is_empty() {
+            let first = self
+                .shell
+                .upgrade()
+                .and_then(|shell| shell.read(cx).project_names().into_iter().next());
+            self.scope.extend(first);
+        }
         cx.notify();
     }
 
     fn set_scope(&mut self, projects: Vec<String>, cx: &mut Context<Self>) {
-        self.scope = projects;
+        if let Some(projects) = kept_scope(projects, cx) {
+            self.scope = projects;
+        }
         cx.notify();
     }
 
@@ -1561,6 +1585,10 @@ impl NewBot {
 
     pub fn create(&mut self, cx: &mut Context<Self>) {
         if !self.open || self.asking {
+            return;
+        }
+        // No project to pick (none is registered): said before anything is asked.
+        if !self.scope_all && kept_scope(self.scope.clone(), cx).is_none() {
             return;
         }
         match self.params(cx) {
@@ -1900,10 +1928,18 @@ impl BotSettings {
 
     fn set_all(&mut self, all: bool, cx: &mut Context<Self>) {
         self.scope_all = all;
+        // Switched off with none chosen, it covers the first project of its machine: never none.
+        if !all && self.scope.is_empty() {
+            self.scope.extend(self.scope_projects.first().cloned());
+        }
         cx.notify();
     }
 
     fn set_scope(&mut self, projects: Vec<String>, cx: &mut Context<Self>) {
+        let Some(projects) = kept_scope(projects, cx) else {
+            cx.notify();
+            return;
+        };
         // The order the chips were added in is the list's.
         for project in &projects {
             if !self.scope_projects.contains(project) {
@@ -2101,6 +2137,9 @@ impl BotSettings {
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(bot) = self.bot.clone() else { return };
         if self.asking {
+            return;
+        }
+        if !self.scope_all && kept_scope(self.scope.clone(), cx).is_none() {
             return;
         }
         let changes = self.changes(&bot, cx);

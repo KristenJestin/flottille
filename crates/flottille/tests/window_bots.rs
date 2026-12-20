@@ -913,6 +913,8 @@ fn the_scope_chips_unfold_when_all_projects_is_switched_off_and_the_projects_pic
         "it appeared at once: {heights:?}"
     );
     assert_eq!(ticked(cx, "bot-settings-scope-all"), Some(false));
+    // Never none: switched off, it covers the first project.
+    assert!(present(cx, "bot-settings-scope-projects-chip-app"));
 
     let search = shell.read_with(cx, |shell, cx| {
         shell.bot_settings_dialog().read(cx).scope_search().clone()
@@ -924,9 +926,8 @@ fn the_scope_chips_unfold_when_all_projects_is_switched_off_and_the_projects_pic
     click(&shell, cx, "bot-settings-title");
     click(&shell, cx, "bot-settings-save");
 
-    // The chips alone: no project is forced into it.
     until(&shell, cx, "the scope kept", |_| {
-        scope_of(&user, &id) == json!(["site"])
+        scope_of(&user, &id) == json!(["app", "site"])
     });
 }
 
@@ -992,6 +993,34 @@ fn the_settings_have_no_home_project_and_every_project_of_the_scope_can_be_left_
     until(&shell, cx, "the scope kept", |_| {
         scope_of(&user, &id) == json!(["site"])
     });
+}
+
+#[gpui_kit::test]
+fn the_last_project_of_the_scope_cannot_be_removed_and_its_toast_says_why(cx: &mut TestAppContext) {
+    let user = user();
+    add_site(&user);
+    let id = made(&user, "Ada", true);
+    user.call("bot.set", json!({"bot": id, "scope": ["site"]}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+
+    click(&shell, cx, "bot-settings-scope-projects-chip-site-remove");
+    settle(&shell, cx);
+
+    assert!(
+        present(cx, "bot-settings-scope-projects-chip-site"),
+        "the last chip stays"
+    );
+    let said = toasts(&shell, cx);
+    assert!(
+        said.iter()
+            .any(|toast| toast.contains(flottille_window::bots::PICK_A_PROJECT)),
+        "{said:?}"
+    );
+    click(&shell, cx, "bot-settings-save");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(scope_of(&user, &id), json!(["site"]), "nothing changed");
 }
 
 #[gpui_kit::test]

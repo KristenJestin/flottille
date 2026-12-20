@@ -484,6 +484,11 @@ fn the_scope_switch_off_unfolds_the_projects_as_chips_sent_at_creation(cx: &mut 
     assert!(!shown(cx, "new-bot-scope-list"), "no projects while all");
     click(&shell, cx, "new-bot-scope-all");
     assert!(shown(cx, "new-bot-scope-list"), "the projects unfold");
+    // Never none: switched off, it covers the first project.
+    assert!(
+        shown(cx, "new-bot-scope-projects-chip-app"),
+        "the first ticked"
+    );
     let search = shell.read_with(cx, |shell, cx| {
         shell.new_bot_dialog().read(cx).scope_search().clone()
     });
@@ -497,6 +502,11 @@ fn the_scope_switch_off_unfolds_the_projects_as_chips_sent_at_creation(cx: &mut 
     assert!(!shown(cx, "new-bot-home"), "no Home project field");
     // A click outside the menu closes it, and does no more.
     click(&shell, cx, "new-bot-dialog-title");
+    // Any of them can be left out, while one stays.
+    click(&shell, cx, "new-bot-scope-projects-chip-app-remove");
+    until(&shell, cx, "app left out", |cx| {
+        !shown(cx, "new-bot-scope-projects-chip-app")
+    });
     named_ada(&shell, cx);
     click(&shell, cx, "new-bot-create");
     let bot = created(&user);
