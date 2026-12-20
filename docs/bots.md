@@ -388,14 +388,15 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 ## Its settings
 
 - **Name**, one line of 40 characters at most.
-- **Look**: a colour, an icon of the window's set, a picture, kept as a 128 px square PNG and
+- **Look**: a colour, an icon of the window's set on that colour, a picture, kept as a 128 px square PNG and
   never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
   bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
   teal, blue, purple; no free colour), with a mouth or not (none by default), drawn by the window
   ("Its face").
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
-- **Models**: of the sessions it launches, of its helpers.
+- **Models**: its own (the model it runs on; a new one is taken by its next process), of the
+  sessions it launches, of its helpers; each its provider's default when left unsaid.
 - **Home project**: the first registered when it is made.
 - **Scope**: All projects, or a list of them, its home always among them ("Its scope").
 - **Tasks that do not move**: after how many days a task counts as not moving, 3 by default

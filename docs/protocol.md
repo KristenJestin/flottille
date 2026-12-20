@@ -3760,7 +3760,8 @@ result:
 - `stale_days`: the days after which an open task of the bot's that has not moved wakes it, and
   again at each such period (`docs/bots.md`, "Tasks that do not move"); 3 until set.
 
-- `look`: `{"colour": "#rrggbb"}`, `{"icon": "<name>"}` (an icon of the window's set),
+- `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
+  a colour of the palette below; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
   to an agent, or `{"face": {"head", "colour"}}`, a head of `squircle`, `dome`, `pill`, `circle`,
   `hexagon`, `tv`, `bean`, `egg`, `eared`, `cloud` in a colour of `grey`, `red`, `orange`,
@@ -3783,7 +3784,10 @@ its conversation by the bot's id; the others answer `not-found`: a bot is no ses
 `{"name", "look", "role"?, "picture"?, "mode"?, "home"?, "models"?, "scope"?, "default"?}` →
 `{"bot"}`. `picture` is the picture of a `{"picture": true}` look, in base64. Its role is empty
 when none is given; its home project the first registered, its scope all projects, its mode the
-one new sessions start in. Its agent
+one new sessions start in. `models` is `{"bot"?, "sessions"?, "helpers"?, "bot_effort"?,
+"sessions_effort"?, "helpers_effort"?}`: the model it runs on and the defaults of the sessions
+and helpers it launches, each its provider's default when left out, and the effort of each, the
+model's own when left out (`bot.set` takes the same, whole; a new `bot` model is taken by its next process). Its agent
 record is made at once, at rest: no process runs until it has something to answer.
 
 #### `bot.list`

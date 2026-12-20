@@ -1817,6 +1817,18 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     CREATE INDEX memory_entries_of_bot ON memory_entries (bot, at, n) WHERE bot IS NOT NULL;
 "#,
     ),
+    (
+        "bot_model",
+        r#"
+    -- The model a bot itself runs on (`docs/bots.md`, "Its settings"), null for its provider's
+    -- default, and the effort of it and of the sessions and helpers it launches, null for the
+    -- model's own.
+    ALTER TABLE bots ADD COLUMN bot_model TEXT;
+    ALTER TABLE bots ADD COLUMN bot_effort TEXT;
+    ALTER TABLE bots ADD COLUMN session_effort TEXT;
+    ALTER TABLE bots ADD COLUMN helper_effort TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

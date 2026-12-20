@@ -161,7 +161,7 @@ fn new_bot_makes_one_through_bot_create_with_only_a_name_a_look_and_an_empty_rol
     for field in [
         "new-bot-name",
         "new-bot-colour",
-        "new-bot-icon",
+        "new-bot-look-kind",
         "new-bot-role",
     ] {
         assert!(present(cx, field), "{field}");
@@ -455,6 +455,7 @@ fn new_bot_takes_a_picture_for_its_look(cx: &mut TestAppContext) {
         present(cx, flottille_window::bots::new_bot_id())
     });
     click(&shell, cx, flottille_window::bots::new_bot_id());
+    click(&shell, cx, "new-bot-look-kind-picture");
     assert!(present(cx, "new-bot-picture"), "the look offers a picture");
     let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
     dialog.update(cx, |dialog, cx| dialog.take_picture(&picture, cx));
@@ -882,7 +883,7 @@ fn scope_of(user: &User, id: &str) -> Value {
 }
 
 #[gpui_kit::test]
-fn the_scope_list_unfolds_when_all_projects_is_unticked_and_the_projects_ticked_are_sent(
+fn the_scope_chips_unfold_when_all_projects_is_switched_off_and_the_projects_picked_are_sent(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -893,7 +894,11 @@ fn the_scope_list_unfolds_when_all_projects_is_unticked_and_the_projects_ticked_
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
     assert_eq!(ticked(cx, "bot-settings-scope-all"), Some(true));
-    assert!(!present(cx, "bot-settings-scope-site"), "folded: no list");
+    assert_eq!(
+        height(cx, "bot-settings-scope-list"),
+        0.0,
+        "folded: no list"
+    );
 
     cx.update(|window, cx| window.click("bot-settings-scope-all", cx));
     let mut heights = Vec::new();
@@ -908,11 +913,15 @@ fn the_scope_list_unfolds_when_all_projects_is_unticked_and_the_projects_ticked_
         "it appeared at once: {heights:?}"
     );
     assert_eq!(ticked(cx, "bot-settings-scope-all"), Some(false));
-    assert_eq!(ticked(cx, "bot-settings-scope-app"), Some(true));
-    assert_eq!(ticked(cx, "bot-settings-scope-site"), Some(false));
 
-    click(&shell, cx, "bot-settings-scope-site");
-    assert_eq!(ticked(cx, "bot-settings-scope-site"), Some(true));
+    let search = shell.read_with(cx, |shell, cx| {
+        shell.bot_settings_dialog().read(cx).scope_search().clone()
+    });
+    open_picker(&shell, &search, cx);
+    click(&shell, cx, "bot-settings-scope-projects-item-site");
+    assert!(present(cx, "bot-settings-scope-projects-chip-site"));
+    // A click outside the menu closes it, and does no more.
+    click(&shell, cx, "bot-settings-title");
     click(&shell, cx, "bot-settings-save");
 
     until(&shell, cx, "the scope kept", |_| {
@@ -921,7 +930,7 @@ fn the_scope_list_unfolds_when_all_projects_is_unticked_and_the_projects_ticked_
 }
 
 #[gpui_kit::test]
-fn ticking_all_projects_folds_the_list_away_and_sends_all(cx: &mut TestAppContext) {
+fn switching_all_projects_on_folds_the_chips_away_and_sends_all(cx: &mut TestAppContext) {
     let user = user();
     add_site(&user);
     let id = made(&user, "Ada", true);
@@ -929,7 +938,7 @@ fn ticking_all_projects_folds_the_list_away_and_sends_all(cx: &mut TestAppContex
         .unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
-    assert_eq!(ticked(cx, "bot-settings-scope-site"), Some(true));
+    assert!(present(cx, "bot-settings-scope-projects-chip-site"));
     let open = height(cx, "bot-settings-scope-list");
     assert!(open > 0.0);
 
@@ -958,7 +967,9 @@ fn ticking_all_projects_folds_the_list_away_and_sends_all(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn the_home_project_is_ticked_and_held_its_tooltip_saying_why(cx: &mut TestAppContext) {
+fn the_home_project_is_always_in_the_scope_said_and_never_offered_as_a_chip(
+    cx: &mut TestAppContext,
+) {
     let user = user();
     add_site(&user);
     let id = made(&user, "Ada", true);
@@ -967,22 +978,25 @@ fn the_home_project_is_ticked_and_held_its_tooltip_saying_why(cx: &mut TestAppCo
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
     assert_eq!(ticked(cx, "bot-settings-scope-all"), Some(false));
-    assert_eq!(ticked(cx, "bot-settings-scope-app"), Some(true));
-
-    // A click on it changes nothing.
-    click(&shell, cx, "bot-settings-scope-app");
-    assert_eq!(ticked(cx, "bot-settings-scope-app"), Some(true));
-
-    // Site's box is no home: it has no tooltip. The pointer leaves the home's box, whose press
-    // put its tooltip away, and comes back to it.
-    cx.update(|window, cx| window.hover("bot-settings-scope-site-row", cx));
-    settle(&shell, cx);
-    assert!(!present(cx, "bot-settings-scope-site-row-tooltip"));
-    cx.update(|window, cx| window.hover("bot-settings-scope-app-row", cx));
-    until(&shell, cx, "its tooltip", |cx| {
-        label(cx, "bot-settings-scope-app-row-tooltip").as_deref()
-            == Some(flottille_window::bots::HOME_IN_SCOPE)
+    assert!(
+        !present(cx, "bot-settings-scope-projects-chip-app"),
+        "no chip"
+    );
+    assert_eq!(
+        label(cx, "bot-settings-scope-home").as_deref(),
+        Some("Its home project, app, is always in.")
+    );
+    let search = shell.read_with(cx, |shell, cx| {
+        shell.bot_settings_dialog().read(cx).scope_search().clone()
     });
+    open_picker(&shell, &search, cx);
+    assert!(
+        !present(cx, "bot-settings-scope-projects-item-app"),
+        "never offered"
+    );
+    assert!(present(cx, "bot-settings-scope-projects-item-site"));
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
     click(&shell, cx, "bot-settings-save");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(scope_of(&user, &id), json!(["app"]), "nothing changed");
@@ -1080,4 +1094,104 @@ fn the_removal_says_its_own_memory_goes_and_what_it_noted_in_projects_stays(
     let said = label(cx, "bot-removal-sentence").unwrap_or_default();
     assert!(said.contains("its own memory"), "{said}");
     assert!(said.contains("noted in a project"), "{said}");
+}
+
+/// The colour the machine `name` (`None`: this one) is signed with, as the window shades it.
+fn shade_of(
+    shell: &Entity<Shell>,
+    name: Option<&str>,
+    cx: &mut VisualTestContext,
+) -> gpui_kit::Hsla {
+    shell.read_with(cx, |s, cx| {
+        let read = s
+            .machines()
+            .read(cx)
+            .machines()
+            .expect("the machines are read");
+        let choice = flottille_window::machines::choices(read)
+            .into_iter()
+            .find(|choice| choice.name.as_deref() == name)
+            .expect("a machine of the list");
+        flottille_window::machines::shade(&choice.colour)
+    })
+}
+
+#[gpui_kit::test]
+fn new_bot_shows_each_machine_with_its_icon_in_its_colour(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    use gpui_design_system::seen::colour;
+    let (_hub, pc, _server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server among the machines", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell.new_bot_dialog().read(cx).machines(cx).len() == 2
+        })
+    });
+    click(&shell, cx, flottille_window::bots::new_bot_id());
+    assert_eq!(
+        colour("new-bot-machine-here-leading"),
+        Some(shade_of(&shell, None, cx)),
+        "this machine, its icon in its colour"
+    );
+    assert_eq!(
+        colour("new-bot-machine-server-leading"),
+        Some(shade_of(&shell, Some("server"), cx)),
+        "the server, its icon in its colour"
+    );
+    click(&shell, cx, "new-bot-machine-server");
+    let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.machine().map(str::to_owned)),
+        Some("server".to_owned())
+    );
+}
+
+#[gpui_kit::test]
+fn the_settings_show_the_bots_machine_with_its_icon_in_its_colour(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    use flottille_window::face::seen::colour;
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    add_project(&server.user, "app");
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot listed", |cx| {
+        present(cx, flottille_window::bots::bot_row_id(&id))
+    });
+    settle(&shell, cx);
+    settings_opened(&shell, &id, cx);
+    assert_eq!(label(cx, "bot-settings-machine").as_deref(), Some("server"));
+    assert_eq!(
+        colour("bot-settings-machine-leading"),
+        Some(shade_of(&shell, Some("server"), cx)),
+        "the server, its icon in its colour"
+    );
+}
+
+/// Focuses the field `search` of a picker of chips: the caret coming to it opens its menu.
+fn open_picker(
+    shell: &Entity<Shell>,
+    search: &Entity<gpui_kit::base::input::InputState>,
+    cx: &mut VisualTestContext,
+) {
+    let search = search.clone();
+    cx.update(|window, cx| window.blur(cx));
+    settle(shell, cx);
+    cx.update(|window, cx| {
+        let focus = gpui_kit::Focusable::focus_handle(search.read(cx), cx);
+        window.focus(&focus, cx);
+    });
+    settle(shell, cx);
 }

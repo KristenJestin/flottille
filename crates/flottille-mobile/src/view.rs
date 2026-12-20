@@ -1691,7 +1691,11 @@ impl View {
                     bot: id.clone(),
                     name: held.name.clone(),
                     colour: text(&held.look["colour"]),
-                    icon: text(&held.look["icon"]),
+                    // Said by its name alone, or with its colour (#2040).
+                    icon: match held.look["icon"]["name"].as_str() {
+                        Some(name) => name.to_owned(),
+                        None => text(&held.look["icon"]),
+                    },
                     picture: held.look["picture"] == true,
                     face_head: text(&held.look["face"]["head"]),
                     face_colour: text(&held.look["face"]["colour"]),

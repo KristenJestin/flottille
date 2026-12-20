@@ -396,8 +396,13 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     // launch names one.
     let mut asked = asked;
     if asked.model.is_none() && asked.provider.is_none() {
-        asked.model =
-            crate::bots::of_record(daemon, &caller.id).and_then(|bot| bot.models.sessions);
+        let models = crate::bots::of_record(daemon, &caller.id).map(|bot| bot.models);
+        if let Some(models) = models {
+            asked.model = models.sessions;
+            if asked.effort.is_none() {
+                asked.effort = models.sessions_effort;
+            }
+        }
     }
     asked.elsewhere_refusal(&caller.project)?;
     let elsewhere = asked
