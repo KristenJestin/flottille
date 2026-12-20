@@ -92,8 +92,10 @@ The maintainer's list of decisions, as validated on 2026-12-16:
 28. **The bot's page is its conversation.** The mode, the models, the scope and the role are in its
     settings; nothing is displayed permanently.
 29. **The notebook is not shown on the bot's page.**
-30. **The sessions a bot launches are real sessions**, with the same page as the others; only a
-    small mark on their row tells them apart.
+30. **The sessions a bot launches are real sessions**, with the same page as the others: a real
+    session, nothing marks it. Its row has no bot avatar, which said nothing useful and read as if
+    the bot were the one working; who launched it stays in the session itself (maintainer,
+    12-19, #2042).
 31. **Questions use the real ask card**, with its options and a free answer.
 32. **The prototype follows the application's real design**, starting with the sidebar.
 33. **Tasks are not real tasks**: they are the bot's tracking for itself, and for the user a way to
@@ -204,8 +206,8 @@ place in no project, with no folder, is for later.
 refuse a child of another session today, and keep refusing it.
 
 **Its look** (decision 5): a colour, an icon of the kit's set, or a picture of the user's (PNG),
-stored small by Flottille and never sent to an agent (P4). It is the bot's avatar: on its row, its
-messages and the rows of the sessions it launched.
+stored small by Flottille and never sent to an agent (P4). It is the bot's avatar: on its row and
+its messages, not on the rows of the sessions it launched (decision 30).
 
 **Pinning** (decision 3) is an option of any session ("Stays open: never closed for inactivity",
 `agent.pin`, P5). A bot is not a session and needs none.
