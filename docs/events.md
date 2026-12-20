@@ -1388,6 +1388,32 @@ sign of activity.
 |---|---|
 | `agent` | |
 
+#### `agent.handoff_asked`
+
+The bot that leads a session, or any bot whose task it serves, stopped it before the work of the
+task was done (`docs/bots.md`, "A stopped task's handoff", #2077): the session is asked for its
+handoff in one more turn. Recorded on the session's own machine, which keeps where its handoff
+stands. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | The session. |
+| `pilot` | The bot that stopped it, by its id there: a bot of that machine, or its stand-in. |
+| `bot` | The bot's name. |
+| `tasks` | The tasks the handoff is for: `{"id", "title"}`, ids of the bot's machine. |
+| `at` | When it was asked. |
+
+#### `agent.handoff_ended`
+
+The session wrote its handoff (`report`, or its last message), or leaves none. No sign of
+activity.
+
+| Field | |
+|---|---|
+| `agent` | The session. |
+| `state` | `written` or `none`. |
+| `why` | Why there is none; `null` when written. |
+
 #### `agent.released`
 
 Its process was let go; the next message starts it again.
