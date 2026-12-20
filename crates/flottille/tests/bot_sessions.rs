@@ -1,7 +1,7 @@
 //! The sessions a bot launches (`docs/bots.md`, "The sessions it launches"; `docs/tools.md`, "A
 //! bot's sessions"): real root sessions, the user's, `agent_launch` with `kind: led` and the bot
 //! as their pilot. It is woken only when one of them reports, asks, ends or fails, or goes idle
-//! twice without reporting; they never end with it, and they know nothing of it. Against the real
+//! twice without reporting; they never end with it, and they work for it (#2049). Against the real
 //! daemon with the fake ACP agent, throwaway projects and temporary XDG folders.
 
 use crate::common;
@@ -342,6 +342,12 @@ fn an_idle_turn_is_reminded_once_after_ten_minutes_and_a_second_wakes_the_bot() 
     let reminder = delivered(&user, &session, "reminder").remove(0);
     assert!(reminder.contains("report"), "{reminder}");
     assert!(reminder.contains("ask"), "{reminder}");
+    // It names the bot it works for.
+    assert!(
+        reminder.contains("the bot Ada hears of your work only then"),
+        "{reminder}"
+    );
+    assert!(!reminder.contains("the agent that leads"), "{reminder}");
     eventually("the reminded turn", || turns(&user, &session) == 3);
     eventually("the bot woken", || !wakes(&user, &bot).is_empty());
     let woken = wakes(&user, &bot);
@@ -443,9 +449,9 @@ fn two_bots_write_to_one_session_in_order_and_each_reads_the_other_s_framed_as_i
     let mut written = delivered(&user, &session, "session");
     written.reverse();
     assert_eq!(written.len(), 2, "{written:?}");
-    assert!(written[0].starts_with(&format!("agent {ada} wrote to this session:")));
+    assert!(written[0].starts_with(&format!("\"Ada\" (agent {ada}) wrote to this session:")));
     assert!(written[0].contains("Use the new token store."));
-    assert!(written[1].starts_with(&format!("agent {bea} wrote to this session:")));
+    assert!(written[1].starts_with(&format!("\"Bea\" (agent {bea}) wrote to this session:")));
     assert!(written[1].contains("Keep the old cookie name."));
     eventually("both taken", || turns(&user, &session) >= 2);
 
@@ -482,34 +488,188 @@ fn two_bots_write_to_one_session_in_order_and_each_reads_the_other_s_framed_as_i
     );
 }
 
+const SAM: &str = "Sam";
+const NOTES: &str = "Talk to me in French, short and direct.";
+
+/// What the user says of themselves, which a session a bot launched is never told.
+fn about(user: &User) {
+    user.call(
+        "about.set",
+        json!({"name": SAM, "pronouns": "he/him", "notes": NOTES}),
+    )
+    .unwrap();
+}
+
+fn instructions(user: &User, id: &str) -> String {
+    store(user).agent(id).unwrap().unwrap().instructions
+}
+
 #[test]
-fn the_session_s_prompt_names_no_bot() {
+fn a_session_a_bot_launched_works_for_the_bot_and_is_never_told_about_the_user() {
     let user = user();
     user.fake_script(json!({"turns": [
         {"when": "Fix the login.", "do": [{"say": "On it."}]}
     ]}));
     project(&user, "app");
-    let (_, mcp) = bot(&user, "Zephyrine", "full");
+    about(&user);
+    let (bot, mcp) = bot(&user, "Zephyrine", "full");
 
-    let (session, session_mcp) = led(&user, &mcp, "Fix the login.");
+    let (answer, session) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "led", "title": "Login", "brief": "Fix the login.",
+            "new_workspace": "login"}),
+    );
 
-    eventually("its first turn", || turns(&user, &session) == 1);
-    let record = store(&user).agent(&session).unwrap().unwrap();
-    let native = record.native_id.clone().unwrap();
-    let said: Vec<String> = user
-        .received_requests("session/prompt")
-        .into_iter()
-        .filter(|request| request["params"]["sessionId"] == native.as_str())
-        .map(|request| request["params"]["prompt"].to_string())
-        .collect();
-    assert!(!said.is_empty());
-    let tools = serde_json::to_string(&session_mcp.tools()).unwrap();
-    for text in said.iter().chain([&record.instructions, &tools]) {
-        assert!(!text.contains("Zephyrine"), "{text}");
-        let words = text.to_lowercase();
-        let mut words = words.split(|c: char| !c.is_ascii_alphanumeric());
-        assert!(!words.any(|word| word == "bot" || word == "bots"), "{text}");
+    assert!(!answer.error, "{}", answer.text);
+    let (session, _) = session.unwrap();
+    let told = instructions(&user, &session);
+    assert!(!told.contains("# About the user"), "{told}");
+    assert!(!told.contains(SAM) && !told.contains(NOTES), "{told}");
+    for said in [
+        "You work for the bot Zephyrine",
+        "your result goes to Zephyrine with report",
+        "your questions to Zephyrine with ask",
+        // The user may look in and write to it, but it does not address them.
+        "the user may look in or write to you, but you do not address them",
+        "a short work log",
+        "When the user writes to you, answer them",
+        // It owns its workspace, its sub-agents and its cleanup.
+        "The workspace login is yours",
+        "your own sub-agents",
+        "once your work is merged, remove it",
+    ] {
+        assert!(told.contains(said), "lacks {said:?}: {told}");
     }
+    assert!(!told.contains("you never talk to the user"), "{told}");
+    // The bot keeps About you: it is the one that talks to the user.
+    let its_own = instructions(&user, &bot);
+    assert!(its_own.contains("# About the user") && its_own.contains(NOTES));
+}
+
+#[test]
+fn a_session_the_user_opened_is_still_told_about_the_user_and_works_for_no_bot() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    about(&user);
+    let (_, _) = bot(&user, "Zephyrine", "full");
+
+    let opened = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Fix the login."}),
+        )
+        .unwrap();
+
+    let told = instructions(&user, opened["agent"]["id"].as_str().unwrap());
+    assert!(told.contains("# About the user"), "{told}");
+    assert!(told.contains(SAM) && told.contains(NOTES), "{told}");
+    assert!(
+        !told.contains("Zephyrine") && !told.contains("work for the bot"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_session_led_by_another_session_not_a_bot_is_unchanged() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Lead it.", "do": [{"say": "Leading."}]},
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    about(&user);
+    let opened = user.received_requests("session/new").len();
+    let lead = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Lead it."}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (url, authorization) = server_of(&user, opened);
+    user.call("agent.mode", json!({"agent": lead, "mode": "full"}))
+        .unwrap();
+    eventually("its first turn", || turns(&user, &lead) == 1);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let session = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first message", || {
+        !delivered(&user, &session, "launched").is_empty()
+    });
+
+    let told = instructions(&user, &session);
+    assert!(
+        told.contains("# About the user") && told.contains(NOTES),
+        "{told}"
+    );
+    assert!(told.contains("you never talk to the user"), "{told}");
+    assert!(!told.contains("work for the bot"), "{told}");
+    let (_, first) = store(&user)
+        .last_deliveries(&session, 64)
+        .unwrap()
+        .into_iter()
+        .map(|delivery| (delivery.kind, delivery.body))
+        .find(|(kind, _)| kind == "launched")
+        .unwrap();
+    assert!(
+        first.contains(&format!("this session is led by agent {lead}")),
+        "{first}"
+    );
+    assert!(!first.contains("the bot"), "{first}");
+}
+
+#[test]
+fn the_bot_s_messages_in_its_session_name_the_bot() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Zephyrine", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+
+    let sent = mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Use the new token store."}),
+    );
+
+    assert!(!sent.error, "{}", sent.text);
+    let named = format!("\"Zephyrine\" (agent {bot})");
+    let written = delivered(&user, &session, "session");
+    assert!(
+        written[0].starts_with(&format!("{named} wrote to this session:")),
+        "{written:?}"
+    );
+    let first = delivered(&user, &session, "launched");
+    assert!(
+        first[0].starts_with(&format!("{named} started")),
+        "{first:?}"
+    );
+    // Where its questions go names the bot too.
+    assert!(
+        first[0].contains("this session is led by the bot Zephyrine"),
+        "{first:?}"
+    );
 }
 
 #[test]

@@ -2154,9 +2154,10 @@ Both are the same kind of session otherwise:
 - **The session is the user's to talk to**: no parent, depth 0, in the project's tree list like
   any root (`agent.created` with no parent). **Its first message is the agent's, never the
   user's**: it is delivered as `[flottille:launched]`, under a line naming the agent that wrote it
-  (`agent 0123456789ab started this session for the user with this message:`), the window shows
-  it as `started by` that agent, and the judge never takes it for the user's words: it shows it in
-  a block of its own, `written by agent <id> when it started this session`. A replacement of the
+  (`agent 0123456789ab started this session for the user with this message:`; a bot by its name,
+  `"Ada" (agent 0123456789ab) started …`), the window shows it as `started by` that agent, and
+  the judge never takes it for the user's words: it shows it in a block of its own, `written by
+  agent <id> when it started this session`. A replacement of the
   session delivers it again the same way. It is a lead by default (`role`), on the caller's
   provider unless `provider` names another, in `workspace`, a new workspace, or the caller's own
   place. **`"workspace": "main"` is the project folder**, whatever the caller's place: a root
@@ -2447,8 +2448,9 @@ project `project` names), a session that ended and an empty text.
   and one that holds what the masking takes for a secret is base.
 - **No call waits**: the caller is answered at once; the text reaches the other session as a
   delivery, `session`, urgent (on its next tool result in a turn, a new turn otherwise), under a
-  line naming the sender (`agent 0123456789ab wrote to this session:`): it is an agent's words,
-  never the user's. Its answer, a `session_send` the other way, comes back the same way.
+  line naming the sender (`agent 0123456789ab wrote to this session:`; a bot by its name, `"Ada"
+  (agent 0123456789ab) wrote to this session:`, to any session it writes to): it is an agent's
+  words, never the user's. Its answer, a `session_send` the other way, comes back the same way.
 - **No endless back and forth.** When the two agents of a following (a pilot and its led session) write to each other fifty times
   (`session_send`, from either, each with the turn it causes) with no message of the user's in
   either session, the following pauses: no more wakes, and a `session_send` between the two is
@@ -2607,9 +2609,11 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   `agent_stop` of a session it did not launch judged, `it ends a session of this bot's scope`,
   rather than held for the user every time). A child of another session is refused as ever.
 - **`agent_launch` starts sessions only** (`led` or `handed`; a child is refused: a bot is the
-  parent of no session), and takes `project`, a project of the scope: judged in the bot's mode as
-  a launch in its home is, never held for the user every time, the session in the bot's mode
-  there. What such a session wakes it with is `docs/bots.md`, "The sessions it launches".
+  parent of no session). A `led` one works for the bot: its instructions name the bot it reports
+  to and asks, and leave About you out (`docs/bots.md`, "The sessions it launches"). It takes
+  `project`, a project of the scope: judged in the bot's mode as a launch in its home is, never
+  held for the user every time, the session in the bot's mode there. What such a session wakes it
+  with is `docs/bots.md`, "The sessions it launches".
 - **`agent_launch` requires `task`**, the id of one of the bot's open tasks (`bot_task`): the
   session is attached to it once started, on this machine or, with `machine`, on another. A launch
   without one, or naming a task done, dropped or another bot's, is refused before anything is

@@ -88,6 +88,9 @@ pub struct Session<'a> {
     /// How the user wants sessions titled, masked: the project's rule, else the global one; a
     /// root reads it beside its title guidance.
     pub title_rule: Option<&'a str>,
+    /// The name of the bot it works for: a session a bot launched (`docs/bots.md`, "The sessions
+    /// it launches"), whose `about` is then empty, since the bot is the one that talks to the user.
+    pub for_bot: Option<&'a str>,
 }
 
 /// What the instructions say of the agent's place: `place` is `main`, or `workspace <name>`.
@@ -147,6 +150,30 @@ pub fn moved_to_main(
     )
 }
 
+/// What a session a bot launched is told of whom it works for (`docs/bots.md`, "The sessions it
+/// launches"): the bot reads only its `report`, its `ask`, its end and its failure, so the text of
+/// its turns is a work log, and the user, who may still write to it, is answered when they do.
+fn works_for_bot(title: &str, bot: &str, place: &str) -> String {
+    let mut said = format!(
+        "Your task: {title}. You work for the bot {bot}, which launched this session: your result \
+         goes to {bot} with report, your questions to {bot} with ask, and {bot} reads nothing \
+         else you write. The user is not the one you work for: the user may look in or write to \
+         you, but you do not address them, and the text of your turns is a short work log, not \
+         a story for anyone. When the user writes to you, answer them, as any session does."
+    );
+    if let Some(workspace) = place.strip_prefix("workspace ") {
+        said.push_str(&format!(
+            " The workspace {workspace} is yours, made with you for this work: once your work is \
+             merged, remove it with workspace {{\"action\": \"remove\"}}."
+        ));
+    }
+    said.push_str(
+        " Organise the work with your own sub-agents (the code, the tests, the review), and \
+         check what they bring before you report.",
+    );
+    said
+}
+
 /// One instruction file found for the project layer: its heading and its text.
 pub struct File {
     pub heading: String,
@@ -197,9 +224,12 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
             );
             said
         }
-        Some(title) => format!(
-            "Your task: {title}. Your parent launched you for it; you never talk to the user."
-        ),
+        Some(title) => match session.for_bot {
+            Some(bot) => works_for_bot(title, bot, session.place),
+            None => format!(
+                "Your task: {title}. Your parent launched you for it; you never talk to the user."
+            ),
+        },
     });
     if session.at_depth_limit {
         part.push(
@@ -344,6 +374,7 @@ mod tests {
             rules: &DEFAULT_RULES,
             about: &NO_ABOUT,
             title_rule: None,
+            for_bot: None,
         }
     }
 
@@ -372,6 +403,21 @@ mod tests {
         assert!(!before.contains("Merge once the checks are green."));
         assert!(after.contains("Merge once the checks are green."));
         assert!(after.contains("/work/zebra"));
+    }
+
+    #[test]
+    fn a_bot_passes_on_the_user_s_decision_as_its_own_instruction() {
+        let folder = Path::new("/work/zebra");
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "");
+        let (before, _) = text.split_once(BOUNDARY).unwrap();
+        for rule in [
+            "What you send your sessions is your own instruction",
+            "when the user decided something, pass it on in your own name, as your instruction",
+            "never \"the user decided\" nor \"X's decision\"",
+            "the session works for you, not for the user",
+        ] {
+            assert!(before.contains(rule), "missing {rule:?} in {before}");
+        }
     }
 
     #[test]

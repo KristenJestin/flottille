@@ -107,6 +107,19 @@ pub fn named(agent: &Agent) -> String {
     }
 }
 
+/// How a session hears of an agent that writes to it or started it: a bot by its name, which the
+/// window shows as the sender (`"Ada" (agent 3d6a4748503a)`), any other agent as [`named`].
+pub fn sender_named(daemon: &Daemon, agent: &Agent) -> String {
+    if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
+        return format!("\"{}\" (agent {})", bot.name, agent.id);
+    }
+    if let Some((name, machine)) = crate::link::bot_stood_in(daemon, &agent.id) {
+        let (id, _) = agent.id.split_once('@').unwrap_or((&agent.id, ""));
+        return format!("\"{name}\" (agent {id} of {machine})");
+    }
+    named(agent)
+}
+
 /// One of the caller's children, or the refusal.
 fn child_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome> {
     match daemon.read(|store| store.agent(id)) {
@@ -897,21 +910,34 @@ pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
         }
         // Led from there, it is told where its questions go as a session led here is; the off case
         // stays inside that paragraph, which the window cuts whole.
+        // A bot of there is named as that machine lists it.
+        let bot = agent
+            .launched_by
+            .as_deref()
+            .and_then(|pilot| crate::link::bot_stood_in(daemon, pilot))
+            .map(|(name, _)| name);
+        let (who, leads) = match &bot {
+            Some(name) => (
+                format!("\"{name}\" (agent {caller} of {machine})"),
+                format!("the bot {name}"),
+            ),
+            None => (
+                format!("agent {caller} of {machine}"),
+                format!("agent {caller} of {machine}"),
+            ),
+        };
         let guide = match agent.led {
             true => format!(
-                "\n\n{WHERE_QUESTIONS_GO} this session is led by agent {caller} of {machine}: \
-                 what you need answered goes through ask, which reaches it, and its answer comes \
-                 as [flottille:session]; the user may also write to you directly. A question \
-                 left in a report or in your last message is a follow-up, not a wait: nobody is \
-                 told to answer it.\nWhile {machine} is not linked to this machine, ask reaches the \
+                "\n\n{WHERE_QUESTIONS_GO} this session is led by {leads}: what you need answered \
+                 goes through ask, which reaches it, and its answer comes as \
+                 [flottille:session]; the user may also write to you directly. A question left in \
+                 a report or in your last message is a follow-up, not a wait: nobody is told to \
+                 answer it.\nWhile {machine} is not linked to this machine, ask reaches the \
                  user's inbox instead."
             ),
             false => String::new(),
         };
-        return (
-            "launched",
-            format!("agent {caller} of {machine}{LAUNCHED}\n\n{brief}{guide}"),
-        );
+        return ("launched", format!("{who}{LAUNCHED}\n\n{brief}{guide}"));
     }
     let Some(launcher) = agent.launched_by.as_ref().or(agent.detached_from.as_ref()) else {
         // An extension's session was not started with the user's words.
@@ -921,10 +947,11 @@ pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
         return (kind, brief);
     };
     let who = match daemon.read(|store| store.agent(launcher)) {
-        Ok(Some(launcher)) => named(&launcher),
+        Ok(Some(launcher)) => sender_named(daemon, &launcher),
         _ => format!("agent {launcher}"),
     };
-    let guide = where_questions_go(launcher, agent.led);
+    let bot = crate::bot_sessions::bot_named(daemon, launcher).filter(|_| agent.led);
+    let guide = where_questions_go(launcher, bot.as_deref(), agent.led);
     ("launched", format!("{who}{LAUNCHED}\n\n{brief}\n\n{guide}"))
 }
 
@@ -934,12 +961,16 @@ pub const WHERE_QUESTIONS_GO: &str = "Where a question goes:";
 
 /// Where a question of a session an agent started goes (`docs/tools.md`, "Sessions an agent
 /// starts"): nothing reads the text of a message to find one, so the session is told.
-fn where_questions_go(starter: &str, led: bool) -> String {
+fn where_questions_go(starter: &str, bot: Option<&str>, led: bool) -> String {
+    let leads = match bot {
+        Some(name) => format!("the bot {name}"),
+        None => format!("agent {starter}"),
+    };
     let goes = match led {
         true => format!(
-            "this session is led by agent {starter}: what you need answered goes through ask, \
-             which reaches it, and its answer comes as [flottille:session]; the user may also \
-             write to you directly."
+            "this session is led by {leads}: what you need answered goes through ask, which \
+             reaches it, and its answer comes as [flottille:session]; the user may also write to \
+             you directly."
         ),
         false => format!(
             "this session is the user's: what you need answered goes through ask, which reaches \
@@ -1281,7 +1312,11 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         &session.id,
         "session",
         Some(format!("session-{}-{id}", caller.id)),
-        &format!("{}{SESSION_WROTE}\n\n{}", named(caller), asked.text),
+        &format!(
+            "{}{SESSION_WROTE}\n\n{}",
+            sender_named(daemon, caller),
+            asked.text
+        ),
         approval::URGENT,
     );
     if let Some((starter, followed)) = following {

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
+use flottille_window::conversation::Block;
 use flottille_window::tree::{session_bot_id, session_detach_id, session_id, session_pin_id};
 use gpui_kit::test::{ClickOptions, TestWindowExt};
 use gpui_kit::{Entity, MouseButton, TestAppContext, VisualTestContext, point, px, size};
@@ -250,4 +251,43 @@ fn the_bot_s_avatar_folds_away_from_the_row_when_the_bot_is_removed(cx: &mut Tes
     assert_eq!(widths.last(), Some(&0.), "it ends folded: {widths:?}");
     // The session's row stays: it is the user's.
     assert!(present(cx, session_id(&session)));
+}
+
+#[gpui_kit::test]
+fn the_bot_s_message_in_its_session_reads_from_the_bot(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let session = launched(&user, &mcp);
+    let sent = mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Use the new token store."}),
+    );
+    assert!(!sent.error, "{}", sent.text);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| {
+        present(cx, session_id(&session))
+    });
+    cx.update(|window, cx| window.click(session_id(&session), cx));
+
+    let relayed = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.main().read(cx).session_page().and_then(|page| {
+                page.read(cx)
+                    .conversation()
+                    .read(cx)
+                    .blocks()
+                    .iter()
+                    .position(|b| matches!(b, Block::Relayed { sent: false, .. }))
+            })
+        })
+    };
+    until(&shell, cx, "the bot's message on its page", |cx| {
+        relayed(cx).is_some()
+    });
+    settle(&shell, cx);
+    let at = relayed(cx).unwrap();
+    assert_eq!(
+        label(cx, format!("row-{at}-relayed-from")).as_deref(),
+        Some("from Ada")
+    );
 }
