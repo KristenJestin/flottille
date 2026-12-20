@@ -342,6 +342,12 @@ fn an_idle_turn_is_reminded_once_after_ten_minutes_and_a_second_wakes_the_bot() 
     let reminder = delivered(&user, &session, "reminder").remove(0);
     assert!(reminder.contains("report"), "{reminder}");
     assert!(reminder.contains("ask"), "{reminder}");
+    // It names the bot it works for.
+    assert!(
+        reminder.contains("the bot Ada hears of your work only then"),
+        "{reminder}"
+    );
+    assert!(!reminder.contains("the agent that leads"), "{reminder}");
     eventually("the reminded turn", || turns(&user, &session) == 3);
     eventually("the bot woken", || !wakes(&user, &bot).is_empty());
     let woken = wakes(&user, &bot);

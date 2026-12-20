@@ -24,10 +24,14 @@ pub const IDLE_MS: u64 = 10 * 60 * 1000;
 /// are said when the bot is woken.
 const WENT_QUIET: &str = "agent.went_quiet";
 
-/// What the session is reminded with.
-pub const REMINDER: &str = "Your last turns ended with neither report nor ask. When your work is \
-    done, end with report; when you need an answer to go on, ask with ask: the agent that leads \
-    this session hears of your work only then.";
+/// What the session is reminded with: it names the bot it works for.
+pub fn reminder(bot: &str) -> String {
+    format!(
+        "Your last turns ended with neither report nor ask. When your work is done, end with \
+         report; when you need an answer to go on, ask with ask: the bot {bot} hears of your \
+         work only then."
+    )
+}
 
 /// What the bot is told of a session that went idle twice.
 pub const WENT_IDLE: &str = "went idle without reporting: it ended a turn with neither report nor \
@@ -199,12 +203,17 @@ pub fn remind_idle(daemon: &Arc<Daemon>) {
             continue;
         }
         quiet(daemon, &session.id, 2);
+        let bot = session
+            .launched_by
+            .as_deref()
+            .and_then(|pilot| bot_named(daemon, pilot))
+            .unwrap_or_else(|| "that leads this session".to_owned());
         deliveries::deliver(
             daemon,
             &session.id,
             "reminder",
             Some(format!("reminder-{}-{now}", session.id)),
-            REMINDER,
+            &reminder(&bot),
             approval::BETWEEN_TURNS,
         );
     }
