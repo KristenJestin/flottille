@@ -263,6 +263,13 @@ Flottille's base, then the bot role's fixed part (`crates/flottille/roles/bot.md
 boundary, then where it works and the user's role text. The role starts **empty**: no template, no
 preset; an empty role adds nothing. Its name, its look and its picture are never in them.
 
+**What it sends its sessions is its own instruction** (#2049). The work is the bot's, and the
+sessions it launches work for it, not for the user. So when it passes on something the user
+decided, it says it in its own name, as its instruction (`Yes: every other file dropped from the
+tree makes a file card…`), never `the user decided` nor `Sam's decision`. The decision is the
+user's, and toward its sessions the bot takes it on as its own; a session told otherwise starts
+working as if for the user.
+
 ## Its questions
 
 The decisions waiting for the user are the bot's own questions: its `ask`, as any root's

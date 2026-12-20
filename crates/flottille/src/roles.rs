@@ -406,6 +406,21 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_passes_on_the_user_s_decision_as_its_own_instruction() {
+        let folder = Path::new("/work/zebra");
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "");
+        let (before, _) = text.split_once(BOUNDARY).unwrap();
+        for rule in [
+            "What you send your sessions is your own instruction",
+            "when the user decided something, pass it on in your own name, as your instruction",
+            "never \"the user decided\" nor \"X's decision\"",
+            "the session works for you, not for the user",
+        ] {
+            assert!(before.contains(rule), "missing {rule:?} in {before}");
+        }
+    }
+
+    #[test]
     fn a_bot_manages_and_its_sessions_do_the_work() {
         let folder = Path::new("/work/zebra");
         let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "");
