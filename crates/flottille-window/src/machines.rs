@@ -1166,7 +1166,7 @@ impl Choice {
     }
 
     /// Its role and its state, without saying it is this machine: the second line of its row.
-    fn detail(&self) -> gpui_kit::SharedString {
+    pub(crate) fn detail(&self) -> gpui_kit::SharedString {
         let mut said: Vec<&str> = self.role.as_deref().into_iter().collect();
         said.push(&self.state);
         said.join(" · ").into()
@@ -1228,6 +1228,57 @@ pub fn choices(machines: &Machines) -> Vec<Choice> {
             }
         }))
         .collect()
+}
+
+/// What a choice of machine is told: the index chosen.
+pub type OnChoose = Box<dyn Fn(usize, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static>;
+
+/// The picker of a machine among `choices`, each with its icon in its colour and its line (its
+/// role and state): radios up to `MAX_RADIO_CHOICES`, else a select. `chosen` is the index shown.
+/// Without `on_choose` it is a fact, not a choice (a bot's machine, which it never leaves): the
+/// select, disabled, showing the chosen one alone. The one picker of the window: a dialog that
+/// asks for a machine draws it, never its own.
+pub fn machine_choice(
+    id: &'static str,
+    label: &'static str,
+    choices: &[Choice],
+    chosen: usize,
+    on_choose: Option<OnChoose>,
+) -> gpui_kit::AnyElement {
+    use gpui_design_system::{RadioChoices, Select, SelectOption};
+    use gpui_kit::IntoElement as _;
+    match on_choose {
+        Some(on_choose) if choices.len() <= gpui_design_system::radio::MAX_RADIO_CHOICES => choices
+            .iter()
+            .fold(RadioChoices::new(id, label), |radios, choice| {
+                radios
+                    .choice(choice.key(), choice.title.clone(), choice.line())
+                    .leading(crate::glyphs::device(&choice.icon))
+                    .tint(shade(&choice.colour))
+            })
+            .chosen(chosen)
+            .on_choose(on_choose)
+            .into_any_element(),
+        on_choose => {
+            let fixed = on_choose.is_none();
+            let options = choices
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| !fixed || *at == chosen)
+                .map(|(_, choice)| {
+                    SelectOption::new(choice.key(), choice.title.clone())
+                        .leading(crate::glyphs::device(&choice.icon))
+                        .tint(shade(&choice.colour))
+                        .line(choice.line())
+                })
+                .collect::<Vec<_>>();
+            let select = Select::new(id, options, if fixed { 0 } else { chosen }).disabled(fixed);
+            match on_choose {
+                Some(on_choose) => select.on_choose(on_choose).into_any_element(),
+                None => select.into_any_element(),
+            }
+        }
+    }
 }
 
 impl Machines {

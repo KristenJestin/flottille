@@ -346,6 +346,11 @@ pub struct AgentSend {
     /// the message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quotes: Vec<Quote>,
+    /// The id its delivery takes (`user-` and hexadecimal digits), chosen by the client: a
+    /// message written while its machine was off, sent again when it is back, is stored once, and
+    /// the client knows its record when it comes (`docs/remote.md`, "Machines are one").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
 }
 
 /// One passage a message quotes, and what the user answers to it (empty: the quote goes alone).

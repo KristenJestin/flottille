@@ -2843,7 +2843,7 @@ impl Shell {
     }
 
     /// The names of the projects the window holds, in the order the daemon lists them.
-    fn project_names(&self) -> Vec<String> {
+    pub(crate) fn project_names(&self) -> Vec<String> {
         self.snapshot
             .projects
             .iter()
@@ -3880,6 +3880,11 @@ impl Shell {
     ) -> Option<&Entity<ProjectNode>> {
         self.gone
             .get(&(name.to_owned(), machine.map(str::to_owned)))
+    }
+
+    /// The name of this machine among the user's, once its daemon said it.
+    pub fn this_machine(&self, cx: &App) -> Option<String> {
+        self.machines.read(cx).machines()?.this.clone()
     }
 
     pub fn session(&self, id: &str) -> Option<&Entity<SessionRow>> {
@@ -6158,11 +6163,13 @@ impl Shell {
                 memory.update(cx, |memory, cx| memory.read(cx));
             }
         }
-        // A bot's own memory open reads its entries again when one of them changes.
-        if let Some(tab) = self.bot_memory.read(cx).tab()
-            && tab.read(cx).owner().bot() == data["bot"].as_str()
-        {
-            tab.update(cx, |tab, cx| tab.changed(name, data, cx));
+        // A bot's own memory open reads its entries again when one of them changes, and its notes
+        // waiting when a note is taken, filed or held back.
+        if let Some(tab) = self.bot_memory.read(cx).tab() {
+            tab.update(cx, |tab, cx| tab.notes_changed(name, cx));
+            if tab.read(cx).owner().bot() == data["bot"].as_str() {
+                tab.update(cx, |tab, cx| tab.changed(name, data, cx));
+            }
         }
         self.memory_of_sessions(name, data, cx);
     }
@@ -7339,7 +7346,13 @@ impl Shell {
         let in_list = |id: &String| {
             snapshot.sessions.iter().any(|s| &s.id == id)
                 || snapshot.elsewhere.iter().any(|s| &s.id == id)
-                || snapshot.bots.iter().any(|bot| &bot.id == id)
+                || snapshot.bots.iter().any(|bot| {
+                    // Another machine's bot's composer is kept under its id there.
+                    &bot.id == id
+                        || bot.machine.as_ref().is_some_and(|machine| {
+                            crate::model::elsewhere_id(machine, &bot.id) == *id
+                        })
+                })
         };
         // Listed, a session just started is a session as any other.
         if self.just_started.as_ref().is_some_and(|s| in_list(&s.row)) {
@@ -10549,8 +10562,14 @@ impl Shell {
         let asks = self
             .actions_of(machine.as_deref())
             .unwrap_or_else(|| self.actions.clone());
-        let reply = self.reply_for(&bot.id, &bot.id, &bot.home, machine.clone(), window, cx);
-        reply.update(cx, |reply, _| reply.to_bot());
+        // Kept under the row its answers name, as a session's of that machine is: another
+        // machine's by its id there.
+        let row = match &machine {
+            Some(machine) => crate::model::elsewhere_id(machine, &bot.id),
+            None => bot.id.clone(),
+        };
+        let reply = self.reply_for(&row, &bot.id, &bot.home, machine.clone(), window, cx);
+        reply.update(cx, |reply, cx| reply.to_bot(&bot.name, window, cx));
         let dock = self
             .docks
             .entry(bot.id.clone())
@@ -10787,9 +10806,11 @@ impl Shell {
                         bot.machine.clone(),
                         cx,
                     );
+                    let picture = self.bot_pictures.get(&bot.id).cloned();
                     self.bot_settings.update(cx, |settings, cx| {
                         settings.open(*bot, projects, window, cx);
                         settings.offer_in_scope(everywhere);
+                        settings.show_picture(picture, cx);
                     });
                 }
                 Err(why) => toast(

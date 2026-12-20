@@ -735,6 +735,9 @@ pub enum Command {
         to_bot: bool,
         /// The passages it quotes, each with its answer, in the order they were added.
         quotes: Vec<flottille_protocol::Quote>,
+        /// The id its delivery takes: the record is known by it, and one sent twice is stored
+        /// once.
+        delivery: String,
     },
     /// The user's answers from the card of the ask of `seq` the session's root asked, one per
     /// question (`agent.answer`): it answers that ask alone.
@@ -4583,12 +4586,13 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             compact,
             to_bot,
             quotes,
+            delivery,
         } => {
             let (method, named) = match to_bot {
                 true => ("bot.send", "bot"),
                 false => ("agent.send", "agent"),
             };
-            let mut params = json!({"message": message});
+            let mut params = json!({"message": message, "delivery": delivery});
             params[named] = json!(session);
             if let Some(compact) = compact {
                 params["compact"] = json!(compact);
@@ -4604,8 +4608,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             let answer =
                 match ask_with_files(connect, method, params, (&images, &texts), bounds.quick) {
                     Ok(Ok(taken)) => Ok(crate::session::Accepted {
-                        delivery: taken["delivery"].as_str().unwrap_or_default().to_owned(),
+                        delivery: taken["delivery"].as_str().unwrap_or(&delivery).to_owned(),
                         after: taken["after"].as_u64().unwrap_or_default(),
+                        waits: taken["waits"].as_str().map(str::to_owned),
                     }),
                     Ok(Err(why)) | Err(why) => Err(why),
                 };
@@ -5602,6 +5607,7 @@ mod tests {
             compact: None,
             to_bot: false,
             quotes: Vec::new(),
+            delivery: "user-0a".into(),
         }
     }
 

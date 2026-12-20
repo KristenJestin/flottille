@@ -236,39 +236,115 @@ fn a_new_entry_from_the_bots_memory_is_of_its_own_memory(cx: &mut TestAppContext
     );
 }
 
+/// What the bot was told of how the user wants the wiki of `app` written, one note each:
+/// distinct enough that the writer finds none close to another.
+const DOCS_WAY: [&str; 3] = [
+    "The app wiki is written in French, in a wiki voice",
+    "Rewrite borrowed text, never copy it",
+    "Each draft waits for the user's validation",
+];
+
+/// The turns of a bot that notes `DOCS_WAY` when told `NOTE-DOCS`, and of a writer that files
+/// each in the bot's own memory, scope left out; `failing`: its first run fails.
+fn noting_docs(failing: bool) -> Value {
+    let writes: Vec<Value> = DOCS_WAY
+        .iter()
+        .enumerate()
+        .map(|(at, title)| {
+            json!({"mcp": {"tool": "memory", "arguments": {"action": "write", "type": "lesson",
+                "title": title, "notes": [format!("N-{}", at + 1)]}}})
+        })
+        .collect();
+    let notes: Vec<Value> = DOCS_WAY
+        .iter()
+        .map(|text| {
+            json!({"mcp": {"tool": "memory", "arguments": {"action": "note",
+            "text": text}}})
+        })
+        .chain([json!({"say": "Noted the docs."})])
+        .collect();
+    let mut turns = Vec::new();
+    if failing {
+        turns.push(json!({"when": BATCH, "times": 1, "do": [],
+            "error": "the model is overloaded"}));
+    }
+    turns.push(json!({"when": BATCH, "do": writes}));
+    turns.push(json!({"when": "NOTE-DOCS", "do": notes}));
+    Value::Array(turns)
+}
+
+/// The ids of the bot `id`'s own entries.
+fn own_ids(user: &User, id: &str) -> Vec<String> {
+    user.call("memory.list", json!({"bot": id})).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
 #[gpui_kit::test]
-fn an_entry_a_bot_noted_in_a_project_says_noted_by_the_bot_in_its_memory_tab(
-    cx: &mut TestAppContext,
-) {
-    let user = user(json!([
-        {"when": BATCH, "do": [{"mcp": {"tool": "memory", "arguments": {"action": "write",
-            "type": "lesson", "scope": "project", "project": "app",
-            "title": "The app's release build needs the assets built first",
-            "notes": ["N-1"]}}}]},
-        {"when": "NOTE-APP", "do": [
-            {"mcp": {"tool": "memory", "arguments": {"action": "note",
-                "text": "Build the assets before the release build of app"}}},
-            {"say": "Noted about app."}]}
-    ]));
+fn the_bots_memory_page_lists_what_it_noted(cx: &mut TestAppContext) {
+    let user = user(noting_docs(false));
     let ada = made(&user, "Ada");
-    user.call("bot.send", json!({"bot": ada, "message": "NOTE-APP"}))
+    user.call("bot.send", json!({"bot": ada, "message": "NOTE-DOCS"}))
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
-    let id = loop {
-        let listed = user
-            .call("memory.list", json!({"project": "app", "type": "lesson"}))
-            .unwrap();
-        if let Some(id) = listed["entries"][0]["id"].as_str() {
-            break id.to_owned();
-        }
-        assert!(Instant::now() < deadline, "the entry is never filed");
+    while own_ids(&user, &ada).len() < DOCS_WAY.len() {
+        assert!(Instant::now() < deadline, "the notes are never filed");
         std::thread::sleep(Duration::from_millis(50));
-    };
-    let (shell, cx) = window(&user, cx);
-    click(&shell, cx, "project-app");
-    click(&shell, cx, "project-tabs-memory");
-    let row = format!("memory-entry-{id}");
-    shows(&shell, cx, &format!("{row}-line"), "noted by Ada");
+    }
+    let (shell, cx) = bots_memory(&user, cx);
+
+    for id in own_ids(&user, &ada) {
+        let title = entry(&user, &id)["title"].as_str().unwrap().to_owned();
+        assert!(DOCS_WAY.contains(&title.as_str()), "{title}");
+        shows(&shell, cx, &format!("memory-entry-{id}"), &title);
+    }
+    assert!(!present(cx, "memory-bot-notes-waiting"), "nothing waits");
+}
+
+#[gpui_kit::test]
+fn with_the_writer_failing_the_bots_memory_page_shows_the_waiting_notes_and_the_failure(
+    cx: &mut TestAppContext,
+) {
+    let user = user(noting_docs(true));
+    let ada = made(&user, "Ada");
+    user.call("bot.send", json!({"bot": ada, "message": "NOTE-DOCS"}))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !user.call("memory.notes", json!({})).unwrap()["projects"]["app"]["why"]
+        .as_str()
+        .is_some_and(|why| why.contains("overloaded"))
+    {
+        assert!(Instant::now() < deadline, "the batch never failed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (shell, cx) = bots_memory(&user, cx);
+
+    shows(
+        &shell,
+        cx,
+        "memory-bot-notes-waiting",
+        "3 notes waiting to be filed",
+    );
+    shows(&shell, cx, "memory-bot-notes-why", "overloaded");
+    // It says that it files every note waiting, not this bot's alone.
+    assert_eq!(
+        label(cx, "memory-bot-file-now-said").as_deref(),
+        Some(flottille_window::memory::tab::FILE_NOW_ALL)
+    );
+    click(&shell, cx, "memory-bot-file-now");
+    until(&shell, cx, "the notes are filed", |_| {
+        own_ids(&user, &ada).len() == DOCS_WAY.len()
+    });
+    until(&shell, cx, "the line folds away", |cx| {
+        !present(cx, "memory-bot-notes-waiting")
+    });
+    for id in own_ids(&user, &ada) {
+        let title = entry(&user, &id)["title"].as_str().unwrap().to_owned();
+        shows(&shell, cx, &format!("memory-entry-{id}"), &title);
+    }
 }
 
 /// A window in front of `machine` that signs what it asks another machine, as the binary does.
@@ -504,4 +580,53 @@ fn a_project_entry_of_another_machine_moves_into_a_bot_of_that_machine(cx: &mut 
 
     shell.update(cx, |shell, cx| shell.open_bot_memory(&ada, cx));
     shows(&shell, cx, &row, "The server's queue drains at night");
+}
+
+/// The index of the block of the digest on the bot's page, once it is there.
+fn digest_at(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<usize> {
+    let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())?;
+    page.read_with(cx, |page, cx| {
+        page.conversation()
+            .read(cx)
+            .blocks()
+            .iter()
+            .position(|block| {
+                matches!(block, flottille_window::conversation::Block::Notice { kind, .. }
+                    if kind == "memory")
+            })
+    })
+}
+
+#[gpui_kit::test]
+fn on_a_bots_page_the_digest_is_folded_closed_under_what_it_remembers(cx: &mut TestAppContext) {
+    let user = user(json!([]));
+    write(
+        &user,
+        json!({"scope": "project", "project": "app", "type": "memo",
+            "title": "Releases go out on Thursdays"}),
+    );
+    let ada = made(&user, "Ada");
+    user.call("bot.send", json!({"bot": ada, "message": "hello"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    until(&shell, cx, "the digest's block", |cx| {
+        digest_at(&shell, cx).is_some()
+    });
+    let at = digest_at(&shell, cx).unwrap();
+    let summary = format!("row-{at}-notice-summary");
+    until(&shell, cx, "the digest's line", |cx| present(cx, &summary));
+    assert_eq!(label(cx, &summary).as_deref(), Some("What it remembers"));
+    assert!(
+        !present(cx, &format!("row-{at}-notice-text")),
+        "closed at first"
+    );
+
+    click(&shell, cx, &format!("row-{at}-notice-toggle"));
+    shows(
+        &shell,
+        cx,
+        &format!("row-{at}-notice-text"),
+        "Releases go out on Thursdays",
+    );
 }

@@ -855,11 +855,18 @@ to update rather than refuse each other's frames without saying why.
   the client's connection is open: when the client leaves, the stream closes and the receiving
   machine ends its subscription and its forge watch, with or without a new event; its log says
   `the watch asked by <device> ended`.
-- **What the user sends to a machine that is off is refused**, never kept: a message, an answer to a
-  request, a new session. The client says so, with since when (`server is offline since 22:14`). A
-  message kept would arrive hours later, after the user forgot it. **One written exception: the
-  close of a session** ("One list of every machine"). A close cannot surprise anyone hours later:
-  it is kept, and sent when that machine links again.
+- **What the user writes to a machine that is off waits on the machine that sends it** (#2043,
+  the rule "Machines are one"; it said "refused, never kept" before): a message to a session or a
+  bot (`agent.send`, `bot.send`), signed by the user's device, is kept in the sending machine's
+  outbox and sent once the other links again, in order, 30 days at most, as a close is
+  (`MachineMessage::Write`). It is answered at once `{"waits": "server is offline since 22:14"}`,
+  and the window draws the message where it was written, marked `Queued · server is offline since
+  22:14`, until its record comes. The client names its delivery (`agent.send {delivery}`,
+  `user-<hex>`): the record is known by it, and a message sent twice is stored once; the receiver
+  also serves each kept message once. A message whose pictures travel before it (an upload) cannot
+  wait and is refused, as anything else the user sends there is (an answer to a request, a new
+  session), with since when. **The close of a session** ("One list of every machine") is kept the
+  same way.
 - **Paths are picked, not typed**, from the lists the machine gives, except where the user types one
   on purpose (`flottille --machine server project add ~/code/app`, which is that machine's path).
 - **Pictures** travel as bytes (`agent.send {images}`), in chunks when the message would not fit
@@ -1981,7 +1988,7 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   opens its page, an offline bot's too.
 - **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
   "Its face"), still in its row and alive in its page's header, its expression following its
-  state (asleep, thinking, asking, offline, loading). The phone's face and the window's are held
+  state (awake, thinking, asking, offline, loading). The phone's face and the window's are held
   to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.

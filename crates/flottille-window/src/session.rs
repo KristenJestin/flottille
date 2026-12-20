@@ -58,8 +58,8 @@ use crate::browsers::{BrowserCard, BrowserList};
 use crate::commands::{CommandInfo, spaced};
 use crate::conversation::{
     Activity, Block, COMPACTED_KIND, COMPACTION_FAILED_KIND, Call, CallState, Change,
-    ConnectionReview, Conversation, DiffLine, Ending, MEMORY_KIND, MemoryCall,
-    STARTED_SESSION_KIND, Summary, TIME_LOGGING_KIND, USER, VaultAsk, WOKEN_BY_KIND, in_sight,
+    ConnectionReview, Conversation, DiffLine, Ending, MEMORY_KIND, MemoryCall, ROUTINE_KIND,
+    STARTED_SESSION_KIND, Summary, TIME_LOGGING_KIND, USER, VaultAsk, WAKE_KIND, WOKEN_BY_KIND,
     is_hidden,
 };
 use crate::end_led::{self, LedEnd};
@@ -115,7 +115,30 @@ pub fn end_sentence(count: usize) -> String {
 
 /// The reply field's placeholder and its send button's tooltip: the field writes to the root.
 pub const REPLY_PLACEHOLDER: &str = "Reply…";
+
+/// The placeholder of a bot's composer: `Write to Ada…`.
+pub fn bot_placeholder(name: &str) -> String {
+    format!("Write to {name}…")
+}
+
+/// What a bot's page says before anything was said: what to write to it.
+pub fn bot_empty(name: &str) -> String {
+    format!(
+        "Tell {name} what you want done: it launches sessions in its scope, follows them, and \
+         writes here when one lands or needs you."
+    )
+}
+
+/// What a bot's page says over its composer while `machine`, the one it runs on, is off: what is
+/// written to it waits on this machine until that one is back (`docs/remote.md`, "Machines are
+/// one").
+pub fn bot_off(name: &str, machine: &str) -> String {
+    format!("{name} runs on {machine}, which is off: what you write waits for it there.")
+}
+
 pub const SEND: &str = "Send";
+/// The line of the digest on a bot's page, what it was given folded under it.
+pub const BOTS_DIGEST: &str = "What it remembers";
 /// What the chip that resumes the session at its quota's reset does (its tooltip).
 const QUOTA_HINT: &str = "Its quota is spent: at the reset, Flottille tells it to continue where it stopped. Only this session; Settings, Agents holds the default.";
 /// The composer's chip while the root's prompt cache expired, and what it does (its tooltip).
@@ -1048,6 +1071,10 @@ impl SessionPage {
         let machine = head.as_ref().and_then(|head| head.bot.machine.clone());
         self.bot_tasks
             .update(cx, |list, _| list.set_machine(machine));
+        // Once, when it becomes a bot's page: its head is set again at each change of its state.
+        if head.is_some() && self.bot.is_none() {
+            self.conversation.update(cx, |view, _| view.model.set_bot());
+        }
         self.bot = head;
         cx.notify();
     }
@@ -1064,6 +1091,11 @@ impl SessionPage {
 
     pub fn is_bot(&self) -> bool {
         self.bot.is_some()
+    }
+
+    /// The name of the bot whose page this is.
+    pub fn bot_name(&self) -> Option<&str> {
+        self.bot.as_ref().map(|head| head.bot.name.as_str())
     }
 
     pub fn project(&self) -> &str {
@@ -1494,6 +1526,23 @@ impl SessionPage {
                 Some(row.read(cx).title().to_owned())
             })
             .unwrap_or_else(|| peer.to_owned())
+    }
+
+    /// The session a report on a bot's page comes from, as the window lists it: on the machine
+    /// the delivery names, else on the bot's own; another machine's by its id there
+    /// (`model::elsewhere_id`), this one's by its own.
+    fn reported_from(&self, opens: &crate::conversation::Opens, cx: &App) -> Option<String> {
+        let shell = self.shell.upgrade()?;
+        let machine = opens
+            .machine
+            .clone()
+            .or_else(|| self.bot.as_ref().and_then(|head| head.bot.machine.clone()));
+        let this = shell.read(cx).this_machine(cx);
+        let id = match machine.filter(|machine| Some(machine) != this.as_ref()) {
+            Some(machine) => crate::model::elsewhere_id(&machine, &opens.session),
+            None => opens.session.clone(),
+        };
+        shell.read(cx).session(&id).map(|_| id)
     }
 
     /// The session a message was relayed from or to, when the window still lists it (an ended one
@@ -4325,6 +4374,31 @@ impl Render for SessionPage {
                 },
             ))
             .children(helpers)
+            // A bot whose machine is off: said over its composer while it is, folding away once
+            // it is back.
+            .child(presence_of(
+                "bot-off-line",
+                self.bot.as_ref().and_then(|head| {
+                    let machine = head.bot.machine.as_deref()?;
+                    (head.bot.state == "offline")
+                        .then(|| SharedString::from(bot_off(&head.bot.name, machine)))
+                }),
+                move |said| {
+                    div()
+                        .id("bot-off")
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .pb(space::SM)
+                        .mono(12.)
+                        .text_color(p.faint)
+                        .aria_label(said.clone())
+                        .child(crate::bots::off_mark(p.faint))
+                        .child(div().min_w_0().child(said))
+                        .test_support()
+                        .into_any_element()
+                },
+            ))
             // While a reload waits for the turn to end; it folds away once it ended.
             .child(presence_of(
                 "session-reload-after-turn-line",
@@ -5139,7 +5213,11 @@ impl ConversationView {
             match sent.iter().find(|p| p.key == shown.key) {
                 Some(pending) => {
                     let refused = pending.refused.clone();
-                    shown.row.update(cx, |row, cx| row.set_refused(refused, cx));
+                    let waits = pending.accepted.as_ref().and_then(|a| a.waits.clone());
+                    shown.row.update(cx, |row, cx| {
+                        row.set_refused(refused, cx);
+                        row.set_waits(waits, cx);
+                    });
                 }
                 None if shown.motion.target() == 1.0 => {
                     shown.motion.animate(0.0, PANEL, now, reduce);
@@ -5286,7 +5364,7 @@ impl ConversationView {
     /// Places the row `at`, just added at the end: a row of its own, or the last group grows
     /// by it. Whether a new segment was made.
     fn place(&mut self, at: usize) -> bool {
-        let prose = in_sight(&self.model.blocks()[at]);
+        let prose = self.model.in_sight(at);
         if !prose
             && let Some(Segment::Group(group)) = self.segments.last_mut()
             && group.rows.end == at
@@ -6062,6 +6140,8 @@ impl ConversationView {
             paths,
             cx,
         );
+        let opens = self.model.opens(at).cloned();
+        row.update(cx, |row, _| row.opens = opens);
         self.rows.push(row);
         self.more.push(0);
         self.touched += 1;
@@ -6699,7 +6779,14 @@ impl Render for ConversationView {
         let p = palette(cx);
         let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let id = SharedString::from(format!("conversation-{}", self.id));
-        if self.rows.is_empty() && !self.earlier && self.pending.is_empty() {
+        let nothing = self.rows.is_empty() && !self.earlier && self.pending.is_empty();
+        // A bot's page says what to write to it until something is said: the line stands over
+        // the list and folds away at the first message.
+        let bot = self
+            .page
+            .upgrade()
+            .and_then(|page| page.read(cx).bot_name().map(str::to_owned));
+        if nothing && bot.is_none() {
             // Nothing was said only once the history says so: until then it is being read.
             let read = self.is_read(cx);
             let empty = fade(
@@ -6735,7 +6822,7 @@ impl Render for ConversationView {
                 .child(self.loading.clone())
                 .into_any_element();
         }
-        div()
+        let conversation = div()
             .id(id)
             .size_full()
             .relative()
@@ -6748,7 +6835,35 @@ impl Render for ConversationView {
             )
             .child(self.to_end.clone())
             .child(self.loading.clone())
-            .test_support()
+            .test_support();
+        let Some(name) = bot else {
+            return conversation.into_any_element();
+        };
+        let said = SharedString::from(bot_empty(&name));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(presence(
+                SharedString::from(format!("bot-empty-line-{}", self.id)),
+                nothing && self.is_read(cx),
+                div()
+                    .max_w(px(780.))
+                    .w_full()
+                    .mx_auto()
+                    .px(if narrow { space::LG } else { space::XXL })
+                    .pt(if narrow { space::XL } else { space::XXL })
+                    .child(
+                        div()
+                            .id("bot-empty")
+                            .text_color(p.mute)
+                            .whitespace_normal()
+                            .aria_label(said.clone())
+                            .child(said)
+                            .test_support(),
+                    ),
+            ))
+            .child(div().flex_1().min_h_0().child(conversation))
             .into_any_element()
     }
 }
@@ -6962,6 +7077,8 @@ pub struct Row {
     paths: Option<crate::inline_paths::Paths>,
     /// It shows a reply of the agent: the pictures written in it are drawn.
     pictured: bool,
+    /// The session its report comes from, as the delivery names it: the card opens it.
+    opens: Option<crate::conversation::Opens>,
     /// The steps of `memory` unfolded to what they read, by their call's id.
     memory_open: HashSet<String>,
     /// It was shown from a quote and is lit, and was ever: only then does it draw a light.
@@ -6982,8 +7099,10 @@ struct Sent {
     refused: Option<String>,
     /// 1 once recorded: the ink of a message sent.
     ink: Motion,
-    /// 1 while it is being sent: the `Sending…` line.
+    /// 1 while it is being sent: the `Sending…` line, or, its machine off, what it waits for.
     sending: Motion,
+    /// Its machine is off: why, which the line says in place of `Sending…`.
+    waits: Option<String>,
     sending_height: Rc<Cell<Pixels>>,
     /// 1 while refused: its reason, Retry and Edit.
     failed: Motion,
@@ -7049,6 +7168,7 @@ impl Row {
                 pictures,
                 paths,
                 pictured: false,
+                opens: None,
                 memory_open: HashSet::new(),
                 lit: false,
                 ever_lit: false,
@@ -7096,6 +7216,7 @@ impl Row {
                 refused: pending.refused.clone(),
                 ink: Motion::settled(0.0),
                 sending: Motion::settled(if pending.refused.is_some() { 0.0 } else { 1.0 }),
+                waits: pending.accepted.as_ref().and_then(|a| a.waits.clone()),
                 sending_height: Rc::default(),
                 failed: Motion::settled(if pending.refused.is_some() { 1.0 } else { 0.0 }),
                 failed_height: Rc::default(),
@@ -7107,6 +7228,15 @@ impl Row {
     }
 
     /// The message being sent was refused (`Some`), or is sent again (`None`).
+    fn set_waits(&mut self, waits: Option<String>, cx: &mut Context<Self>) {
+        if let Some(sent) = self.sent.as_mut()
+            && sent.waits != waits
+        {
+            sent.waits = waits;
+            cx.notify();
+        }
+    }
+
     fn set_refused(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
         let Some(sent) = self.sent.as_mut() else {
@@ -7175,19 +7305,30 @@ impl Row {
                 lines.push(frame.into_any_element());
             }
         };
-        let sending = div().pt(space::XS).flex().justify_end().child(
-            div()
-                .id(pending_part(key, "sending"))
-                .flex()
-                .items_center()
-                .gap(space::XS)
-                .text_size(px(11.5))
-                .text_color(p.faint)
-                .aria_label(SENDING)
-                .child(icon(Icon::Clock).size(px(11.)).text_color(p.faint))
-                .child(SENDING)
-                .test_support(),
+        // Its machine off, it waits on this one: the line says it, as a waiting message does.
+        let said = SharedString::from(
+            sent.waits
+                .as_deref()
+                .map_or_else(|| SENDING.to_owned(), crate::queued::waits_for_machine),
         );
+        let sending = div().pt(space::XS).flex().justify_end().child(changing(
+            pending_part(key, "sending-said"),
+            said,
+            move |said| {
+                div()
+                    .id(pending_part(key, "sending"))
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .text_size(px(11.5))
+                    .text_color(p.faint)
+                    .aria_label(said.clone())
+                    .child(icon(Icon::Clock).size(px(11.)).text_color(p.faint))
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            },
+        ));
         fold(&sent.sending, &sent.sending_height, "sending-line", sending);
         let why = sent.refused.clone().unwrap_or_default();
         let said = SharedString::from(format!("{NOT_SENT_LINE} · {why}"));
@@ -9280,6 +9421,76 @@ impl Row {
                     .test_support()
                     .into_any_element()
             }
+            // On a bot's page, as its prototype draws it: who it comes from, which opens that
+            // session, over the report, read whole.
+            Block::Report { .. }
+                if self
+                    .page
+                    .upgrade()
+                    .is_some_and(|page| page.read(cx).is_bot()) =>
+            {
+                let page = self.page.upgrade();
+                let opens = page
+                    .as_ref()
+                    .zip(self.opens.as_ref())
+                    .and_then(|(page, opens)| page.read(cx).reported_from(opens, cx));
+                let shell = page.as_ref().map(|page| page.read(cx).shell.clone());
+                let said = SharedString::from(self.label().unwrap_or_default());
+                let head = div()
+                    .id(id("report-open"))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .id(id("report-from"))
+                            .min_w_0()
+                            .aria_label(said.clone())
+                            .child(said)
+                            .test_support(),
+                    )
+                    .child(
+                        icon(Icon::Next)
+                            .size(px(12.))
+                            .flex_none()
+                            .text_color(p.faint),
+                    );
+                let head = match opens {
+                    Some(opens) => hoverable(
+                        head.cursor_pointer().on_click(move |_, window, cx| {
+                            if let Some(shell) = &shell {
+                                let opens = opens.clone();
+                                shell
+                                    .update(cx, |shell, cx| {
+                                        shell.open(Selection::Session(opens), window, cx)
+                                    })
+                                    .ok();
+                            }
+                        }),
+                        move |d, t| d.text_color(mix(p.mute, p.text, t)),
+                    )
+                    .into_any_element(),
+                    None => head.text_color(p.mute).into_any_element(),
+                };
+                div()
+                    .id(id("report"))
+                    .child(
+                        Card::new().title(head).child(
+                            div()
+                                .id(id("report-text"))
+                                .px(space::LG)
+                                .pb(space::MD)
+                                .child(markdown_view(
+                                    id("report-region"),
+                                    &self.markdown,
+                                    self.scope,
+                                ))
+                                .test_support(),
+                        ),
+                    )
+                    .test_support()
+                    .into_any_element()
+            }
             // Folded to its one line until a click opens it.
             Block::Report { .. } => {
                 let turn = turning(id("report-toggle"), self.open, window, cx);
@@ -9431,12 +9642,54 @@ impl Row {
                     false => line,
                 }
             }
+            // A bot's routine ran: its name in a quiet line, what it said under it.
+            Block::Notice { kind, text } if kind == ROUTINE_KIND => {
+                let (line, summary) = text.split_once("\n\n").unwrap_or((text, ""));
+                let line = SharedString::from(line.to_owned());
+                let summary = SharedString::from(summary.trim().to_owned());
+                div()
+                    .id(id("routine"))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id(id("notice"))
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .mono(12.)
+                            .text_color(p.faint)
+                            .aria_label(line.clone())
+                            .child(
+                                icon(Icon::Clock)
+                                    .size(px(12.))
+                                    .flex_none()
+                                    .text_color(p.faint),
+                            )
+                            .child(div().min_w_0().child(line))
+                            .test_support(),
+                    )
+                    .when(!summary.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id(id("routine-summary"))
+                                .pt(space::SM)
+                                .whitespace_normal()
+                                .aria_label(summary.clone())
+                                .child(summary)
+                                .test_support(),
+                        )
+                    })
+                    .test_support()
+                    .into_any_element()
+            }
             // A delivery is one line, its kind and its first words, its whole text folded under
             // it until a click opens it; what woke the agent is its own line, the forge's text
             // folded under it.
             Block::Notice { kind, text } => {
+                let woke = kind == WAKE_KIND;
                 let whole_first =
-                    kind == WOKEN_BY_KIND || kind == COMPACTED_KIND || kind == MEMORY_KIND;
+                    woke || kind == WOKEN_BY_KIND || kind == COMPACTED_KIND || kind == MEMORY_KIND;
                 let (first, rest) = match (whole_first, text.split_once('\n')) {
                     (true, Some((first, rest))) => (first.trim().to_owned(), rest.trim()),
                     (true, None) => (text.trim().to_owned(), ""),
@@ -9444,6 +9697,17 @@ impl Row {
                         text.split_whitespace().collect::<Vec<_>>().join(" "),
                         text.trim(),
                     ),
+                };
+                // A bot's digest is its context, not a count of lines for the user.
+                let first = if kind == MEMORY_KIND
+                    && self
+                        .page
+                        .upgrade()
+                        .is_some_and(|page| page.read(cx).is_bot())
+                {
+                    BOTS_DIGEST.to_owned()
+                } else {
+                    first
                 };
                 let summary = SharedString::from(first);
                 let detail = SharedString::from(rest.to_owned());
@@ -9456,8 +9720,20 @@ impl Row {
                     .gap(space::SM)
                     .mono(12.)
                     .when(foldable, |d| d.cursor_pointer())
+                    // What woke a bot leads with the mark that turns as it opens, its words its own.
+                    .when(woke, |d| {
+                        d.child(
+                            icon(Icon::Chevron)
+                                .size(px(12.))
+                                .flex_none()
+                                .text_color(p.faint)
+                                .with_transformation(Transformation::rotate(radians(
+                                    -FRAC_PI_2 * turn,
+                                ))),
+                        )
+                    })
                     // The digest's line says its kind in its own words: `Memory: 6 lines`.
-                    .when(kind != MEMORY_KIND, |d| {
+                    .when(kind != MEMORY_KIND && !woke, |d| {
                         d.child(div().flex_none().child(SharedString::from(kind.clone())))
                     })
                     .child(
@@ -9472,15 +9748,17 @@ impl Row {
                             .test_support(),
                     )
                     .when(foldable, |d| {
-                        d.child(
-                            icon(Icon::Chevron)
-                                .size(px(12.))
-                                .flex_none()
-                                .text_color(p.faint)
-                                .with_transformation(Transformation::rotate(radians(
-                                    -FRAC_PI_2 * turn,
-                                ))),
-                        )
+                        d.when(!woke, |d| {
+                            d.child(
+                                icon(Icon::Chevron)
+                                    .size(px(12.))
+                                    .flex_none()
+                                    .text_color(p.faint)
+                                    .with_transformation(Transformation::rotate(radians(
+                                        -FRAC_PI_2 * turn,
+                                    ))),
+                            )
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open = !this.open;
                             cx.notify();
@@ -13572,6 +13850,9 @@ pub(crate) fn pull_hover(row: Stateful<Div>, cx: &App) -> gpui_design_system::Ho
 pub struct Accepted {
     pub delivery: String,
     pub after: u64,
+    /// Its machine is off: it waits on this one until that one is back, said by why it is off
+    /// (`server is offline since 22:14`).
+    pub waits: Option<String>,
 }
 
 /// A message sent from the composer and not recorded yet: shown from the moment it is sent, in
@@ -13592,6 +13873,8 @@ pub struct Pending {
     pub queued: bool,
     /// The last event of the conversation shown as it was sent: its record comes after.
     pub since: Option<u64>,
+    /// The id its delivery takes, chosen here: its record is known by it whenever it comes.
+    pub delivery: String,
 }
 
 impl Pending {
@@ -13637,6 +13920,9 @@ pub struct Reply {
     /// The rows of the `/` list, which unfold as a command matches and fold away as it does not.
     /// Kept as they were while the list closes, so that it folds away with its rows.
     slash_rows: Listing<(String, String)>,
+    /// Until when the closed `/` list still folds away above the page; past it the list is drawn
+    /// in place, folded, and not deferred (see [`Reply::render_slash`]).
+    slash_leaving: Option<std::time::Instant>,
     /// The entry of the `/` list the keyboard is on.
     highlighted: usize,
     /// Escape closed the `/` list: it stays closed until the message is no longer a `/` word.
@@ -13709,9 +13995,14 @@ impl crate::quotes::HoldsQuotes for Reply {
 }
 
 impl Reply {
-    /// Makes the composer a bot's: its messages go with `bot.send`.
-    pub fn to_bot(&mut self) {
+    /// Makes the composer the bot `name`'s: its messages go with `bot.send`, and its field says
+    /// whom it writes to.
+    pub fn to_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.to_bot = true;
+        let placeholder = bot_placeholder(name);
+        self.field.update(cx, |field, cx| {
+            field.set_placeholder(placeholder, window, cx)
+        });
     }
 
     pub fn new(
@@ -13781,6 +14072,7 @@ impl Reply {
             slash: None,
             slash_at: 0..0,
             slash_rows: Listing::default(),
+            slash_leaving: None,
             highlighted: 0,
             dismissed: false,
             review: false,
@@ -14601,7 +14893,7 @@ impl Reply {
 
     /// The `/` list, over the composer: the commands offered. It unfolds when it opens and folds
     /// away when it closes, and its height follows its rows.
-    fn render_slash(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_slash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         let entries = self.slash_entries();
         // A word that names no command is a message like any other: nothing to show, unless the
@@ -14706,14 +14998,31 @@ impl Reply {
             .children(project)
             .child(presence("slash-note", none, note).gap(space::XS))
             .test_support();
-        div()
+        let panel = div()
             .absolute()
             .left_0()
             .right_0()
             .bottom(gpui_kit::relative(1.))
             .pb(space::SM)
-            .child(presence("slash-panel", open, card))
-            .into_any_element()
+            .child(presence("slash-panel", open, card));
+        // Drawn over the page (deferred) only while it is open or folds away: a deferred draw
+        // keeps GPUI from drawing the views around it again from their last frame, so a closed
+        // list would have every frame of a face on the page or in the sidebar build the page
+        // or the whole shell again (#2047). Folded, it draws nothing, in place.
+        let now = cx.background_executor().now();
+        if open {
+            self.slash_leaving = Some(now + PANEL);
+        }
+        if self.slash_leaving.is_some_and(|until| now < until) {
+            if !open {
+                // One frame past the fold, to draw it in place again.
+                window.request_animation_frame();
+            }
+            gpui_kit::deferred(panel).priority(1).into_any_element()
+        } else {
+            self.slash_leaving = None;
+            panel.into_any_element()
+        }
     }
 
     /// Sends what the field holds to the root agent: it leaves the composer at once and shows as
@@ -14744,6 +15053,11 @@ impl Reply {
             accepted: None,
             queued: self.running,
             since: None,
+            delivery: format!(
+                "user-{}{}",
+                flottille_core::agent::new_id().unwrap_or_default(),
+                flottille_core::agent::new_id().unwrap_or_default()
+            ),
         });
         self.has_text = false;
         self.tokens
@@ -14778,6 +15092,7 @@ impl Reply {
             compact: self.compact_offer().filter(|_| !self.to_bot),
             to_bot: self.to_bot,
             quotes: pending.quotes.clone(),
+            delivery: pending.delivery.clone(),
         };
         self.asks.send(command);
         cx.notify();
@@ -14988,7 +15303,7 @@ impl Render for Reply {
         let strip = self.attached.strip(window, cx, |this, at, window, cx| {
             this.detach(at, window, cx)
         });
-        let slash = self.render_slash(cx);
+        let slash = self.render_slash(window, cx);
         // The quotes unfold above the field, each folding its gap with it (#1933).
         let quoted = crate::quotes::Quotes::render(self, space::XS, cx);
         Attachments::taken_by(div().id("reply").relative().w_full(), cx, Self::attached_of)
@@ -15013,7 +15328,7 @@ impl Render for Reply {
                     cx.notify();
                 }
             }))
-            .child(gpui_kit::deferred(slash).priority(1))
+            .child(slash)
             // Escape interrupts the turn that runs; with none running it is left to others.
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if this.running && event.keystroke.key == "escape" {

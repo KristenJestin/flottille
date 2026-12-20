@@ -367,11 +367,7 @@ fn prompt(
             .join("\n"),
     };
     let whose = match bot {
-        Some((bot, projects)) => format!(
-            "of the bot {} (its projects: {}; its home: {project})",
-            bot.name,
-            projects.join(", ")
-        ),
+        Some((bot, _)) => format!("of the bot {}, filed in its own memory", bot.name),
         None => format!("of project {project}"),
     };
     format!(
@@ -573,7 +569,7 @@ struct Asked {
     action: String,
     // write
     scope: Option<String>,
-    /// For a bot's note of the project scope: which project of its scope, its home when left out.
+    /// The batch's project, which it may name.
     project: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
@@ -780,9 +776,24 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     if found["retired"] == true {
         return Outcome::Refused(format!("refused: the type {kind} is retired"));
     }
-    let scope = asked.scope.clone().unwrap_or_else(|| "project".to_owned());
+    // A bot's note is its own: how it works for the user, never sorted into a project's memory.
+    let scope = asked.scope.clone().unwrap_or_else(|| {
+        match bot {
+            Some(_) => "bot",
+            None => "project",
+        }
+        .to_owned()
+    });
     let (global, own) = match (scope.as_str(), &bot) {
-        ("project", _) => (false, false),
+        ("project", Some(_)) => {
+            return Outcome::Refused(
+                "refused: a bot's note goes to its own memory (scope bot, the default), or the \
+                 global one by its rule: nothing is filed into a project's memory from a bot's \
+                 notes"
+                    .into(),
+            );
+        }
+        ("project", None) => (false, false),
         ("global", _) => (true, false),
         ("bot", Some(_)) => (false, true),
         (other, Some(_)) => {
@@ -794,18 +805,12 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
             return Outcome::Invalid(format!("write: scope is project or global, not {other}"));
         }
     };
-    // The project it goes to: the batch's; of a bot's note, any project of its scope.
-    let project = match (&asked.project, &bot) {
+    // The project it goes to: the batch's.
+    let project = match &asked.project {
         _ if global || own => home.clone(),
-        (None, _) => home.clone(),
-        (Some(named), Some((_, projects))) if projects.contains(named) => named.clone(),
-        (Some(named), Some(_)) => {
-            return Outcome::Invalid(format!(
-                "write: {named} is not a project of the bot's scope whose memory is on"
-            ));
-        }
-        (Some(named), None) if *named == home => named.clone(),
-        (Some(_), None) => {
+        None => home.clone(),
+        Some(named) if *named == home => named.clone(),
+        Some(_) => {
             return Outcome::Invalid(format!(
                 "write: an entry of this batch is of project {home}: leave project out"
             ));

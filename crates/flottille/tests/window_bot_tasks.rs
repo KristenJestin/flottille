@@ -754,6 +754,8 @@ fn the_bot_s_settings_set_after_how_many_days_a_task_counts_as_not_moving(cx: &m
     let user = user();
     let (bot, _) = bot(&user);
     let (shell, cx) = window(&user, cx);
+    // The settings whole in the window: their body does not have to scroll to the setting.
+    cx.simulate_resize(size(px(1280.), px(2400.)));
     on_its_page(&shell, cx);
     shell.update_in(cx, |shell, window, cx| {
         shell.open_bot_settings(&bot, window, cx)

@@ -172,11 +172,13 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
         }
         BotAction::Send { bot, message, json } => {
             let sent = client()?.request("bot.send", json!({"bot": bot, "message": message}))?;
-            say(json, &sent, || {
-                format!(
+            say(json, &sent, || match sent["waits"].as_str() {
+                // Its machine is off: the message waits here, sent once that machine is back.
+                Some(why) => format!("Kept here until its machine is back: {why}."),
+                None => format!(
                     "Sent to {}: follow its answer with `flottille watch`.",
                     sent["bot"]["name"].as_str().unwrap_or_default()
-                )
+                ),
             });
         }
         BotAction::Set {
@@ -221,6 +223,10 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                 params.insert(
                     "models".into(),
                     json!({
+                        "bot": models["bot"].clone(),
+                        "bot_effort": models["bot_effort"].clone(),
+                        "sessions_effort": models["sessions_effort"].clone(),
+                        "helpers_effort": models["helpers_effort"].clone(),
                         "sessions": sessions_model.map_or_else(|| models["sessions"].clone(), Value::from),
                         "helpers": helpers_model.map_or_else(|| models["helpers"].clone(), Value::from),
                     }),

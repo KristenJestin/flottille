@@ -2721,7 +2721,7 @@ A message `/name rest`, where name is one of the project's commands, is sent as 
 
 #### `agent.send`
 
-`{"agent", "message", "images"?, "texts"?, "compact"?, "quotes"?}`. Gives the agent a message (a `user` delivery), played after the turn that
+`{"agent", "message", "images"?, "texts"?, "compact"?, "quotes"?, "delivery"?}`. Gives the agent a message (a `user` delivery), played after the turn that
 runs if one does, starting its process again when it was released: `{"agent", "after",
 "delivery"}`. `delivery` is the id of the delivery stored for the message: its `delivery.queued`
 event (numbered after `after`), then `delivery.sent` when a prompt takes it (`docs/events.md`), name
@@ -2742,6 +2742,13 @@ beside what the agent read (`typed` of `agent.prompted`), and the window draws e
 block quote above that text, a click on it showing where it was written. With quotes, the message
 may be empty. `refused` for more than 20 quotes, an empty passage, a passage or an answer over 64
 KiB, or a `from` with no agent; `invalid-params` for another field.
+
+`delivery` is the id the client chooses for its delivery, `user-` and 1 to 64 hexadecimal digits
+(`invalid-params` otherwise): the answer and the events name it, and a message sent again with the
+same id is stored once. The window names each message it sends, so that one written to a machine
+that is off, which waits on the window's machine and is answered `{"waits": "<machine> is offline
+since 22:14"}` (`docs/remote.md`, "Machines are one"), is known when its record comes (#2043).
+`bot.send` takes it too.
 
 `compact` is the composer's **Compact** chip (compact before sending): when the agent's prompt cache expired
 (`agent.cache_expired`), `true` compacts it before the turn the message starts and `false` sends it
@@ -3755,7 +3762,8 @@ result:
 - `stale_days`: the days after which an open task of the bot's that has not moved wakes it, and
   again at each such period (`docs/bots.md`, "Tasks that do not move"); 3 until set.
 
-- `look`: `{"colour": "#rrggbb"}`, `{"icon": "<name>"}` (an icon of the window's set),
+- `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
+  a colour of the palette below; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
   to an agent, or `{"face": {"head", "colour"}}`, a head of `squircle`, `dome`, `pill`, `circle`,
   `hexagon`, `tv`, `bean`, `egg`, `eared`, `cloud` in a colour of `grey`, `red`, `orange`,
@@ -3778,7 +3786,10 @@ its conversation by the bot's id; the others answer `not-found`: a bot is no ses
 `{"name", "look", "role"?, "picture"?, "mode"?, "home"?, "models"?, "scope"?, "default"?}` →
 `{"bot"}`. `picture` is the picture of a `{"picture": true}` look, in base64. Its role is empty
 when none is given; its home project the first registered, its scope all projects, its mode the
-one new sessions start in. Its agent
+one new sessions start in. `models` is `{"bot"?, "sessions"?, "helpers"?, "bot_effort"?,
+"sessions_effort"?, "helpers_effort"?}`: the model it runs on and the defaults of the sessions
+and helpers it launches, each its provider's default when left out, and the effort of each, the
+model's own when left out (`bot.set` takes the same, whole; a new `bot` model is taken by its next process). Its agent
 record is made at once, at rest: no process runs until it has something to answer.
 
 #### `bot.list`
