@@ -4362,6 +4362,7 @@ impl Shell {
             &update,
             Update::Disconnected(..)
                 | Update::StoreUpdating(_)
+                | Update::Finishing(_)
                 | Update::NotAnswering(_)
                 | Update::Session {
                     update: crate::session_link::SessionUpdate::Ghost(_),
@@ -4409,12 +4410,21 @@ impl Shell {
             Update::Disconnected(..) => {
                 self.set_online(false, cx);
                 self.set_updating(false, cx);
+                self.set_finishing(false, cx);
                 self.waiting_for_the_daemon(false, cx);
                 self.texts_due = true;
             }
             Update::StoreUpdating(_) => {
                 self.set_online(false, cx);
                 self.set_updating(true, cx);
+                self.set_finishing(false, cx);
+                self.waiting_for_the_daemon(false, cx);
+                self.texts_due = true;
+            }
+            Update::Finishing(_) => {
+                self.set_online(false, cx);
+                self.set_updating(false, cx);
+                self.set_finishing(true, cx);
                 self.waiting_for_the_daemon(false, cx);
                 self.texts_due = true;
             }
@@ -4426,6 +4436,7 @@ impl Shell {
             Update::Snapshot(snapshot, _) => {
                 self.set_online(true, cx);
                 self.set_updating(false, cx);
+                self.set_finishing(false, cx);
                 self.waiting_for_the_daemon(false, cx);
                 self.main.update(cx, |main, cx| main.set_read(cx));
                 self.read = Some(snapshot.clone());
@@ -6780,6 +6791,13 @@ impl Shell {
         if self.top.read(cx).updating != updating {
             self.top
                 .update(cx, |top, cx| top.set_updating(updating, cx));
+        }
+    }
+
+    fn set_finishing(&mut self, finishing: bool, cx: &mut Context<Self>) {
+        if self.top.read(cx).finishing != finishing {
+            self.top
+                .update(cx, |top, cx| top.set_finishing(finishing, cx));
         }
     }
 
@@ -9468,6 +9486,9 @@ pub struct TopBar {
     online: bool,
     /// While offline: the daemon migrates its store, and the bar says so.
     updating: bool,
+    /// While offline: the daemon finishes before it goes and a new one starts after it, and the
+    /// bar says so.
+    finishing: bool,
     menu: bool,
     /// The update's button, left of Search, and its panel.
     update: Entity<UpdateBar>,
@@ -9481,6 +9502,7 @@ impl TopBar {
             counts: (0, 0),
             online: true,
             updating: false,
+            finishing: false,
             menu: false,
         }
     }
@@ -9504,6 +9526,11 @@ impl TopBar {
         self.updating
     }
 
+    /// Whether the bar says the daemon finishes before a new one starts.
+    pub fn finishing(&self) -> bool {
+        self.finishing
+    }
+
     fn set_counts(&mut self, counts: (usize, usize), cx: &mut Context<Self>) {
         if self.counts != counts {
             self.counts = counts;
@@ -9521,6 +9548,13 @@ impl TopBar {
     fn set_updating(&mut self, updating: bool, cx: &mut Context<Self>) {
         if self.updating != updating {
             self.updating = updating;
+            cx.notify();
+        }
+    }
+
+    fn set_finishing(&mut self, finishing: bool, cx: &mut Context<Self>) {
+        if self.finishing != finishing {
+            self.finishing = finishing;
             cx.notify();
         }
     }
@@ -9613,6 +9647,8 @@ impl Render for TopBar {
                 (!self.online).then(|| {
                     SharedString::from(if self.updating {
                         "Updating the store…"
+                    } else if self.finishing {
+                        "Restarting in a moment…"
                     } else {
                         "reconnecting…"
                     })

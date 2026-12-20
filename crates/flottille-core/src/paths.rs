@@ -80,6 +80,12 @@ impl Paths {
         self.runtime.join("daemon.updating")
     }
 
+    /// There, with its pid, while a stopping daemon lets its bots compact before it goes: a
+    /// client waits for it rather than give up (`docs/cli.md`).
+    pub fn finishing(&self) -> PathBuf {
+        self.runtime.join("daemon.finishing")
+    }
+
     /// Why a restart to update could not start the daemon again: the next daemon says it in the
     /// update's place, then removes it.
     pub fn restart_failed(&self) -> PathBuf {

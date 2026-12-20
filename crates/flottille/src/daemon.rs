@@ -479,6 +479,12 @@ pub struct Daemon {
     pub uploads: crate::uploads::Uploads,
     /// Becomes true when the daemon stops.
     stopping: watch::Sender<bool>,
+    /// Becomes true once the daemon is done: the MCP server ends then, after the bots' last
+    /// compaction (`stopping` comes before it).
+    closed: watch::Sender<bool>,
+    /// Becomes true when the daemon is asked to stop: its bots compact first, while all the rest
+    /// still runs, then it stops (`stopping`).
+    asked_to_stop: watch::Sender<bool>,
 }
 
 /// The store held, and since when when the request holding it is measured.
@@ -647,17 +653,24 @@ impl Daemon {
             rings: crate::rings::Rings::new(paths),
             uploads: crate::uploads::Uploads::default(),
             stopping: watch::Sender::new(false),
+            asked_to_stop: watch::Sender::new(false),
+            closed: watch::Sender::new(false),
         }
     }
 
     /// Asks the daemon to stop, as `daemon.stop` does.
     pub fn stop(&self) {
-        self.stopping.send_replace(true);
+        self.asked_to_stop.send_replace(true);
     }
 
     /// Becomes true when the daemon stops.
     pub fn stopping(&self) -> watch::Receiver<bool> {
         self.stopping.subscribe()
+    }
+
+    /// Whether the daemon stops: only the bots that compact before it goes are served.
+    pub fn is_stopping(&self) -> bool {
+        *self.stopping.borrow()
     }
 
     /// Stores the event and hands it to the subscribers under one lock, so that they see the
@@ -953,7 +966,7 @@ async fn serve(
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut child_ended = signal(SignalKind::child())?;
-    let mut stop_requested = daemon.stopping.subscribe();
+    let mut stop_requested = daemon.asked_to_stop.subscribe();
     // A runtime folder removed under the daemon leaves nobody able to reach it, or to ask it to
     // stop: it ends itself.
     let mut socket_check =
@@ -993,11 +1006,7 @@ async fn serve(
     let picking = daemon.clone();
     // Files written: off the daemon's workers.
     let _ = crate::timings::spawn_blocking(move || providers::pick_judge(&picking)).await;
-    tokio::spawn(mcp::serve(
-        daemon.clone(),
-        tools,
-        daemon.stopping.subscribe(),
-    ));
+    tokio::spawn(mcp::serve(daemon.clone(), tools, daemon.closed.subscribe()));
     // Once the tools are served: a run started again is an agent's, which reaches them.
     tokio::spawn(runs::after_stop_at_start(daemon.clone(), updated));
     tokio::spawn(sweep::run(daemon.clone(), daemon.stopping.subscribe()));
@@ -1075,27 +1084,52 @@ async fn serve(
     if judge(socket_identity(&socket), ours) == Socket::Ours {
         std::fs::remove_file(&socket)?;
     }
+    // The bots that compact before it goes (`docs/bots.md`, "Its compaction"): everything else
+    // stops first, and a client that finds the daemon meanwhile waits for it, told why.
+    let bots = crate::compaction::bot::picked_at_stop(&daemon);
+    if !bots.is_empty() {
+        mark_finishing(&daemon.paths);
+    }
     if let Some(Ok(remote)) = daemon.link() {
         remote.close().await;
     }
-    agents::stop_all(&daemon).await;
+    // Nothing more is taken: the connections, the sweep, the routines and the hub's session end,
+    // and the MCP server serves those bots alone.
+    daemon.stopping.send_replace(true);
+    agents::stop_all_but(&daemon, &bots).await;
     runs::stop_all(&daemon).await;
     extensions::stop_all(&daemon).await;
-    wind_down(&daemon, &mut connections, reason).await?;
+    // Said once what it ran ended (`run.ended` comes before it).
+    daemon.emit("daemon.stopping", json!({"reason": reason}))?;
+    // A second signal ends the wait at once.
+    crate::compaction::bot::at_stop(&daemon, &bots, async {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+    .await;
+    agents::stop_all(&daemon).await;
+    wind_down(&daemon, &mut connections).await?;
+    let _ = std::fs::remove_file(daemon.paths.finishing());
     eprintln!("flottille daemon stopped ({reason})");
     Ok(())
 }
 
+/// There, with the daemon's pid, while it lets its bots compact before it goes: a client waits for
+/// it rather than give up (`Client::connect_or_start_while`).
+fn mark_finishing(paths: &Paths) {
+    if let Err(error) = std::fs::write(paths.finishing(), format!("{}\n", std::process::id())) {
+        eprintln!("flottille daemon: cannot mark that it is finishing: {error}");
+    }
+}
+
 /// Tells the subscribers and the connections the daemon stops, waits for them `GRACE` at most,
 /// and commits what the sessions said meanwhile.
-async fn wind_down(
-    daemon: &Arc<Daemon>,
-    connections: &mut JoinSet<()>,
-    reason: &str,
-) -> Result<()> {
-    daemon.emit("daemon.stopping", json!({"reason": reason}))?;
+async fn wind_down(daemon: &Arc<Daemon>, connections: &mut JoinSet<()>) -> Result<()> {
     daemon.events.lock().unwrap().bus = None;
     daemon.stopping.send_replace(true);
+    daemon.closed.send_replace(true);
     let _ = tokio::time::timeout(GRACE, async {
         while connections.join_next().await.is_some() {}
     })
@@ -1493,8 +1527,13 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
             None,
         ),
         "daemon.stop" => {
-            daemon.stopping.send_replace(true);
-            (Message::result(id, json!({"stopping": true})), None)
+            // Said so that `daemon stop` waits for them.
+            let compacting = !crate::compaction::bot::picked_at_stop(daemon).is_empty();
+            daemon.stop();
+            (
+                Message::result(id, json!({"stopping": true, "compacting": compacting})),
+                None,
+            )
         }
         "events.watch" => {
             let params = match request.params {
@@ -2081,9 +2120,7 @@ pub(crate) mod tests {
             ));
         });
 
-        wind_down(&daemon, &mut connections, "request")
-            .await
-            .unwrap();
+        wind_down(&daemon, &mut connections).await.unwrap();
 
         assert_eq!(stored_texts(&daemon, "a"), ["the last word"]);
     }

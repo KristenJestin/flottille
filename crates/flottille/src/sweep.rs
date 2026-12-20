@@ -74,6 +74,10 @@ pub fn sweep(daemon: &Arc<Daemon>) {
             _ => {}
         }
     }
+    // The bots, which the live agents leave out: their cache's expiry.
+    for bot in crate::compaction::bot::agents(daemon) {
+        crate::compaction::at_rest(daemon, &bot, now);
+    }
 }
 
 /// The runs of a session that ended for good go with it, as its other data does: a root that
@@ -230,7 +234,7 @@ struct Advance {
 /// The `test.*` methods: `test.advance` only when the daemon runs with `FLOTTILLE_TEST_CLOCK`
 /// set, so that a test sees minutes pass without waiting for them (`docs/agents.md`); `test.hold`
 /// only in a test build run with `FLOTTILLE_TEST_HOLD` set, for the tests of a daemon that does
-/// not answer (`docs/reference/daemon.md`).
+/// not answer (`docs/reference/daemon.md`); `test.restart`, with the clock, a restart to update.
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Value, Failure> {
     if method == "test.hold"
         && cfg!(debug_assertions)
@@ -263,6 +267,15 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
     // What `agent_launch` will start on another machine (#816), in a test build only.
     if matches!(method, "test.travel" | "test.travel_back") && crate::travel::on() {
         return travel(&daemon, method, params).await;
+    }
+    // A restart to update as Restart now asks it, nothing staged: the daemon starts again from
+    // its own binary, in a test build only.
+    if method == "test.restart"
+        && cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_CLOCK").is_some()
+    {
+        crate::updates::restart(&daemon);
+        return Ok(json!({}));
     }
     if std::env::var_os("FLOTTILLE_TEST_CLOCK").is_none() || method != "test.advance" {
         return Err(Failure::new(

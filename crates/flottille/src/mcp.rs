@@ -2674,7 +2674,8 @@ fn say_outdated(daemon: &Daemon, agent: &str, outdated: bool) {
 
 type Body = BoxBody<Bytes, Infallible>;
 
-/// Serves the listener until the daemon stops.
+/// Serves the listener until the daemon is done (`closed`): while it stops, for the bots that
+/// compact before it goes alone.
 pub async fn serve(
     daemon: Arc<Daemon>,
     listener: TcpListener,
@@ -2748,6 +2749,16 @@ async fn respond(
     }
     // The handlers read the grant again, as it is when they answer.
     match daemon.mcp.grant(request.headers()) {
+        // Only the bots that compact before it goes are served by a daemon that stops.
+        Ok(grant)
+            if daemon.is_stopping()
+                && !crate::compaction::bot::compacting_at_stop(daemon, &grant.agent) =>
+        {
+            answer(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error": "Flottille is stopping"}),
+            )
+        }
         Ok(_) => service.handle(request).await,
         Err(served) => {
             daemon.mcp.log_refusal(served);
