@@ -1012,6 +1012,8 @@ pub(crate) fn matters(event: &Event) -> bool {
         Some("project" | "approval" | "daemon" | "workspace") => true,
         // A bot made, changed, removed, or its state.
         Some("bot") => true,
+        // Another machine linked or left: its bots are `offline` while it is off, and back with it.
+        Some("remote") => matches!(name, "remote.connected" | "remote.disconnected"),
         // A run that starts, ends or whose result is opened: its project's Routines group.
         Some("routine") => true,
         // The notification centre: a notification came, was read or was answered, in any client.
@@ -1672,6 +1674,20 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn another_machine_that_leaves_or_links_reads_its_bots_again() {
+        for name in ["remote.disconnected", "remote.connected"] {
+            assert!(
+                matters(&event(name, json!({"name": "server"}))),
+                "{name}: its bots are offline or back"
+            );
+        }
+        assert!(!matters(&event(
+            "remote.sessions",
+            json!({"name": "server"})
+        )));
     }
 
     #[test]

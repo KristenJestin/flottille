@@ -488,7 +488,22 @@ what waits for it waits there; it comes back by itself with its machine.
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
 - **Its page is its conversation**: the header says its avatar, its name and its state; the
-  messages; the composer.
+  messages; the composer, whose placeholder is `Write to Ada…`. Before anything is said, the page
+  says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
+  them, and writes here when one lands or needs you.`), which folds away at the first message
+  (#2043).
+- **What woke it reads as words**, a quiet line in sight between its messages, what it was told
+  folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
+  a helper: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
+  not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
+  names its session by its title, `Report from «Fix the login» ›`, which opens that session's
+  page (another machine's session by its id there), and is read whole.
+- **While its machine is off**, its header and its row say `server is off` with a dashed ring in
+  place of its dot, and a quiet line over its composer says `Ada runs on server, which is off: what
+  you write waits for it there.`; it unfolds as the machine goes off and folds away once it is
+  back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
+  22:14` where it was written, and reaches the bot once its machine is back, as a message to any
+  session of that machine does (`docs/remote.md`, "Machines are one").
 - **Its "⋯"**: Settings… (name, role, mode, models, home project, after how many days a task
   counts as not moving, scope, look, and the machine it
   runs on; its home is one of the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
