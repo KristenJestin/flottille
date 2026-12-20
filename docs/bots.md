@@ -70,7 +70,8 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
 - **It never leaves the user unanswered**: a turn that took a message of the user's and ends
   without a `tell`, nor a question of its to the user (`ask`, whose card reaches them), is reminded once (`You did not answer the user: answer with tell.`, a delivery
   of `tell-reminder`); when the turn of that reminder ends without one too, its last message is
-  told for it (`fallback`). A turn cancelled or failed decides nothing.
+  told for it (`fallback`). A turn cancelled or failed decides nothing. Where it stands is kept
+  with the bot in the store (`owed`), so a restart of the daemon forgets no message of the user's.
 - **When to tell** is in its instructions (`roles/bot.md`): what needs the user (a product
   decision, a question it cannot answer from the ticket, the docs, the decisions or the code), a
   failure it cannot fix alone, something usable delivered (a merge, a milestone done), and what the
@@ -235,7 +236,7 @@ task, but a note, a memory or a routine.
   `bot_task.changed` says each change (`docs/events.md`).
 
 What a task is, splitting the user's request into tasks, done only with its proof, dropped only
-with its reason, and reporting in the conversation only what finishes or needs the user, are in
+with its reason, and telling the user (`tell`) only what finishes or needs them, are in
 the bot role's fixed part (`crates/flottille/roles/bot.md`).
 
 ## Tasks that do not move
@@ -280,8 +281,8 @@ A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing
 - **Its end wakes the bot** (`routine-ran`): the routine's name, its outcome (something, nothing,
   its work going on, or failed with why), its summary, the items new, how many are still listed,
   what left since the last result, and its report, as data. A skipped run wakes nobody. The bot
-  makes a task of it when it leaves work to do, and says in its conversation only what needs the
-  user (the bot role's fixed part).
+  makes a task of it when it leaves work to do, and tells the user (`tell`) only what needs them
+  (the bot role's fixed part).
 - **Removing the bot leaves its routines**, the user's: owned by nobody, made and edited by no
   agent any more, running as before, their runs waking nobody.
 
@@ -568,8 +569,13 @@ what waits for it waits there; it comes back by itself with its machine.
   says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
   them, and writes here when one lands or needs you.`), which folds away at the first message
   (#2043).
-- **What woke it reads as words**, a quiet line in sight between its messages, what it was told
-  folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
+- **Its messages are its `tell`s** ("What the user sees"): by default the page shows them, the
+  user's messages, its questions' and tasks' cards and Flottille's own lines, nothing else. Its
+  work (its steps, its own text, what woke it, the reports it reads, its messages to sessions,
+  `↑ to «session»`) shows only with **Show its work**, its ⋯'s switch, remembered per bot; it
+  unfolds and folds away at once.
+- **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
+  it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
   a helper: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
   not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
