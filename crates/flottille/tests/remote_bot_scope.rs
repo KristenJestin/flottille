@@ -7,9 +7,10 @@
 //! agents.
 
 use crate::common;
+use crate::remote_bot_sessions::task_for;
 use crate::remote_launch::{
-    Machine, TestHub, allowing, done, eventually, pair, pc_and_server, prompted, refusal, refused,
-    sent_with, server_user,
+    Machine, TestHub, allowing, done, eventually, id_in, launched, pair, pc_and_server, prompted,
+    refusal, refused, sent_with, server_user,
 };
 use crate::remote_session_tools::night_lead_of;
 
@@ -221,6 +222,123 @@ fn sessions_lists_the_sessions_of_its_scope_on_another_machine() {
         .unwrap();
     let listed = mcp.call("sessions", json!({}));
     assert!(!passed(&listed).contains(&docs));
+}
+
+/// On `machine`, the user's session "Write the docs" in `app`, in Full, which leads three: its id
+/// and theirs, each listed on `on`.
+fn leading_three(machine: &Machine, on: &Machine) -> (String, Vec<String>) {
+    let opened = machine.user.received_requests("session/new").len();
+    let lead = user_session(machine, "app", "Write the docs");
+    let (url, authorization) = server_of(&machine.user, opened);
+    machine
+        .user
+        .call("agent.mode", json!({"agent": lead, "mode": "full"}))
+        .unwrap();
+    let mcp = Mcp::initialize(&url, &authorization);
+    let led: Vec<String> = ["Proofs", "Index", "Glossary"]
+        .iter()
+        .map(|title| {
+            let launched = mcp.call(
+                "agent_launch",
+                json!({"kind": "led", "title": title, "brief": "hello"}),
+            );
+            passed(&launched);
+            let titled = || {
+                machine.user.call("agent.list", json!({})).unwrap()["agents"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|agent| agent["title"] == *title)
+                    .map(|agent| agent["id"].as_str().unwrap().to_owned())
+            };
+            eventually("the led session", || titled().is_some());
+            titled().unwrap()
+        })
+        .collect();
+    listed_on(on, &lead);
+    for id in &led {
+        listed_on(on, id);
+    }
+    (lead, led)
+}
+
+#[test]
+fn a_session_leading_three_on_another_machine_the_bot_lists_one_and_refuses_the_led() {
+    let (_hub, pc, server, _night, _docs) = machines();
+    let (lead, led) = leading_three(&server, &pc);
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+
+    let listed = mcp.call("sessions", json!({}));
+    let text = passed(&listed);
+    assert!(text.contains(&lead), "{text}");
+    for id in &led {
+        assert!(!text.contains(id.as_str()), "{text}");
+    }
+
+    for (tool, args) in [
+        ("session_read", json!({"session": led[0]})),
+        (
+            "session_send",
+            json!({"session": led[0], "text": "Merge it."}),
+        ),
+        ("agent_stop", json!({"agent_id": led[0]})),
+    ] {
+        let answer = mcp.call(tool, args);
+        assert!(
+            refused(&answer).contains("another session launched"),
+            "{tool}: {}",
+            answer.text
+        );
+    }
+    assert!(no_request(&server), "{:#?}", server.requests());
+    assert_eq!(server.agent(&led[0])["state"], "idle");
+}
+
+#[test]
+fn a_session_a_bot_launched_on_another_machine_is_listed_and_attached() {
+    let (_hub, pc, server, _night, _docs) = machines();
+    pc.wait_for_offer("server", 12);
+    // The server runs it in a project of its own for pc's `app`: all projects are in the scope.
+    let (_, mcp) = bot(&pc, "full", json!("all"));
+    let task = task_for(&mcp, "Finish the export");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&server, "Finish the export.");
+    // Once the server's list says its pilot, the bot of pc, it stays the user's.
+    eventually("its pilot known here", || {
+        let lists = pc.user.call("remote.sessions", json!({})).unwrap();
+        lists["machines"].as_array().unwrap().iter().any(|listed| {
+            listed["sessions"].as_array().unwrap().iter().any(|listed| {
+                listed["id"] == session.as_str() && !listed["pilot_elsewhere"].is_null()
+            })
+        })
+    });
+
+    let listed = mcp.call("sessions", json!({}));
+    assert!(passed(&listed).contains(&session), "{}", listed.text);
+
+    let other = task_for(&mcp, "Review the export");
+    let attached = mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": other, "sessions": [session]}),
+    );
+    passed(&attached);
+}
+
+#[test]
+fn a_bots_read_of_a_session_of_another_machine_in_auto_asks_nothing() {
+    let (_hub, pc, server, _night, docs) = machines();
+    let (_, mcp) = bot(&pc, "auto", json!(["app", "site"]));
+
+    let read = mcp.call("session_read", json!({"session": docs, "last": 6}));
+
+    passed(&read);
+    assert!(no_request(&server), "{:#?}", server.requests());
+    assert!(no_request(&pc));
 }
 
 #[test]

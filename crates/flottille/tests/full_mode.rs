@@ -1028,7 +1028,7 @@ fn in_ask_a_text_word_or_a_launcher_s_name_as_an_argument_is_held_not_refused() 
     set_mode(&user, &id, "ask");
 
     for line in [
-        "awk -F/ '{print}' README.md",
+        "awk -F/ '{n += 1} END {print n}' README.md",
         "cut -d/ -f1 README.md",
         "tr / _",
         "cargo test tmux --lib",

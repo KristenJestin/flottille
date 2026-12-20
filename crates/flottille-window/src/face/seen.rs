@@ -23,6 +23,7 @@ pub(crate) struct Notes {
     pub progress: f64,
     pub blink: f64,
     pub tilt: f64,
+    pub mouth: f64,
     pub head: f64,
     pub colour: Hsla,
     pub builds: u32,
@@ -34,6 +35,7 @@ pub(crate) fn note_face(id: &ElementId, notes: &Notes) {
     note(id, notes.progress as f32);
     note(&part(id, "blink"), notes.blink as f32);
     note(&part(id, "tilt"), notes.tilt as f32);
+    note(&part(id, "mouth"), notes.mouth as f32);
     note(&part(id, "head"), notes.head as f32);
     note_colour(&part(id, "head"), notes.colour);
     note(&part(id, "builds"), notes.builds as f32);

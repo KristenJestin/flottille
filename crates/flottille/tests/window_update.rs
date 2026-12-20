@@ -353,6 +353,124 @@ fn restart_to_update_asks_while_a_session_only_waits(cx: &mut TestAppContext) {
     );
 }
 
+/// The daemon started again through `binary` and read what was staged beside it: what
+/// `staged_beside` leaves is no build (its sum is wrong), which only a start removes.
+fn restarted_and_read_the_staging(binary: &Path) {
+    let staging = binary.with_file_name("flottille.next");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while staging.exists() {
+        assert!(Instant::now() < deadline, "the daemon never restarted");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// #2062, the maintainer's sequence: a build downloaded, Ready, no session running. Restart to
+/// update, in the place Download had, offers Restart now and Restart when idle; this build stays
+/// what runs until Restart now.
+#[gpui_kit::test]
+fn restart_to_update_with_no_session_offers_restart_now(cx: &mut TestAppContext) {
+    let user = User::new();
+    let binary = installed();
+    start_through(&user, &binary.path);
+    staged_beside(&binary.path);
+    let pid = user.status()["pid"].clone();
+    let this = shown(&user)["version"].as_str().unwrap().to_owned();
+    let (shell, cx) = window(&user, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_settings_at(flottille_window::settings::Reveal::Version, window, cx)
+    });
+    until(&shell, cx, "Restart to update is offered", |cx| {
+        visible(cx, "version-restart-button")
+    });
+    settle(cx);
+    assert_eq!(
+        label(cx, "version-state-text").as_deref(),
+        Some(flottille_window::version::READY)
+    );
+    assert!(
+        label(cx, "version-build-text").is_some_and(|said| said.starts_with(&this)),
+        "this build is what runs: {:?}",
+        label(cx, "version-build-text")
+    );
+
+    click(cx, "version-restart-button");
+
+    let section = shell.read_with(cx, |s, _| s.version().clone());
+    until(&shell, cx, "the restart asks first", |cx| {
+        section.read_with(cx, |section, _| section.is_confirming())
+    });
+    settle(cx);
+    assert!(
+        visible(cx, "version-restart"),
+        "the one confirmation dialog"
+    );
+    assert_eq!(
+        label(cx, "version-restart-action").as_deref(),
+        Some("Restart now")
+    );
+    assert!(visible(cx, "version-restart-idle"), "Restart when idle");
+    assert!(
+        section.read_with(cx, |section, _| section.stopping().is_empty()),
+        "no session stops"
+    );
+    // Nothing is applied before the user answers.
+    let said = shown(&user);
+    assert_eq!(said["restart"], Value::Null, "{said}");
+    assert_eq!(said["staged"], NEWER, "{said}");
+    assert_eq!(said["version"], this.as_str(), "{said}");
+    assert_eq!(user.status()["pid"], pid, "nothing restarted");
+    assert!(
+        label(cx, "version-build-text").is_some_and(|said| said.starts_with(&this)),
+        "{:?}",
+        label(cx, "version-build-text")
+    );
+
+    click(cx, "version-restart-action");
+
+    restarted_and_read_the_staging(&binary.path);
+    assert!(!section.read_with(cx, |section, _| section.is_confirming()));
+}
+
+/// #2062: the top bar's popover asks the same, with no session running.
+#[gpui_kit::test]
+fn restart_from_the_popover_with_no_session_offers_restart_now(cx: &mut TestAppContext) {
+    let user = User::new();
+    let binary = installed();
+    start_through(&user, &binary.path);
+    staged_beside(&binary.path);
+    let pid = user.status()["pid"].clone();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the top bar offers the restart", |cx| {
+        label(cx, "update").as_deref() == Some("Ready: restart to update")
+    });
+    settle(cx);
+    click(cx, "update");
+    until(&shell, cx, "Restart to update is offered", |cx| {
+        visible(cx, "update-restart")
+    });
+
+    click(cx, "update-restart");
+
+    assert!(gone(cx, "update-popover-menu"));
+    let section = shell.read_with(cx, |s, _| s.version().clone());
+    until(&shell, cx, "the restart asks first", |cx| {
+        section.read_with(cx, |section, _| section.is_confirming())
+    });
+    settle(cx);
+    assert!(
+        visible(cx, "version-restart"),
+        "the one confirmation dialog"
+    );
+    assert!(visible(cx, "version-restart-idle"), "Restart when idle");
+    assert_eq!(shown(&user)["restart"], Value::Null);
+    assert_eq!(user.status()["pid"], pid, "nothing restarted");
+
+    click(cx, "version-restart-idle");
+
+    // Nothing runs: idle at once, the daemon restarts.
+    restarted_and_read_the_staging(&binary.path);
+}
+
 #[gpui_kit::test]
 fn the_window_comes_back_on_its_page_after_the_update(
     cx: &mut TestAppContext,

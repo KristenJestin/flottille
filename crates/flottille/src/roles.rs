@@ -375,6 +375,40 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_manages_and_its_sessions_do_the_work() {
+        let folder = Path::new("/work/zebra");
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "");
+        let (before, _) = text.split_once(BOUNDARY).unwrap();
+        for rule in [
+            "You manage: you do little yourself.",
+            "One piece of work, one session, launched with its own workspace (`new_workspace`)",
+            "that it works in its own workspace",
+            "Launch in order of priority, within the limits your role sets (how many sessions at once)",
+            "never one session per task all at once",
+            "A new request more important than what runs is weighed against it",
+            "answer it yourself with `session_send` when you can; ask the user only when the decision is theirs",
+            "its sub-agents for the code, the tests and the review",
+            "reports to you with `report`, asks you with `ask`",
+            "removes its own workspace once its work is merged",
+            "Check its result; never redo it.",
+            "ask its session to fix it or to clean up; never do it yourself",
+            "at the margin, to unblock what went wrong",
+            "never for the work itself, never as routine housekeeping",
+            "tell the user first and let them decide",
+        ] {
+            assert!(before.contains(rule), "missing {rule:?} in {before}");
+        }
+        assert!(!before.contains("Do small things yourself"), "{before}");
+        assert!(!before.contains("never do the work yourself"), "{before}");
+        assert!(!before.contains("where its workspace is"), "{before}");
+        assert!(!before.contains("can do the work"), "{before}");
+        assert!(
+            !before.contains("you read, write and run there"),
+            "{before}"
+        );
+    }
+
+    #[test]
     fn a_bots_notebook_ends_its_own_part_after_the_boundary() {
         let folder = Path::new("/work/zebra");
         let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "Be brief.");

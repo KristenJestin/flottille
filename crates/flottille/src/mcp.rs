@@ -1042,7 +1042,7 @@ const SERVED: [Definition; 42] = [
                 "scope": {"description": "\"all\", or a list of projects.", "anyOf": [{"type": "string", "enum": ["all"]}, {"type": "array", "items": {"type": "string"}}]},
                 "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
                 "look": {"type": "object", "description": format!(
-                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {}), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
+                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {}; \"mouth\": true gives it a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
                     flottille_core::bot::FACE_HEADS.join(", "),
                     flottille_core::bot::FACE_COLOURS.join(", ")
                 )},
@@ -3888,6 +3888,15 @@ fn verdict_of(
             Ok(true) => return gate::session_leave(grant, args),
             Ok(false) => {}
         }
+    }
+    // A bot's scope is its leave: its read of a session of the user's there is judged by nobody in
+    // Auto, and passes in Full as ever; Ask shows it (`docs/bots.md`, "Its scope").
+    if tool == "session_read"
+        && across.is_none()
+        && judge::mode(daemon, &grant.agent) != GateMode::Ask
+        && crate::session_read::bot_reads_in_scope(daemon, grant, args)
+    {
+        return gate::Verdict::Allow;
     }
     if tool == "session_read"
         && across.is_none()

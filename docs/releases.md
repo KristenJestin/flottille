@@ -748,12 +748,15 @@ is the old one or the new one, never half of one.
   started it from the old file while a restart applied the build) starts again from the file at
   its path rather than serve the old version. The window started from the old file starts again from the new one once it sees the daemon's build differ
   from its own, on the page it showed; a window whose binary was not replaced goes on as it is.
-- **Restart to update**: with no agent running, the daemon stops, starts again from its binary
-  (which applies the build) and the window comes back on its page. When a session's agent has a
-  process (working, or waiting with its process kept), the one confirmation dialog says which
-  sessions stop, as the daemon lists them (`update.show`'s `stops`) (they are resumed as after any daemon restart) and
-  offers **Restart now** and **Restart when idle**: the daemon then restarts itself once idle (as
-  Install when idle reads it), this once; `flottille update --when-idle` stages and asks the same.
+- **Restart to update** (it takes the place of Download once the build is ready) asks first, always:
+  the one confirmation dialog offers **Restart now** and **Restart when idle**, and nothing is
+  applied before one of them is chosen, even with no session running. Restart now: the daemon
+  stops, starts again from its binary (which applies the build) and the window comes back on its
+  page. When a session's agent has a process (working, or waiting with its process kept), the
+  dialog says which sessions stop, as the daemon lists them (`update.show`'s `stops`) (they are
+  resumed as after any daemon restart). Restart when idle: the daemon restarts itself once idle (as
+  Install when idle reads it), this once, at once when nothing runs; `flottille update --when-idle`
+  stages and asks the same.
   A newer build installed at the daemon's path while it ran is offered the same way (Restart to
   update, never a Download it would refuse). A restart that cannot start the daemon again leaves
   why, which the next daemon says in the section.

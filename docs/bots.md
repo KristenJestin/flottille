@@ -1,10 +1,19 @@
 # Bots
 
-A bot is someone the user talks to, who manages and can do the work. It is **its own object, not
-a session**: it has a name, a look, a role, a mode, default models, a home project and a machine,
-and a conversation. It is in no project's tree: it is nobody's parent and nobody's child, it
-counts in no children cap, and the inactivity sweep never looks at it. The design is
-`docs/research/bot.md`; this page says what is built.
+**A bot manages; its sessions do the work** (`docs/research/bot.md`, "Decided", 39). What a bot is
+for is its role's business: a lead of a project, a reviewer, a watcher of the forge. Whatever its
+role, a bot knows what its role needs (the tracker, what runs, what waits, the user's decisions,
+the memory), delegates the work to sessions and checks it, does little itself, and tells the user
+only what needs them. A lead, for example, orders the work, launches a session per piece of it,
+checks what comes back and merges it. **The sessions are the teams**: each gets one piece of work
+and has every tool to do it (its own workspace, its sub-agents for the code, the tests and the
+review, its pull request), reports to the bot, asks it its questions, and cleans up once its work
+is merged. The user can look into any session or write to it. **The user talks to the bot.**
+
+A bot is **its own object, not a session**: it has a name, a look, a role, a mode, default
+models, a home project and a machine, and a conversation. It is in no project's tree: it is
+nobody's parent and nobody's child, it counts in no children cap, and the inactivity sweep never
+looks at it. The design is `docs/research/bot.md`; this page says what is built.
 
 ## What it is made of
 
@@ -30,6 +39,16 @@ a project of its scope declares a forge or a tracker.
 Its process starts when it has something to answer and is released at rest, as an idle
 session's.
 
+**Its tools of work are at the margin.** It keeps `run`, the file writes and `workspace`, judged
+as any session's, but they are not its way of working: its instructions (`roles/bot.md`) tell it
+to launch one session per piece of work, with its own workspace, in order of priority and within
+the limits its role sets (how many sessions at once, the rest waiting its turn), to answer a
+session's `ask` itself when it can and ask the user only when the decision is theirs, to check the
+result and never redo it, to ask the session to fix or to clean up, and to use those tools only to
+unblock what went wrong (a stuck workspace, a session that died mid-way), never for the work
+itself nor as routine housekeeping. Before an action that would lose anything (a workspace whose
+work is on no remote), it tells the user first and lets them decide.
+
 ## Its scope
 
 A bot covers a free list of projects, or all, and **the scope is its leave**
@@ -37,21 +56,29 @@ A bot covers a free list of projects, or all, and **the scope is its leave**
 as they are registered, on every machine of the user's, one added later included. **A new bot
 covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings narrow it.
 
-- **`sessions`** lists the open root sessions of its scope, whoever opened them: each one's title,
-  id, project, place and state, its ticket and its pull request; `project` lists one project's.
-- **`session_read`, `session_send` and `agent_stop`** reach every root session of its scope, by
-  its id or, with `project`, its title, **with no leave per pair asked of the user**: each call is
-  judged in the bot's mode as a session's own (a read and a message as `docs/tools.md` judges them,
-  a card in Ask, the judge in Auto, through in Full), and ending a session it did not launch is
-  judged too instead of held for the user every time. Its conversation says `ended by the bot
+- **It works on the user's sessions**, those the sidebar holds: the roots the user opened, or a
+  bot launched for them, whoever opened them. A session another session launched, its child or a
+  session it leads, is that session's (its Agents panel), never the bot's: `sessions` does not
+  list it, `bot_task` attaches none, and `session_read`, `session_send` and `agent_stop` refuse it
+  (`refused: <id> is a session another session launched: …`).
+- **`sessions`** lists the open sessions of the user's of its scope: each one's title, id,
+  project, place and state, its ticket and its pull request; `project` lists one project's.
+- **`session_read`, `session_send` and `agent_stop`** reach every session of the user's of its
+  scope, by its id or, with `project`, its title, **with no leave per pair asked of the user**. A
+  read asks nothing in Auto and Full, the scope being its leave, and is a card in Ask. A message
+  and an end are judged in the bot's mode as a session's own (a message as `docs/tools.md` judges
+  it, a card in Ask, the judge in Auto, through in Full), and ending a session it did not launch
+  is judged too instead of held for the user every time. Its conversation says `ended by the bot
   <name>`.
 - **`agent_launch`** takes `project`, a project of its scope: the launch is judged in the bot's
   mode as one in its home is (a card in Ask, the judge in Auto, through in Full), never held for
   the user every time as a session's launch in another project is, and the session takes the bot's
   mode there ("The sessions it launches").
 - **`forge`, `workspace` and `routine`** take `project`, **`tickets`** takes `in_project` (its `project` is
-  the tracker's): a project of its scope, acted on as from its main checkout, so that it closes a
-  ticket or removes a workspace anywhere it works without asking a session to.
+  the tracker's): a project of its scope, acted on as from its main checkout, so that it can close a
+  ticket or unblock a stuck workspace anywhere it works. Its own sessions remove their workspaces
+  themselves once their work is merged; a removal is the bot's only to unblock what went wrong
+  ("Its process").
 - **Outside it, refused before anything is asked**, with no request and nothing of that project
   listed: `refused: kit is not in this bot's scope (app, site): the user changes it in the bot's
   settings`.
@@ -359,7 +386,8 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Look**: a colour, an icon of the window's set, a picture, kept as a 128 px square PNG and
   never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
   bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
-  teal, blue, purple; no free colour), drawn by the window ("Its face").
+  teal, blue, purple; no free colour), with a mouth or not (none by default), drawn by the window
+  ("Its face").
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
 - **Models**: of the sessions it launches, of its helpers.
@@ -371,8 +399,9 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 
 ## Its face
 
-A bot whose look is a face has round eyes on its head, in its colour, and no mouth; the face is the
-window's own (`crates/flottille-window/src/face`, its prototype `docs/research/face.html`). Its
+A bot whose look is a face has round eyes on its head, in its colour, and a mouth when its look
+says so (`"mouth": true`; none by default, and then the face is drawn as without the option); the
+face is the window's own (`crates/flottille-window/src/face`, its prototype `docs/research/face.html`). Its
 expression follows the bot's state:
 
 | The bot | Its face |
@@ -392,9 +421,22 @@ drawing when its pose did not change. The header's face is not alive (breathing,
 draws the view around a face again from its last frame only where nothing in it is deferred and it
 is in no layer, and a page with a composer is not such a view, so a face alive there would build
 the whole page on every frame. With reduced motion an expression is a still and a change jumps. New bot and its
-settings choose the head in a picker and the colour in the palette's swatches, the face chosen
-shown beside them, still too: a dialog is drawn in a layer, around which GPUI never draws from the
-last frame.
+settings choose the head in a picker, the colour in the palette's swatches and the mouth with a
+switch beside the head (it unfolds with a face), the face chosen shown beside them, still too: a
+dialog is drawn in a layer, around which GPUI never draws from the last frame.
+
+With a mouth, each expression has its own, with its own motion (the prototype v8's): asleep, a
+small "o" breathing with the head; thinking, a short slanted line pushed to the side, following
+the gaze and pursing now and then; busy, a flat line that mutters at each stop of the eyes; asking,
+a round "o" that pops at the alert and at each tilt of the head, and breathes; offline, a thin dim
+line, nearly still; loading, a small "o" riding the wave; done, a short soft line with its corners
+lifted a hair, after a short breath out while the head nods and the lower lids rise into a content
+squint (one constant, `model::DONE`, picks among four candidates); error, a drooping wavy line
+trembling with the shake; blocked, a tight zigzag that jitters with the fume and shortens at its
+puff. Every mouth is one band of 24 points, so each morphs into the next as the eyes do; it moves
+with the head, a blink pushes it down a little, and it never leaves the head. Turned on or off it
+grows in or out over 0.4 s while the eyes rise or sink by one unit. A still face's mouth moves
+only while the face does: the drift of error's and blocked's lines stops with the entry beat.
 
 The phone draws the same face (`apps/android/app/src/main/java/org/flottille/app/face`, #2027):
 the window's heads, palette, eyes, expressions, timing and life, ported number for number, drawn
