@@ -966,6 +966,19 @@ pub(crate) const fn detail(size: super::FaceSize) -> Detail {
             mouth: 1.35,
             mouth_wave: 0.8,
         },
+        // 28 px keeps the features of 22 (its eyes, their spread, its lids, its moves and its
+        // mouth); its strokes and its glint come a third of the way to 40's.
+        S::Row => Detail {
+            eye: 1.2,
+            spread: 1.04,
+            weight: 1.24,
+            gain: 1.12,
+            lid: 0.85,
+            glint: 1.2,
+            glint2: false,
+            mouth: 1.35,
+            mouth_wave: 0.8,
+        },
         S::Medium => Detail {
             eye: 1.05,
             spread: 1.0,
