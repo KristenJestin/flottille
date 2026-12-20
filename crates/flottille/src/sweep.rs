@@ -74,6 +74,10 @@ pub fn sweep(daemon: &Arc<Daemon>) {
             _ => {}
         }
     }
+    // The bots, which the live agents leave out: their cache's expiry.
+    for bot in crate::compaction::bot::agents(daemon) {
+        crate::compaction::at_rest(daemon, &bot, now);
+    }
 }
 
 /// The runs of a session that ended for good go with it, as its other data does: a root that

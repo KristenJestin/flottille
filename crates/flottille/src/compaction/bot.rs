@@ -5,16 +5,20 @@
 //! the user's most recent messages within a budget and its latest messages. Nothing of it is shown: its events are
 //! kept, marked `quiet`, for `history` and for the next compaction. A compaction that fails
 //! changes nothing: the bot goes on in its session.
+//!
+//! Its cache is kept from going cold on a whole context: a bot at rest whose context is worth it
+//! compacts the margin before its cache expires, and when the daemon stops (`at_stop`).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use flottille_core::agent::Agent;
 use flottille_core::store::now_ms;
 use serde_json::{Value, json};
 
 use super::{
-    CHARS_PER_TOKEN, Compacted, Handoff, Phase, Settings, compacts_at, escaped, finish, grown_past,
-    over, window,
+    CHARS_PER_TOKEN, Compacted, Handoff, MARGIN_PERCENT, MARGIN_TOKENS, Phase, Settings,
+    compacts_at, escaped, finish, grown_past, over, window,
 };
 use crate::agents::{self, Order};
 use crate::daemon::Daemon;
@@ -45,6 +49,24 @@ const EMPTY: &str = "None.";
 const MESSAGES_PERCENT: u64 = 10;
 /// Their budget when the window is not known, in tokens: the share of a 200k window.
 const MESSAGES_TOKENS: u64 = 20_000;
+
+/// A bot is worth compacting before its cache goes cold once its context passed this share of the
+/// size that compacts it (one over it): a third, so that a bot past it starts its next session at a
+/// small part of what it would read again cold, and a bot that just started or was just compacted
+/// (its checkpoint, its instructions, a few messages) is left as it is.
+const WORTH_SHARE: u64 = 3;
+
+/// How long a daemon that stops waits for its bots' compactions, run together: past it, it stops
+/// anyway and a bot starts cold on its session next time, nothing lost.
+const STOP_CAP: Duration = Duration::from_secs(90);
+
+/// [`STOP_CAP`], shortened by the tests.
+pub fn stop_cap() -> Duration {
+    std::env::var("FLOTTILLE_STOP_COMPACTION_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(STOP_CAP, Duration::from_millis)
+}
 
 /// Whether the bot is asked for its memory-first turn: that message is its only prompt.
 pub fn remembering(daemon: &Daemon, agent: &str) -> bool {
@@ -91,12 +113,137 @@ pub(super) fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
         None if due(daemon, agent) => {}
         None => return,
     }
-    let mut phases = daemon.compactions.phases.lock().unwrap();
-    if phases.get(agent).copied() != phase {
+    start(daemon, agent);
+}
+
+/// The one rule of whether a bot's context is worth compacting before its cache goes cold (its
+/// expiry, the daemon stopping): compaction automatic, its context past a share of the size that
+/// compacts it, and grown by the margin of §5.8 past where its session started and its last
+/// compaction failed.
+fn worth_it(daemon: &Daemon, agent: &str, settings: &Settings) -> bool {
+    if !settings.automatic {
+        return false;
+    }
+    let Some((used, size)) = super::usage(daemon, agent) else {
+        return false;
+    };
+    let Some(compacts_at) = compacts_at(size, settings) else {
+        return false;
+    };
+    let margin = size.map_or(MARGIN_TOKENS, |size| size * MARGIN_PERCENT / 100);
+    used * WORTH_SHARE >= compacts_at
+        && super::floor(daemon, agent).is_none_or(|floor| used >= floor + margin)
+}
+
+/// Whether the bot is at rest with nothing waiting for it, its compaction not under way.
+fn resting(daemon: &Daemon, agent: &Agent) -> bool {
+    agent.state == flottille_core::agent::AgentState::Idle
+        && !daemon
+            .compactions
+            .phases
+            .lock()
+            .unwrap()
+            .contains_key(&agent.id)
+        && daemon
+            .read(|store| store.deliveries(&agent.id, "queued"))
+            .is_ok_and(|queued| queued.is_empty())
+}
+
+/// The bot at rest (`super::at_rest`): it compacts the margin before its cache expires, as a
+/// session would, when its context is worth it.
+pub(super) fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64, settings: &Settings) {
+    let Some(expires) = super::cache_expires(daemon, agent) else {
         return;
+    };
+    if super::inside_margin(settings, expires, now)
+        && resting(daemon, agent)
+        && worth_it(daemon, &agent.id, settings)
+    {
+        start(daemon, &agent.id);
+    }
+}
+
+/// Starts the bot's memory-first turn, unless its compaction is under way. Whether it started.
+fn start(daemon: &Arc<Daemon>, agent: &str) -> bool {
+    let mut phases = daemon.compactions.phases.lock().unwrap();
+    if phases.contains_key(agent) {
+        return false;
     }
     phases.insert(agent.to_owned(), Phase::Remembering);
     remember(daemon, agent);
+    true
+}
+
+/// The bots' agents: `Store::live_agents` leaves them out.
+pub fn agents(daemon: &Daemon) -> Vec<Agent> {
+    daemon
+        .read(|store| store.bots())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|bot| daemon.read(|store| store.agent(&bot.id)).ok().flatten())
+        .collect()
+}
+
+/// The bots worth compacting as the daemon stops: at rest, nothing waiting for them.
+pub fn worth_at_stop(daemon: &Daemon) -> Vec<String> {
+    let Ok(settings) = Settings::load(&daemon.paths) else {
+        return Vec::new();
+    };
+    agents(daemon)
+        .into_iter()
+        .filter(|agent| resting(daemon, agent) && worth_it(daemon, &agent.id, &settings))
+        .map(|agent| agent.id)
+        .collect()
+}
+
+/// The daemon stops: each bot worth it compacts first, all together, its new session's first turn
+/// included, for [`stop_cap`] at most. One still at it then is let go: its memory-first turn
+/// failed, and the bot starts in the session it had.
+pub async fn at_stop(daemon: &Arc<Daemon>) {
+    let last = |agent: &str, name: &str| {
+        daemon
+            .read(|store| store.last_agent_events(agent, name, 1))
+            .ok()
+            .and_then(|events| events.into_iter().next())
+            .map_or(0, |event| event.seq)
+    };
+    let started: Vec<(String, u64)> = worth_at_stop(daemon)
+        .into_iter()
+        .map(|agent| (last(&agent, "agent.turn_ended"), agent))
+        .filter(|(_, agent)| start(daemon, agent))
+        .map(|(since, agent)| (agent, since))
+        .collect();
+    if started.is_empty() {
+        return;
+    }
+    // Done once it failed, or once its new session's first turn ended.
+    let done = |(agent, since): &(String, u64)| {
+        let compacted = last(agent, "agent.compacted");
+        last(agent, "agent.compaction_failed") > *since
+            || (compacted > *since && last(agent, "agent.turn_ended") > compacted)
+    };
+    let all_done = async {
+        while !started.iter().all(done) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    if tokio::time::timeout(stop_cap(), all_done).await.is_ok() {
+        return;
+    }
+    for (agent, _) in started.iter().filter(|started| !done(started)) {
+        let asked = daemon
+            .compactions
+            .remembering
+            .lock()
+            .unwrap()
+            .get(agent)
+            .map(|asked| asked.delivery.clone());
+        // Not taken yet: it would be its first prompt next time.
+        if let Some(delivery) = asked {
+            let _ = deliveries::withdraw(daemon, agent, &delivery, false);
+        }
+        fail(daemon, agent, "the daemon stopped before it ended");
+    }
 }
 
 /// Whether Flottille compacts the bot now: compaction automatic, its context past the threshold or

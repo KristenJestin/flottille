@@ -666,7 +666,10 @@ agent wrote is data.
    writes its checkpoint in fixed sections; its new session starts from its instructions and
    notebook, the checkpoint, the user's most recent messages word for word within a budget (a
    share of its window) and its latest messages; its `history` searches the exact earlier text. The conversation shows nothing of it,
-   and a failure changes nothing.
+   and a failure changes nothing. Its cache is not let go cold on a whole context: a bot at rest
+   whose context is worth it (a third of the size that compacts it) compacts the same way the
+   margin of 6 before its cache expires, and when the daemon stops, all together, 90 seconds at
+   most, before the daemon goes.
 
 ### 5.9 A spent quota
 

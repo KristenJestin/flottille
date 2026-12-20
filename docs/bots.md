@@ -295,8 +295,8 @@ A bot lives for months, and its compaction is invisible: the user almost never s
 nothing they said nor anything that waits is lost in it (`docs/research/bot.md`, "Compaction,
 invisible"). It is Flottille's own for a bot, whatever the compaction model and **Summary
 written by** say (`docs/design.md` §5.8): the bot writes its checkpoint itself, and none of a
-session's ways of compacting applies to it (no compactor, no handoff, no cut turn, nothing around
-its cache's expiry).
+session's ways of compacting applies to it (no compactor, no handoff, no cut turn, no **Compact a
+session resumed after its cache expired**).
 
 - **When**: at rest, at the end of a turn, while its cache is warm, never in a turn: once its
   context passes the threshold or the maximum size of §5.8 (with **Automatic** on) and grew past
@@ -305,6 +305,24 @@ its cache's expiry).
   new session waits on them, their cards and notifications still open, the answer its next prompt
   as before ("Its questions"). There is no compaction by hand: its page
   has no control for it, and `agent.compact`, which drives sessions, refuses a bot.
+- **Before its cache goes cold**, a bot whose context is **worth it** compacts the same way,
+  memory first, so that its next turn does not read its whole context again at full price:
+  - at rest, nothing waiting for it, the **margin** of §5.8 before its cache expires (the moment a
+    session would, with **Automatic** on, whatever **Compact before the cache expires** says),
+    never once it expired;
+  - **when the daemon stops** (`flottille daemon stop`, the machine shutting down, a restart to
+    update; closing the window is not a stop): every bot at rest that is worth it compacts first,
+    together, its new session's first turn included, while the daemon still serves its tools;
+    then the daemon stops. At most 90 seconds in all: one still at it then is let go, its
+    compaction failed, and it starts cold in the session it had, nothing lost. `daemon stop` waits
+    for it.
+
+  **Worth it** is one rule for both: its context passed **a third** of the size that compacts it
+  (the threshold's share of its window, or the maximum size), and grew past where its session
+  started and its last failed compaction as above. A third, because a bot past it reads at least
+  that again cold, where its new session starts from a small part of it (its instructions, its
+  checkpoint, a few messages); below it, a compaction would cost about what it saves, and a bot
+  just started or just compacted is left as it is.
 - **Memory first**: a message of Flottille's, its next prompt alone, asks it to file what should
   last (`memory note`), bring its notebook and its tasks up to date, then answer with its
   checkpoint; it is given its previous checkpoint, to update rather than start over, and what

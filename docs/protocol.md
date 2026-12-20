@@ -448,8 +448,9 @@ for each gap, which `flottille doctor` adds to its warnings.
 
 ### `daemon.stop`
 
-No parameters. The result is `{"stopping": true}`; the daemon then emits `daemon.stopping`,
-removes its socket, lets the subscribers receive what remains, closes every connection and exits.
+No parameters. The result is `{"stopping": true, "compacting": <bool>}`, `compacting` when bots
+compact first (`docs/bots.md`, "Its compaction": 90 seconds at most); the daemon then removes its
+socket, lets its bots compact, emits `daemon.stopping`, lets the subscribers receive what remains, closes every connection and exits.
 
 ### `events.watch`
 

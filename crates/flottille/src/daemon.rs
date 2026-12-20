@@ -479,6 +479,9 @@ pub struct Daemon {
     pub uploads: crate::uploads::Uploads,
     /// Becomes true when the daemon stops.
     stopping: watch::Sender<bool>,
+    /// Becomes true when the daemon is asked to stop: its bots compact first, while all the rest
+    /// still runs, then it stops (`stopping`).
+    asked_to_stop: watch::Sender<bool>,
 }
 
 /// The store held, and since when when the request holding it is measured.
@@ -647,12 +650,13 @@ impl Daemon {
             rings: crate::rings::Rings::new(paths),
             uploads: crate::uploads::Uploads::default(),
             stopping: watch::Sender::new(false),
+            asked_to_stop: watch::Sender::new(false),
         }
     }
 
     /// Asks the daemon to stop, as `daemon.stop` does.
     pub fn stop(&self) {
-        self.stopping.send_replace(true);
+        self.asked_to_stop.send_replace(true);
     }
 
     /// Becomes true when the daemon stops.
@@ -953,7 +957,7 @@ async fn serve(
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut child_ended = signal(SignalKind::child())?;
-    let mut stop_requested = daemon.stopping.subscribe();
+    let mut stop_requested = daemon.asked_to_stop.subscribe();
     // A runtime folder removed under the daemon leaves nobody able to reach it, or to ask it to
     // stop: it ends itself.
     let mut socket_check =
@@ -1075,6 +1079,8 @@ async fn serve(
     if judge(socket_identity(&socket), ours) == Socket::Ours {
         std::fs::remove_file(&socket)?;
     }
+    // Before anything stops: a bot's memory-first turn needs its tools and its sessions.
+    crate::compaction::bot::at_stop(&daemon).await;
     if let Some(Ok(remote)) = daemon.link() {
         remote.close().await;
     }
@@ -1493,8 +1499,13 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
             None,
         ),
         "daemon.stop" => {
-            daemon.stopping.send_replace(true);
-            (Message::result(id, json!({"stopping": true})), None)
+            // Said so that `daemon stop` waits for them.
+            let compacting = !crate::compaction::bot::worth_at_stop(daemon).is_empty();
+            daemon.stop();
+            (
+                Message::result(id, json!({"stopping": true, "compacting": compacting})),
+                None,
+            )
         }
         "events.watch" => {
             let params = match request.params {
