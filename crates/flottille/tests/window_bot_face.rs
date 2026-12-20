@@ -232,11 +232,17 @@ fn its_expression_follows_its_state(cx: &mut TestAppContext) {
     // Its process killed: offline, until it comes back by itself.
     user.call("bot.send", json!({"bot": other, "message": "hello"}))
         .unwrap();
+    // Its turn ended, not only its answer told: what it tells comes before the turn's end.
     until(&shell, cx, "the other's turn over", |cx| {
-        let answered = user
+        let ended = user
             .call("agent.show", json!({"agent": other}))
-            .is_ok_and(|shown| shown.to_string().contains("Done."));
-        answered && says(cx, &other).as_deref() == Some("Awake")
+            .is_ok_and(|shown| {
+                shown["agent"]["state"] == "idle"
+                    && shown["events"].as_array().is_some_and(|events| {
+                        events.iter().any(|e| e["name"] == "agent.turn_ended")
+                    })
+            });
+        ended && says(cx, &other).as_deref() == Some("Awake")
     });
     let pid = user
         .received()
