@@ -1312,7 +1312,16 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
     if new.launched.is_some() {
         rules.own.clear();
     }
-    let about = crate::about::effective(daemon);
+    // A session a bot launched works for the bot, which keeps About you: it talks to the user.
+    let for_bot = new
+        .launched_by
+        .as_deref()
+        .filter(|_| new.led)
+        .and_then(|pilot| crate::bot_sessions::bot_named(daemon, pilot));
+    let about = match for_bot {
+        Some(_) => crate::about::About::default(),
+        None => crate::about::effective(daemon),
+    };
     let title_rule = crate::titles::rule_in_force(daemon, project);
     let mut instructions = roles::instructions(
         new.role,
@@ -1327,6 +1336,7 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
             rules: &rules,
             about: &about,
             title_rule: title_rule.as_deref(),
+            for_bot: for_bot.as_deref(),
         },
         &files,
     );

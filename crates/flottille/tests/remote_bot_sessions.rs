@@ -321,6 +321,51 @@ fn a_bot_of_another_machine_is_named_as_a_bot_in_session_read() {
     });
 }
 
+#[test]
+fn a_session_a_bot_of_another_machine_launched_works_for_the_bot_and_is_not_told_about_the_user() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    server
+        .user
+        .call(
+            "about.set",
+            json!({"name": "Sam", "notes": "Talk to me in French."}),
+        )
+        .unwrap();
+    pc.wait_for_offer("server", 12);
+    let (ada, mcp) = bot(&pc);
+    // The server names a bot of pc as pc lists it, as any machine's bots are listed.
+    eventually("the server lists Ada", || {
+        server.user.call("bot.list", json!({})).unwrap()["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["id"] == ada.as_str())
+    });
+    let task = task_for(&mcp, "Finish the export");
+
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+
+    let session = id_in(done(&answer));
+    prompted(&server, "Finish the export.");
+    let told = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .agent(&session)
+        .unwrap()
+        .unwrap()
+        .instructions;
+    assert!(told.contains("You work for the bot Ada"), "{told}");
+    assert!(!told.contains("# About the user"), "{told}");
+    assert!(!told.contains("Talk to me in French."), "{told}");
+}
+
 // Tasks that do not move (`docs/bots.md`, "Tasks that do not move"): a session of another machine
 // attached to a task moves it as one of this machine does.
 

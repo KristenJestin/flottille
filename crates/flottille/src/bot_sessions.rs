@@ -3,7 +3,7 @@
 //! bot, and the bot is woken only when one reports, asks, ends or fails, never at a plain end of a
 //! turn. One that ends a turn with neither a report nor a question and then sits idle is reminded
 //! once to end with `report` or `ask`; a second such turn wakes the bot, saying what the user
-//! wrote to it meanwhile. Nothing of it names a bot to the session.
+//! wrote to it meanwhile. The session works for the bot, and is told so by its name (#2049).
 
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ pub const IDLE_MS: u64 = 10 * 60 * 1000;
 /// are said when the bot is woken.
 const WENT_QUIET: &str = "agent.went_quiet";
 
-/// What the session is reminded with: it names no bot, only the agent that leads it.
+/// What the session is reminded with.
 pub const REMINDER: &str = "Your last turns ended with neither report nor ask. When your work is \
     done, end with report; when you need an answer to go on, ask with ask: the agent that leads \
     this session hears of your work only then.";
@@ -53,6 +53,15 @@ pub fn bot_of(daemon: &Daemon, session: &Agent) -> Option<String> {
             .then(|| crate::across::caller_of(daemon, session, "led"))
             .flatten(),
         false => crate::bots::is_bot(daemon, pilot).then(|| pilot.to_owned()),
+    }
+}
+
+/// The name of the bot `pilot` is, the pilot of a session: one of this machine by its record,
+/// one of another stood in for here as that machine lists it. `None` for any other pilot.
+pub fn bot_named(daemon: &Daemon, pilot: &str) -> Option<String> {
+    match crate::bots::of_record(daemon, pilot) {
+        Some(bot) => Some(bot.name),
+        None => crate::link::bot_stood_in(daemon, pilot).map(|(name, _)| name),
     }
 }
 
