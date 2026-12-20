@@ -1289,8 +1289,9 @@ values of all machines with `set_about {all: true}`, which only the user allows,
 (`tools.md`, "The project"). It comes before
 the rules, in the part every project shares, so that every agent and every child has it, and what
 a lead writes for another agent follows it; but a session a bot launched, which works for the bot
-and does not address the user, is never given it (`bots.md`, "The sessions it launches"). **How to work** is the user's: a default text, the user's own for all
-projects, with a project's own added after them (`projects.md`, "Rules"). The global rules sit in
+and does not address the user, is never given it (`bots.md`, "The sessions it launches").
+**How to work** is the user's: a default text, the user's own for all projects, with a project's
+own added after them (`projects.md`, "Rules"). The global rules sit in
 the base, before the boundary, where every project shares them; a project's own sit just after the
 per-session part,
 since they would otherwise make the shared part differ from one project to the next. Alongside, the

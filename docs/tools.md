@@ -2155,8 +2155,9 @@ Both are the same kind of session otherwise:
   any root (`agent.created` with no parent). **Its first message is the agent's, never the
   user's**: it is delivered as `[flottille:launched]`, under a line naming the agent that wrote it
   (`agent 0123456789ab started this session for the user with this message:`; a bot by its name,
-  `"Ada" (agent 0123456789ab) started …`), the window shows it as `started by` that agent, and the judge never takes it for the user's words: it shows it in
-  a block of its own, `written by agent <id> when it started this session`. A replacement of the
+  `"Ada" (agent 0123456789ab) started …`), the window shows it as `started by` that agent, and
+  the judge never takes it for the user's words: it shows it in a block of its own, `written by
+  agent <id> when it started this session`. A replacement of the
   session delivers it again the same way. It is a lead by default (`role`), on the caller's
   provider unless `provider` names another, in `workspace`, a new workspace, or the caller's own
   place. **`"workspace": "main"` is the project folder**, whatever the caller's place: a root
@@ -2611,7 +2612,8 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   parent of no session). A `led` one works for the bot: its instructions name the bot it reports
   to and asks, and leave About you out (`docs/bots.md`, "The sessions it launches"). It takes
   `project`, a project of the scope: judged in the bot's mode as a launch in its home is, never
-  held for the user every time, the session in the bot's mode there. What such a session wakes it with is `docs/bots.md`, "The sessions it launches".
+  held for the user every time, the session in the bot's mode there. What such a session wakes it
+  with is `docs/bots.md`, "The sessions it launches".
 - **`agent_launch` requires `task`**, the id of one of the bot's open tasks (`bot_task`): the
   session is attached to it once started, on this machine or, with `machine`, on another. A launch
   without one, or naming a task done, dropped or another bot's, is refused before anything is

@@ -26,8 +26,8 @@ documentation read on 2026-12-16, nothing installed or tested).
 - **It is woken by the user's messages and by the sessions it launched** (when one ends its work,
   asks a question or fails). Those sessions are real root sessions, the user's own, with the same
   page as any other, and they never close with the bot. Other sessions of its scope never
-  wake it; it reads them and acts on them when it wants. The sessions it launched work for it. No timed
-  wake, no triage.
+  wake it; it reads them and acts on them when it wants. The sessions it launched work for it.
+  No timed wake, no triage.
 - **It is always on**: there is no stop; it can only be removed. When its machine is off or its
   process fails, it comes back by itself, `offline` meanwhile. To make it stop working, the user
   tells it.
@@ -310,7 +310,8 @@ Decision 20, and nothing else (decisions 12, 14):
 **Never**: the turn ends of a session it launched (only its end of work, its questions, its
 failures); any session it did not launch, whatever its scope; a timer at a fixed interval; a gate request (it is the
 user's). A session the bot launched works for it (decision 14, replaced on 2026-12-19): its
-instructions name the bot it reports to and asks. There is no sorting of what wakes it, so there is nothing hidden to show (decision 13).
+instructions name the bot it reports to and asks. There is no sorting of what wakes it, so there
+is nothing hidden to show (decision 13).
 
 **Using `led`, and what changes in it** (P9). A session the bot launches is `agent_launch` with
 `kind: led`, and the relation that exists today carries most of it: the session is a root of its
