@@ -1663,9 +1663,9 @@ mod tests {
         // characters of instructions and 51,081 of tools, 78,608 in all (about 20k tokens at 4
         // characters a token); since, the tools a bot uses at the margin or now and then are read
         // on demand, and the gate's lists on a command or a write are in their guides: 11,500 and
-        // 46,207, 71,707 in all. A change that grows them past the bound is
+        // 47,219, 72,719 in all. A change that grows them past the bound is
         // seen here: weigh what it adds against what every call of every bot pays for it.
-        const BOUND: usize = 72_000;
+        const BOUND: usize = 73_000;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));

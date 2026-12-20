@@ -1601,7 +1601,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 7] = [
+const BOT_ON_DEMAND: [(&str, &str); 6] = [
     (
         "run",
         "Runs one of the project's tasks or one line, without a shell: shell syntax is refused. \
@@ -1631,11 +1631,6 @@ const BOT_ON_DEMAND: [(&str, &str); 7] = [
         "history",
         "Searches the exact text of your whole conversation, kept when your context is \
          compacted. {\"action\": \"search\", \"words\": \"csv export\"}.",
-    ),
-    (
-        "bot_create",
-        "Creates a bot of the user's, never with more leave than yours. {\"name\": \"Ada\", \
-         \"instructions\": \"...\"}.",
     ),
 ];
 

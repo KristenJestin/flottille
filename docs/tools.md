@@ -104,7 +104,7 @@ detail and each argument's sentence.
   `agent_launch` is given its guide with its first call only.
 - **A bot reads more on demand** (`docs/bots.md`, "Its compaction"): `run`, `run_status`,
   `fs_write` and `fs_edit`, which it uses only at the margin and a session uses all the time, and
-  its own `helper`, `history` and `bot_create`, are listed short for it alone, each with a short
+  its own `helper` and `history`, are listed short for it alone, each with a short
   description of its own and its guide given the same way. The guides of `run`, `fs_write` and
   `fs_edit` end with what the gate always holds for the user and what it refuses, which a bot's
   instructions point to rather than hold.
