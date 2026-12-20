@@ -1639,6 +1639,10 @@ impl Render for NewBot {
             .upgrade()
             .map(|shell| shell.read(cx).project_names())
             .unwrap_or_default();
+        // Switched off before the projects were read: the first is ticked once they are.
+        if !self.scope_all && self.scope.is_empty() {
+            self.scope.extend(offered.first().cloned());
+        }
         let machine = (choices.len() > 1).then(|| {
             let chosen = choices
                 .iter()

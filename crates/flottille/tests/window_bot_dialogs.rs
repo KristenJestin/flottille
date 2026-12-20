@@ -485,10 +485,9 @@ fn the_scope_switch_off_unfolds_the_projects_as_chips_sent_at_creation(cx: &mut 
     click(&shell, cx, "new-bot-scope-all");
     assert!(shown(cx, "new-bot-scope-list"), "the projects unfold");
     // Never none: switched off, it covers the first project.
-    assert!(
-        shown(cx, "new-bot-scope-projects-chip-app"),
-        "the first ticked"
-    );
+    until(&shell, cx, "the first project ticked", |cx| {
+        shown(cx, "new-bot-scope-projects-chip-app")
+    });
     let search = shell.read_with(cx, |shell, cx| {
         shell.new_bot_dialog().read(cx).scope_search().clone()
     });
