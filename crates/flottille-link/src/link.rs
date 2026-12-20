@@ -161,6 +161,12 @@ pub enum MachineMessage {
     /// answered, and idempotent (a session ended already is answered as closed). Answered `{}`,
     /// `{"later": why}`, or refused.
     Close(Box<crate::Request>),
+    /// What the user wrote to a session or a bot of the receiver while it was off
+    /// ([`crate::KEPT_WRITES`]), signed by their device and kept by the sender: sent once it links
+    /// again, kept until it is answered, and served once (a message that names its delivery is
+    /// stored once). Answered `{}`, `{"later": why}`, or refused. A machine of before refuses it
+    /// as a kind it does not know: it is then dropped and said, as any message refused.
+    Write(Box<crate::Request>),
     /// The ghosts of the receiver's sessions, asked once a link by a machine that shows them
     /// (`docs/remote.md`, "Machines are one"): each from after the last event the sender holds of
     /// it. Answered `{}`, then, on the same stream, a [`crate::GhostNews`] a frame for as long as

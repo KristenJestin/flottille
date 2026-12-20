@@ -283,7 +283,19 @@ fn state_colour(state: &str, cx: &App) -> gpui_kit::Hsla {
     }
 }
 
-/// A bot's state: its dot and its word, which cross-fade together when it changes.
+/// The mark of a bot whose machine is off: a dashed ring, as the prototype draws it.
+pub fn off_mark(ink: gpui_kit::Hsla) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .size(px(8.))
+        .rounded_full()
+        .border_1()
+        .border_dashed()
+        .border_color(ink)
+}
+
+/// A bot's state: its dot and its word, which cross-fade together when it changes; a bot whose
+/// machine is off has the dashed ring.
 pub fn state_mark(bot: &Bot, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let word = SharedString::from(bot.state_word());
     let fade = changed(&bot_state_id(&bot.id), &word, window, cx);
@@ -294,12 +306,14 @@ pub fn state_mark(bot: &Bot, window: &mut Window, cx: &mut App) -> impl IntoElem
         .gap(space::XS)
         .opacity(fade)
         .aria_label(word.clone())
-        .child(
-            div()
+        .child(match bot.off() {
+            true => off_mark(palette(cx).faint).into_any_element(),
+            false => div()
                 .size(px(6.))
                 .rounded_full()
-                .bg(state_colour(&bot.state, cx)),
-        )
+                .bg(state_colour(&bot.state, cx))
+                .into_any_element(),
+        })
         .child(
             div()
                 .text_size(px(11.5))

@@ -838,6 +838,7 @@ fn accepted() -> flottille_window::session::Accepted {
     flottille_window::session::Accepted {
         delivery: "d-made-up".into(),
         after: 0,
+        waits: None,
     }
 }
 

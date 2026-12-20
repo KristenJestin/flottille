@@ -248,6 +248,14 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.upload" => crate::uploads::chunk(daemon, params).await,
         "agent.send" => {
             let mut asked: AgentSend = serde_json::from_value(params)?;
+            if let Some(delivery) = &asked.delivery
+                && !user_delivery(delivery)
+            {
+                return Err(Failure::new(
+                    "invalid-params",
+                    "`delivery` is `user-` and hexadecimal digits",
+                ));
+            }
             let agent = find(daemon, &asked.agent)?;
             // Its launcher talks to a child: the user answers what it asks (`agent.answer`) and
             // has no input (#1537).
@@ -312,7 +320,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 daemon,
                 &agent.id,
                 "user",
-                None,
+                asked.delivery.clone(),
                 &message,
                 approval::BETWEEN_TURNS,
                 images.clone(),
@@ -3341,6 +3349,13 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
     }
 }
 
+/// Whether a client's delivery id is one of a message's: `user-` and 1 to 64 hexadecimal digits,
+/// which no delivery of Flottille's own takes.
+fn user_delivery(id: &str) -> bool {
+    id.strip_prefix("user-").is_some_and(|digits| {
+        (1..=64).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_hexdigit())
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

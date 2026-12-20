@@ -223,6 +223,31 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_question_waiting(
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_new_bots_page_saying_what_to_write(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its empty state", |cx| {
+        cx.update(|window, _| window.try_find("bot-empty").is_some())
+    });
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_bots_session_with_its_avatar_on_its_row(
     cx: &mut TestAppContext,
 ) {
