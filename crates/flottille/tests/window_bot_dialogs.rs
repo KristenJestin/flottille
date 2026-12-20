@@ -1,0 +1,814 @@
+//! The new-bot dialog and a bot's settings (#2040), as the prototype lays them out: titled
+//! sections (Name and look, Role, Scope, Mode, Models, Machine), each field standing apart from
+//! the next by the dialog's field gap; the look one choice beside its big preview (its colour,
+//! the kind of look and only the chosen kind's control, the faces as tiles); the scope as a
+//! switch and chips; the mode as radios; the models through the window's model choice. On GPUI's
+//! test platform in front of a real daemon with its own temporary HOME and XDG folders. No window
+//! opens on a screen.
+
+use crate::common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::User;
+use flottille_window::Shell;
+use flottille_window::bots::Looks as _;
+use flottille_window::face::seen::seen;
+use flottille_window::link::Connect;
+use gpui_design_system::omarchy::Environment;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+
+/// The dialog's field gap (`space::LG`).
+const GAP: f32 = 16.;
+
+fn user() -> User {
+    let user = User::with_fake_providers().with_env("FLOTTILLE_TEST_LIST_MODELS", "1");
+    user.provider_script(
+        "claude",
+        json!({"models": ["fake-small", "fake-large"], "efforts": ["low", "high"]}),
+    );
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user
+}
+
+fn window<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: Connect = Arc::new(user.connector());
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    (shell, cx)
+}
+
+fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+fn until(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        step(shell, cx);
+        if check(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    for _ in 0..40 {
+        step(shell, cx);
+    }
+}
+
+fn bounds(cx: &mut VisualTestContext, id: &str) -> Option<Bounds<Pixels>> {
+    let id = ElementId::Name(id.to_owned().into());
+    cx.update(|window, _| window.try_find(id).map(|found| found.bounds()))
+}
+
+/// Drawn, and taller than nothing: not folded away.
+fn shown(cx: &mut VisualTestContext, id: &str) -> bool {
+    bounds(cx, id).is_some_and(|b| f32::from(b.size.height) > 0.5)
+}
+
+fn selected(cx: &mut VisualTestContext, id: &str) -> Option<bool> {
+    let id = ElementId::Name(id.to_owned().into());
+    cx.update(|window, _| window.try_find(id).and_then(|found| found.selected()))
+}
+
+fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
+    let id = ElementId::Name(id.to_owned().into());
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    let id = ElementId::Name(id.to_owned().into());
+    cx.update(|window, cx| window.click(id, cx));
+    settle(shell, cx);
+}
+
+/// The space between the bottom of `above` and the top of `below`.
+fn gap(cx: &mut VisualTestContext, above: &str, below: &str) -> f32 {
+    let a = bounds(cx, above).unwrap_or_else(|| panic!("{above} drawn"));
+    let b = bounds(cx, below).unwrap_or_else(|| panic!("{below} drawn"));
+    f32::from(b.origin.y) - f32::from(a.origin.y + a.size.height)
+}
+
+/// Each of `fields` stands `GAP` under the one before.
+fn stand_apart(cx: &mut VisualTestContext, fields: &[&str]) {
+    for pair in fields.windows(2) {
+        let between = gap(cx, pair[0], pair[1]);
+        assert!(
+            (between - GAP).abs() < 0.5,
+            "{} to {}: {between} px, not the field gap",
+            pair[0],
+            pair[1]
+        );
+    }
+}
+
+fn open_new_bot(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    until(shell, cx, "the Bots section", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(flottille_window::bots::new_bot_id())
+                .is_some()
+        })
+    });
+    cx.update(|window, cx| window.click(flottille_window::bots::new_bot_id(), cx));
+    settle(shell, cx);
+}
+
+fn made(user: &User, name: &str, look: Value) -> String {
+    let made = user
+        .call("bot.create", json!({"name": name, "look": look}))
+        .unwrap();
+    made["bot"]["id"].as_str().unwrap().to_owned()
+}
+
+fn open_settings(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
+    until(shell, cx, "the bot listed", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(flottille_window::bots::bot_row_id(id))
+                .is_some()
+        })
+    });
+    settle(shell, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(id, window, cx)
+    });
+    until(shell, cx, "the settings", |cx| {
+        shown(cx, "bot-settings-look")
+    });
+    settle(shell, cx);
+}
+
+/// The kinds of look and the id of each one's control (none for Colour).
+const KINDS: [(&str, Option<&str>); 4] = [
+    ("colour", None),
+    ("face", Some("face")),
+    ("icon", Some("icon")),
+    ("picture", Some("picture")),
+];
+
+/// Only the control of `kind` is shown under the kind's choice in the dialog `scope`.
+fn only_control_of(cx: &mut VisualTestContext, scope: &str, kind: &str) {
+    assert_eq!(
+        selected(cx, &format!("{scope}-look-kind-{kind}")),
+        Some(true),
+        "{kind} chosen"
+    );
+    for (other, control) in KINDS {
+        let Some(control) = control else { continue };
+        let id = format!("{scope}-{control}");
+        assert_eq!(shown(cx, &id), other == kind, "{id} shown under {kind}");
+    }
+}
+
+fn created(user: &User) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let bots = user.call("bot.list", json!({})).unwrap()["bots"].clone();
+        if let Some(bot) = bots.as_array().and_then(|bots| bots.first()) {
+            let id = bot["id"].as_str().unwrap();
+            return user.call("bot.show", json!({"bot": id})).unwrap()["bot"].clone();
+        }
+        assert!(Instant::now() < deadline, "the bot never made");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn named_ada(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    click(shell, cx, "new-bot-name");
+    cx.simulate_input("Ada");
+    settle(shell, cx);
+}
+
+/// The sections of a dialog, by their ids' ends, are drawn in this order, each with its title.
+fn in_sections(cx: &mut VisualTestContext, scope: &str, sections: &[(&str, &str)]) {
+    let mut above = f32::MIN;
+    for (name, title) in sections {
+        let id = format!("{scope}-{name}-section");
+        let b = bounds(cx, &format!("{id}-block")).unwrap_or_else(|| panic!("{id} drawn"));
+        assert!(f32::from(b.origin.y) > above, "{id} under the one before");
+        above = f32::from(b.origin.y);
+        assert_eq!(label(cx, &format!("{id}-title")).as_deref(), Some(*title));
+        assert!(
+            label(cx, &format!("{id}-sentence")).is_some(),
+            "{id} says what it is for"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn new_bot_is_laid_out_in_titled_sections(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    in_sections(
+        cx,
+        "new-bot",
+        &[
+            ("name-look", "Name and look"),
+            ("role", "Role"),
+            ("scope", "Scope"),
+            ("mode", "Mode"),
+            ("models", "Models"),
+        ],
+    );
+}
+
+#[gpui_kit::test]
+fn bot_settings_are_laid_out_in_the_same_sections(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    in_sections(
+        cx,
+        "bot-settings",
+        &[
+            ("name-look", "Name and look"),
+            ("role", "Role"),
+            ("scope", "Scope"),
+            ("mode", "Mode"),
+            ("models", "Models"),
+            ("tasks", "Tasks"),
+            ("routines", "Routines"),
+            ("machine", "Machine"),
+        ],
+    );
+    assert_eq!(
+        label(cx, "bot-settings-sentence").as_deref(),
+        Some("Changes apply from its next message.")
+    );
+}
+
+#[gpui_kit::test]
+fn new_bot_fields_stand_apart_by_the_field_gap(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    stand_apart(cx, &["new-bot-name", "new-bot-look"]);
+    click(&shell, cx, "new-bot-look-kind-face");
+    stand_apart(cx, &["new-bot-colour", "new-bot-look-kind-field-label"]);
+    stand_apart(cx, &["new-bot-look-kind", "new-bot-face-field-label"]);
+}
+
+#[gpui_kit::test]
+fn bot_settings_fields_stand_apart_by_the_field_gap(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(
+        &user,
+        "Ada",
+        json!({"icon": {"name": "bell", "colour": "teal"}}),
+    );
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    stand_apart(cx, &["bot-settings-name", "bot-settings-look"]);
+    stand_apart(cx, &["bot-settings-home", "bot-settings-scope-field"]);
+    stand_apart(
+        cx,
+        &["bot-settings-colour", "bot-settings-look-kind-field-label"],
+    );
+    stand_apart(
+        cx,
+        &["bot-settings-look-kind", "bot-settings-icon-field-label"],
+    );
+}
+
+#[gpui_kit::test]
+fn the_look_is_one_choice_beside_its_big_preview(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    let look = bounds(cx, "new-bot-look").expect("the look");
+    for inside in [
+        "new-bot-look-preview",
+        "new-bot-colour-field-label",
+        "new-bot-look-kind-field-label",
+    ] {
+        let b = bounds(cx, inside).unwrap();
+        assert!(look.contains(&b.origin), "{inside} in the look");
+    }
+    let name = bounds(cx, "new-bot-name").unwrap();
+    assert!(!look.contains(&name.origin), "the name above it");
+    let preview = bounds(cx, "new-bot-look-preview").unwrap();
+    assert!(f32::from(preview.size.width) >= 64., "big: {preview:?}");
+    let colour = bounds(cx, "new-bot-colour").unwrap();
+    assert!(
+        colour.origin.x > preview.origin.x + preview.size.width,
+        "beside it"
+    );
+}
+
+#[gpui_kit::test]
+fn each_kind_shows_only_its_control(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    // A new bot is a colour: no control under the kind.
+    only_control_of(cx, "new-bot", "colour");
+    assert!(shown(cx, "new-bot-colour"), "the swatches, always");
+    for kind in ["face", "icon", "picture", "colour"] {
+        click(&shell, cx, &format!("new-bot-look-kind-{kind}"));
+        only_control_of(cx, "new-bot", kind);
+        assert!(shown(cx, "new-bot-colour"), "the swatches under {kind}");
+    }
+}
+
+#[gpui_kit::test]
+fn switching_kind_clears_the_other(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
+    click(&shell, cx, "new-bot-look-kind-face");
+    click(&shell, cx, "new-bot-face-egg");
+    assert!(dialog.update(cx, |d, _| d.look().face) > 0);
+    click(&shell, cx, "new-bot-look-kind-icon");
+    let look = dialog.update(cx, |d, _| d.look().clone());
+    assert_eq!(look.face, 0, "the face cleared");
+    assert!(look.icon > 0, "an icon chosen");
+    click(&shell, cx, "new-bot-look-kind-colour");
+    let look = dialog.update(cx, |d, _| d.look().clone());
+    assert_eq!((look.face, look.icon), (0, 0), "a colour alone");
+    assert!(look.picture.is_none());
+}
+
+#[gpui_kit::test]
+fn the_settings_open_on_the_bots_current_kind(cx: &mut TestAppContext) {
+    let user = user();
+    let icon = made(
+        &user,
+        "Ada",
+        json!({"icon": {"name": "bell", "colour": "teal"}}),
+    );
+    let face = made(
+        &user,
+        "Grace",
+        json!({"face": {"head": "egg", "colour": "teal"}}),
+    );
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &icon, cx);
+    only_control_of(cx, "bot-settings", "icon");
+    assert_eq!(
+        selected(cx, "bot-settings-colour-teal"),
+        Some(true),
+        "its colour"
+    );
+    shell.update_in(cx, |shell, _, cx| {
+        shell
+            .bot_settings_dialog()
+            .update(cx, |dialog, cx| dialog.close(cx))
+    });
+    settle(&shell, cx);
+    open_settings(&shell, &face, cx);
+    only_control_of(cx, "bot-settings", "face");
+    assert_eq!(selected(cx, "bot-settings-face-egg"), Some(true));
+}
+
+#[gpui_kit::test]
+fn the_face_tiles_offer_the_ten_heads_and_the_chosen_one_is_shown_big(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    click(&shell, cx, "new-bot-look-kind-face");
+    for head in flottille_core::bot::FACE_HEADS {
+        let tile = format!("new-bot-face-{head}");
+        let b = bounds(cx, &tile).unwrap_or_else(|| panic!("{tile} drawn"));
+        assert!(
+            f32::from(b.size.width) >= 32. && f32::from(b.size.height) >= 32.,
+            "{tile} readable: {b:?}"
+        );
+        assert!(
+            seen(format!("{tile}-face-shape")).is_some(),
+            "{tile} draws its head"
+        );
+    }
+    click(&shell, cx, "new-bot-face-cloud");
+    assert_eq!(selected(cx, "new-bot-face-cloud"), Some(true), "ringed");
+    assert_eq!(selected(cx, "new-bot-face-squircle"), Some(false));
+    let hero = bounds(cx, "new-bot-face-preview").expect("the chosen face, shown");
+    assert!(f32::from(hero.size.width) >= 64., "big: {hero:?}");
+    let at = seen("new-bot-face-preview-shape").expect("a head drawn");
+    assert_eq!(flottille_core::bot::FACE_HEADS[at as usize], "cloud");
+}
+
+#[gpui_kit::test]
+fn an_icon_look_is_made_on_the_bots_colour(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    click(&shell, cx, "new-bot-colour-teal");
+    click(&shell, cx, "new-bot-look-kind-icon");
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    let bot = created(&user);
+    assert_eq!(
+        bot["look"]["icon"]["colour"], "teal",
+        "the icon on its colour: {bot:#}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_role_says_the_gate_stays_the_users(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    assert_eq!(
+        label(cx, "new-bot-role-field-hint").as_deref(),
+        Some(flottille_window::bots::GATE_STAYS_YOURS)
+    );
+    shell.update_in(cx, |shell, _, cx| {
+        shell
+            .new_bot_dialog()
+            .update(cx, |dialog, cx| dialog.close(cx))
+    });
+    settle(&shell, cx);
+    open_settings(&shell, &id, cx);
+    assert_eq!(
+        label(cx, "bot-settings-role-field-hint").as_deref(),
+        Some(flottille_window::bots::GATE_STAYS_YOURS)
+    );
+}
+
+#[gpui_kit::test]
+fn the_scope_switch_off_unfolds_the_projects_as_chips_sent_at_creation(cx: &mut TestAppContext) {
+    let user = user();
+    let folder = user.path("work/site");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "site\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "site"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    assert_eq!(
+        selected(cx, "new-bot-scope-all"),
+        Some(true),
+        "all, at first"
+    );
+    assert!(!shown(cx, "new-bot-scope-list"), "no projects while all");
+    click(&shell, cx, "new-bot-scope-all");
+    assert!(shown(cx, "new-bot-scope-list"), "the projects unfold");
+    let search = shell.read_with(cx, |shell, cx| {
+        shell.new_bot_dialog().read(cx).scope_search().clone()
+    });
+    open_picker(&shell, &search, cx);
+    until(&shell, cx, "site offered", |cx| {
+        shown(cx, "new-bot-scope-projects-item-site")
+    });
+    click(&shell, cx, "new-bot-scope-projects-item-site");
+    assert!(shown(cx, "new-bot-scope-projects-chip-site"), "a chip");
+    // A click outside the menu closes it, and does no more.
+    click(&shell, cx, "new-bot-dialog-title");
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    let bot = created(&user);
+    let mut scope: Vec<String> = serde_json::from_value(bot["scope"].clone()).unwrap();
+    scope.sort();
+    assert_eq!(scope, ["app", "site"], "the chips and its home: {bot:#}");
+}
+
+#[gpui_kit::test]
+fn the_mode_is_radios_on_the_mode_of_new_sessions_sent_at_creation(cx: &mut TestAppContext) {
+    let user = user();
+    user.call("provider.set_new_session_mode", json!({"mode": "ask"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the mode of new sessions read", |cx| {
+        shell.read_with(cx, |shell, _| {
+            shell.providers().new_session_mode.as_deref() == Some("ask")
+        })
+    });
+    open_new_bot(&shell, cx);
+    assert_eq!(
+        selected(cx, "new-bot-mode-ask"),
+        Some(true),
+        "as new sessions"
+    );
+    for mode in ["ask", "auto", "full"] {
+        assert!(
+            shown(cx, &format!("new-bot-mode-{mode}")),
+            "{mode}, with its line"
+        );
+    }
+    click(&shell, cx, "new-bot-mode-full");
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    assert_eq!(created(&user)["mode"], "full");
+}
+
+#[gpui_kit::test]
+fn the_models_are_chosen_with_the_model_choice_and_say_what_the_default_is(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    until(&shell, cx, "the models known", |cx| {
+        label(cx, "new-bot-bot-model-model").is_some_and(|said| said.contains("fake-small"))
+    });
+    // Left alone, the model that runs is said by its name, marked.
+    for picker in ["new-bot-bot-model-model", "new-bot-sessions-model-model"] {
+        assert_eq!(
+            label(cx, picker).as_deref(),
+            Some("Claude · fake-small · recommended"),
+            "{picker}"
+        );
+    }
+    click(&shell, cx, "new-bot-bot-model-model");
+    click(&shell, cx, "new-bot-bot-model-model-claude-fake-large");
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    let bot = created(&user);
+    assert_eq!(bot["models"]["bot"], "fake-large", "{bot:#}");
+    assert_eq!(bot["models"]["sessions"], Value::Null, "its default");
+}
+
+#[gpui_kit::test]
+fn the_settings_change_the_bots_own_model(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    until(&shell, cx, "the models known", |cx| {
+        label(cx, "bot-settings-bot-model-model").is_some_and(|said| said.contains("fake-small"))
+    });
+    for picker in [
+        "bot-settings-bot-model-model",
+        "bot-settings-sessions-model-model",
+        "bot-settings-helpers-model-model",
+    ] {
+        assert!(shown(cx, picker), "{picker}");
+    }
+    click(&shell, cx, "bot-settings-bot-model-model");
+    click(&shell, cx, "bot-settings-bot-model-model-claude-fake-large");
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "its model kept", |_| {
+        user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["models"]["bot"] == "fake-large"
+    });
+}
+
+/// Each of `ids`, in the order the dialog draws them, starts under the bottom of the one before:
+/// nothing overlaps.
+fn none_overlaps(cx: &mut VisualTestContext, ids: &[&str]) {
+    for pair in ids.windows(2) {
+        let a = bounds(cx, pair[0]).unwrap_or_else(|| panic!("{} drawn", pair[0]));
+        let b = bounds(cx, pair[1]).unwrap_or_else(|| panic!("{} drawn", pair[1]));
+        assert!(
+            f32::from(b.origin.y) >= f32::from(a.origin.y + a.size.height) - 0.5,
+            "{} ({a:?}) overlaps {} ({b:?})",
+            pair[1],
+            pair[0]
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn nothing_in_the_settings_overlaps_the_routines_line_least_of_all(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(
+        &user,
+        "Ada",
+        json!({"face": {"head": "eared", "colour": "blue"}}),
+    );
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    none_overlaps(
+        cx,
+        &[
+            "bot-settings-name-look-section-title",
+            "bot-settings-name",
+            "bot-settings-look",
+            "bot-settings-role-section-title",
+            "bot-settings-role",
+            "bot-settings-scope-section-title",
+            "bot-settings-home",
+            "bot-settings-scope-field",
+            "bot-settings-mode-section-title",
+            "bot-settings-mode",
+            "bot-settings-models-section-title",
+            "bot-settings-bot-model-model",
+            "bot-settings-helpers-model-model",
+            "bot-settings-tasks-section-title",
+            "bot-settings-stale-days",
+            "bot-settings-routines-section-title",
+            "bot-settings-routines-none",
+            "bot-settings-machine-section-title",
+            "bot-settings-machine",
+        ],
+    );
+    none_overlaps(
+        cx,
+        &[
+            "bot-settings-colour",
+            "bot-settings-look-kind-field-label",
+            "bot-settings-look-kind",
+            "bot-settings-face-field-label",
+            "bot-settings-face",
+        ],
+    );
+}
+
+#[gpui_kit::test]
+fn the_settings_body_scrolls_to_its_last_section_above_the_buttons(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    open_settings(&shell, &id, cx);
+    let save = bounds(cx, "bot-settings-save").expect("the buttons");
+    let body = bounds(cx, "bot-settings-name-look-section-block").unwrap();
+    for _ in 0..12 {
+        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: body.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        step(&shell, cx);
+    }
+    settle(&shell, cx);
+    let last = bounds(cx, "bot-settings-machine-section-block").unwrap();
+    assert!(
+        last.origin.y + last.size.height <= save.origin.y,
+        "the last section ({last:?}) in sight above the buttons ({save:?})"
+    );
+    assert_eq!(
+        bounds(cx, "bot-settings-save"),
+        Some(save),
+        "the buttons stay"
+    );
+}
+
+#[gpui_kit::test]
+fn the_days_before_a_task_counts_as_not_moving_are_a_short_list(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    user.call("bot.set", json!({"bot": id, "stale_days": 10}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    assert_eq!(
+        label(cx, "bot-settings-stale-days").as_deref(),
+        Some("10 days"),
+        "a value kept that is not in the list, as itself"
+    );
+    click(&shell, cx, "bot-settings-stale-days");
+    let offered: Vec<u32> = (1..=30)
+        .filter(|days| shown(cx, &format!("bot-settings-stale-days-{days}")))
+        .collect();
+    assert_eq!(offered, [1, 2, 3, 5, 7, 10, 14, 30]);
+    click(&shell, cx, "bot-settings-stale-days-7");
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "seven days kept", |_| {
+        user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["stale_days"] == 7
+    });
+}
+
+/// Focuses the field `search` of a picker of chips: the caret coming to it opens its menu.
+fn open_picker(
+    shell: &Entity<Shell>,
+    search: &Entity<gpui_kit::base::input::InputState>,
+    cx: &mut VisualTestContext,
+) {
+    let search = search.clone();
+    cx.update(|window, cx| window.blur(cx));
+    settle(shell, cx);
+    cx.update(|window, cx| {
+        let focus = gpui_kit::Focusable::focus_handle(search.read(cx), cx);
+        window.focus(&focus, cx);
+    });
+    settle(shell, cx);
+}
+
+#[gpui_kit::test]
+fn the_efforts_chosen_with_the_models_are_sent(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    until(&shell, cx, "the efforts known", |cx| {
+        shown(cx, "new-bot-bot-model-effort")
+    });
+    // It unfolds beside the model once the efforts are known: clicked once it is in place.
+    settle(&shell, cx);
+    click(&shell, cx, "new-bot-bot-model-effort");
+    click(&shell, cx, "new-bot-bot-model-effort-high");
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    let bot = created(&user);
+    assert_eq!(bot["models"]["bot_effort"], "high", "{bot:#}");
+}
+
+#[gpui_kit::test]
+fn the_icons_are_a_row_of_tiles_and_a_click_picks_one(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    click(&shell, cx, "new-bot-look-kind-icon");
+    let first = bounds(cx, "new-bot-icon-terminal").expect("a tile");
+    let second = bounds(cx, "new-bot-icon-service").expect("another");
+    assert_eq!(first.origin.y, second.origin.y, "in one row");
+    click(&shell, cx, "new-bot-icon-bell");
+    assert_eq!(selected(cx, "new-bot-icon-bell"), Some(true), "ringed");
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    assert_eq!(created(&user)["look"]["icon"]["name"], "bell");
+}
+
+#[gpui_kit::test]
+fn the_head_tiles_are_awake(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    click(&shell, cx, "new-bot-look-kind-face");
+    for head in flottille_core::bot::FACE_HEADS {
+        let said = label(cx, &format!("new-bot-face-{head}-face"));
+        assert_ne!(said.as_deref(), Some("Asleep"), "{head} awake");
+    }
+}
+
+#[gpui_kit::test]
+fn the_name_is_as_wide_as_the_role(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    let name = bounds(cx, "new-bot-name").unwrap();
+    let role = bounds(cx, "new-bot-role").unwrap();
+    assert_eq!(name.size.width, role.size.width);
+}
+
+#[gpui_kit::test]
+fn a_section_holds_its_title_sentence_and_first_field_close(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    let between = |cx: &mut VisualTestContext, a: &str, b: &str| gap(cx, a, b);
+    assert!(
+        between(
+            cx,
+            "new-bot-name-look-section-title",
+            "new-bot-name-look-section-sentence"
+        ) <= 4.5,
+        "the sentence right under the title"
+    );
+    let first = between(
+        cx,
+        "new-bot-name-look-section-sentence",
+        "new-bot-name-field-label",
+    );
+    assert!(
+        (first - 12.).abs() < 0.5,
+        "the first field 12 px under: {first}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_mode_is_the_kits_rows_of_a_choice(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    for mode in ["ask", "auto", "full"] {
+        assert!(
+            label(cx, &format!("new-bot-mode-{mode}-line")).is_some(),
+            "{mode} says what it means"
+        );
+    }
+    click(&shell, cx, "new-bot-mode-ask");
+    assert_eq!(selected(cx, "new-bot-mode-ask"), Some(true));
+    assert_eq!(selected(cx, "new-bot-mode-auto"), Some(false));
+}

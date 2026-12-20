@@ -60,7 +60,7 @@ fn note(id: &ElementId, value: f32) {
     });
 }
 
-fn note_colour(id: &ElementId, colour: Hsla) {
+pub(crate) fn note_colour(id: &ElementId, colour: Hsla) {
     COLOURS.with(|seen| {
         let mut seen = seen.borrow_mut();
         if seen.len() >= MOST && !seen.contains_key(id) {

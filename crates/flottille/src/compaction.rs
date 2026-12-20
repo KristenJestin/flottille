@@ -887,6 +887,8 @@ pub struct Live {
     /// The bots in a turn of their compaction's, which nobody sees: what they say and do is kept
     /// and marked `quiet`.
     quiet: crate::locks::Lock<HashSet<String>>,
+    /// The bots that compact as the daemon stops, once picked (`bot::picked_at_stop`).
+    at_stop: crate::locks::Lock<Option<Vec<String>>>,
 }
 
 /// A handoff asked of an agent: the message that asks it, and the context it had then.
@@ -1141,11 +1143,17 @@ fn expiry(daemon: &Daemon, agent: &Agent, settings: &Settings) -> Option<u64> {
     if settings.compactor.as_ref().is_none_or(|c| c.picked) {
         return None;
     }
-    let lifetime = (providers::get(&agent.provider)?.cache_lifetime)();
     let (used, _) = usage(daemon, &agent.id)?;
     if used < settings.minimum || floor(daemon, &agent.id).is_some_and(|floor| used <= floor) {
         return None;
     }
+    cache_expires(daemon, agent)
+}
+
+/// When the agent's prompt cache expires, by the store's clock: none when the lifetime of its
+/// provider's cache is not established, or before its first turn ended.
+fn cache_expires(daemon: &Daemon, agent: &Agent) -> Option<u64> {
+    let lifetime = (providers::get(&agent.provider)?.cache_lifetime)();
     // Its last request is its last turn's.
     let last = daemon
         .read(|store| store.last_agent_events(&agent.id, "agent.turn_ended", 1))
@@ -1153,6 +1161,13 @@ fn expiry(daemon: &Daemon, agent: &Agent, settings: &Settings) -> Option<u64> {
         .into_iter()
         .next()?;
     expires_at(lifetime, last.at)
+}
+
+/// Whether `now` is within the margin before `expires`: the moment Flottille compacts an agent at
+/// rest, never once its cache expired (a machine that was off finds every cache cold, nothing
+/// would be saved).
+fn inside_margin(settings: &Settings, expires: u64, now: u64) -> bool {
+    expires.saturating_sub(settings.margin * 60_000) <= now && now < expires
 }
 
 /// When a cache written at `last` (ms) expires: none when its lifetime (s) is unknown.
@@ -1164,9 +1179,7 @@ fn expires_at(lifetime: Option<u64>, last: u64) -> Option<u64> {
 /// before its cache expires (never once it expired), when the user asked for it, and once expired,
 /// the event that tells the window to offer its composer's toggle.
 pub fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64) {
-    // A bot is compacted its own way, at the end of a turn while its cache is warm.
     if agent.state != AgentState::Idle
-        || agent.role == crate::roles::BOT.name
         || daemon
             .compactions
             .phases
@@ -1179,16 +1192,18 @@ pub fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64) {
     let Ok(settings) = settings(daemon) else {
         return;
     };
+    // A bot is compacted its own way, at the same moment.
+    if agent.role == crate::roles::BOT.name {
+        return bot::at_rest(daemon, agent, now, &settings);
+    }
     let Some(expires) = expiry(daemon, agent, &settings) else {
         return;
     };
     let queued = daemon
         .read(|store| store.deliveries(&agent.id, "queued"))
         .unwrap_or_default();
-    // Only while the cache is still warm: once expired the compaction saves nothing (the machine
-    // was off, the first sweep sees every cache cold), and the next message decides (`before_turn`).
-    let inside_margin = expires.saturating_sub(settings.margin * 60_000) <= now && now < expires;
-    if settings.before_expiry && queued.is_empty() && inside_margin {
+    // Once expired, the next message decides (`before_turn`).
+    if settings.before_expiry && queued.is_empty() && inside_margin(&settings, expires, now) {
         start(daemon, &agent.id);
         return;
     }

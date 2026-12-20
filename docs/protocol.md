@@ -448,8 +448,10 @@ for each gap, which `flottille doctor` adds to its warnings.
 
 ### `daemon.stop`
 
-No parameters. The result is `{"stopping": true}`; the daemon then emits `daemon.stopping`,
-removes its socket, lets the subscribers receive what remains, closes every connection and exits.
+No parameters. The result is `{"stopping": true, "compacting": <bool>}`, `compacting` when bots,
+picked now, compact before it goes (`docs/bots.md`, "Its compaction": 90 seconds in all); the
+daemon then removes its socket, stops everything but those bots, emits `daemon.stopping`, lets them
+compact, lets the subscribers receive what remains, closes every connection and exits.
 
 ### `events.watch`
 
@@ -3760,7 +3762,8 @@ result:
 - `stale_days`: the days after which an open task of the bot's that has not moved wakes it, and
   again at each such period (`docs/bots.md`, "Tasks that do not move"); 3 until set.
 
-- `look`: `{"colour": "#rrggbb"}`, `{"icon": "<name>"}` (an icon of the window's set),
+- `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
+  a colour of the palette below; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
   to an agent, or `{"face": {"head", "colour"}}`, a head of `squircle`, `dome`, `pill`, `circle`,
   `hexagon`, `tv`, `bean`, `egg`, `eared`, `cloud` in a colour of `grey`, `red`, `orange`,
@@ -3783,7 +3786,10 @@ its conversation by the bot's id; the others answer `not-found`: a bot is no ses
 `{"name", "look", "role"?, "picture"?, "mode"?, "home"?, "models"?, "scope"?, "default"?}` →
 `{"bot"}`. `picture` is the picture of a `{"picture": true}` look, in base64. Its role is empty
 when none is given; its home project the first registered, its scope all projects, its mode the
-one new sessions start in. Its agent
+one new sessions start in. `models` is `{"bot"?, "sessions"?, "helpers"?, "bot_effort"?,
+"sessions_effort"?, "helpers_effort"?}`: the model it runs on and the defaults of the sessions
+and helpers it launches, each its provider's default when left out, and the effort of each, the
+model's own when left out (`bot.set` takes the same, whole; a new `bot` model is taken by its next process). Its agent
 record is made at once, at rest: no process runs until it has something to answer.
 
 #### `bot.list`
@@ -4293,6 +4299,12 @@ the writer's settings change or its provider is ready, or at `memory.file_now`
 `{"ms"}`. Only when the daemon runs with `FLOTTILLE_TEST_CLOCK` set (`docs/agents.md`, "For tests
 and development"); otherwise `unknown-method`. Moves the daemon's clock `ms` milliseconds ahead and
 runs the sweep at once: `{"now"}`, the clock's time.
+
+### `test.restart`
+
+No parameters. Only in a test build run with `FLOTTILLE_TEST_CLOCK` set; otherwise
+`unknown-method`. A restart to update as Restart now asks it, nothing staged: the daemon stops (its
+bots compacting first, `daemon.stop`) and starts again from its own binary. `{}`.
 
 ### `test.travel`, `test.travel_back`
 

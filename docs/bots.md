@@ -300,14 +300,19 @@ for, its next steps. No types. The user can read it and never has to.
 
 ## Its memory
 
-Three kinds of memory, each with one role (`docs/memory.md`, "A bot's memory"): a project's,
-shared by the project's sessions and bots, where a bot's note about the project goes, tagged with
-the bot ("noted by Dev"); the global memory, read by every session and every bot; and **its own**,
-what concerns its role and way of working, which only it reads. The memory writer sorts each of its
-notes into one of them. It recalls from the projects of its scope, the global memory and its own;
-its notes count 20 a day; its digest is built when it is made and again at each new session. Its
-notebook is not memory. Removing the bot removes its own memory; what it noted in a project's memory stays
-there, still "noted by" it.
+Three kinds of memory, each with one role (`docs/memory.md`, "A bot's memory"): a project's, shared
+by the project's sessions and bots; the global memory, read by every session and every bot; and
+**its own**, how it works for the user, which only it reads. Its notes go to its own memory, even
+those that name a project (only what holds for the user anywhere may go to the global one); nothing
+of its notes is filed into a project's memory, and the memory writer judges a duplicate against its
+own memory alone. Its Memory page says what is pending: its notes waiting to be filed, why when a
+batch failed, and File now, which files every note waiting. It recalls from the projects of its
+scope, the global memory and its own; its notes count 20 a day; its digest is built when it is made
+and again at each new session, and holds durable facts only: the user's preferences, its own memory
+whole, the decisions, lessons, conventions and answers of the projects of its scope, the global
+memory's, never the records of events (`docs/memory.md`, "A bot's memory"). Its page shows it folded
+and closed, under "What it remembers". Its notebook is not memory. Removing the bot removes its own
+memory.
 
 ## Its compaction
 
@@ -315,8 +320,8 @@ A bot lives for months, and its compaction is invisible: the user almost never s
 nothing they said nor anything that waits is lost in it (`docs/research/bot.md`, "Compaction,
 invisible"). It is Flottille's own for a bot, whatever the compaction model and **Summary
 written by** say (`docs/design.md` §5.8): the bot writes its checkpoint itself, and none of a
-session's ways of compacting applies to it (no compactor, no handoff, no cut turn, nothing around
-its cache's expiry).
+session's ways of compacting applies to it (no compactor, no handoff, no cut turn, no **Compact a
+session resumed after its cache expired**).
 
 - **When**: at rest, at the end of a turn, while its cache is warm, never in a turn: once its
   context passes the threshold or the maximum size of §5.8 (with **Automatic** on) and grew past
@@ -325,6 +330,28 @@ its cache's expiry).
   new session waits on them, their cards and notifications still open, the answer its next prompt
   as before ("Its questions"). There is no compaction by hand: its page
   has no control for it, and `agent.compact`, which drives sessions, refuses a bot.
+- **Before its cache goes cold**, a bot whose context is **worth it** compacts the same way,
+  memory first, so that its next turn does not read its whole context again at full price:
+  - at rest, nothing waiting for it, the **margin** of §5.8 before its cache expires (the moment a
+    session would, with **Automatic** on, whatever **Compact before the cache expires** says),
+    never once it expired;
+  - **when the daemon stops** (`flottille daemon stop`, the machine shutting down, a restart to
+    update; closing the window is not a stop): everything else stops first (the other agents,
+    the runs, the sweep, the routines, the link), then every bot at rest that is worth it, picked
+    when the stop is asked, compacts, its new session's first turn included, the daemon serving
+    its tools alone. **90 seconds in all, the bots in parallel**: one still at it then is cut, its
+    turn cancelled and its compaction failed (quietly), and it starts cold in the session it had,
+    nothing lost; a second signal cuts it at once. `daemon stop` waits for it; a command or the
+    window that finds the daemon meanwhile waits for it to go and starts a new one, saying
+    "Flottille is finishing, starting in a moment…" (the window, "Restarting in a moment…"),
+    never "already running".
+
+  **Worth it** is one rule for both: its context passed **a third** of the size that compacts it
+  (the threshold's share of its window, or the maximum size), and grew past where its session
+  started and its last failed compaction as above. A third, because a bot past it reads at least
+  that again cold, where its new session starts from a small part of it (its instructions, its
+  checkpoint, a few messages); below it, a compaction would cost about what it saves, and a bot
+  just started or just compacted is left as it is.
 - **Memory first**: a message of Flottille's, its next prompt alone, asks it to file what should
   last (`memory note`), bring its notebook and its tasks up to date, then answer with its
   checkpoint; it is given its previous checkpoint, to update rather than start over, and what
@@ -403,14 +430,15 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 ## Its settings
 
 - **Name**, one line of 40 characters at most.
-- **Look**: a colour, an icon of the window's set, a picture, kept as a 128 px square PNG and
+- **Look**: a colour, an icon of the window's set on that colour, a picture, kept as a 128 px square PNG and
   never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
   bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
   teal, blue, purple; no free colour), with a mouth or not (none by default), drawn by the window
   ("Its face").
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
-- **Models**: of the sessions it launches, of its helpers.
+- **Models**: its own (the model it runs on; a new one is taken by its next process), of the
+  sessions it launches, of its helpers; each its provider's default when left unsaid.
 - **Home project**: the first registered when it is made.
 - **Scope**: All projects, or a list of them, its home always among them ("Its scope").
 - **Tasks that do not move**: after how many days a task counts as not moving, 3 by default

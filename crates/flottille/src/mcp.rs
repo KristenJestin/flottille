@@ -1041,6 +1041,7 @@ const SERVED: [Definition; 42] = [
                 "home": {"type": "string", "description": "The project whose main checkout it works in."},
                 "scope": {"description": "\"all\", or a list of projects.", "anyOf": [{"type": "string", "enum": ["all"]}, {"type": "array", "items": {"type": "string"}}]},
                 "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
+                "model": {"type": "string", "description": "A model of the provider it runs on; the provider's default when left out."},
                 "look": {"type": "object", "description": format!(
                     "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {}; \"mouth\": true gives it a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
                     flottille_core::bot::FACE_HEADS.join(", "),
@@ -2673,7 +2674,8 @@ fn say_outdated(daemon: &Daemon, agent: &str, outdated: bool) {
 
 type Body = BoxBody<Bytes, Infallible>;
 
-/// Serves the listener until the daemon stops.
+/// Serves the listener until the daemon is done (`closed`): while it stops, for the bots that
+/// compact before it goes alone.
 pub async fn serve(
     daemon: Arc<Daemon>,
     listener: TcpListener,
@@ -2747,6 +2749,16 @@ async fn respond(
     }
     // The handlers read the grant again, as it is when they answer.
     match daemon.mcp.grant(request.headers()) {
+        // Only the bots that compact before it goes are served by a daemon that stops.
+        Ok(grant)
+            if daemon.is_stopping()
+                && !crate::compaction::bot::compacting_at_stop(daemon, &grant.agent) =>
+        {
+            answer(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error": "Flottille is stopping"}),
+            )
+        }
         Ok(_) => service.handle(request).await,
         Err(served) => {
             daemon.mcp.log_refusal(served);

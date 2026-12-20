@@ -386,13 +386,32 @@ fn more_of_its_own(left: usize, _: u64) -> String {
     format!("… and {left} more: `memory recall` with `scope` bot")
 }
 
-fn more_of_its_projects(left: usize, now: u64) -> String {
-    more_of_the_project(left, now)
+fn more_of_its_projects(left: usize, _: u64) -> String {
+    format!("… and {left} more: `memory recall` with `scope` project, by words or `type`")
+}
+
+fn more_of_the_global(left: usize, _: u64) -> String {
+    format!("… and {left} more: `memory recall` with `scope` global")
+}
+
+/// The types of what Flottille records as it happens: the activity of the work, which a bot
+/// follows through its wakes and reports, never memory to carry for months.
+const EVENTS: [&str; 4] = ["session", "request", "pull", "ticket"];
+
+/// Whether an entry is durable enough for a bot's digest: a solid one that is no record of an
+/// event (a decision, a lesson, a convention, a fact, an answer of the user), or one the user
+/// pinned.
+pub fn durable(entry: &Entry, rewritten: bool) -> bool {
+    if entry.by == "flottille" && EVENTS.contains(&entry.kind.as_str()) {
+        return false;
+    }
+    solid(entry, rewritten) || (entry.pinned && entry.state == "current")
 }
 
 /// The digest of a bot (`docs/memory.md`, "A bot's memory"): the user's preferences, its own
-/// memory, then the projects of its scope of the last 7 days, each line saying its project. Built
-/// when it is made and again at each compaction, as of then; `None` when it is given none.
+/// memory whole, the durable entries of the projects of its scope, each line saying its project, then
+/// the global memory's, each part newest first. Built when it is made and again at each
+/// compaction, as of then; `None` when it is given none.
 pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<String> {
     if !super::on_in(daemon, &bot.home) {
         return None;
@@ -418,45 +437,74 @@ pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<S
             ..Filter::default()
         },
     );
-    let mut projects = crate::memory_tool::projects_of(daemon, bot).into_iter();
-    let recent = match projects.next() {
-        Some(first) => read_all(
+    // What the user and the writer wrote, and the user's answers: never the records of events,
+    // which would be read only to be left out.
+    let mut projects = Vec::new();
+    let mut scope = crate::memory_tool::projects_of(daemon, bot).into_iter();
+    if let Some(first) = scope.next() {
+        let of_scope = |filter: Filter| Filter {
+            project: Some(first.clone()),
+            projects: scope.clone().collect(),
+            scope: Some("project".into()),
+            ..filter
+        };
+        for by in ["user", "writer"] {
+            projects.extend(read_all(
+                daemon,
+                of_scope(Filter {
+                    by: Some(by.into()),
+                    ..Filter::default()
+                }),
+            ));
+        }
+        projects.extend(read_all(
             daemon,
-            Filter {
-                project: Some(first),
-                projects: projects.collect(),
-                scope: Some("project".into()),
-                since: Some(now.saturating_sub(RECENT_DAYS * DAY)),
+            of_scope(Filter {
+                kind: Some("answer".into()),
                 ..Filter::default()
-            },
-        ),
-        None => Vec::new(),
-    };
+            }),
+        ));
+        projects.sort_by_key(|entry| std::cmp::Reverse((entry.at, entry.n)));
+        projects.dedup_by(|a, b| a.id == b.id);
+    }
+    let global = read_all(
+        daemon,
+        Filter {
+            scope: Some("global".into()),
+            ..Filter::default()
+        },
+    );
     let rewritten = |entry: &Entry| {
         entry.corrected
             && daemon
                 .read(|store| store.memory_rewritten(&entry.id))
                 .unwrap_or(false)
     };
-    let solid_of = |entries: &[Entry]| -> Vec<(Entry, bool)> {
+    let of = |entries: &[Entry], keep: fn(&Entry, bool) -> bool| -> Vec<(Entry, bool)> {
         entries
             .iter()
             .map(|entry| (entry.clone(), rewritten(entry)))
-            .filter(|(entry, rewritten)| solid(entry, *rewritten))
+            .filter(|(entry, rewritten)| keep(entry, *rewritten))
             .collect()
     };
-    let (user, own, recent) = (solid_of(&user), solid_of(&own), solid_of(&recent));
+    // Its own memory is its working knowledge, what it noted itself included: all of it.
+    let (user, own) = (
+        of(&user, solid),
+        of(&own, |entry, _| entry.state == "current"),
+    );
+    let (projects, global) = (of(&projects, durable), of(&global, durable));
     let all: Vec<&Entry> = user
         .iter()
         .chain(&own)
-        .chain(&recent)
+        .chain(&projects)
+        .chain(&global)
         .map(|(entry, _)| entry)
         .collect();
     let stale = stale(daemon, &all).await;
-    let lines = |entries: &[(Entry, bool)]| -> Vec<Said> {
+    let lines = |entries: &[(Entry, bool)], also: &HashSet<String>| -> Vec<Said> {
         entries
             .iter()
-            .filter(|(entry, _)| !stale.contains(&entry.id))
+            .filter(|(entry, _)| !stale.contains(&entry.id) && !also.contains(&entry.id))
             .map(|(entry, rewritten)| Said {
                 at: entry.at,
                 kind: entry.kind.clone(),
@@ -467,21 +515,29 @@ pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<S
             })
             .collect()
     };
+    let none = HashSet::new();
+    // A preference the user part said is not said again.
+    let said: HashSet<String> = user.iter().map(|(entry, _)| entry.id.clone()).collect();
     let parts = [
         Part {
             heading: "The user".into(),
-            lines: lines(&user),
+            lines: lines(&user, &none),
             more: more_of_the_user,
         },
         Part {
             heading: "Your own memory".into(),
-            lines: lines(&own),
+            lines: lines(&own, &none),
             more: more_of_its_own,
         },
         Part {
-            heading: format!("Your projects, the last {RECENT_DAYS} days"),
-            lines: lines(&recent),
+            heading: "Your projects".into(),
+            lines: lines(&projects, &none),
             more: more_of_its_projects,
+        },
+        Part {
+            heading: "The global memory".into(),
+            lines: lines(&global, &said),
+            more: more_of_the_global,
         },
     ];
     compose(&bot.home, now, &parts, size)
@@ -615,6 +671,28 @@ mod tests {
         let mut replaced = recorded.clone();
         replaced.state = "replaced".into();
         assert!(!solid(&replaced, false));
+    }
+
+    #[test]
+    fn a_bots_digest_keeps_durable_entries_and_no_record_of_an_event() {
+        for kind in EVENTS {
+            let mut event = entry("M-1", kind, "flottille", "Merged #212");
+            assert!(solid(&event, false), "{kind}");
+            assert!(!durable(&event, false), "{kind}");
+            event.pinned = true;
+            assert!(!durable(&event, false), "{kind} pinned");
+        }
+        let answer = entry("M-2", "answer", "flottille", "Keep the old endpoint?");
+        assert!(durable(&answer, false));
+        let users = entry("M-3", "decision", "user", "Keep the old endpoint");
+        assert!(durable(&users, false));
+        // An agent's reading, unless the user pinned it.
+        let mut reading = entry("M-4", "lesson", "writer", "The API answers in snake_case");
+        assert!(!durable(&reading, false));
+        reading.pinned = true;
+        assert!(durable(&reading, false));
+        reading.state = "replaced".into();
+        assert!(!durable(&reading, false));
     }
 
     #[test]

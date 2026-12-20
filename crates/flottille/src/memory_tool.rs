@@ -92,21 +92,30 @@ pub(crate) struct Reader {
     /// The session's project; a bot's home.
     pub project: String,
     pub bot: Option<flottille_core::bot::Bot>,
+    /// The memory writer filing a bot's notes: it reads the bot's own memory alone, so that a
+    /// note of the bot is judged against what the bot keeps, never dropped for a project's entry.
+    pub own_only: bool,
 }
 
 impl Reader {
     /// The reader of `grant`: a bot, the memory writer filing a bot's notes (which reads as that
     /// bot), or a session.
     pub fn of(daemon: &Daemon, grant: &Grant) -> Reader {
-        let bot = crate::bots::of_record(daemon, &grant.agent).or_else(|| {
-            crate::memory_writer::bot_of_run(&grant.agent)
-                .and_then(|bot| crate::bots::of_record(daemon, &bot))
-        });
+        let (bot, own_only) = match crate::bots::of_record(daemon, &grant.agent) {
+            Some(bot) => (Some(bot), false),
+            None => {
+                let bot = crate::memory_writer::bot_of_run(&grant.agent)
+                    .and_then(|bot| crate::bots::of_record(daemon, &bot));
+                let own_only = bot.is_some();
+                (bot, own_only)
+            }
+        };
         Reader {
             project: bot
                 .as_ref()
                 .map_or_else(|| grant.place.project.clone(), |bot| bot.home.clone()),
             bot,
+            own_only,
         }
     }
 
@@ -116,11 +125,17 @@ impl Reader {
         let Some(bot) = &self.bot else {
             return vec![self.project.clone()];
         };
+        if self.own_only {
+            return Vec::new();
+        }
         projects_of(daemon, bot)
     }
 
     /// Whether it reads `entry`.
     fn reads(&self, daemon: &Daemon, entry: &Entry) -> bool {
+        if self.own_only {
+            return entry.bot.is_some() && entry.bot == self.bot.as_ref().map(|bot| bot.id.clone());
+        }
         match (&entry.project, &entry.bot, &self.bot) {
             (Some(project), _, None) => *project == self.project,
             (Some(project), _, Some(_)) => self.projects(daemon).contains(project),
@@ -521,7 +536,10 @@ fn recall(daemon: &Daemon, reader: &Reader, asked: Asked) -> Outcome {
         project: projects.next(),
         projects: projects.collect(),
         bot: reader.bot.as_ref().map(|bot| bot.id.clone()),
-        scope: asked.scope,
+        scope: match reader.own_only {
+            true => Some("bot".into()),
+            false => asked.scope,
+        },
         kind: asked.kind,
         words: asked.words,
         since,
@@ -548,6 +566,7 @@ fn recall(daemon: &Daemon, reader: &Reader, asked: Asked) -> Outcome {
             false => searched.join(", "),
         };
         let read = match &reader.bot {
+            Some(_) if reader.own_only => "the bot's own".to_owned(),
             Some(_) => "the projects of your scope, the global ones and your own".to_owned(),
             None => format!("project {project} and the global ones"),
         };

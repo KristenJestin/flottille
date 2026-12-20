@@ -39,10 +39,6 @@ A global entry names nothing of any project: no name of a project or a repositor
 
 ## A bot's notes
 
-A batch of a bot's notes says so, with the projects of its scope. A bot is someone the user talks to, who works across those projects for months. Its note goes to one of three memories, by what it is about:
+A batch of a bot's notes says so. A bot is someone the user talks to, who works for them across projects for months. What it notes is how it works for the user, so its note goes to **the bot's own memory** (`scope: "bot"`, the default when you leave scope out): how the user wants a thing done (a language, a voice, what to rewrite rather than copy, what stays a draft until validated), where things are, what it may do alone, its habits, even when the note names a project. Only this bot reads it. It has no files.
 
-- **A project's** (`scope: "project"`, with `project: "<name>"`, one of the projects of its scope, its home when left out): anything about that project, as above. The project's sessions read it, and the bot's.
-- **Global** (`scope: "global"`): what is about the user and would hold anywhere, by the rule above.
-- **The bot's own** (`scope: "bot"`): what concerns this bot's role and way of working: how the user wants it to report, what it may do alone, its habits. Only this bot reads it. It has no files.
-
-When in doubt between the bot's own and a project's, it is the project's: what a bot learns about a project serves its sessions too.
+Only what is about the user and would hold anywhere, by the rule above, may go to the global memory (`scope: "global"`). Nothing of a bot's notes goes into a project's memory: a write with `scope: "project"` is refused. When in doubt, it is the bot's own. In a bot's batch, `recall` and `show` read the bot's own memory alone: a note of the bot is judged against what the bot keeps, never dropped for an entry of a project.

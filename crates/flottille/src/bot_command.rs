@@ -223,6 +223,10 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                 params.insert(
                     "models".into(),
                     json!({
+                        "bot": models["bot"].clone(),
+                        "bot_effort": models["bot_effort"].clone(),
+                        "sessions_effort": models["sessions_effort"].clone(),
+                        "helpers_effort": models["helpers_effort"].clone(),
                         "sessions": sessions_model.map_or_else(|| models["sessions"].clone(), Value::from),
                         "helpers": helpers_model.map_or_else(|| models["helpers"].clone(), Value::from),
                     }),
