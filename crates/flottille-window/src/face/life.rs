@@ -686,12 +686,15 @@ impl Life {
         if !still {
             match def.motion {
                 MouthMotion::Breathe { open, narrow } => {
-                    if live {
-                        let b = breath(t, s);
-                        m.top *= 1.0 + open * b;
-                        m.bottom *= 1.0 + open * b;
-                        m.w *= 1.0 - narrow * b;
-                    }
+                    // Still, the "o" opens with the slow breath now and then, as the head does.
+                    let b = if live {
+                        breath(t, s)
+                    } else {
+                        self.still_breath(t)
+                    };
+                    m.top *= 1.0 + open * b;
+                    m.bottom *= 1.0 + open * b;
+                    m.w *= 1.0 - narrow * b;
                 }
                 MouthMotion::Purse {
                     follow,
@@ -982,15 +985,24 @@ impl Life {
             self.idling.event_at = t + self.rand.within(STILL_BREATH_EVERY);
         }
         let mut out = Pose::default();
-        if self.breathing(t) {
-            // As deep as an alive face's breath, from its bottom to its top and back.
-            let b = 2.0 * bump((t - self.idling.event_start) / BREATH_PERIOD);
+        let b = self.still_breath(t);
+        if b > 0.0 {
             out.sy = 0.028 * b;
             out.sx = -0.012 * b;
             out.bob = -0.3 * b;
             out.pitch = 0.04 * b;
         }
         out
+    }
+
+    /// A still face's slow breath at `t`, as deep as an alive face's: from its bottom (0) to its
+    /// top (2) and back, nothing between two.
+    fn still_breath(&self, t: f64) -> f64 {
+        if self.breathing(t) {
+            2.0 * bump((t - self.idling.event_start) / BREATH_PERIOD)
+        } else {
+            0.0
+        }
     }
 
     /// Whether a still face's breath is under way at `t`.
@@ -2130,6 +2142,28 @@ mod tests {
             (0..4).map(|i| (p[i] - q[i]).abs()).fold(0.0, f64::max)
         };
         moved(&a.mouth, &b.mouth)
+    }
+
+    #[test]
+    fn a_still_asleep_mouth_opens_with_its_slow_breath() {
+        let mut life = Life::new(9, Expression::Asleep, Head::Egg, TEAL, FaceSize::Medium);
+        life.set_mouth(true, 0.0, true);
+        let at_rest = measure(&life.draw(0.5, false, false).mouth).1;
+        // Twenty seconds, every 20 ms: the "o" opens during a breath, and is the same between.
+        let (mut opened, mut t) = (0.0f64, 0.5);
+        while t < 20.0 {
+            let tall = measure(&life.draw(t, false, false).mouth).1;
+            if life.moving(t, false) {
+                opened = opened.max(tall / at_rest);
+            } else {
+                assert!(
+                    (tall - at_rest).abs() < 1e-9,
+                    "still between breaths at {t}"
+                );
+            }
+            t += 0.02;
+        }
+        assert!(opened > 1.3, "it opens with the breath: {opened}");
     }
 
     #[test]

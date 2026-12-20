@@ -629,8 +629,9 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
         val s = seed
         if (!still) {
             when (val motion = def.motion) {
-                is MouthMotion.Breathe -> if (live) {
-                    val b = breath(t, s)
+                is MouthMotion.Breathe -> {
+                    // Still, the "o" opens with the slow breath now and then, as the head does.
+                    val b = if (live) breath(t, s) else stillBreath(t)
                     m = m.copy(top = m.top * (1.0 + motion.open * b), bottom = m.bottom * (1.0 + motion.open * b), w = m.w * (1.0 - motion.narrow * b))
                 }
                 is MouthMotion.Purse -> {
@@ -849,9 +850,8 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
             idling.eventAt = t + rand.within(Timing.STILL_BREATH_EVERY)
         }
         val out = Pose()
-        if (breathing(t)) {
-            // As deep as an alive face's breath, from its bottom to its top and back.
-            val b = 2.0 * bump((t - idling.eventStart) / Timing.BREATH_PERIOD)
+        val b = stillBreath(t)
+        if (b > 0.0) {
             out.sy = 0.028 * b
             out.sx = -0.012 * b
             out.bob = -0.3 * b
@@ -859,6 +859,10 @@ class Life(private val seed: Int, state: Expression, head: Head, rgb: DoubleArra
         }
         return out
     }
+
+    /** A still face's slow breath at `t`, as deep as an alive face's: from its bottom (0) to its top (2) and back. */
+    private fun stillBreath(t: Double): Double =
+        if (breathing(t)) 2.0 * bump((t - idling.eventStart) / Timing.BREATH_PERIOD) else 0.0
 
     /** Whether a still face's breath is under way at `t`. */
     private fun breathing(t: Double): Boolean {

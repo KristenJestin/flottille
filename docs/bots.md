@@ -435,7 +435,7 @@ switch beside the head (it unfolds with a face), the face chosen shown beside th
 dialog is drawn in a layer, around which GPUI never draws from the last frame.
 
 With a mouth, each expression has its own, with its own motion (the prototype v8's): asleep, a
-small "o" breathing with the head; thinking, a short slanted line pushed to the side, following
+small "o" breathing with the head (still, it opens with the slow breath); thinking, a short slanted line pushed to the side, following
 the gaze and pursing now and then; busy, a flat line that mutters at each stop of the eyes; asking,
 a round "o" that pops at the alert and at each tilt of the head, and breathes; offline, a thin dim
 line, nearly still; loading, a small "o" riding the wave; done, a short soft line with its corners

@@ -91,6 +91,8 @@ const SCENARIOS: &[&str] = &[
     "s mouth-ponder seed=mo8 from=busy to=thinking head=circle size=medium alive=1 mouth=1 pre=5 fine=30 coarse=40",
     "s mouth-offline seed=mo9 from=busy to=offline head=eared size=large alive=1 mouth=1 pre=5 fine=30 coarse=30",
     "s mouth-on seed=mo10 from=asking to=done head=hexagon size=large alive=1 pre=5 fine=20 coarse=10 mouth2=1",
+    "s mouth-still-breath seed=mo12 from=thinking to=asleep head=pill size=medium alive=0 mouth=1 pre=5 fine=40 coarse=60",
+    "s mouth-awake seed=mo13 from=asleep to=awake head=dome size=large alive=0 mouth=1 pre=5 fine=30 coarse=40",
     "s mouth-off seed=mo11 from=done to=busy head=cloud size=small alive=1 mouth=1 pre=5 fine=20 coarse=10 mouth2=0",
 ];
 
