@@ -6152,11 +6152,13 @@ impl Shell {
                 memory.update(cx, |memory, cx| memory.read(cx));
             }
         }
-        // A bot's own memory open reads its entries again when one of them changes.
-        if let Some(tab) = self.bot_memory.read(cx).tab()
-            && tab.read(cx).owner().bot() == data["bot"].as_str()
-        {
-            tab.update(cx, |tab, cx| tab.changed(name, data, cx));
+        // A bot's own memory open reads its entries again when one of them changes, and its notes
+        // waiting when a note is taken, filed or held back.
+        if let Some(tab) = self.bot_memory.read(cx).tab() {
+            tab.update(cx, |tab, cx| tab.notes_changed(name, cx));
+            if tab.read(cx).owner().bot() == data["bot"].as_str() {
+                tab.update(cx, |tab, cx| tab.changed(name, data, cx));
+            }
         }
         self.memory_of_sessions(name, data, cx);
     }
