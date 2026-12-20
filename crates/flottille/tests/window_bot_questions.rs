@@ -314,51 +314,38 @@ fn a_message_in_the_bots_composer_answers_every_open_ask(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn the_bots_row_counts_its_waiting_questions(cx: &mut TestAppContext) {
-    let user = user();
-    let (id, shell, cx) = asked(&user, "ask twice", 2, cx);
-    let count = flottille_window::bots::bot_questions_id(&id);
-
-    until(&shell, cx, "an ask raises the row's count", |cx| {
-        label(cx, count.clone()).as_deref() == Some("2 questions waiting")
-    });
-
-    let first = asks(&shell, cx)[0];
-    user.call(
-        "agent.answer",
-        json!({"agent": id, "question": first, "answers": [{"text": "Bars."}]}),
-    )
-    .unwrap();
-
-    until(&shell, cx, "an answer lowers it", |cx| {
-        label(cx, count.clone()).as_deref() == Some("1 question waiting")
-    });
-}
-
-#[gpui_kit::test]
-fn the_bots_row_count_leaves_when_its_last_question_is_answered(cx: &mut TestAppContext) {
+fn a_bot_whose_question_waits_says_needs_you_on_its_row_and_its_header(cx: &mut TestAppContext) {
     let user = user();
     let (id, shell, cx) = asked(&user, "ship it", 1, cx);
-    let count = flottille_window::bots::bot_questions_id(&id);
-    until(&shell, cx, "the row's count", |cx| {
-        label(cx, count.clone()).as_deref() == Some("1 question waiting")
-    });
+    let state = flottille_window::bots::bot_state_id(&id);
+    let said = |cx: &mut VisualTestContext, scope: &'static str| {
+        let state = state.clone();
+        cx.update(|window, _| {
+            window
+                .within(scope)
+                .try_find(state)
+                .and_then(|found| found.label().map(str::to_owned))
+        })
+    };
 
-    let ask = asks(&shell, cx)[0];
-    user.call(
-        "agent.answer",
-        json!({"agent": id, "question": ask, "answers": [
-            {"choices": ["Merge"]}, {"choices": ["CSV"]}
-        ]}),
-    )
-    .unwrap();
-
-    // It folds away still saying its last number, then is gone, its space with it.
-    until(&shell, cx, "the count folding away", |cx| {
-        bell_unresolved(&shell, &id, cx) == 0
+    until(&shell, cx, "the row says it needs you", |cx| {
+        said(cx, "bots-section").as_deref() == Some("needs you")
     });
-    settle(&shell, cx);
-    assert!(!has(cx, count.clone()), "the count left");
+    assert_eq!(said(cx, "bot-header").as_deref(), Some("Needs you"));
+
+    for ask in asks(&shell, cx) {
+        user.call(
+            "agent.answer",
+            json!({"agent": id, "question": ask, "answers": [
+                {"choices": ["Merge"]}, {"choices": ["CSV"]}
+            ]}),
+        )
+        .unwrap();
+    }
+
+    until(&shell, cx, "it no longer needs you", |cx| {
+        said(cx, "bots-section").as_deref() != Some("needs you")
+    });
     let row = cx.update(|window, _| {
         window
             .try_find(flottille_window::bots::bot_row_id(&id))
@@ -435,13 +422,20 @@ fn another_machines_bot_asks_and_its_card_answered_here_reaches_it(cx: &mut Test
         has(cx, flottille_window::bots::bot_row_id(&id))
     });
 
-    // The bell here groups it under the bot's name and avatar; its row counts it.
+    // The bell here groups it under the bot's name and avatar; its row says it needs you.
     until(&shell, cx, "the bell's group, under the bot", |cx| {
         shell.read_with(cx, |s, cx| s.bell_sessions(cx)) == ["Ada"]
     });
-    let count = flottille_window::bots::bot_questions_id(&id);
-    until(&shell, cx, "the row's count", |cx| {
-        label(cx, count.clone()).as_deref() == Some("1 question waiting")
+    let state = flottille_window::bots::bot_state_id(&id);
+    until(&shell, cx, "the row says it needs you", |cx| {
+        cx.update(|window, _| {
+            window
+                .within("bots-section")
+                .try_find(state.clone())
+                .and_then(|found| found.label().map(str::to_owned))
+        })
+        .as_deref()
+            == Some("needs you")
     });
     click(&shell, cx, "bell");
     until(&shell, cx, "its group's title and avatar", |cx| {

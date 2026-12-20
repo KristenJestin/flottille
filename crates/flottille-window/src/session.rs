@@ -710,6 +710,9 @@ pub struct BotHead {
     pub menu: Entity<gpui_design_system::Menu>,
     /// Whether a question of the bot's waits for the user: its face asks.
     pub waiting: bool,
+    /// What it is doing, its header's words, and the icon of its state.
+    pub status: crate::model::BotStatus,
+    pub icon: Entity<crate::state::StateIcon>,
 }
 
 /// Emitted when the user chooses the conversation of an agent of the session.
@@ -1056,6 +1059,23 @@ impl SessionPage {
             && head.waiting != waiting
         {
             head.waiting = waiting;
+            cx.notify();
+        }
+    }
+
+    /// What the bot whose page this is does now, and its ⋯ (built again when the count of its
+    /// routines changed).
+    pub fn set_bot_status(
+        &mut self,
+        status: crate::model::BotStatus,
+        menu: Entity<gpui_design_system::Menu>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(head) = &mut self.bot
+            && (head.status != status || head.menu != menu)
+        {
+            head.status = status;
+            head.menu = menu;
             cx.notify();
         }
     }
@@ -4248,12 +4268,13 @@ impl Render for SessionPage {
                 d.child(agents)
             })
             .test_support();
-        // A bot's page says its name, its avatar and its state, and its ⋯: nothing more.
+        // A bot's page says its name, its avatar and its state, Settings and its ⋯: nothing more.
         let header = match self.bot.clone() {
+            // It grows to hold the bot's avatar at 40 px.
             Some(head) => div()
                 .id("session-header")
                 .flex_none()
-                .h(px(44.))
+                .py(space::SM)
                 .pl(if narrow { space::MD } else { space::XL })
                 .pr(space::MD)
                 .flex()
@@ -4261,9 +4282,12 @@ impl Render for SessionPage {
                 .border_b_1()
                 .border_color(p.line)
                 .child(crate::bots::header(
+                    self.shell.clone(),
                     &head.bot,
                     head.picture,
                     head.waiting,
+                    &head.status,
+                    Some(head.icon),
                     Some(head.menu),
                     window,
                     cx,

@@ -1,7 +1,7 @@
 //! A face as a bot's look (#2026, `docs/bots.md`, "Its settings"): one of ten heads in a colour of
 //! Flottille's palette, drawn by the window's own face, whose expression follows the bot's state:
 //! awake at rest, thinking in a turn, asking while a question waits, offline. Still in the
-//! sidebar's rows, at 22 px, alive on its page's header; chosen in New bot and in its settings;
+//! sidebar's rows, at 28 px, at 40 px on its page's header; chosen in New bot and in its settings;
 //! changed from the command line, which the window follows. On GPUI's test platform in front of a
 //! real daemon with its own temporary HOME and XDG folders, a fake agent and a throwaway
 //! repository. No window opens on a screen.
@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::User;
-use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bots::{Looks as _, page_face_id, row_face_id};
 use flottille_window::face::Expression;
@@ -176,7 +175,12 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
         let drawn = head_colour(face.clone()).expect("a head painted");
         assert!(near(drawn, teal), "{face:?} in teal: {drawn:?}");
     }
-    assert_eq!(side(cx, row_face_id(&id)), 22.0, "22 px in its row");
+    assert_eq!(side(cx, row_face_id(&id)), 28.0, "28 px in its row");
+    assert_eq!(
+        side(cx, page_face_id(&id)),
+        40.0,
+        "40 px in its page's header"
+    );
 
     // `bot set --look` changes it, and the window follows what the command line set.
     let set = user.run(&["bot", "set", "Ada", "--look", "face:egg:purple"]);
@@ -550,66 +554,6 @@ fn the_page_header_asks_while_a_question_of_its_bot_waits(cx: &mut TestAppContex
         .unwrap();
     until(&shell, cx, "its page's face asking", |cx| {
         label(cx, page_face_id(&id)).as_deref() == Some("Asking a question")
-    });
-}
-
-/// Launches, as the bot `bot`, a session it leads: its id.
-fn launched_by(user: &User, bot: &str, opened: usize) -> String {
-    let (url, authorization) = server_of(user, opened);
-    let mcp = Mcp::initialize(&url, &authorization);
-    let added = mcp.call(
-        "bot_task",
-        json!({"action": "add", "title": "Fix the login"}),
-    );
-    assert!(!added.error, "{}", added.text);
-    let task: u64 = added.text["Task ".len()..]
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let launched = mcp.call(
-        "agent_launch",
-        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
-    );
-    assert!(!launched.error, "{}", launched.text);
-    let _ = bot;
-    user.call("agent.list", json!({})).unwrap()["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|agent| agent["title"] == "Login")
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
-
-#[gpui_kit::test]
-fn a_session_rows_face_follows_its_bot_from_working_to_at_rest(cx: &mut TestAppContext) {
-    let user = user();
-    let bot = made(&user, "Ada", "dome", "blue", false);
-    // In Full, what it launches is not held for the user.
-    user.call("bot.set", json!({"bot": bot, "mode": "full"}))
-        .unwrap();
-    let opened = user.received_requests("session/new").len();
-    // Its turn holds while it launches a session: the session's row is drawn with it working.
-    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
-        .unwrap();
-    let session = launched_by(&user, &bot, opened);
-    let (shell, cx) = window(&user, cx);
-    let face = flottille_window::bots::avatar_face_id(&bot);
-    until(&shell, cx, "the bot's face on the session's row", |cx| {
-        present(cx, flottille_window::tree::session_bot_id(&session)) && present(cx, face.clone())
-    });
-    until(&shell, cx, "thinking with its bot", |cx| {
-        label(cx, face.clone()).as_deref() == Some("Thinking")
-    });
-    assert_eq!(side(cx, face.clone()), 14.0, "drawn at the row's 14 px");
-
-    std::fs::write(user.path("fake").join("release"), "").unwrap();
-    until(&shell, cx, "awake with its bot", |cx| {
-        label(cx, face.clone()).as_deref() == Some("Awake")
     });
 }
 

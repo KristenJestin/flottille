@@ -194,14 +194,14 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_question_waiting(
     user.call("bot.send", json!({"bot": bot, "message": "ship it"}))
         .unwrap();
     let (shell, cx) = window(&user, cx);
-    let count = flottille_window::bots::bot_questions_id(&bot);
-    until(&shell, cx, "its question counted on its row", |cx| {
+    let line = gpui_kit::ElementId::Name(format!("bot-row-line-{bot}").into());
+    until(&shell, cx, "its row says it needs you", |cx| {
         cx.update(|window, _| {
             window
-                .try_find(count.clone())
+                .try_find(line.clone())
                 .and_then(|found| found.label().map(str::to_owned))
                 .as_deref()
-                == Some("1 question waiting")
+                == Some("needs you")
         })
     });
     until(&shell, cx, "its card on its page", |cx| {
@@ -248,9 +248,7 @@ fn the_window_draws_no_frame_at_rest_on_a_new_bots_page_saying_what_to_write(
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_bots_session_with_its_avatar_on_its_row(
-    cx: &mut TestAppContext,
-) {
+fn the_window_draws_no_frame_at_rest_on_a_bots_session(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
     let bot = user
@@ -299,12 +297,8 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_session_with_its_avatar_on_its_ro
         user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
     });
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bot's avatar on its row", |cx| {
-        cx.update(|window, _| {
-            window
-                .try_find(flottille_window::tree::session_bot_id(&id))
-                .is_some()
-        })
+    until(&shell, cx, "its row", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
     });
     settle(&shell, cx);
     cx.update(|window, cx| window.click(session_id(&id), cx));
@@ -4307,7 +4301,7 @@ fn only_the_faces_frames(
 }
 
 #[gpui_kit::test]
-fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_row_once_its_bot_rests(
+fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_once_its_bot_rests(
     cx: &mut TestAppContext,
 ) {
     let user = User::with_fake_agent();
@@ -4345,12 +4339,8 @@ fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_row_once_its_bo
         .unwrap()
         .to_owned();
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bot's face on its session's row", |cx| {
-        cx.update(|window, _| {
-            window
-                .try_find(flottille_window::tree::session_bot_id(&id))
-                .is_some()
-        })
+    until(&shell, cx, "its session's row", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
     });
     cx.update(|window, cx| window.click(session_id(&id), cx));
 
@@ -4361,14 +4351,9 @@ fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_row_once_its_bo
     });
     the_page_comes(&shell, false, cx);
 
-    // Its face in the sidebar's Bots and on the session's row; the session's page shows its
+    // Its face in the sidebar's Bots, none on the session's row; the session's page shows its
     // conversation.
-    only_the_faces_frames(
-        &shell,
-        &[format!("bot-row-face-{bot}"), format!("bot-face-{bot}")],
-        false,
-        cx,
-    );
+    only_the_faces_frames(&shell, &[format!("bot-row-face-{bot}")], false, cx);
 }
 
 #[gpui_kit::test]

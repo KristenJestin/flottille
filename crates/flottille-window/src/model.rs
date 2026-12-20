@@ -179,14 +179,17 @@ impl Bot {
         })
     }
 
-    /// What its state is called on its row and its page: `server is off` while the machine it
-    /// runs on is.
-    pub fn state_word(&self) -> String {
+    /// What it is doing, in the words its row and its page say (#2042): off while its machine
+    /// is, then needing the user while one of its questions or a held request waits for them
+    /// (`needs_you`) or a session it launched needs them, then working in its own turn or while a
+    /// session it launched works, else idle.
+    pub fn status(&self, needs_you: bool, launched: Launched) -> BotStatus {
         match (self.state.as_str(), &self.machine) {
-            ("working", _) => "In a turn".to_owned(),
-            ("offline", Some(machine)) => format!("{machine} is off"),
-            ("offline", None) => "Offline".to_owned(),
-            _ => "At rest".to_owned(),
+            ("offline", machine) => BotStatus::Off(machine.clone()),
+            _ if needs_you || launched.needs_you => BotStatus::NeedsYou,
+            ("working", _) => BotStatus::Working,
+            _ if launched.working => BotStatus::Working,
+            _ => BotStatus::Idle,
         }
     }
 
@@ -196,7 +199,73 @@ impl Bot {
     }
 }
 
+/// What a bot is doing, as the prototype says it: its page's header in these words, its row's
+/// second line in them, lowercased.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotStatus {
+    Working,
+    Idle,
+    NeedsYou,
+    /// Its machine, another, is off (`server is off`); `None`: it is offline here.
+    Off(Option<String>),
+}
+
+impl BotStatus {
+    /// Its word: `Working`, `Idle`, `Needs you`, `server is off`.
+    pub fn word(&self) -> String {
+        match self {
+            Self::Working => "Working".to_owned(),
+            Self::Idle => "Idle".to_owned(),
+            Self::NeedsYou => "Needs you".to_owned(),
+            Self::Off(Some(machine)) => format!("{machine} is off"),
+            Self::Off(None) => "Offline".to_owned(),
+        }
+    }
+
+    /// Its word inside a line (`idle · 2 sessions`): lowercased, a machine's name kept.
+    pub fn in_line(&self) -> String {
+        match self {
+            Self::Off(Some(_)) => self.word(),
+            _ => self.word().to_lowercase(),
+        }
+    }
+}
+
+/// What the sessions a bot launched say of it: how many are open, whether one works and whether
+/// one needs the user.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Launched {
+    pub open: usize,
+    pub working: bool,
+    pub needs_you: bool,
+}
+
+impl Launched {
+    /// `idle · 2 sessions`: its bot's state, then how many of its sessions are open, when any is.
+    pub fn line(&self, status: &BotStatus) -> String {
+        match self.open {
+            0 => status.in_line(),
+            1 => format!("{} · 1 session", status.in_line()),
+            n => format!("{} · {n} sessions", status.in_line()),
+        }
+    }
+}
+
 impl Snapshot {
+    /// What the sessions the bot `id` launched say, on every machine: those that ended are not
+    /// counted.
+    pub fn launched_by_bot(&self, id: &str) -> Launched {
+        self.sessions
+            .iter()
+            .chain(&self.elsewhere)
+            .filter(|session| session.bot.as_deref() == Some(id) && !session.ended)
+            .fold(Launched::default(), |launched, session| Launched {
+                open: launched.open + 1,
+                working: launched.working || session.mark == Some(AgentState::Running),
+                needs_you: launched.needs_you || session.mark == Some(AgentState::NeedsYou),
+            })
+    }
+
     /// Takes the bots as `bot.list` answered them.
     pub fn set_bots(&mut self, answer: &Value) {
         self.bots = list(answer, "bots").iter().filter_map(Bot::of).collect();
@@ -2812,6 +2881,72 @@ pub fn ago(now_ms: u64, then_ms: u64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn bot_in(state: &str, machine: Option<&str>) -> Bot {
+        let mut bot = Bot::of(&json!({"id": "b1", "name": "Ada", "state": state})).unwrap();
+        bot.machine = machine.map(str::to_owned);
+        bot
+    }
+
+    #[test]
+    fn a_bot_s_status_says_the_prototype_s_words() {
+        let none = Launched::default();
+        let said = |bot: Bot, needs_you: bool, launched: Launched| {
+            let status = bot.status(needs_you, launched);
+            (status.word(), launched.line(&status))
+        };
+        assert_eq!(
+            said(bot_in("at_rest", None), false, none),
+            ("Idle".into(), "idle".into())
+        );
+        assert_eq!(
+            said(bot_in("working", None), false, none),
+            ("Working".into(), "working".into())
+        );
+        assert_eq!(
+            said(bot_in("at_rest", None), true, none),
+            ("Needs you".into(), "needs you".into())
+        );
+        assert_eq!(
+            said(bot_in("offline", Some("Server")), true, none),
+            ("Server is off".into(), "Server is off".into()),
+            "its machine's name as it is"
+        );
+    }
+
+    #[test]
+    fn a_bot_is_working_while_a_session_it_launched_works() {
+        let launched = Launched {
+            open: 1,
+            working: true,
+            needs_you: false,
+        };
+        assert_eq!(
+            bot_in("at_rest", None).status(false, launched),
+            BotStatus::Working
+        );
+    }
+
+    #[test]
+    fn a_bot_needs_you_while_a_session_it_launched_does() {
+        let launched = Launched {
+            open: 2,
+            working: true,
+            needs_you: true,
+        };
+        let status = bot_in("working", None).status(false, launched);
+        assert_eq!(status, BotStatus::NeedsYou);
+        assert_eq!(launched.line(&status), "needs you · 2 sessions");
+    }
+
+    #[test]
+    fn a_bot_s_line_counts_its_open_sessions() {
+        let one = Launched {
+            open: 1,
+            ..Launched::default()
+        };
+        assert_eq!(one.line(&BotStatus::Idle), "idle · 1 session");
+    }
 
     #[test]
     fn a_wait_on_a_pull_request_reads_its_repository() {
