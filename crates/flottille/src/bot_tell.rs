@@ -3,8 +3,8 @@
 //! rest of a turn, its text included, is its work, which its page hides unless the user shows it.
 //!
 //! So that a bot never leaves the user unanswered, a turn that took a message of the user's and
-//! ends without a `tell` is reminded once; when the turn of that reminder ends without one too, its
-//! last message is told for it.
+//! ends without a `tell` (or a question of its to the user) is reminded once; when the turn of
+//! that reminder ends without one too, its last message is told for it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -111,6 +111,11 @@ pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str, stop_reason: &str) {
         return;
     }
     let reminder = daemon.tells.owed.lock().unwrap().get(agent).copied();
+    // A question of its to the user is an answer too: its card reaches them.
+    if reminder.is_some() && asked_the_user(daemon, agent) {
+        daemon.tells.owed.lock().unwrap().remove(agent);
+        return;
+    }
     match reminder {
         Some(Reminder::None) => {
             daemon
@@ -141,6 +146,16 @@ pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str, stop_reason: &str) {
         }
         Some(Reminder::Queued) | None => {}
     }
+}
+
+/// Whether the agent asked the user a question with `ask` in its last turn.
+fn asked_the_user(daemon: &Daemon, agent: &str) -> bool {
+    let start = turn_start(daemon, agent);
+    daemon
+        .read(|store| store.last_agent_events(agent, "agent.asked", 1))
+        .ok()
+        .and_then(|events| events.into_iter().next())
+        .is_some_and(|asked| asked.seq > start && asked.data["to"] == "user")
 }
 
 /// The event that started the agent's last turn: its last prompt.

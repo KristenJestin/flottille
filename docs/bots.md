@@ -68,7 +68,7 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   middle of a turn enters after the step under way (Send now cuts the step), and its instructions
   tell it to answer it first with `tell`, even briefly, then carry on.
 - **It never leaves the user unanswered**: a turn that took a message of the user's and ends
-  without a `tell` is reminded once (`You did not answer the user: answer with tell.`, a delivery
+  without a `tell`, nor a question of its to the user (`ask`, whose card reaches them), is reminded once (`You did not answer the user: answer with tell.`, a delivery
   of `tell-reminder`); when the turn of that reminder ends without one too, its last message is
   told for it (`fallback`). A turn cancelled or failed decides nothing.
 - **When to tell** is in its instructions (`roles/bot.md`): what needs the user (a product

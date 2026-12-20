@@ -30,9 +30,13 @@ fn user() -> User {
             {"say": "Told the user where things stand."}]},
         {"when": "did not answer the user", "do": [{"say": "Hi, the export is merged."}]},
         {"when": "quiet", "do": [{"say": "Nothing to say."}]},
+        {"when": "which format", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": "CSV or JSON first?"}}},
+            {"say": "Asked the user."}]},
         {"when": "slow", "do": [{"wait": 2500}, {"say": "Slow done."}]},
-        {"when": "Read the export code", "times": 1, "do": [{"hold": "release"}]},
-        {"when": "line 40", "do": [{"say": "Noted where the CSV is written."}]}
+        // Before the helper's turn: the report that wakes the bot names the helper by its brief.
+        {"when": "line 40", "do": [{"say": "Noted where the CSV is written."}]},
+        {"when": "Read the export code", "times": 1, "do": [{"hold": "release"}]}
     ]}));
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -191,12 +195,14 @@ fn a_wake_turn_with_no_tell_adds_nothing_the_user_sees_and_rings_nothing() {
             .any(|prompt| prompt.contains("src/export.rs, line 40"))
     });
     eventually("the wake's turn ended", || {
-        store(&user)
+        let said: String = store(&user)
             .last_agent_events(&id, "agent.message", 50)
             .unwrap()
             .iter()
-            .any(|event| event.data["text"] == "Noted where the CSV is written.")
-            && state(&user, &id) == "idle"
+            .rev()
+            .filter_map(|event| event.data["text"].as_str().map(str::to_owned))
+            .collect();
+        said.contains("Noted where the CSV is written.") && state(&user, &id) == "idle"
     });
     settle();
     assert_eq!(told(&user, &id).len(), 1, "{:?}", told(&user, &id));
@@ -226,6 +232,27 @@ fn a_user_started_turn_without_tell_is_reminded_once_then_its_text_is_shown() {
     // Once: the turn of the reminder is the last.
     assert_eq!(reminders(&user, &id).len(), 1);
     assert_eq!(told(&user, &id).len(), 2);
+}
+
+#[test]
+fn a_user_started_turn_that_asks_the_user_is_answered_and_not_reminded() {
+    let user = user();
+    let id = bot(&user);
+    greeted(&user, &id);
+
+    send(&user, &id, "which format");
+
+    eventually("its question", || {
+        store(&user)
+            .last_agent_events(&id, "agent.asked", 1)
+            .unwrap()
+            .len()
+            == 1
+    });
+    eventually("its turn's end", || state(&user, &id) == "idle");
+    settle();
+    assert!(reminders(&user, &id).is_empty());
+    assert_eq!(told(&user, &id).len(), 1);
 }
 
 #[test]
