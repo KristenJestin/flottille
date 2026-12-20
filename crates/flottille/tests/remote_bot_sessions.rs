@@ -323,7 +323,11 @@ fn a_bot_of_another_machine_is_named_as_a_bot_in_session_read() {
 
 #[test]
 fn a_session_a_bot_of_another_machine_launched_works_for_the_bot_and_is_not_told_about_the_user() {
-    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    // pc never offers its bots by itself here: only what goes with the launch can name Ada.
+    let pc_user = runner_user().with_env("FLOTTILLE_TEST_HOLD_BOTS_OFFER", "1");
+    sign_in(&pc_user);
+    let (_hub, pc, server) =
+        pc_and_server_with("runner", pc_user, server_user(allowing()), Some(""));
     script(
         &server,
         json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
@@ -336,15 +340,9 @@ fn a_session_a_bot_of_another_machine_launched_works_for_the_bot_and_is_not_told
         )
         .unwrap();
     pc.wait_for_offer("server", 12);
-    let (ada, mcp) = bot(&pc);
-    // The server names a bot of pc as pc lists it, as any machine's bots are listed.
-    eventually("the server lists Ada", || {
-        server.user.call("bot.list", json!({})).unwrap()["bots"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|bot| bot["id"] == ada.as_str())
-    });
+    let (_, mcp) = bot(&pc);
+    // Launched right after the bot is made: pc's list of bots reaches the server before the
+    // launch, on the same link, whatever its own pace.
     let task = task_for(&mcp, "Finish the export");
 
     let answer = launched(

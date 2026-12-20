@@ -1071,7 +1071,7 @@ impl Remote {
             *current = words;
             changed
         });
-        if let Some(bots) = bots {
+        if let Some(bots) = bots.filter(|_| !holding_bots_offer()) {
             self.bots.send_if_modified(|current| {
                 let changed = current.as_ref() != Some(&bots);
                 *current = Some(bots);
@@ -1591,6 +1591,23 @@ fn only(value: &Value, fields: &[&str]) -> Value {
         .map(|field| ((*field).to_owned(), value[*field].clone()))
         .collect::<serde_json::Map<_, _>>()
         .into()
+}
+
+/// Whether `message` is a launch or a call of one of this machine's bots: it carries the bot's
+/// scope.
+fn from_bot(message: &Message) -> bool {
+    match message {
+        Message::Machine(MachineMessage::Launch(launch)) => launch.bot.is_some(),
+        Message::Machine(MachineMessage::Call(call)) => call.bot.is_some(),
+        _ => false,
+    }
+}
+
+/// Whether a test holds back this machine's own offers of its bots (`keep_offering`), so that
+/// only the list sent before a bot's launch or call reaches the others: in a test build, while
+/// `FLOTTILLE_TEST_HOLD_BOTS_OFFER` is set.
+fn holding_bots_offer() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("FLOTTILLE_TEST_HOLD_BOTS_OFFER").is_some()
 }
 
 /// This machine's bots, light, as the machines it links to show them; `None` when the store cannot
@@ -3045,6 +3062,18 @@ impl Remote {
     }
 
     async fn sent(&self, link: &Link, message: &Message, again: bool) -> Result<Value, LinkError> {
+        // The other machine names a bot by this machine's list of bots, which its own offer may
+        // not have brought yet: a session a bot launches there works for it from its start, as
+        // on one machine, only if the list comes first. Sent on the same link and answered once
+        // kept, so it is there before the launch or the call is read; a machine that does not
+        // take it is told the rest as before.
+        if from_bot(message)
+            && let Some(bots) = self.daemon().and_then(|daemon| bots_of(&daemon))
+        {
+            let _ = link
+                .send(&Message::Machine(MachineMessage::Bots(bots)))
+                .await;
+        }
         let failed = match link.send(message).await {
             Err(failed) if unserved_for_another(&failed) => failed,
             Err(failed @ LinkError::Closed(_))
