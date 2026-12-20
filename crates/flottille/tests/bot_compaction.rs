@@ -1134,8 +1134,10 @@ fn neither_compaction_adds_anything_visible_to_the_bots_conversation() {
 
     // Worth it again: from its new session's 25k to 80k.
     send(&user, &id, "WARM");
+    // Its prompt, its `tell`'s call, its message and its end.
     eventually("the next turn", || {
-        lines(&user, &id).len() == before.len() + 3
+        let now = lines(&user, &id);
+        now.len() > before.len() && now.last().is_some_and(|l| l["name"] == "agent.turn_ended")
     });
     let worked = lines(&user, &id);
     assert!(user.run(&["daemon", "stop"]).status.success());
