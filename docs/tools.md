@@ -2154,8 +2154,8 @@ Both are the same kind of session otherwise:
 - **The session is the user's to talk to**: no parent, depth 0, in the project's tree list like
   any root (`agent.created` with no parent). **Its first message is the agent's, never the
   user's**: it is delivered as `[flottille:launched]`, under a line naming the agent that wrote it
-  (`agent 0123456789ab started this session for the user with this message:`), the window shows
-  it as `started by` that agent, and the judge never takes it for the user's words: it shows it in
+  (`agent 0123456789ab started this session for the user with this message:`; a bot by its name,
+  `"Ada" (agent 0123456789ab) started …`), the window shows it as `started by` that agent, and the judge never takes it for the user's words: it shows it in
   a block of its own, `written by agent <id> when it started this session`. A replacement of the
   session delivers it again the same way. It is a lead by default (`role`), on the caller's
   provider unless `provider` names another, in `workspace`, a new workspace, or the caller's own
@@ -2447,8 +2447,9 @@ project `project` names), a session that ended and an empty text.
   and one that holds what the masking takes for a secret is base.
 - **No call waits**: the caller is answered at once; the text reaches the other session as a
   delivery, `session`, urgent (on its next tool result in a turn, a new turn otherwise), under a
-  line naming the sender (`agent 0123456789ab wrote to this session:`): it is an agent's words,
-  never the user's. Its answer, a `session_send` the other way, comes back the same way.
+  line naming the sender (`agent 0123456789ab wrote to this session:`; a bot by its name, `"Ada"
+  (agent 0123456789ab) wrote to this session:`, to any session it writes to): it is an agent's
+  words, never the user's. Its answer, a `session_send` the other way, comes back the same way.
 - **No endless back and forth.** When the two agents of a following (a pilot and its led session) write to each other fifty times
   (`session_send`, from either, each with the turn it causes) with no message of the user's in
   either session, the following pauses: no more wakes, and a `session_send` between the two is
