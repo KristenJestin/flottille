@@ -33,7 +33,12 @@ fn user(turns: Value) -> User {
 
 /// `user`, with `edit` made to the fake agent's script once its turns are in.
 fn scripted(turns: Value, edit: impl FnOnce(&mut Value)) -> User {
-    let user = User::with_fake_agent()
+    scripted_on(User::with_fake_agent(), turns, edit)
+}
+
+/// `scripted`, from `user` as made.
+fn scripted_on(user: User, turns: Value, edit: impl FnOnce(&mut Value)) -> User {
+    let user = user
         .with_env("FLOTTILLE_TEST_CLOCK", "1")
         .with_env("FLOTTILLE_BOT_BACK_MS", "1500");
     let mut all = vec![
@@ -659,23 +664,88 @@ fn of_type(user: &User, project: &str, kind: &str) -> Vec<Value> {
     )
 }
 
-/// A user whose project `app` holds the records of a session and of a request the user denied,
-/// a decision and a lesson of the user's, and a lesson an agent noted that the user pinned; and
-/// whose project `kit` holds a decision of the user's.
+/// A time ahead of any cursor of the items: what changed since the last round.
+const NEW: &str = "2999-01-01T00:00:00Z";
+
+/// A pull request of `acme/app`, as `gh pr list --json` answers it.
+fn pull(state: &str) -> Value {
+    json!({
+        "number": 212, "title": "Retry failed uploads", "state": state, "isDraft": false,
+        "headRefName": "fix/208-retry", "baseRefName": "main",
+        "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+        "url": "https://github.com/acme/app/pull/212",
+        "author": {"login": "someone"}, "assignees": [], "labels": [],
+        "updatedAt": NEW, "mergeable": "MERGEABLE", "reviewDecision": "REVIEW_REQUIRED",
+        "statusCheckRollup": [], "comments": [], "reviews": []
+    })
+}
+
+/// A ticket of `acme/app`, as `gh issue list --json` answers it.
+fn issue(state: &str, updated: &str) -> Value {
+    json!({
+        "number": 208, "title": "Uploads fail on a slow network", "state": state, "body": "",
+        "url": "https://github.com/acme/app/issues/208",
+        "author": {"login": "other"}, "assignees": [], "labels": [],
+        "updatedAt": updated, "comments": []
+    })
+}
+
+/// The project `app` on GitHub's `acme/app`, its pull request #212 merged and its ticket #208
+/// closed, both recorded.
+fn merged_and_closed(user: &User) {
+    let folder = user.path("work/app");
+    user.git(
+        &folder,
+        &["remote", "add", "origin", "git@github.com:acme/app.git"],
+    );
+    user.gh_script(json!({"pulls": {"acme/app": {}},
+        "issues": {"acme/app": {"208": issue("OPEN", "2020-01-01T00:00:00Z")}}}));
+    let repository = user
+        .call("project.settings", json!({"name": "app"}))
+        .unwrap()["repositories"][0]["path"]
+        .clone();
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [{"path": repository,
+            "forge": {"kind": "github", "repository": "acme/app"}}],
+            "tracker": {"kind": "github", "repository": "."}}),
+    )
+    .unwrap();
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    user.gh_script(
+        json!({"pulls": {"acme/app": {"fix/208-retry": pull("MERGED")}},
+        "issues": {"acme/app": {"208": issue("CLOSED", NEW)}}}),
+    );
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    eventually("the pull request and the ticket recorded", || {
+        !of_type(user, "app", "pull").is_empty() && !of_type(user, "app", "ticket").is_empty()
+    });
+}
+
+/// A user whose project `app` holds the records of a session, of a request the user denied, of a
+/// merged pull request and of a closed ticket, a decision and a lesson of the user's, and a lesson
+/// an agent noted that the user pinned; and whose project `kit` holds a decision of the user's.
 fn durable_and_events() -> User {
-    let user = user(json!([
-        {"when": BATCH, "do": [memory(json!({"action": "write", "type": "lesson",
-            "scope": "project", "project": "app",
-            "title": "The API answers in snake_case", "notes": ["N-1"]}))]},
-        // Before the others: a later digest holds the titles of their sessions.
-        {"when": "LATER-TASK", "do": [{"say": "later"}]},
-        {"when": "ASK-FILE", "do": [
-            {"mcp": {"tool": "fs_read", "arguments": {"path": ".env"}}},
-            {"say": "waiting for the user's answer"}]},
-        {"when": "NOTE-CASE", "do": [
-            memory(json!({"action": "note", "text": "The API answers in snake_case"})),
-            {"say": "noted"}]}
-    ]));
+    let user = scripted_on(
+        User::with_fake_agent().with_fake_gh().with_fetcher(),
+        json!([
+            {"when": BATCH, "do": [memory(json!({"action": "write", "type": "lesson",
+                "scope": "project", "project": "app",
+                "title": "The API answers in snake_case", "notes": ["N-1"]}))]},
+            // Before the others: a later digest holds the titles of their sessions.
+            {"when": "LATER-TASK", "do": [{"say": "later"}]},
+            {"when": "ASK-FILE", "do": [
+                {"mcp": {"tool": "fs_read", "arguments": {"path": ".env"}}},
+                {"say": "waiting for the user's answer"}]},
+            {"when": "NOTE-CASE", "do": [
+                memory(json!({"action": "note", "text": "The API answers in snake_case"})),
+                {"say": "noted"}]}
+        ]),
+        |_| {},
+    );
+    merged_and_closed(&user);
     session(&user, "app", "NOTE-CASE");
     no_note_waiting(&user);
     let lesson = of_type(&user, "app", "lesson");
@@ -745,7 +815,15 @@ fn a_bots_digest_lists_the_durable_entries_of_its_scope_and_none_of_the_events()
     ] {
         assert!(digest.contains(durable), "{durable}: {digest}");
     }
-    for event in [" · session · ", " · request · ", "Denied: fs_read"] {
+    for event in [
+        " · session · ",
+        " · request · ",
+        " · pull · ",
+        " · ticket · ",
+        "Denied: fs_read",
+        "Retry failed uploads",
+        "Uploads fail on a slow network",
+    ] {
         assert!(!digest.contains(event), "{event}: {digest}");
     }
 }
@@ -771,6 +849,8 @@ fn a_sessions_digest_still_lists_what_was_done_before() {
     session(&user, "app", "LATER-TASK");
 
     let digest = prompt_with(&user, "LATER-TASK");
+    assert!(digest.contains(" · pull · Merged #212"), "{digest}");
+    assert!(digest.contains(" · ticket · Closed #208"), "{digest}");
     assert!(
         digest.contains("<flottille_memory project=\\\"app\\\""),
         "{digest}"
@@ -788,4 +868,70 @@ fn a_sessions_digest_still_lists_what_was_done_before() {
         digest.contains("The release branch is cut on Mondays"),
         "{digest}"
     );
+}
+
+/// What a bot notes of where things are: its own working knowledge, which quotes no one.
+const WIKI: &str = "The wiki repository is the folder work/wiki";
+
+/// The prompt that opens the bot's session after its compaction: its new digest in it.
+fn after_compaction(user: &User, bot: &str) -> String {
+    let opened = user.received_requests("session/new").len();
+    tell(user, bot, "FULL", "A long piece of work.");
+    eventually("its new session", || {
+        user.received_requests("session/new").len() > opened
+    });
+    prompt_with(user, "<checkpoint>")
+}
+
+#[test]
+fn a_bots_digest_holds_all_of_its_own_memory_what_it_noted_itself_included() {
+    let user = user(json!([
+        {"when": BATCH, "do": [memory(json!({"action": "write", "type": "lesson",
+            "title": WIKI, "notes": ["N-1"]}))]},
+        {"when": "NOTE-WIKI", "do": [
+            memory(json!({"action": "note", "text": WIKI})),
+            {"say": "Noted the wiki."}]}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(&user, &ada, "NOTE-WIKI", "Noted the wiki.");
+    no_note_waiting(&user);
+    let own = listed(&user, json!({"bot": ada}));
+    assert_eq!(own.len(), 1, "{own:#?}");
+    assert_eq!(own[0]["by"], "writer", "{}", own[0]);
+
+    let digest = after_compaction(&user, &ada);
+    assert!(digest.contains("Your own memory"), "{digest}");
+    assert!(digest.contains(WIKI), "{digest}");
+}
+
+#[test]
+fn a_bots_note_is_judged_against_its_own_memory_only() {
+    let project = "The wiki repository lives in work/wiki of app";
+    let user = user(json!([
+        // The writer looks for what the memory holds of the same thing before it files.
+        {"when": BATCH, "do": [
+            memory(json!({"action": "recall", "words": "wiki repository"})),
+            memory(json!({"action": "write", "type": "lesson", "title": WIKI,
+                "notes": ["N-1"]}))]},
+        {"when": "NOTE-WIKI", "do": [
+            memory(json!({"action": "note", "text": WIKI})),
+            {"say": "Noted the wiki."}]}
+    ]));
+    user.call(
+        "memory.write",
+        json!({"scope": "project", "project": "app", "type": "memo", "title": project}),
+    )
+    .unwrap();
+    let ada = bot(&user, "Ada", json!("all"));
+    let before = answers(&user).len();
+    tell(&user, &ada, "NOTE-WIKI", "Noted the wiki.");
+    no_note_waiting(&user);
+
+    let read = answers_since(&user, before);
+    assert!(!read.contains(project), "{read}");
+    let own = listed(&user, json!({"bot": ada}));
+    assert_eq!(own.len(), 1, "{own:#?}");
+    assert_eq!(own[0]["title"], WIKI, "{}", own[0]);
+    let app = listed(&user, json!({"project": "app", "scope": "project"}));
+    assert_eq!(app.len(), 1, "{app:#?}");
 }

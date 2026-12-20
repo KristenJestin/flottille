@@ -665,10 +665,10 @@ there are **three kinds of memory**, each with one role (#1967):
    designed later.
 2. **The global memory**, read by every session and every bot, as above.
 3. **The bot's own memory**: how that bot works for the user (how the user wants a thing done, even
-   in a project, where things are, how it reports, what it may do alone, its habits). Only that bot reads it: no other bot and no
-   session, in any recall, with any argument. Its entries are of the scope `bot`, of no project,
-   kept on the bot's machine and never sent to the hub; their ids are `M-<n>`, as a project's.
-   Removing the bot removes them; a project's memory stays as it is.
+   in a project, where things are, how it reports, what it may do alone, its habits). Only that bot
+   reads it: no other bot and no session, in any recall, with any argument. Its entries are of the
+   scope `bot`, of no project, kept on the bot's machine and never sent to the hub; their ids are
+   `M-<n>`, as a project's. Removing the bot removes them; a project's memory stays as it is.
 
 The bot's notebook stays apart: it is its working state, not memory (`docs/bots.md`, "Its
 notebook").
@@ -679,7 +679,9 @@ notebook").
   user wants a project's wiki written (in French, rewritten rather than copied, a draft until
   validated) and where its repository is keeps all of it as its own, since it is how it works for
   the user. Only what holds for the user anywhere may go to the global memory, by its rule; a
-  write of a bot's note with `scope: "project"` is refused. When in doubt, it is the bot's own. An
+  write of a bot's note with `scope: "project"` is refused. When in doubt, it is the bot's own. In
+  a bot's batch the writer's `recall` and `show` read the bot's own memory alone, so a note of the
+  bot is judged a duplicate only of what the bot keeps, never dropped for a project's entry. An
   entry of the bot's own has no files; the writer's search, updates, replacements and links stay
   within it.
 - **What a bot recalls**: the projects of its scope this machine has whose memory is on, the global
@@ -696,7 +698,8 @@ notebook").
   for good, and holds durable facts, never the activity of the work (#2065). In order, each part
   newest first and cut as a session's is, within the same size ("The digest"):
   1. **The user**: the global preferences, as a session's.
-  2. **Its own memory**: its role and way of working.
+  2. **Its own memory**, whole: its working knowledge, what it noted itself included (every current
+     entry, newest first).
   3. **Its projects**: the durable entries of the projects of its scope alone, each line saying
      its project: decisions, lessons, conventions, facts and the user's answers, that is the solid
      entries ("The digest") and those the user pinned. Never a record of an event (`session`,
@@ -714,8 +717,8 @@ notebook").
   Edit, Move, Copy to my rules, Remove, New entry), its entries alone, with no Scope filter; a new
   entry there is of its memory. Above the list, what is pending, so that a note the bot made never
   vanishes without a trace: its notes the writer has not filed yet (`3 notes waiting to be filed`),
-  why when a batch failed, and **File now**, as Settings' memory tab has them; the line unfolds
-  while notes wait and folds away once they are filed.
+  why when a batch failed, and **File now**, which files every note waiting (as Settings' memory
+  tab has them); the line unfolds while notes wait and folds away once they are filed.
 - **On the command line** (`docs/cli.md`, "The memory"): `memory list --bot <bot>` lists its own
   memory, `memory write --bot <bot>` writes in it, and `memory move <id> --to-bot <bot>` moves an
   entry of its machine into it, each through the same methods as the window, asked of the bot's

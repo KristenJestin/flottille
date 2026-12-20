@@ -409,7 +409,7 @@ pub fn durable(entry: &Entry, rewritten: bool) -> bool {
 }
 
 /// The digest of a bot (`docs/memory.md`, "A bot's memory"): the user's preferences, its own
-/// memory, the durable entries of the projects of its scope, each line saying its project, then
+/// memory whole, the durable entries of the projects of its scope, each line saying its project, then
 /// the global memory's, each part newest first. Built when it is made and again at each
 /// compaction, as of then; `None` when it is given none.
 pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<String> {
@@ -487,7 +487,11 @@ pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<S
             .filter(|(entry, rewritten)| keep(entry, *rewritten))
             .collect()
     };
-    let (user, own) = (of(&user, solid), of(&own, durable));
+    // Its own memory is its working knowledge, what it noted itself included: all of it.
+    let (user, own) = (
+        of(&user, solid),
+        of(&own, |entry, _| entry.state == "current"),
+    );
     let (projects, global) = (of(&projects, durable), of(&global, durable));
     let all: Vec<&Entry> = user
         .iter()
