@@ -391,9 +391,19 @@ async fn file(
     notes: Vec<Note>,
     writer: &crate::memory::Writer,
 ) -> Result<(), String> {
-    let found =
-        crate::projects::load_project(daemon, project).map_err(|failure| failure.message)?;
     let folder = daemon.paths.state.join("memory writer");
+    // The bots' notes are of no project: their batch is read in the writer's folder alone.
+    let found = match project {
+        "" => flottille_core::project::Project::new(
+            "",
+            folder.clone(),
+            Vec::new(),
+            &daemon.paths.data,
+        ),
+        project => {
+            crate::projects::load_project(daemon, project).map_err(|failure| failure.message)?
+        }
+    };
     std::fs::create_dir_all(&folder).map_err(|error| format!("cannot make its folder: {error}"))?;
     let messages = user_messages(daemon, &notes);
     let types = memory_tool::types_text(daemon)?;

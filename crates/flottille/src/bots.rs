@@ -60,8 +60,6 @@ struct Create {
     #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
-    home: Option<String>,
-    #[serde(default)]
     models: Option<Models>,
     #[serde(default)]
     scope: Option<Scope>,
@@ -91,8 +89,6 @@ struct Set {
     mode: Option<String>,
     #[serde(default)]
     models: Option<Models>,
-    #[serde(default)]
-    home: Option<String>,
     #[serde(default)]
     scope: Option<Scope>,
     #[serde(default)]
@@ -208,6 +204,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             })?;
             crate::routines::bot_removed(daemon, &routines);
             crate::deliveries::forget_images(&daemon.paths, &bot.id);
+            let _ = std::fs::remove_dir_all(daemon.paths.bot(&bot.id));
             let _ = daemon.emit("bot.removed", json!({"bot": bot.id}));
             Ok(json!({"bot": bot.id}))
         }
@@ -275,39 +272,20 @@ fn died_last(daemon: &Daemon, id: &str) -> bool {
     daemon.bots.dead.lock().unwrap().contains_key(id)
 }
 
-/// The project a new bot works in when none is named: the first registered.
-fn first_project(daemon: &Daemon) -> Result<Project, Failure> {
-    let projects = projects::all(daemon);
-    let registered = |project: &Project| {
-        std::fs::metadata(
-            daemon
-                .paths
-                .projects()
-                .join(format!("{}.toml", project.name)),
-        )
-        .and_then(|meta| meta.created().or_else(|_| meta.modified()))
-        .ok()
-    };
-    projects
-        .into_iter()
-        .min_by_key(|project| (registered(project), project.name.clone()))
-        .ok_or_else(|| Failure::refused("a bot works in a project: add one first"))
-}
+/// What refuses a scope that names no project.
+const NO_PROJECT: &str = "a bot covers at least one project, or all";
 
-/// The scope asked for, its home in it, each of its projects registered on one of the user's
-/// machines; a new bot covers all projects.
-fn scope_checked(daemon: &Daemon, asked: Option<Scope>, home: &str) -> Result<Scope, Failure> {
-    let scope = asked.unwrap_or(Scope::All).with_home(home);
+/// The scope asked for, each of its projects registered on one of the user's machines, one at
+/// least; a new bot covers all projects.
+fn scope_checked(daemon: &Daemon, asked: Option<Scope>) -> Result<Scope, Failure> {
+    let scope = asked
+        .unwrap_or(Scope::All)
+        .tidied()
+        .ok_or_else(|| Failure::new("invalid-params", NO_PROJECT))?;
     if let Scope::Projects(projects) = &scope {
-        // A project of another machine of the user's is one of its projects as any (machines are
-        // one).
-        let elsewhere: Vec<String> = crate::link::lists_elsewhere(daemon)
-            .iter()
-            .flat_map(|list| list["projects"].as_array().cloned().unwrap_or_default())
-            .filter_map(|project| project["name"].as_str().map(str::to_owned))
-            .collect();
+        let known = known_projects(daemon);
         for project in projects {
-            if !projects::exists(daemon, project) && !elsewhere.contains(project) {
+            if !known.contains(project) {
                 return Err(Failure::new(
                     "not-found",
                     format!("there is no project {project}"),
@@ -316,6 +294,86 @@ fn scope_checked(daemon: &Daemon, asked: Option<Scope>, home: &str) -> Result<Sc
         }
     }
     Ok(scope)
+}
+
+/// The projects of the user's machines, each once, sorted: this machine's and those another
+/// machine of the user's lists, which are its projects as any (machines are one).
+fn known_projects(daemon: &Daemon) -> Vec<String> {
+    // Read without the projects' lock, as a bot's tools are.
+    let mut known: Vec<String> = flottille_core::registry::Registry::new(&daemon.paths)
+        .load_all()
+        .map(|loaded| loaded.projects)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|project| project.name)
+        .chain(
+            crate::link::lists_elsewhere(daemon)
+                .iter()
+                .flat_map(|list| list["projects"].as_array().cloned().unwrap_or_default())
+                .filter_map(|project| project["name"].as_str().map(str::to_owned)),
+        )
+        .collect();
+    known.sort();
+    known.dedup();
+    known
+}
+
+/// The projects of `scope`, sorted: those it lists, or every project of the user's machines.
+fn projects_in(daemon: &Daemon, scope: &Scope) -> Vec<String> {
+    match scope {
+        Scope::All => known_projects(daemon),
+        Scope::Projects(projects) => {
+            let mut projects = projects.clone();
+            projects.sort();
+            projects
+        }
+    }
+}
+
+/// The place a bot runs in, as the runner of every agent takes one: a project of no name in the
+/// bot's own folder, with no repository and nothing set, registered nowhere. A bot has no project
+/// of its own (`docs/bots.md`, "Its process").
+pub fn own_place(daemon: &Daemon, id: &str) -> Project {
+    Project::new("", daemon.paths.bot(id), Vec::new(), &daemon.paths.data)
+}
+
+/// The place of `agent` when it is a bot's record, which no project has: its own folder.
+pub fn place_of_record(daemon: &Daemon, agent: &Agent) -> Option<Project> {
+    (agent.project.is_empty() && is_bot(daemon, &agent.id)).then(|| own_place(daemon, &agent.id))
+}
+
+/// Makes the bot's own folder, readable by the user only.
+fn own_folder(daemon: &Daemon, id: &str) -> Result<(), Failure> {
+    flottille_core::paths::ensure_private_dir(&daemon.paths.bot(id)).map_err(|error| {
+        Failure::new(
+            "unavailable",
+            format!("cannot make the bot's folder: {error}"),
+        )
+    })
+}
+
+/// Puts each bot's agent record in its own folder, its instructions as they are now: a bot of
+/// before ran in its home project's checkout, and its next process starts in its own folder.
+pub fn settle(daemon: &Arc<Daemon>) {
+    for bot in daemon.read(|store| store.bots()).unwrap_or_default() {
+        let place = own_place(daemon, &bot.id);
+        let Ok(Some(record)) = daemon.read(|store| store.agent(&bot.id)) else {
+            continue;
+        };
+        if own_folder(daemon, &bot.id).is_err()
+            || (record.project.is_empty() && record.folder == place.folder)
+        {
+            continue;
+        }
+        let instructions = instructions(daemon, &bot, &place);
+        let placed = daemon.write(|store| {
+            store.place_bot_record(&bot.id, "", &place.folder, &instructions)?;
+            Ok(((), None::<flottille_core::protocol::Event>))
+        });
+        if let Err(error) = placed {
+            eprintln!("flottille daemon: bot {}: {error}", bot.id);
+        }
+    }
 }
 
 fn mode_of(daemon: &Daemon, asked: Option<&str>) -> Result<GateMode, Failure> {
@@ -359,7 +417,7 @@ fn look_checked(look: &Look, picture: Option<&str>) -> Result<Option<Vec<u8>>, F
     }
 }
 
-/// The agent record a bot runs on: a root of its home project, in its main checkout, with a
+/// The agent record a bot runs on: a root of no project, in its own folder (`place`), with a
 /// root's tools but those it has no use of, in its mode, its instructions its own.
 fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, Failure> {
     let mut agent = crate::agents::made(
@@ -410,7 +468,7 @@ pub fn bot_tools(
         .map(|loaded| loaded.projects)
         .unwrap_or_default()
         .into_iter()
-        .filter(|project| bot.scope.covers(&bot.home, &project.name))
+        .filter(|project| bot.scope.covers(&project.name))
         .collect();
     let forge = covered
         .iter()
@@ -439,11 +497,11 @@ pub fn of_record(daemon: &Daemon, id: &str) -> Option<Bot> {
     daemon.read(|store| store.bot(id)).ok().flatten()
 }
 
-/// The home and the scope of the bot `caller` acts as: a bot of this machine, or the stand-in of a
-/// bot of another, whose scope its call carried (`stood_in`). `None` for any other agent.
-fn scope_of(daemon: &Daemon, caller: &str) -> Option<(String, Scope)> {
+/// The scope of the bot `caller` acts as: a bot of this machine, or the stand-in of a bot of
+/// another, whose scope its call carried (`stood_in`). `None` for any other agent.
+fn scope_of(daemon: &Daemon, caller: &str) -> Option<Scope> {
     if let Some(bot) = of_record(daemon, caller) {
-        return Some((bot.home, bot.scope));
+        return Some(bot.scope);
     }
     crate::across::is_stand_in(caller)
         .then(|| daemon.bots.stand_ins.lock().unwrap().get(caller).cloned())
@@ -460,20 +518,30 @@ pub fn acts_as_bot(daemon: &Daemon, caller: &str) -> bool {
 /// ends every root session with no leave of its own (`docs/bots.md`, "Its scope"), on its machine
 /// and on every other alike.
 pub fn covers(daemon: &Daemon, caller: &str, project: &str) -> bool {
-    scope_of(daemon, caller).is_some_and(|(home, scope)| scope.covers(&home, project))
+    scope_of(daemon, caller).is_some_and(|scope| scope.covers(project))
 }
 
 /// The scope of the bot `caller`, as its calls to another machine carry it; `None` for a session.
 pub fn carried(daemon: &Daemon, caller: &str) -> Option<flottille_link::BotScope> {
     let bot = of_record(daemon, caller)?;
     Some(flottille_link::BotScope {
-        home: bot.home.clone(),
+        home_of_before: said_to_before(daemon, &bot.scope),
         all: bot.scope == Scope::All,
         projects: match bot.scope {
             Scope::All => Vec::new(),
             Scope::Projects(projects) => projects,
         },
     })
+}
+
+/// The project a machine of an earlier 0.7 build is told is the bot's home, which it requires and
+/// takes as covered: the first of its scope, so that it covers no more than the scope does.
+pub fn said_to_before(daemon: &Daemon, scope: &Scope) -> String {
+    match scope {
+        Scope::Projects(projects) => projects.first().cloned(),
+        Scope::All => known_projects(daemon).into_iter().next(),
+    }
+    .unwrap_or_default()
 }
 
 /// The stand-in `stand_in` of a caller of another machine called with `bot`: the scope its bot
@@ -487,7 +555,7 @@ pub fn stood_in(daemon: &Daemon, stand_in: &str, bot: Option<&flottille_link::Bo
                 true => Scope::All,
                 false => Scope::Projects(bot.projects.clone()),
             };
-            stand_ins.insert(stand_in.to_owned(), (bot.home.clone(), scope));
+            stand_ins.insert(stand_in.to_owned(), scope);
         }
         None => {
             stand_ins.remove(stand_in);
@@ -521,11 +589,8 @@ const NO_CHILD: &str = "refused: a bot is the parent of no session: agent_launch
     short read of your own, use helper";
 
 /// The refusal of a call outside the scope.
-fn outside((home, scope): &(String, Scope), project: &str) -> String {
-    let said = match scope {
-        Scope::All => "all projects".to_owned(),
-        scope => scope.clone().with_home(home).said(),
-    };
+fn outside(scope: &Scope, project: &str) -> String {
+    let said = scope.said();
     format!(
         "refused: {project} is not in this bot's scope ({said}): the user changes it in the \
          bot's settings"
@@ -537,7 +602,7 @@ fn outside((home, scope): &(String, Scope), project: &str) -> String {
 fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
     let key = match tool {
         "forge" | "workspace" | "routine" | "sessions" | "session_read" | "session_send"
-        | "agent_launch" => "project",
+        | "agent_launch" | HELPER => "project",
         "tickets" => "in_project",
         _ => return None,
     };
@@ -562,7 +627,7 @@ fn project_of_session(daemon: &Daemon, id: &str) -> Option<String> {
 /// machine or of another, out of its scope. `None` for every other call, and for every call of an
 /// agent that is no bot.
 pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
-    let Some(bot) = scope_of(daemon, caller) else {
+    let Some(scope) = scope_of(daemon, caller) else {
         if tool == CREATE {
             return Some(NOT_A_BOT.to_owned());
         }
@@ -576,7 +641,6 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             )
         });
     };
-    let (home, scope) = &bot;
     // What it creates never has more leave than it has.
     if tool == CREATE
         && let Some(creator) = creator(daemon, caller)
@@ -595,10 +659,17 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     {
         return Some(why);
     }
+    // A call of a project names it when its scope has more than one: no hidden default.
+    if TAKE_A_PROJECT.contains(&tool) && project_named(tool, args).is_none() {
+        return Some(match projects_in(daemon, &scope).as_slice() {
+            [] => NO_PROJECT_YET.to_owned(),
+            projects => format!("refused: name the project: one of {}", projects.join(", ")),
+        });
+    }
     if let Some(project) = project_named(tool, args)
-        && !scope.covers(home, project)
+        && !scope.covers(project)
     {
-        return Some(outside(&bot, project));
+        return Some(outside(&scope, project));
     }
     let field = match tool {
         "session_read" | "session_send" => "session",
@@ -607,12 +678,24 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     };
     let id = args[field].as_str()?.trim();
     let project = project_of_session(daemon, id)?;
-    (!scope.covers(home, &project)).then(|| outside(&bot, &project))
+    (!scope.covers(&project)).then(|| outside(&scope, &project))
 }
 
-/// The call of a bot's `forge`, `workspace`, `routine` or `tickets` that names another project of
-/// its scope, a routine of it included, which keeps its project when the bot's home moves:
-/// the grant of that project's main checkout, and the arguments without the project, so that the
+/// What a call that acts in a project is refused with while the user's machines have none.
+const NO_PROJECT_YET: &str = "refused: there is no project yet: the user adds a project first";
+
+/// The tools of a bot that act in a project, which it names unless its scope has only one.
+const TAKE_A_PROJECT: [&str; 6] = [
+    "forge",
+    "tickets",
+    "workspace",
+    "routine",
+    HELPER,
+    "agent_launch",
+];
+
+/// The call of a bot's `forge`, `workspace`, `routine` or `tickets`, which names a project of its
+/// scope: the grant of that project's main checkout, and the arguments without the project, so that the
 /// tool, the gate and the result are that project's as they are for its own sessions. `None` for
 /// any other call.
 pub fn placed(
@@ -625,7 +708,7 @@ pub fn placed(
         return None;
     }
     let project = project_named(tool, args)?.to_owned();
-    let bot = of_record(daemon, &grant.agent)?;
+    of_record(daemon, &grant.agent)?;
     let mut args = args.clone();
     let key = if tool == "tickets" {
         "in_project"
@@ -633,9 +716,6 @@ pub fn placed(
         "project"
     };
     args.as_object_mut()?.remove(key);
-    if project == bot.home {
-        return Some((grant.clone(), args));
-    }
     let project = projects::load_project(daemon, &project).ok()?;
     let place = crate::place::Place::main(&project, project.folder.clone());
     Some((
@@ -645,6 +725,26 @@ pub fn placed(
         },
         args,
     ))
+}
+
+/// A bot's call as `placed` had it, its project named again: what a request held for the user
+/// keeps, so that it is played in that project once allowed (`approvals`). Any other call as it is.
+pub fn unplaced(daemon: &Daemon, grant: &crate::mcp::Grant, tool: &str, args: &Value) -> Value {
+    let mut args = args.clone();
+    if matches!(tool, "forge" | "workspace" | "tickets" | "routine")
+        && !grant.place.project.is_empty()
+        && project_named(tool, &args).is_none()
+        && is_bot(daemon, &grant.agent)
+        && let Some(given) = args.as_object_mut()
+    {
+        let key = if tool == "tickets" {
+            "in_project"
+        } else {
+            "project"
+        };
+        given.insert(key.to_owned(), json!(grant.place.project));
+    }
+    args
 }
 
 /// The tool that lists the root sessions of a bot's scope.
@@ -678,7 +778,7 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
         .filter(|agent| {
             crate::tree::users_session(daemon, agent)
                 && !agent.state.is_final()
-                && bot.scope.covers(&bot.home, &agent.project)
+                && bot.scope.covers(&agent.project)
                 && wanted.is_none_or(|wanted| agent.project == wanted)
         })
         .collect();
@@ -686,7 +786,7 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
     let mut away = crate::across::sessions_elsewhere(daemon, None);
     away.retain(|away| {
         away.users
-            && bot.scope.covers(&bot.home, &away.session.project)
+            && bot.scope.covers(&away.session.project)
             && wanted.is_none_or(|wanted| away.session.project == wanted)
     });
     away.sort_by_key(|away| std::cmp::Reverse(away.session.exchanged_at));
@@ -743,11 +843,13 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
     Outcome::Done(crate::mcp::masked(&text, &grant.place))
 }
 
-fn instructions(daemon: &Daemon, bot: &Bot, project: &Project) -> String {
+/// Its instructions, in `place`, its own folder: the user's global rules, which no project's
+/// add to.
+fn instructions(daemon: &Daemon, bot: &Bot, place: &Project) -> String {
     roles::bot_instructions(
-        &crate::rules::effective(&daemon.paths, project),
+        &crate::rules::effective(&daemon.paths, place),
         &crate::about::effective(daemon),
-        (&project.name, &project.folder),
+        &place.folder,
         &bot.role,
     )
 }
@@ -757,15 +859,14 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         return Err(Failure::new("invalid-params", why));
     }
     let picture = look_checked(&asked.look, asked.picture.as_deref())?;
-    let project = match &asked.home {
-        Some(name) => projects::load_project(daemon, name)?,
-        None => first_project(daemon)?,
-    };
-    let scope = scope_checked(daemon, asked.scope, &project.name)?;
+    let scope = scope_checked(daemon, asked.scope)?;
     let now = now_ms();
+    let id =
+        flottille_core::agent::new_id().map_err(|e| Failure::new("unavailable", e.to_string()))?;
+    own_folder(daemon, &id)?;
+    let project = own_place(daemon, &id);
     let bot = Bot {
-        id: flottille_core::agent::new_id()
-            .map_err(|e| Failure::new("unavailable", e.to_string()))?,
+        id,
         name: asked.name.trim().to_owned(),
         role: asked.role,
         look: match asked.look {
@@ -774,7 +875,6 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         },
         mode: mode_of(daemon, asked.mode.as_deref())?,
         models: asked.models.unwrap_or_default(),
-        home: project.name.clone(),
         scope,
         machine: None,
         default: asked.default,
@@ -853,22 +953,17 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     if let Some(default) = asked.default {
         bot.default = default;
     }
-    // Its instructions are its role's and its place's: a change of either is taken by its next
-    // process, which starts on its conversation.
-    let rewritten = asked.role.is_some() || asked.home.is_some();
-    let rescoped = asked.scope.is_some() || asked.home.is_some();
+    // Its instructions are its role's: a change of it is taken by its next process, which
+    // starts on its conversation.
+    let rewritten = asked.role.is_some();
+    let rescoped = asked.scope.is_some();
     if let Some(role) = asked.role {
         bot.role = role;
     }
-    let project = match asked.home {
-        Some(home) => projects::load_project(daemon, &home)?,
-        None => projects::load_project(daemon, &bot.home)?,
-    };
-    bot.home = project.name.clone();
-    bot.scope = match asked.scope {
-        Some(scope) => scope_checked(daemon, Some(scope), &bot.home)?,
-        None => bot.scope.clone().with_home(&bot.home),
-    };
+    let project = own_place(daemon, &bot.id);
+    if let Some(scope) = asked.scope {
+        bot.scope = scope_checked(daemon, Some(scope))?;
+    }
     let was_default = daemon
         .read(|store| store.bots())?
         .into_iter()
@@ -903,7 +998,7 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         if rewritten {
             store.place_bot_record(
                 &bot.id,
-                &project.name,
+                "",
                 &project.folder,
                 &instructions(daemon, &bot, &project),
             )?;
@@ -1036,6 +1131,10 @@ const ITS_BOT_REMOVED: &str = "its bot was removed";
 #[serde(deny_unknown_fields)]
 struct HelperCall {
     brief: String,
+    /// The project it reads in, a project of the bot's scope: filled in when its scope has only
+    /// one (`with_defaults`).
+    #[serde(default)]
+    project: Option<String>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -1094,7 +1193,8 @@ pub fn first_words(brief: &str) -> String {
 }
 
 /// `helper`: the bot starts a helper, answered at once: a read-only worker of its own, on its
-/// helper model, in its home project's main checkout, counted in that project's children cap. Its
+/// helper model, in the main checkout of the project it names, counted in that project's children
+/// cap. Its
 /// report comes to the bot as its next message, and it ends with it.
 pub fn helper(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     let asked: HelperCall = match crate::mcp::arguments(HELPER, args) {
@@ -1110,7 +1210,10 @@ pub fn helper(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     if asked.brief.trim().is_empty() {
         return Outcome::Invalid("refused: the brief is empty: say what the helper reads".into());
     }
-    let project = match projects::load_project(daemon, &bot.home) {
+    let Some(named) = asked.project.as_deref().map(str::trim) else {
+        return Outcome::Invalid("refused: name the project the helper reads in".into());
+    };
+    let project = match projects::load_project(daemon, named) {
         Ok(project) => project,
         Err(failure) => return Outcome::Refused(format!("refused: {}", failure.message)),
     };
@@ -1207,9 +1310,9 @@ pub struct Bots {
     dead: std::sync::Mutex<HashMap<String, u64>>,
     /// The state each bot was last said to be in.
     said: std::sync::Mutex<HashMap<String, BotState>>,
-    /// The stand-ins of the bots of other machines that called here, with the home and the scope
-    /// their last call carried (`stood_in`).
-    stand_ins: std::sync::Mutex<HashMap<String, (String, Scope)>>,
+    /// The stand-ins of the bots of other machines that called here, with the scope their last
+    /// call carried (`stood_in`).
+    stand_ins: std::sync::Mutex<HashMap<String, Scope>>,
 }
 
 /// Follows the events of the bots' agent records and says each change of a bot's state
@@ -1313,8 +1416,6 @@ struct CreateCall {
     name: String,
     instructions: String,
     #[serde(default)]
-    home: Option<String>,
-    #[serde(default)]
     scope: Option<Scope>,
     #[serde(default)]
     mode: Option<String>,
@@ -1326,11 +1427,10 @@ struct CreateCall {
     first_message: Option<String>,
 }
 
-/// The bot that calls, as what it creates is bounded by: its name, home, scope and mode. A bot of
-/// this machine, or the stand-in of a bot of another, whose scope and mode its call carried.
+/// The bot that calls, as what it creates is bounded by: its name, scope and mode. A bot of this
+/// machine, or the stand-in of a bot of another, whose scope and mode its call carried.
 struct Creator {
     name: String,
-    home: String,
     scope: Scope,
     mode: GateMode,
 }
@@ -1339,12 +1439,11 @@ fn creator(daemon: &Daemon, caller: &str) -> Option<Creator> {
     if let Some(bot) = of_record(daemon, caller) {
         return Some(Creator {
             name: bot.name,
-            home: bot.home,
             scope: bot.scope,
             mode: bot.mode,
         });
     }
-    let (home, scope) = scope_of(daemon, caller)?;
+    let scope = scope_of(daemon, caller)?;
     let stand_in = daemon.read(|store| store.agent(caller)).ok().flatten()?;
     let name = match stand_in.title.filter(|title| !title.trim().is_empty()) {
         Some(title) => title,
@@ -1355,7 +1454,6 @@ fn creator(daemon: &Daemon, caller: &str) -> Option<Creator> {
     };
     Some(Creator {
         name,
-        home,
         scope,
         mode: stand_in.gate_mode,
     })
@@ -1370,21 +1468,12 @@ fn rank(mode: GateMode) -> u8 {
 }
 
 /// Why `bot_create` with `args` asks more leave than its creator has: a scope wider than its own,
-/// a home out of it, a mode above its own. Refused before anything is asked or sent.
+/// a mode above its own. Refused before anything is asked or sent.
 fn beyond(creator: &Creator, args: &Value) -> Option<String> {
-    let scope = match &creator.scope {
-        Scope::All => "all projects".to_owned(),
-        scope => scope.clone().with_home(&creator.home).said(),
-    };
+    let scope = creator.scope.said();
     let wider = |what: &str| {
         format!("refused: a bot you create covers at most your scope ({scope}): {what}")
     };
-    if let Some(home) = args["home"].as_str().map(str::trim)
-        && !home.is_empty()
-        && !creator.scope.covers(&creator.home, home)
-    {
-        return Some(wider(&format!("{home} is not in it")));
-    }
     match serde_json::from_value::<Scope>(args["scope"].clone()) {
         Ok(Scope::All) if creator.scope != Scope::All => {
             return Some(wider("all projects is wider"));
@@ -1392,7 +1481,7 @@ fn beyond(creator: &Creator, args: &Value) -> Option<String> {
         Ok(Scope::Projects(projects)) => {
             if let Some(out) = projects
                 .iter()
-                .find(|project| !creator.scope.covers(&creator.home, project))
+                .find(|project| !creator.scope.covers(project))
             {
                 return Some(wider(&format!("{out} is not in it")));
             }
@@ -1409,10 +1498,24 @@ fn beyond(creator: &Creator, args: &Value) -> Option<String> {
     })
 }
 
-/// A `bot_create`'s arguments with what it leaves out made explicit: its creator's home, scope and
-/// mode, and the look of a bot created with none, so that the refusal, the card and the judge see
-/// the bot that will be created. Any other call as it is.
+/// A bot's call with what it leaves out made explicit, so that the refusal, the card and the judge
+/// see what will be done: the project of a call that acts in one, when its scope has only one
+/// (`TAKE_A_PROJECT`); for `bot_create`, its creator's scope and mode, and the look of a bot
+/// created with none. Any other call as it is.
 pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value) -> Value {
+    if TAKE_A_PROJECT.contains(&tool)
+        && project_named(tool, &args).is_none()
+        && let Some(scope) = scope_of(daemon, caller)
+        && let [only] = projects_in(daemon, &scope).as_slice()
+        && let Some(given) = args.as_object_mut()
+    {
+        let key = if tool == "tickets" {
+            "in_project"
+        } else {
+            "project"
+        };
+        given.insert(key.to_owned(), json!(only));
+    }
     if tool != CREATE {
         return args;
     }
@@ -1423,7 +1526,6 @@ pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value)
         return args;
     };
     let defaults = [
-        ("home", json!(creator.home)),
         ("scope", json!(creator.scope)),
         ("mode", json!(creator.mode.as_str())),
         ("look", json!(Look::Colour(CREATED_LOOK.into()))),
@@ -1476,7 +1578,6 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
         "name": asked.name,
         "look": look,
         "role": crate::mcp::masked(&asked.instructions, &grant.place),
-        "home": asked.home.unwrap_or_else(|| creator.home.clone()),
         "scope": asked.scope.unwrap_or_else(|| creator.scope.clone()),
         "mode": asked.mode.unwrap_or_else(|| creator.mode.as_str().to_owned()),
         "models": {"bot": asked.model},
@@ -1496,8 +1597,7 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
     );
     let name = bot["name"].as_str().unwrap_or_default();
     let mut said = format!(
-        "Bot {name} (id {id}) is created, the user's own: at home in {}, in {}, covering {}.",
-        bot["home"].as_str().unwrap_or_default(),
+        "Bot {name} (id {id}) is created, the user's own: in {}, covering {}.",
         bot["mode"].as_str().unwrap_or_default(),
         match bot["scope"].as_str() {
             Some(_) => "all projects".to_owned(),

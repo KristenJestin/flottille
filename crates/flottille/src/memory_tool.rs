@@ -89,7 +89,7 @@ pub(crate) fn sources_of(asked: Vec<SourceAsked>) -> Result<Vec<Source>, Outcome
 /// entries and the global ones; a bot, those of the projects of its scope, the global ones and its
 /// own, which no other bot and no session reads.
 pub(crate) struct Reader {
-    /// The session's project; a bot's home.
+    /// The session's project; none for a bot, which has none of its own.
     pub project: String,
     pub bot: Option<flottille_core::bot::Bot>,
     /// The memory writer filing a bot's notes: it reads the bot's own memory alone, so that a
@@ -113,7 +113,7 @@ impl Reader {
         Reader {
             project: bot
                 .as_ref()
-                .map_or_else(|| grant.place.project.clone(), |bot| bot.home.clone()),
+                .map_or_else(|| grant.place.project.clone(), |_| String::new()),
             bot,
             own_only,
         }
@@ -154,7 +154,7 @@ pub(crate) fn projects_of(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Ve
         .map(|loaded| loaded.projects)
         .unwrap_or_default()
         .into_iter()
-        .filter(|project| bot.scope.covers(&bot.home, &project.name))
+        .filter(|project| bot.scope.covers(&project.name))
         .map(|project| project.name)
         .filter(|project| crate::memory::on_in(daemon, project))
         .collect()

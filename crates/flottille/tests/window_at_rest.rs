@@ -256,7 +256,7 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_session_with_its_avatar_on_its_ro
     let bot = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full"}),
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
         )
         .unwrap()["bot"]["id"]
         .as_str()
@@ -327,7 +327,7 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
     let bot = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
                 "default": true}),
         )
         .unwrap()["bot"]["id"]
@@ -387,7 +387,7 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_settings_with_its_routines(cx: &m
     let bot = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
                 "default": true}),
         )
         .unwrap()["bot"]["id"]
@@ -4143,7 +4143,7 @@ fn face_bot(user: &User, default: bool) -> String {
     user.call(
         "bot.create",
         json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "blue"}},
-            "home": "app", "mode": "full", "default": default}),
+            "mode": "full", "default": default}),
     )
     .unwrap()["bot"]["id"]
         .as_str()

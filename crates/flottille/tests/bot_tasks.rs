@@ -52,13 +52,13 @@ fn turns(user: &User, agent: &str) -> usize {
         .len()
 }
 
-/// The bot `name`, at home in `app`, in Full, once it answered its first message: its id and its
+/// The bot `name`, in Full, once it answered its first message: its id and its
 /// MCP session.
 fn bot(user: &User, name: &str) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": name, "look": {"colour": "#3b82f6"}, "home": "app", "mode": "full"}),
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": "full"}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -565,7 +565,7 @@ fn in_ask_a_bot_s_launch_without_a_task_is_refused_before_the_gate_with_no_reque
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": "ask"}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "ask"}),
         )
         .unwrap();
     let bot = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -869,7 +869,7 @@ fn a_session_whose_request_waits_for_the_user_says_it_needs_them() {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": "ask"}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "ask"}),
         )
         .unwrap();
     let bot = made["bot"]["id"].as_str().unwrap().to_owned();

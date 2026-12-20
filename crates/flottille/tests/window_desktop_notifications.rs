@@ -284,13 +284,13 @@ fn settings_say_when_this_desktop_shows_no_notifications(cx: &mut TestAppContext
     assert_eq!(frames_pending(cx), 0, "at rest with the line shown");
 }
 
-/// The bot Ada, at home in `app`, in Ask, once it answered its first message: its id and its MCP
+/// The bot Ada, in Ask, once it answered its first message: its id and its MCP
 /// session.
 fn bot(user: &common::User) -> (String, common::mcp::Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "ask"}),
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask"}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();

@@ -132,10 +132,14 @@ pub fn compose(project: &str, now: u64, parts: &[Part], size: u64) -> Option<Str
     let as_of = Timestamp::from_millisecond(now as i64)
         .map(|at| at.strftime("%Y-%m-%dT%H:%MZ").to_string())
         .unwrap_or_default();
-    let opening = format!(
-        "<flottille_memory project=\"{}\" as_of=\"{as_of}\">\n{FRAMING}\n",
-        escaped(project).replace('"', "&quot;")
-    );
+    // A bot's, of no project, says none.
+    let opening = match project {
+        "" => format!("<flottille_memory as_of=\"{as_of}\">\n{FRAMING}\n"),
+        project => format!(
+            "<flottille_memory project=\"{}\" as_of=\"{as_of}\">\n{FRAMING}\n",
+            escaped(project).replace('"', "&quot;")
+        ),
+    };
     let closing = "</flottille_memory>";
     let mut used = chars(&opening) + chars(closing);
     let mut lines: Vec<String> = Vec::new();
@@ -413,7 +417,8 @@ pub fn durable(entry: &Entry, rewritten: bool) -> bool {
 /// the global memory's, each part newest first. Built when it is made and again at each
 /// compaction, as of then; `None` when it is given none.
 pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<String> {
-    if !super::on_in(daemon, &bot.home) {
+    // It has no project: its memory follows the memory of its machine.
+    if !super::on_in(daemon, "") {
         return None;
     }
     let size = super::digest_size(&daemon.paths);
@@ -540,7 +545,7 @@ pub async fn of_bot(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<S
             more: more_of_the_global,
         },
     ];
-    compose(&bot.home, now, &parts, size)
+    compose("", now, &parts, size)
 }
 
 /// Queues the digest of the bot `id` for its first message, when it is made: nothing when it is

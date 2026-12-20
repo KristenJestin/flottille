@@ -1,7 +1,6 @@
 //! The bots in the window (`docs/bots.md`): the sidebar's "Bots" section above the projects, one
 //! row per bot with its avatar, its name and its state, and "New bot" at its end; the dialog that
-//! makes one; and the settings of a bot, from its page's "⋯": role, mode, models, home project,
-//! scope, look, Mark as default and Remove bot…. There is no Stop and no Start: a bot is always on.
+//! makes one; and the settings of a bot, from its page's "⋯": role, mode, models, scope, look, Mark as default and Remove bot…. There is no Stop and no Start: a bot is always on.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -9,8 +8,8 @@ use std::sync::Arc;
 use gpui_design_system::color::mix;
 use gpui_design_system::{
     Button, ChipOption, ChipPicker, ChoiceRow, Chosen, Field, Icon, Item, ListCard, ListRow,
-    Listing, Menu, ModelChoice, Segmented, Select, SelectOption, Swatch, Swatches, Switch, TreeRow,
-    Type as _, changed, changing, icon, palette, presence, presence_of, space, tipped,
+    Listing, Menu, ModelChoice, Segmented, Select, SelectOption, Swatch, Swatches, Switch, Toast,
+    TreeRow, Type as _, changed, changing, icon, palette, presence, presence_of, space, tipped,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,8 +33,6 @@ pub const ROLE_PLACEHOLDER: &str = "What this bot may do alone, and what it asks
 pub const NEW_BOT: &str = "New bot";
 /// "All projects", the scope that follows the projects as they are registered.
 pub const ALL_PROJECTS: &str = "All projects";
-/// What the scope says of the home project, while it is not known by its name.
-pub const HOME_IN_SCOPE: &str = "Its home project is always in.";
 /// What the role's field says under it: what no role changes.
 pub const GATE_STAYS_YOURS: &str = "Requests of the gate stay yours whatever the role says.";
 /// The ⋯ menu's entries of a bot's page.
@@ -203,8 +200,9 @@ pub enum Then {
     Shown(String),
     /// `bot.show` of this bot on its machine, read to open its settings.
     Settings(String),
-    /// `project.list` of the bot's machine, the homes its settings offer; the bot as it was read.
-    Homes(Box<Bot>),
+    /// `project.list` of the bot's machine, the projects its settings offer; the bot as it was
+    /// read.
+    Projects(Box<Bot>),
     /// `bot.notebook` of this bot on its machine, read to show it.
     Notebook(String),
     /// `bot.tasks` of this bot on its machine, read to show its task history.
@@ -1294,21 +1292,18 @@ fn providers_of(shell: &WeakEntity<Shell>, cx: &App) -> crate::providers::Provid
 }
 
 /// The scope: "All projects", and under it, unfolding when it is off, the projects it may act in
-/// as chips, several at once. Its home is always in it and is never offered (`home` names it when
-/// it is known).
+/// as chips, several at once, each of which can be removed: none is forced.
 #[allow(clippy::too_many_arguments)]
 fn scope_fields<V: 'static>(
     scope: &str,
     all: bool,
     chosen: &[String],
     offered: &[String],
-    home: Option<&str>,
     search: &Entity<InputState>,
     set_all: fn(&mut V, bool, &mut Context<V>),
     set: fn(&mut V, Vec<String>, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let p = palette(cx);
     let flips = cx.entity().downgrade();
     let switch = Switch::new(
         SharedString::from(format!("{scope}-scope-all")),
@@ -1325,32 +1320,15 @@ fn scope_fields<V: 'static>(
         search,
         offered
             .iter()
-            .filter(|project| Some(project.as_str()) != home)
             .map(|project| ChipOption::new(project.clone(), project.clone())),
-        chosen
-            .iter()
-            .filter(|project| Some(project.as_str()) != home)
-            .cloned()
-            .map(SharedString::from),
+        chosen.iter().cloned().map(SharedString::from),
     )
     .placeholder("Add a project…")
     .on_change(move |keys, _, cx| {
         let projects = keys.iter().map(ToString::to_string).collect();
         changes.update(cx, |this, cx| set(this, projects, cx)).ok();
     });
-    let said = match home {
-        Some(home) => format!("Its home project, {home}, is always in."),
-        None => HOME_IN_SCOPE.to_owned(),
-    };
-    let list = div().flex().flex_col().gap(space::SM).child(picker).child(
-        div()
-            .id(SharedString::from(format!("{scope}-scope-home")))
-            .aria_label(said.clone())
-            .text_size(px(12.))
-            .text_color(p.faint)
-            .child(said)
-            .test_support(),
-    );
+    let list = div().flex().flex_col().gap(space::SM).child(picker);
     div()
         .id(SharedString::from(format!("{scope}-scope-field")))
         .flex()
@@ -1368,6 +1346,20 @@ fn scope_fields<V: 'static>(
         .into_any_element()
 }
 
+/// What a scope left with no project is refused with: a bot covers one project at least, or all
+/// (`docs/bots.md`, "Its scope"). The daemon refuses it too.
+pub const PICK_A_PROJECT: &str = "Pick at least one project, or All projects.";
+
+/// The scope as `chosen` leaves it: `None` when it would cover no project, which is refused at once
+/// with its toast, the chips as they were.
+fn kept_scope(projects: Vec<String>, cx: &mut App) -> Option<Vec<String>> {
+    if projects.is_empty() {
+        gpui_design_system::toast(Toast::failure(PICK_A_PROJECT), cx);
+        return None;
+    }
+    Some(projects)
+}
+
 /// The dialog that makes a bot: a name, a look and its role, an empty field with its placeholder,
 /// and the machine it runs on when there is more than one. The rest has defaults, changed in its
 /// settings.
@@ -1379,7 +1371,7 @@ pub struct NewBot {
     look: LookChoice,
     /// "All projects" is on: its scope follows the projects as they are registered.
     scope_all: bool,
-    /// The projects its scope covers while it is not all, its home aside.
+    /// The projects its scope covers while it is not all.
     scope: Vec<String>,
     scope_search: Entity<InputState>,
     /// Its mode, by its place in [`MODE_CHOICES`]; `None` until one is chosen, the mode of the
@@ -1487,11 +1479,21 @@ impl NewBot {
 
     fn set_all(&mut self, all: bool, cx: &mut Context<Self>) {
         self.scope_all = all;
+        // Switched off with none chosen, it covers the first project: never none.
+        if !all && self.scope.is_empty() {
+            let first = self
+                .shell
+                .upgrade()
+                .and_then(|shell| shell.read(cx).project_names().into_iter().next());
+            self.scope.extend(first);
+        }
         cx.notify();
     }
 
     fn set_scope(&mut self, projects: Vec<String>, cx: &mut Context<Self>) {
-        self.scope = projects;
+        if let Some(projects) = kept_scope(projects, cx) {
+            self.scope = projects;
+        }
         cx.notify();
     }
 
@@ -1585,6 +1587,10 @@ impl NewBot {
         if !self.open || self.asking {
             return;
         }
+        // No project to pick (none is registered): said before anything is asked.
+        if !self.scope_all && kept_scope(self.scope.clone(), cx).is_none() {
+            return;
+        }
         match self.params(cx) {
             Err(why) => {
                 self.error = Some(why.into());
@@ -1633,6 +1639,10 @@ impl Render for NewBot {
             .upgrade()
             .map(|shell| shell.read(cx).project_names())
             .unwrap_or_default();
+        // Switched off before the projects were read: the first is ticked once they are.
+        if !self.scope_all && self.scope.is_empty() {
+            self.scope.extend(offered.first().cloned());
+        }
         let machine = (choices.len() > 1).then(|| {
             let chosen = choices
                 .iter()
@@ -1714,7 +1724,6 @@ impl Render for NewBot {
                     self.scope_all,
                     &self.scope,
                     &offered,
-                    None,
                     &self.scope_search,
                     Self::set_all,
                     Self::set_scope,
@@ -1768,7 +1777,7 @@ impl Render for NewBot {
     }
 }
 
-/// A bot's settings, from its page's "⋯": its name, role, mode, models, home project and look, and
+/// A bot's settings, from its page's "⋯": its name, role, mode, models, scope and look, and
 /// the machine it runs on; Mark as default and Remove bot… are the menu's own entries. Filled from
 /// `bot.show` on the bot's machine, and only what changed is sent.
 pub struct BotSettings {
@@ -1785,12 +1794,11 @@ pub struct BotSettings {
     helpers_model: ModelPick,
     /// Its mode, by its place in [`MODE_CHOICES`].
     mode: usize,
-    home: usize,
     /// The days after which a task that has not moved wakes the bot.
     stale_days: u32,
     /// "All projects" is ticked: the scope follows the projects as they are registered.
     scope_all: bool,
-    /// The projects ticked in the list, the home aside: it is always in the scope.
+    /// The projects of its scope while it is not all.
     scope: Vec<String>,
     /// The projects the scope's list offers: those of the bot's machine, those of every machine
     /// the window shows, and those its scope names (machines are one).
@@ -1857,7 +1865,6 @@ impl BotSettings {
             sessions_model: (None, None),
             helpers_model: (None, None),
             mode: 1,
-            home: 0,
             stale_days: flottille_core::bot::STALE_DAYS,
             scope_all: false,
             scope: Vec::new(),
@@ -1899,26 +1906,19 @@ impl BotSettings {
         cx.notify();
     }
 
-    /// The home project as chosen in the dialog.
-    fn chosen_home(&self) -> Option<&String> {
-        self.projects.get(self.home)
-    }
-
-    /// The scope as the dialog says it: `None` for all projects, else the projects ticked, the
-    /// home first.
+    /// The scope as the dialog says it: `None` for all projects, else the projects chosen, in
+    /// the list's order.
     pub fn chosen_scope(&self) -> Option<Vec<String>> {
         if self.scope_all {
             return None;
         }
-        let home = self.chosen_home();
-        let mut scope: Vec<String> = home.cloned().into_iter().collect();
-        scope.extend(
+        Some(
             self.scope_projects
                 .iter()
-                .filter(|project| Some(*project) != home && self.scope.contains(project))
-                .cloned(),
-        );
-        Some(scope)
+                .filter(|project| self.scope.contains(project))
+                .cloned()
+                .collect(),
+        )
     }
 
     /// Offers `projects` in the scope's list too, each once: those of the other machines.
@@ -1932,10 +1932,18 @@ impl BotSettings {
 
     fn set_all(&mut self, all: bool, cx: &mut Context<Self>) {
         self.scope_all = all;
+        // Switched off with none chosen, it covers the first project of its machine: never none.
+        if !all && self.scope.is_empty() {
+            self.scope.extend(self.scope_projects.first().cloned());
+        }
         cx.notify();
     }
 
     fn set_scope(&mut self, projects: Vec<String>, cx: &mut Context<Self>) {
+        let Some(projects) = kept_scope(projects, cx) else {
+            cx.notify();
+            return;
+        };
         // The order the chips were added in is the list's.
         for project in &projects {
             if !self.scope_projects.contains(project) {
@@ -1991,8 +1999,8 @@ impl BotSettings {
         &self.role
     }
 
-    /// The projects offered as its home: those of the bot's machine.
-    pub fn homes(&self) -> &[String] {
+    /// The projects of the bot's machine, which its scope offers.
+    pub fn projects(&self) -> &[String] {
         &self.projects
     }
 
@@ -2026,14 +2034,6 @@ impl BotSettings {
             .iter()
             .position(|(key, _, _)| *key == bot.mode)
             .unwrap_or(1);
-        let mut projects = projects;
-        if !projects.contains(&bot.home) {
-            projects.insert(0, bot.home.clone());
-        }
-        self.home = projects
-            .iter()
-            .position(|name| *name == bot.home)
-            .unwrap_or(0);
         self.look = LookChoice::of(&bot.look);
         self.stale_days = bot.stale_days;
         self.scope_all = bot.scope.is_none();
@@ -2066,7 +2066,7 @@ impl BotSettings {
     }
 
     /// What `bot.set` is asked: what differs from what the bot had, nothing else, so that its
-    /// process is let go only for a new role or home.
+    /// process is let go only for a new role.
     fn changes(&self, bot: &Bot, cx: &App) -> serde_json::Map<String, Value> {
         let mut changes = serde_json::Map::new();
         let name = self.name.read(cx).value().trim().to_owned();
@@ -2106,26 +2106,12 @@ impl BotSettings {
         if self.stale_days != bot.stale_days {
             changes.insert("stale_days".into(), self.stale_days.into());
         }
-        if let Some(home) = self.projects.get(self.home)
-            && *home != bot.home
-        {
-            changes.insert("home".into(), home.clone().into());
-        }
         // The scope, as a set: the order of its projects changes nothing.
         let scope = self.chosen_scope();
-        let had = match &bot.scope {
-            None => None,
-            Some(projects) => {
-                let mut had = projects.clone();
-                if let Some(home) = self.chosen_home()
-                    && !had.contains(home)
-                {
-                    had.push(home.clone());
-                }
-                had.sort();
-                Some(had)
-            }
-        };
+        let had = bot.scope.clone().map(|mut had| {
+            had.sort();
+            had
+        });
         let mut wanted = scope.clone();
         if let Some(wanted) = &mut wanted {
             wanted.sort();
@@ -2155,6 +2141,9 @@ impl BotSettings {
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(bot) = self.bot.clone() else { return };
         if self.asking {
+            return;
+        }
+        if !self.scope_all && kept_scope(self.scope.clone(), cx).is_none() {
             return;
         }
         let changes = self.changes(&bot, cx);
@@ -2331,29 +2320,11 @@ impl Render for BotSettings {
                 })
                 .ok();
         });
-        let homes_of = cx.entity().downgrade();
-        let homes = Select::new(
-            "bot-settings-home",
-            self.projects
-                .iter()
-                .map(|name| SelectOption::new(name.clone(), name.clone())),
-            self.home,
-        )
-        .on_choose(move |at, _, cx| {
-            homes_of
-                .update(cx, |this, cx| {
-                    this.home = at;
-                    cx.notify();
-                })
-                .ok();
-        });
-        let home = self.chosen_home().cloned();
         let scope = scope_fields(
             "bot-settings",
             self.scope_all,
             &self.scope,
             &self.scope_projects,
-            home.as_deref(),
             &self.scope_search,
             Self::set_all,
             Self::set_scope,
@@ -2475,10 +2446,7 @@ impl Render for BotSettings {
                 "bot-settings-scope-section".into(),
                 "Scope",
                 "The projects it may act in.",
-                vec![
-                    Field::new("bot-settings-home-field", "Home project", homes).into_any_element(),
-                    scope,
-                ],
+                vec![scope],
                 cx,
             ),
             section(

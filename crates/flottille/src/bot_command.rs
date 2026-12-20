@@ -11,7 +11,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
 pub enum BotAction {
-    /// The bots, each with its state and its home project
+    /// The bots, each with its state and its machine
     List {
         #[arg(long)]
         json: bool,
@@ -80,10 +80,7 @@ pub enum BotAction {
         /// The model of its helpers
         #[arg(long)]
         helpers_model: Option<String>,
-        /// The project whose main checkout it works in
-        #[arg(long)]
-        home: Option<String>,
-        /// The projects it covers, comma-separated, or `all`: its home is always among them
+        /// The projects it covers, comma-separated (one at least), or `all`
         #[arg(long)]
         scope: Option<String>,
         /// The days after which a task that has not moved wakes it
@@ -192,7 +189,6 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             mode,
             sessions_model,
             helpers_model,
-            home,
             scope,
             stale_days,
             default,
@@ -201,12 +197,7 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
         } => {
             let mut params = Map::new();
             params.insert("bot".into(), json!(bot));
-            for (key, value) in [
-                ("name", name),
-                ("role", role),
-                ("mode", mode),
-                ("home", home),
-            ] {
+            for (key, value) in [("name", name), ("role", role), ("mode", mode)] {
                 if let Some(value) = value {
                     params.insert(key.into(), json!(value));
                 }
@@ -285,11 +276,10 @@ fn state_word(state: &Value) -> &'static str {
 
 fn line(bot: &Value) -> String {
     let mut line = format!(
-        "{}  {}  {}, in {}",
+        "{}  {}  {}",
         bot["id"].as_str().unwrap_or_default(),
         bot["name"].as_str().unwrap_or_default(),
         state_word(&bot["state"]),
-        bot["home"].as_str().unwrap_or_default()
     );
     if let Some(machine) = bot["machine"].as_str() {
         line.push_str(&format!(", on {machine}"));
@@ -315,7 +305,7 @@ fn shown_text(bot: &Value) -> String {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join(", "),
-        _ => bot["home"].as_str().unwrap_or_default().to_owned(),
+        _ => String::new(),
     };
     format!(
         "{}\nMode: {}\nScope: {scope}\nSessions on: {}\nHelpers on: {}\nRole: {}",

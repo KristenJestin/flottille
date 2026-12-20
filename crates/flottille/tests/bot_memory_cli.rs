@@ -10,7 +10,7 @@ use std::process::Output;
 use common::User;
 use serde_json::{Value, json};
 
-/// A user with a project `app` and a bot `Ada` of home `app`: the bot's id.
+/// A user with a project `app` and a bot `Ada`: the bot's id.
 fn user() -> (User, String) {
     let user = User::with_fake_agent();
     let folder = user.path("work/app");
@@ -23,7 +23,7 @@ fn user() -> (User, String) {
     let id = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": "", "home": "app"}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": ""}),
         )
         .unwrap()["bot"]["id"]
         .as_str()

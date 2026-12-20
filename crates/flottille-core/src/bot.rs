@@ -31,10 +31,8 @@ pub struct Bot {
     pub mode: GateMode,
     /// The models of what it launches.
     pub models: Models,
-    /// The project whose main checkout it works in.
-    pub home: String,
-    /// The projects it covers, its leave (`docs/bots.md`, "Its scope"): its home always among
-    /// them.
+    /// The projects it covers, its leave (`docs/bots.md`, "Its scope"): all, or one or more, none
+    /// forced. It has no project of its own: it runs in a folder of its own.
     pub scope: Scope,
     /// The machine it runs on, by its name; `None` for this one.
     pub machine: Option<String>,
@@ -212,28 +210,28 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// Whether the bot of home `home` covers the project `project`.
-    pub fn covers(&self, home: &str, project: &str) -> bool {
-        project == home
-            || match self {
-                Scope::All => true,
-                Scope::Projects(projects) => projects.iter().any(|named| named == project),
-            }
+    /// Whether it covers the project `project`.
+    pub fn covers(&self, project: &str) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Projects(projects) => projects.iter().any(|named| named == project),
+        }
     }
 
-    /// The scope with `home` in it, each project once, in the order given.
-    pub fn with_home(self, home: &str) -> Scope {
+    /// The scope with each project once, trimmed, in the order given; `None` for a list that
+    /// names none, which no bot has.
+    pub fn tidied(self) -> Option<Scope> {
         match self {
-            Scope::All => Scope::All,
+            Scope::All => Some(Scope::All),
             Scope::Projects(projects) => {
                 let mut kept: Vec<String> = Vec::new();
-                for project in std::iter::once(home.to_owned()).chain(projects) {
+                for project in projects {
                     let project = project.trim().to_owned();
                     if !project.is_empty() && !kept.contains(&project) {
                         kept.push(project);
                     }
                 }
-                Scope::Projects(kept)
+                (!kept.is_empty()).then_some(Scope::Projects(kept))
             }
         }
     }
@@ -551,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_is_all_or_a_list_and_always_covers_the_home() {
+    fn a_scope_is_all_or_a_list_of_one_project_at_least_none_forced() {
         assert_eq!(serde_json::to_value(Scope::All).unwrap(), "all");
         assert_eq!(
             serde_json::from_value::<Scope>(serde_json::json!(["app", "site"])).unwrap(),
@@ -560,13 +558,14 @@ mod tests {
         assert!(serde_json::from_value::<Scope>(serde_json::json!("some")).is_err());
         let scope = Scope::Projects(vec!["site".into(), " app ".into(), "site".into()]);
         assert_eq!(
-            scope.with_home("app"),
-            Scope::Projects(vec!["app".into(), "site".into()])
+            scope.tidied(),
+            Some(Scope::Projects(vec!["site".into(), "app".into()]))
         );
-        let none = Scope::Projects(Vec::new());
-        assert!(none.covers("app", "app"));
-        assert!(!none.covers("app", "kit"));
-        assert!(Scope::All.covers("app", "kit"));
+        assert_eq!(Scope::Projects(vec![" ".into()]).tidied(), None);
+        let site = Scope::Projects(vec!["site".into()]);
+        assert!(site.covers("site"));
+        assert!(!site.covers("app"));
+        assert!(Scope::All.covers("kit"));
     }
 
     #[test]

@@ -40,12 +40,12 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The bot Ada, at home in `app`, in Full, once it answered its first message: its MCP session.
+/// The bot Ada, in Full, once it answered its first message: its MCP session.
 fn ada(user: &User) -> Mcp {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full"}),
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();

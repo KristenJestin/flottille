@@ -838,6 +838,13 @@ speak two.
 A new kind of message that a machine of before refuses alone, as the projects of a runner (#1181),
 leaves the number: that machine says it so in its log, and nothing else of the link is lost.
 
+A field a build of before requires and this one no longer has is still said for it, and read by
+none here, rather than raising the number: a bot's home (#2072), gone since a bot has none, is said
+in a bot's scope carried by a call and in the light list of bots as the first project of its scope
+(that build takes it as covered, so it covers no more than the scope does), and a bot list or a
+scope of that build, which says one, is read here with it ignored. Bots exist only on 0.7 builds:
+raising the number would cut every 0.7 machine from every 0.6 one for a field 0.6 never had.
+
 Pair mode (#1146) raised it from 1 to 2: its frames and its changes (`hub`, `pair`, `role`,
 `look`) are ones a build of before cannot read, so that a device and a hub of different builds say
 to update rather than refuse each other's frames without saying why.
