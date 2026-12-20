@@ -249,12 +249,11 @@ fn a_wake_turn_with_no_tell_adds_nothing_visible(cx: &mut TestAppContext) {
     settle(&shell, cx);
 
     let shown = blocks(&page, cx);
-    for at in before..shown.len() {
+    for (at, block) in shown.iter().enumerate().skip(before) {
         assert!(
             !present(cx, format!("row-{at}-text"))
                 && !present(cx, format!("row-{at}-notice-summary")),
-            "row {at} is in sight: {:?}",
-            shown[at]
+            "row {at} is in sight: {block:?}"
         );
     }
     // Its earlier work too, and what it told stays.

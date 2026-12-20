@@ -19,7 +19,9 @@ fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     user.fake_script(json!({"turns": [
         {"when": "Fix the login.", "do": [{"say": "On it."}]},
-        {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+        {"when": "Cover the logout.", "do": [{"say": "Covered."}]},
+        // The bot answers the user with `tell` (#2048): no reminder comes after.
+        {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}}]}
     ]}));
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -807,11 +809,13 @@ fn no_task_is_ever_dropped_by_flottille_and_nothing_reaches_the_inbox_for_it() {
     let inbox = user.call("inbox.list", json!({})).unwrap();
     assert!(inbox["entries"].as_array().unwrap().is_empty(), "{inbox}");
     let notifications = user.call("notifications.list", json!({})).unwrap();
+    // What the bot told the user of its own (#2048) is its message, not a task's.
     assert!(
         notifications["notifications"]
             .as_array()
             .unwrap()
-            .is_empty(),
+            .iter()
+            .all(|row| row["kind"] == "told"),
         "{notifications}"
     );
 }

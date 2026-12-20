@@ -40,29 +40,33 @@ const SECRET: &str = "s3cr3t-history-value-7341";
 /// and waits for the test, `MORE` passes it again in a new session, `READ` reads the README,
 /// whose word only its tool result holds, `QUESTION` asks the user and passes the threshold,
 /// `WARM` reports a context worth compacting below the threshold (80k, past a third of 140k) and
-/// `SMALL` one that is not (30k).
+/// `SMALL` one that is not (30k). Each answers the user with `tell`.
 fn script(memory: Value) -> Value {
+    // The bot answers the user with `tell` (#2048): no reminder comes after.
+    let told = || json!({"mcp": {"tool": "tell", "arguments": {"text": "On it."}}});
     json!({"turns": [
         {"when": "<checkpoint>", "do": [{"say": "Picking up."},
             {"usage": {"used": 25_000, "size": 200_000}}]},
         {"when": MEMORY_FIRST, "do": memory},
-        {"when": "hello", "do": [{"say": "Hello from the bot."}]},
-        {"when": "READ", "do": [{"mcp": {"tool": "fs_read", "arguments": {"path": "README.md"}}},
+        {"when": "hello", "do": [told(), {"say": "Hello from the bot."}]},
+        {"when": "READ", "do": [told(), {"mcp": {"tool": "fs_read", "arguments": {"path": "README.md"}}},
             {"say": "Read it."}]},
-        {"when": "HOLD", "do": [{"usage": {"used": 190_000, "size": 200_000}},
+        {"when": "HOLD", "do": [told(), {"usage": {"used": 190_000, "size": 200_000}},
             {"hold": "release"}, {"say": "Done holding."}]},
         {"when": "QUESTION", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Which column comes first?"}}},
             {"usage": {"used": 150_000, "size": 200_000}}]},
-        {"when": "MORE", "do": [{"say": "More work."},
+        {"when": "MORE", "do": [told(), {"say": "More work."},
             {"usage": {"used": 180_000, "size": 200_000}}]},
-        {"when": "FULL", "do": [{"say": "A long piece of work."},
+        {"when": "FULL", "do": [told(), {"say": "A long piece of work."},
             {"usage": {"used": 150_000, "size": 200_000}}]},
-        {"when": "WARM", "do": [{"say": "A fair piece of work."},
+        {"when": "WARM", "do": [told(), {"say": "A fair piece of work."},
             {"usage": {"used": 80_000, "size": 200_000}}]},
-        {"when": "SMALL", "do": [{"say": "A small piece of work."},
+        {"when": "SMALL", "do": [told(), {"say": "A small piece of work."},
             {"usage": {"used": 30_000, "size": 200_000}}]},
-        {"when": "again", "do": [{"say": "Here again."}]}
+        {"when": "again", "do": [told(), {"say": "Here again."}]},
+        // Any other message of the user's.
+        {"when": "[flottille:user]", "do": [told(), {"say": "ok"}]}
     ]})
 }
 
