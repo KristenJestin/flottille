@@ -42,6 +42,8 @@ pub const GATE_STAYS_YOURS: &str = "Requests of the gate stay yours whatever the
 pub const SETTINGS_ENTRY: &str = "Settings…";
 pub const NOTEBOOK_ENTRY: &str = "Notebook";
 pub const MEMORY_ENTRY: &str = "Memory";
+/// The switch of the ⋯ menu that shows the bot's work beside what it tells the user.
+pub const SHOW_WORK: &str = "Show its work";
 pub const MARK_DEFAULT: &str = "Mark as default";
 pub const REMOVE_BOT: &str = "Remove bot…";
 
@@ -176,6 +178,9 @@ pub fn bot_notebook_entry_id() -> ElementId {
 pub fn bot_memory_entry_id() -> ElementId {
     "bot-menu-memory".into()
 }
+pub fn bot_work_entry_id() -> ElementId {
+    "bot-menu-work".into()
+}
 pub fn bot_default_entry_id() -> ElementId {
     "bot-menu-default".into()
 }
@@ -190,6 +195,8 @@ pub enum Then {
     Created,
     /// `bot.set` of this bot.
     Set(String),
+    /// `bot.set` of this bot's "Show its work": only a failure is said, the switch says the rest.
+    ShowWork(String),
     /// `bot.remove` of this bot.
     Removed(String),
     /// `bot.show` of this bot, read for its picture.
@@ -2744,14 +2751,16 @@ impl Render for BotMemory {
 }
 
 /// The ⋯ menu of a bot's page: its settings, its notebook (read only), its task history, its
-/// memory, Mark as default, Remove bot…; no Stop, no Start.
+/// memory, Show its work, Mark as default, Remove bot…; no Stop, no Start.
 pub fn page_menu(
     shell: WeakEntity<Shell>,
     bot: &str,
+    show_work: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Menu> {
     let _ = window;
+    let (work, w) = (shell.clone(), bot.to_owned());
     let (settings, notebook, tasks, memory, default, remove) = (
         shell.clone(),
         shell.clone(),
@@ -2807,6 +2816,16 @@ pub fn page_menu(
                 move |_, cx| {
                     memory
                         .update(cx, |shell, cx| shell.open_bot_memory(&m, cx))
+                        .ok();
+                },
+            )
+            .switch(
+                bot_work_entry_id(),
+                SHOW_WORK,
+                Some(crate::glyphs::SHOW),
+                show_work,
+                move |_, cx| {
+                    work.update(cx, |shell, cx| shell.toggle_bot_work(&w, cx))
                         .ok();
                 },
             )

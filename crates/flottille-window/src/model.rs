@@ -86,6 +86,8 @@ pub struct Bot {
     pub helpers_effort: Option<String>,
     /// The days after which a task of its that has not moved wakes it.
     pub stale_days: u32,
+    /// Its page shows its work beside what it tells (`docs/bots.md`, "What the user sees").
+    pub show_work: bool,
 }
 
 /// What a bot's avatar is.
@@ -176,6 +178,7 @@ impl Bot {
                 .as_u64()
                 .and_then(|days| u32::try_from(days).ok())
                 .unwrap_or(flottille_core::bot::STALE_DAYS),
+            show_work: value["show_work"] == true,
         })
     }
 

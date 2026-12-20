@@ -1072,11 +1072,28 @@ impl SessionPage {
         self.bot_tasks
             .update(cx, |list, _| list.set_machine(machine));
         // Once, when it becomes a bot's page: its head is set again at each change of its state.
-        if head.is_some() && self.bot.is_none() {
-            self.conversation.update(cx, |view, _| view.model.set_bot());
+        if let Some(shown) = head.as_ref().map(|head| head.bot.show_work) {
+            let first = self.bot.is_none();
+            self.conversation.update(cx, |view, cx| {
+                if first {
+                    view.model.set_bot();
+                    view.work = Motion::settled(if shown { 1.0 } else { 0.0 });
+                } else {
+                    view.show_work(shown, cx);
+                }
+            });
         }
         self.bot = head;
         cx.notify();
+    }
+
+    /// Shows the bot's work or folds it away, at once, before the daemon keeps the choice.
+    pub fn show_bot_work(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if let Some(head) = &mut self.bot {
+            head.bot.show_work = shown;
+        }
+        self.conversation
+            .update(cx, |view, cx| view.show_work(shown, cx));
     }
 
     /// The bot's task `id` as its page last read it.
@@ -5009,6 +5026,12 @@ pub struct ConversationView {
     /// The scroll to a row shown from a quote, while it moves the list: how far it is, the
     /// distance it covers, what it scrolled so far, and the task that moves it each frame.
     glide: Option<(Motion, f32, f32, Task<()>)>,
+    /// A bot's work in sight (1) or folded away (0), as its "Show its work" says: its rows fold
+    /// and unfold together over [`PANEL`].
+    work: Motion,
+    /// The height of each item of its work as it was last drawn, by what the item is
+    /// ([`work_key`](Self::work_key)), for its fold: a position in the list moves as rows come.
+    work_heights: RefCell<HashMap<String, Rc<Cell<Pixels>>>>,
     renders: usize,
 }
 
@@ -5142,6 +5165,8 @@ impl ConversationView {
             pictures: Pictures::default(),
             paths: crate::inline_paths::Paths::default(),
             glide: None,
+            work: Motion::settled(1.0),
+            work_heights: RefCell::default(),
             renders: 0,
         };
         this.watch(cx);
@@ -5566,6 +5591,12 @@ impl ConversationView {
 
     pub fn renders(&self) -> usize {
         self.renders
+    }
+
+    /// The id of the line of the group the row `at` folds into; `None` for a row in sight.
+    pub fn group_line_of(&self, at: usize) -> Option<String> {
+        let segment = *self.segment_of.get(at)?;
+        matches!(self.segments.get(segment), Some(Segment::Group(_))).then(|| self.line_id(segment))
     }
 
     pub fn blocks(&self) -> &[Block] {
@@ -6596,9 +6627,78 @@ impl ConversationView {
             .into_any_element()
     }
 
+    /// Shows a bot's work or folds it away (`docs/bots.md`, "What the user sees"): every row of it
+    /// unfolds or folds at once, the rest stays as it is.
+    pub fn show_work(&mut self, shown: bool, cx: &mut Context<Self>) {
+        let target = if shown { 1.0 } else { 0.0 };
+        if self.work.target() == target {
+            return;
+        }
+        let now = cx.background_executor().now();
+        self.work.animate(target, PANEL, now, cx.reduce_motion());
+        let items = self.list.item_count();
+        self.list.remeasure_items(0..items);
+        cx.notify();
+    }
+
+    /// Whether its work is in sight, or unfolding.
+    pub fn work_shown(&self) -> bool {
+        self.work.target() == 1.0
+    }
+
+    /// What the list's item `ix` is when it is a bot's work, `None` otherwise: a group's line
+    /// (its own id), a row of a group that waits for nobody (`row-3`), or a piece of a row in
+    /// sight that is no message to or from the user (`row-5-0`). Its fold is named by it.
+    pub fn work_key(&self, ix: usize) -> Option<String> {
+        if !self.model.is_bot() || (self.head() == 1 && ix == 0) {
+            return None;
+        }
+        let (segment, piece) = self.segment_at(ix)?;
+        match self.segments.get(segment)? {
+            Segment::Group(_) if piece == 0 => Some(self.line_id(segment)),
+            Segment::Group(group) => group
+                .items
+                .get(piece - 1)
+                .filter(|shown| self.model.is_work(shown.at))
+                .map(|shown| format!("row-{}", shown.at)),
+            Segment::Row(at) => self.model.is_work(*at).then(|| format!("row-{at}-{piece}")),
+        }
+    }
+
+    /// The list's item `ix`, a bot's work folded with "Show its work".
+    fn render_item(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(key) = self.work_key(ix) else {
+            return self.render_shown_item(ix, window, cx);
+        };
+        let now = cx.background_executor().now();
+        let running = self.work.is_running(now);
+        let open = self.work.target() == 1.0;
+        if !open && !running {
+            return div().into_any_element();
+        }
+        let item = self.render_shown_item(ix, window, cx);
+        if running {
+            window.request_animation_frame();
+        }
+        // Measured while it is in sight, so that its fold starts from its height.
+        let id = ElementId::Name(format!("work-{}-{key}", self.id).into());
+        let height = self
+            .work_heights
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .clone();
+        fold_frame(id, open, running, self.work.value(now), &height, item).into_any_element()
+    }
+
     /// The list's item `ix`: "Show earlier", a row, a piece of a row's long reply, a group's
     /// line or one of its rows, in the conversation's column.
-    fn render_item(
+    fn render_shown_item(
         &mut self,
         ix: usize,
         window: &mut Window,

@@ -17,8 +17,12 @@ use serde_json::{Value, json};
 fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
-        {"when": "hello", "do": [{"say": "Hello from the agent."}]},
-        {"when": "Watch the nightly build", "do": [{"say": "I will watch it."}]}
+        // A bot answers the user with `tell` (#2048): no reminder comes after.
+        {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}},
+            {"say": "Hello from the agent."}]},
+        {"when": "Watch the nightly build", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "I will watch it."}}},
+            {"say": "I will watch it."}]}
     ]}));
     for name in ["app", "site", "kit"] {
         project(&user, name);

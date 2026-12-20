@@ -32,7 +32,7 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 15] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 16] = [
     "instructions",
     crate::memory::digest::KIND,
     "brief",
@@ -48,6 +48,7 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 15] = [
     "workspace-base",
     "unfollowed",
     crate::bot_tasks::STALE,
+    crate::bot_tell::REMINDER,
 ];
 
 const MARK: &str = "[flottille:";
@@ -224,6 +225,7 @@ fn taken_of(daemon: &Daemon, ids: &[String]) -> Vec<(String, String)> {
 /// until no question of its is left unanswered (`tree::unanswered`): a message of the user
 /// written before a question does not answer it.
 fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
+    crate::bot_tell::took(daemon, agent, taken);
     let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) else {
         return;
     };
@@ -581,12 +583,16 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
     // The first message by its id: a root's is the user's (`user`), as any message of theirs.
     // The digest of the memory goes just before it.
     let first = format!("brief-{agent}-");
+    // A bot reads the user's messages ahead of every other that waits for it (`docs/bots.md`,
+    // "What the user sees").
+    let user_first = crate::bots::is_bot(daemon, agent);
     let rank = |d: &Delivery| match d.kind.as_str() {
         "instructions" => 0,
         _ if crate::memory::digest::is_digest(agent, &d.id) => 1,
         _ if d.id.starts_with(&first) => 2,
         "resume" => 3,
-        _ => 4,
+        approval::USER if user_first => 4,
+        _ => 5,
     };
     queued.sort_by_key(rank);
     // Asked for its handoff: that message is the whole prompt, and the others wait for the new

@@ -19,6 +19,7 @@ mod bot_command;
 mod bot_history;
 mod bot_sessions;
 mod bot_tasks;
+mod bot_tell;
 mod bots;
 mod bridge;
 mod browsers;

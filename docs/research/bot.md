@@ -138,6 +138,14 @@ The maintainer's list of decisions, as validated on 2026-12-16:
     up once merged; the user can look into any session or write to it. **The user talks to the
     bot.** It refines 11 and 15: the bot keeps a session's tools, but it manages, it does not do
     the work.
+40. **A bot speaks to the user only through `tell`** (2026-12-19, #2048). Each turn it ended
+    with text used to become a message to the user, so every wake (a session's report, a review
+    sent back, a ticket filed) wrote to them, most of it of no use. Its message is now its `tell`,
+    rendered whole (Markdown, tables, code, Mermaid), with its notification; everything else of a
+    turn is its work, hidden on its page unless "Show its work" is on (its ⋯, remembered per bot).
+    It answers every message of the user's with `tell`, a message of theirs read first and, mid
+    turn, answered first; a turn the user started that ends without one is reminded once, then its
+    last text is shown as its answer. When to tell is in its instructions, the role tunes it.
 
 **Rejected**: a single bot; one pilot per session, "Give to", detach; the bot following sessions
 (it would miss some); a wake every N minutes; a button to stop a bot; a bot without tools; and, from earlier versions of
@@ -261,7 +269,7 @@ in a routine that comes back to it. Its default role says so ("What it may do al
 its state, and its sessions with their states (`Sessions · 2 launched · 2 running`), each a link to
 its page. It **updates in place**: a session that ends, a state the bot changes, a pull request
 linked, "done" with its proof. The bot does not post a new message for what the card already says;
-it writes in the conversation only what finishes or needs the user.
+it tells the user (`tell`, decision 40) only what finishes or needs them.
 
 **The light list at the top of the conversation** shows the open tasks, one line each (title,
 state), each with its sessions folded under it. It **shows nothing when there is none**: no empty
@@ -310,8 +318,9 @@ Decision 20, and nothing else (decisions 12, 14):
 **Never**: the turn ends of a session it launched (only its end of work, its questions, its
 failures); any session it did not launch, whatever its scope; a timer at a fixed interval; a gate request (it is the
 user's). A session the bot launched works for it (decision 14, replaced on 2026-12-19): its
-instructions name the bot it reports to and asks. There is no sorting of what wakes it, so there
-is nothing hidden to show (decision 13).
+instructions name the bot it reports to and asks. There is no sorting of what wakes it (decision
+13): everything that wakes it reaches it. What the user sees of it is what it tells (decision 40);
+what woke it, and the rest of its turns, is its work, shown with "Show its work".
 
 **Using `led`, and what changes in it** (P9). A session the bot launches is `agent_launch` with
 `kind: led`, and the relation that exists today carries most of it: the session is a root of its
@@ -384,8 +393,8 @@ the card or the notification without opening the session (decision 10).
 **What Flottille tells every bot** (its default role's fixed part, before the user's role, P13):
 what a task is (work under way, to its end, blocked a few days at most; what is meant to wait long
 is no task, but a note, a memory or a routine, decision 37); split the user's request into tasks and
-keep them; act when a task has not moved (carry it on or drop it with its reason); report in the
-conversation only what finishes or needs the user; call a task done only with its proof; it
+keep them; act when a task has not moved (carry it on or drop it with its reason); tell the user
+(`tell`, decision 40) only what finishes or needs them; call a task done only with its proof; it
 manages and does little itself (decision 39): one piece of work, one session, launched with its
 own workspace, in order of priority and within the limits its role sets, which organises itself,
 reports, asks and removes its workspace once merged; it answers a session's question itself when

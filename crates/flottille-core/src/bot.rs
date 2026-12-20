@@ -44,6 +44,10 @@ pub struct Bot {
     /// such period while it still does not move.
     #[serde(default = "stale_days")]
     pub stale_days: u32,
+    /// Whether its page shows its work (its steps, its own text, what woke it) beside what it
+    /// tells the user: off until the user turns it on, remembered per bot.
+    #[serde(default)]
+    pub show_work: bool,
     pub created_at: u64,
     pub updated_at: u64,
 }

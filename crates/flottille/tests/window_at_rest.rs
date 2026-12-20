@@ -4133,7 +4133,9 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_memory_open(cx: &mut TestAppConte
 /// file `release` is in the fake agent's folder: its id.
 fn face_bot(user: &User, default: bool) -> String {
     user.fake_script(json!({"turns": [
-        {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"}, {"say": "Done."}]},
+        // It answers the user with `tell` (#2048): no reminder wakes it again.
+        {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"},
+            {"mcp": {"tool": "tell", "arguments": {"text": "Done."}}}, {"say": "Done."}]},
         {"when": "ship it", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Merge the export pull request now?"}}},
             {"say": "Asked."}]}
@@ -4356,6 +4358,14 @@ fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_row_once_its_bo
 
     // Its turn ends: the bot rests, and the face on the row is awake.
     std::fs::write(user.path("fake").join("release"), "").unwrap();
+    // Its turn ended, not only its answer told: what it tells comes before the turn's end.
+    eventually("the bot's turn over", || {
+        let shown = user.call("agent.show", json!({"agent": bot})).unwrap();
+        shown["agent"]["state"] == "idle"
+            && shown["events"]
+                .as_array()
+                .is_some_and(|events| events.iter().any(|e| e["name"] == "agent.turn_ended"))
+    });
     eventually("the bot at rest", || {
         user.call("bot.list", json!({})).unwrap()["bots"][0]["state"] == "at_rest"
     });

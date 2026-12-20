@@ -21,6 +21,11 @@ const SECRET: &str = "s3cr3t-notebook-value-5150";
 /// The checkpoint the bot writes in the memory-first turn of its compaction.
 const CHECKPOINT: &str = "## Goal\nAnswer the user.\n## Next\nWait for their next message.";
 
+/// The bot's `tell` of `text`.
+fn told(text: &str) -> Value {
+    json!({"mcp": {"tool": "tell", "arguments": {"text": text}}})
+}
+
 fn user() -> User {
     with_app(base())
 }
@@ -35,9 +40,10 @@ fn base() -> User {
         {"when": "<checkpoint>", "do": [{"say": "Picking up."},
             {"usage": {"used": 25_000, "size": 200_000}}]},
         {"when": "Before Flottille compacts your conversation", "do": [{"say": CHECKPOINT}]},
-        {"when": "hello", "do": [{"say": "Hello from the bot."}]},
-        {"when": "again", "do": [{"say": "Here again."}]},
-        {"when": "FULL", "do": [{"say": "A long piece of work."},
+        // The bot answers the user with `tell` (#2048): no reminder comes after.
+        {"when": "hello", "do": [told("Hello."), {"say": "Hello from the bot."}]},
+        {"when": "again", "do": [told("Again."), {"say": "Here again."}]},
+        {"when": "FULL", "do": [told("Working."), {"say": "A long piece of work."},
             {"usage": {"used": 150_000, "size": 200_000}}]}
     ]}));
     user
