@@ -3752,13 +3752,14 @@ result:
 
 ```json
 {"id": "3f9a1c2b7d04", "name": "Ada", "role": "", "look": {"colour": "#4f8cf7"},
- "mode": "ask", "models": {"sessions": null, "helpers": null}, "home": "app",
+ "mode": "ask", "models": {"sessions": null, "helpers": null},
  "scope": ["app", "site"], "machine": null, "default": false, "stale_days": 3,
  "show_work": false, "state": "at_rest", "created_at": 1794900000000, "updated_at": 1794900000000}
 ```
 
 - `scope`: the projects the bot covers, its leave (`docs/bots.md`, "Its scope"): `"all"`, which
-  follows the projects as they are registered, or their names, its home always among them.
+  follows the projects as they are registered, or their names, one at least, none forced; a bot
+  has no project of its own.
 - `stale_days`: the days after which an open task of the bot's that has not moved wakes it, and
   again at each such period (`docs/bots.md`, "Tasks that do not move"); 3 until set.
 - `show_work`: whether its page shows its work beside what it tells the user (`docs/bots.md`,
