@@ -5401,13 +5401,14 @@ pub fn forbidden(
     }
     // A project's workspaces may sit in Flottille's data folder, the first of its own, and so
     // does a project made for another machine's launches (`docs/remote.md`, "Which project"):
-    // they are the project's, not Flottille's.
+    // they are the project's, not Flottille's. So is a bot's own folder, where it runs
+    // (`docs/bots.md`, "Its process").
     let folders = own_folders(own);
     let data = own_folders(&own[..own.len().min(1)]);
     let flottille_s = |path: &Path| {
         folders.iter().any(|own| path.starts_with(own))
             && !data.iter().any(|data| {
-                ["workspaces", "projects"].iter().any(|projects_s| {
+                ["workspaces", "projects", "bots"].iter().any(|projects_s| {
                     path.strip_prefix(data.join(projects_s))
                         .is_ok_and(|rest| rest.components().count() >= 2)
                 })

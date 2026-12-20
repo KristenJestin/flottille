@@ -80,14 +80,14 @@ fn machines() -> (TestHub, Machine, Machine, String, String) {
     (hub, pc, server, night, docs)
 }
 
-/// The bot Ada of `pc`, at home in `app`, in `mode`, its scope `scope` (set once pc knows the
+/// The bot Ada of `pc`, in `mode`, its scope `scope` (set once pc knows the
 /// projects the server has), once it answered its first message: its id and its MCP session.
 fn bot(pc: &Machine, mode: &str, scope: Value) -> (String, Mcp) {
     let made = pc
         .user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": mode}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": mode}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -303,8 +303,8 @@ fn a_session_a_bot_launched_on_another_machine_is_listed_and_attached() {
     let task = task_for(&mcp, "Finish the export");
     let answer = launched(
         &mcp,
-        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
-            "brief": "Finish the export."}),
+        json!({"kind": "led", "machine": "server", "project": "app", "task": task,
+            "title": "Finish the export", "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
     prompted(&server, "Finish the export.");
@@ -372,7 +372,6 @@ fn forged(caller: &str, night: &str, tool: &str, args: Value, bot: bool) -> Mach
         switch: None,
         tools: vec![tool.into()],
         bot: bot.then(|| BotScope {
-            home: "x".into(),
             all: true,
             projects: Vec::new(),
         }),
@@ -491,7 +490,7 @@ fn a_bot_creates_a_bot_on_another_machine() {
     // Its bounds hold there as here: the creator's mode at most, carried with its call.
     let answer = mcp.call(
         "bot_create",
-        json!({"name": "Nova", "instructions": "Publish the docs.", "home": "site",
+        json!({"name": "Nova", "instructions": "Publish the docs.", "scope": ["site"],
             "mode": "full", "machine": "server"}),
     );
     assert!(answer.error, "{}", answer.text);
@@ -499,7 +498,7 @@ fn a_bot_creates_a_bot_on_another_machine() {
 
     let answer = mcp.call(
         "bot_create",
-        json!({"name": "Nova", "instructions": "Publish the docs.", "home": "site",
+        json!({"name": "Nova", "instructions": "Publish the docs.",
             "scope": ["site"], "mode": "ask", "machine": "server",
             "first_message": "Publish the docs."}),
     );
@@ -512,7 +511,6 @@ fn a_bot_creates_a_bot_on_another_machine() {
         .into_iter()
         .find(|bot| bot["name"] == "Nova")
         .expect("Nova made on the server");
-    assert_eq!(nova["home"], "site");
     assert_eq!(nova["scope"], json!(["site"]));
     assert_eq!(nova["mode"], "ask");
     // The server's bot, the user's: none of pc's own.
@@ -606,7 +604,6 @@ fn forged_create_as(caller: &str, night: &str, args: Value, bot: bool) -> Machin
         switch: None,
         tools: vec!["bot_create".into()],
         bot: bot.then(|| BotScope {
-            home: "app".into(),
             all: false,
             projects: vec!["app".into()],
         }),
@@ -639,7 +636,7 @@ fn a_bot_create_beyond_the_carried_scope_or_mode_is_refused_on_the_machine_it_re
             forged_create(
                 "ada1",
                 &night,
-                json!({"name": "Iris", "instructions": "Docs.", "home": "site"}),
+                json!({"name": "Iris", "instructions": "Docs.", "scope": ["app", "site"]}),
             ),
             forged_create(
                 "ada1",

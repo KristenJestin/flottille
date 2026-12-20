@@ -14,14 +14,14 @@ use crate::common::mcp::{Mcp, server_of};
 use flottille_core::store::Store;
 use serde_json::json;
 
-/// The bot Ada of `pc`, at home in `app`, in Full, once it answered its first message: its id and
+/// The bot Ada of `pc`, in Full, once it answered its first message: its id and
 /// its MCP session.
 fn bot(pc: &Machine) -> (String, Mcp) {
     let made = pc
         .user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "home": "app", "mode": "full"}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "full"}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -295,7 +295,7 @@ fn a_bot_of_another_machine_is_named_as_a_bot_in_session_read() {
         .user
         .call(
             "bot.create",
-            json!({"name": "Bea", "look": {"colour": "#3b82f6"}, "home": "app", "mode": "full"}),
+            json!({"name": "Bea", "look": {"colour": "#3b82f6"}, "mode": "full"}),
         )
         .unwrap();
     let bea = made["bot"]["id"].as_str().unwrap().to_owned();

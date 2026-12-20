@@ -249,7 +249,7 @@ pub struct Call {
     /// (`docs/remote.md`, "Machines are one"). Left out by a machine of before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
-    /// The caller is a bot (`docs/bots.md`, "Its scope"): its home and the projects it covers,
+    /// The caller is a bot (`docs/bots.md`, "Its scope"): the projects it covers,
     /// its leave on the receiver as on its own machine. Left out for a session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<BotScope>,
@@ -259,12 +259,10 @@ pub struct Call {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotScope {
-    /// Its home project, always covered.
-    pub home: String,
     /// It covers every project, as they are registered.
     #[serde(default)]
     pub all: bool,
-    /// The projects it covers besides its home, when not all.
+    /// The projects it covers, when not all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<String>,
 }
@@ -281,7 +279,6 @@ impl BotScope {
                 && !name.contains(char::is_control)
         };
         if self.projects.len() > MOST_SCOPE_PROJECTS
-            || !line(&self.home)
             || !self.projects.iter().all(|project| line(project))
         {
             return Err(format!(

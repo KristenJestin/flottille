@@ -9116,7 +9116,8 @@ impl Shell {
         let project = match &self.selected {
             Some(Selection::Project(name)) => Some(name.clone()),
             Some(Selection::Session(id)) => self.snapshot.session(id).map(|s| s.project.clone()),
-            Some(Selection::Bot(id)) => self.snapshot.bot(id).map(|bot| bot.home.clone()),
+            // A bot has no project: the first shown is the composer's.
+            Some(Selection::Bot(_)) => None,
             Some(Selection::ProjectSettings(name)) => Some(name.clone()),
             Some(Selection::Spec { project, .. }) => Some(project.clone()),
             Some(Selection::Settings | Selection::Services | Selection::WhatsNew) | None => None,
@@ -10542,19 +10543,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<SessionPage> {
-        let folder = self
-            .snapshot
-            .projects
-            .iter()
-            .find(|project| project.name == bot.home)
-            .map(|project| project.folder.clone());
+        // A bot has no project: its page names none, and holds no folder.
         let opened = Opened {
             id: bot.id.clone(),
             title: bot.name.clone(),
             header: bot.name.clone(),
-            project: bot.home.clone(),
+            project: String::new(),
             place: None,
-            folder: folder.map(Into::into),
+            folder: None,
             started_by: None,
             led_by: None,
             child_of: None,
@@ -10572,7 +10568,7 @@ impl Shell {
             Some(machine) => crate::model::elsewhere_id(machine, &bot.id),
             None => bot.id.clone(),
         };
-        let reply = self.reply_for(&row, &bot.id, &bot.home, machine.clone(), window, cx);
+        let reply = self.reply_for(&row, &bot.id, "", machine.clone(), window, cx);
         reply.update(cx, |reply, cx| reply.to_bot(&bot.name, window, cx));
         let dock = self
             .docks
@@ -10801,11 +10797,10 @@ impl Shell {
                     .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
                 if refused.is_none() {
                     toast(Toast::success("Bot removed"), cx);
-                    // Its page gives way to its home project's.
-                    if self.selected == Some(Selection::Bot(id.clone()))
-                        && let Some(home) = self.snapshot.bot(&id).map(|bot| bot.home.clone())
-                    {
-                        self.open(Selection::Project(home), window, cx);
+                    // Its page gives way to the first project's.
+                    if self.selected == Some(Selection::Bot(id.clone())) {
+                        let next = self.first_shown();
+                        self.show_next(next, window, cx);
                     }
                     self.bot_menus.remove(&id);
                 }
@@ -10817,12 +10812,12 @@ impl Shell {
                         if let Some(mut bot) = crate::model::Bot::of(&shown["bot"]) {
                             // Its machine as this window knows it: the bot says none of its own.
                             bot.machine = listed.machine;
-                            // Its homes are the projects of its machine, read there.
+                            // Its scope offers the projects of its machine, read there.
                             let machine = bot.machine.clone();
                             self.ask_bot(
                                 "project.list",
                                 serde_json::json!({}),
-                                crate::bots::Then::Homes(Box::new(bot)),
+                                crate::bots::Then::Projects(Box::new(bot)),
                                 machine,
                                 cx,
                             );
@@ -10835,7 +10830,7 @@ impl Shell {
                     (Ok(_), None) => {}
                 }
             }
-            crate::bots::Then::Homes(bot) => match answer {
+            crate::bots::Then::Projects(bot) => match answer {
                 Ok(listed) => {
                     let projects: Vec<String> = listed["projects"]
                         .as_array()

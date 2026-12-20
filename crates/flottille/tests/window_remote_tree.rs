@@ -3052,14 +3052,14 @@ fn a_remote_launch_s_vault_ask_is_saved_in_the_vault_of_its_own_machine(cx: &mut
     });
 }
 
-/// The bot Ada of `pc`, the default one, at home in `app`, in Full, once it answered its first
+/// The bot Ada of `pc`, the default one, in Full, once it answered its first
 /// message: its id and its MCP session.
 fn bot_on(pc: &Machine) -> (String, Mcp) {
     let made = pc
         .user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
                 "default": true}),
         )
         .unwrap();

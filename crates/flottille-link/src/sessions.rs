@@ -342,7 +342,6 @@ pub struct LightBot {
     pub look: String,
     /// `working`, `at_rest` or `offline`.
     pub state: String,
-    pub home: String,
     pub mode: String,
     /// The bot the windows open at start.
     pub default: bool,
@@ -369,10 +368,10 @@ impl BotList {
                     "an id of a list is 1 to 64 letters, digits, dashes or underscores".to_owned(),
                 );
             }
-            for text in [&bot.name, &bot.home, &bot.look] {
+            for text in [&bot.name, &bot.look] {
                 if text.is_empty() || !showable(text, NAME_LIMIT) {
                     return Err(format!(
-                        "a bot's name, home and look are 1 to {NAME_LIMIT} characters, none of \
+                        "a bot's name and look are 1 to {NAME_LIMIT} characters, none of \
                          them a control or an invisible one"
                     ));
                 }

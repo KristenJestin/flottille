@@ -48,13 +48,13 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The bot Ada, the default one, at home in `app`, in Full, once it answered its first message:
+/// The bot Ada, the default one, in Full, once it answered its first message:
 /// its id and its MCP session.
 fn bot(user: &User) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
                 "default": true}),
         )
         .unwrap();

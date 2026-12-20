@@ -188,7 +188,8 @@ pub fn digest_size(paths: &Paths) -> u64 {
 
 /// Whether the memory is on in `project`: on this machine, and in the project's file.
 pub fn on_in(daemon: &Daemon, project: &str) -> bool {
-    is_on(&daemon.paths) && project_on(daemon, project).unwrap_or(false)
+    // A bot's record and its notes are of no project: they follow the memory of the machine.
+    is_on(&daemon.paths) && (project.is_empty() || project_on(daemon, project).unwrap_or(false))
 }
 
 fn settings(paths: &Paths) -> Result<Settings, String> {

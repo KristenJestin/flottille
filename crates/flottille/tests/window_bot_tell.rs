@@ -56,7 +56,7 @@ fn told(user: &User) -> String {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
                 "default": true}),
         )
         .unwrap();

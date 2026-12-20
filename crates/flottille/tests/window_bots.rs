@@ -737,12 +737,12 @@ fn the_settings_of_a_bot_on_another_machine_list_that_machines_projects(cx: &mut
     settle(&shell, cx);
 
     settings_opened(&shell, &id, cx);
-    let mut homes = shell.read_with(cx, |shell, cx| {
-        shell.bot_settings_dialog().read(cx).homes().to_vec()
+    let mut projects = shell.read_with(cx, |shell, cx| {
+        shell.bot_settings_dialog().read(cx).projects().to_vec()
     });
-    homes.sort();
+    projects.sort();
     assert_eq!(
-        homes,
+        projects,
         ["app", "docs"],
         "the server's projects, not this machine's"
     );
@@ -924,8 +924,9 @@ fn the_scope_chips_unfold_when_all_projects_is_switched_off_and_the_projects_pic
     click(&shell, cx, "bot-settings-title");
     click(&shell, cx, "bot-settings-save");
 
+    // The chips alone: no project is forced into it.
     until(&shell, cx, "the scope kept", |_| {
-        scope_of(&user, &id) == json!(["app", "site"])
+        scope_of(&user, &id) == json!(["site"])
     });
 }
 
@@ -967,39 +968,30 @@ fn switching_all_projects_on_folds_the_chips_away_and_sends_all(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn the_home_project_is_always_in_the_scope_said_and_never_offered_as_a_chip(
+fn the_settings_have_no_home_project_and_every_project_of_the_scope_can_be_left_out(
     cx: &mut TestAppContext,
 ) {
     let user = user();
     add_site(&user);
     let id = made(&user, "Ada", true);
-    user.call("bot.set", json!({"bot": id, "scope": ["app"]}))
+    user.call("bot.set", json!({"bot": id, "scope": ["app", "site"]}))
         .unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
-    assert_eq!(ticked(cx, "bot-settings-scope-all"), Some(false));
-    assert!(
-        !present(cx, "bot-settings-scope-projects-chip-app"),
-        "no chip"
-    );
-    assert_eq!(
-        label(cx, "bot-settings-scope-home").as_deref(),
-        Some("Its home project, app, is always in.")
-    );
-    let search = shell.read_with(cx, |shell, cx| {
-        shell.bot_settings_dialog().read(cx).scope_search().clone()
-    });
-    open_picker(&shell, &search, cx);
-    assert!(
-        !present(cx, "bot-settings-scope-projects-item-app"),
-        "never offered"
-    );
-    assert!(present(cx, "bot-settings-scope-projects-item-site"));
-    cx.simulate_keystrokes("escape");
+    assert!(!present(cx, "bot-settings-home"), "no Home project field");
+    assert!(!present(cx, "bot-settings-home-field"));
+    assert!(!present(cx, "bot-settings-scope-home"), "no line of a home");
+    assert!(present(cx, "bot-settings-scope-projects-chip-app"));
+    assert!(present(cx, "bot-settings-scope-projects-chip-site"));
+
+    click(&shell, cx, "bot-settings-scope-projects-chip-app-remove");
     settle(&shell, cx);
+    assert!(!present(cx, "bot-settings-scope-projects-chip-app"));
     click(&shell, cx, "bot-settings-save");
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(scope_of(&user, &id), json!(["app"]), "nothing changed");
+
+    until(&shell, cx, "the scope kept", |_| {
+        scope_of(&user, &id) == json!(["site"])
+    });
 }
 
 #[gpui_kit::test]

@@ -73,13 +73,13 @@ fn wakes(user: &User, bot: &str) -> Vec<String> {
     delivered(user, bot, WAKE)
 }
 
-/// The bot `name`, at home in `app`, in `mode`, covering all projects, once it answered its first
+/// The bot `name`, in `mode`, covering all projects, once it answered its first
 /// message: its id and its MCP session.
 fn bot(user: &User, name: &str, mode: &str) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": name, "look": {"colour": "#3b82f6"}, "home": "app", "mode": mode}),
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": mode}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -693,7 +693,7 @@ fn a_launch_in_another_project_of_its_scope_is_judged_in_its_mode_not_held() {
     let requests = requests(&user);
     assert_eq!(requests.len(), 1, "{requests:#?}");
     assert_eq!(requests[0]["tool"], "agent_launch");
-    // A card of its mode, Ask, as a launch in its home: no request held for the user every time.
+    // A card of its mode, Ask, as a launch in a project of its scope: no request held for the user every time.
     assert_eq!(requests[0]["class"], "judge", "{:#?}", requests[0]);
 }
 

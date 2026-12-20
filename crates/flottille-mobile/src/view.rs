@@ -3467,7 +3467,7 @@ mod tests {
 
     fn bot(id: &str, name: &str, state: &str, created: u64) -> Value {
         serde_json::json!({"id": id, "name": name, "role": "", "look": {"colour": "#4f8cf7"},
-            "mode": "ask", "home": "app", "scope": "all", "machine": null, "default": false,
+            "mode": "ask", "scope": "all", "machine": null, "default": false,
             "state": state, "created_at": created, "updated_at": created})
     }
 

@@ -3095,8 +3095,9 @@ async fn session_call(
         true => with_launch(daemon, &machine, call),
         false => call,
     };
-    // A daemon that names no project is older than this one.
-    if call.project.trim().is_empty() {
+    // A daemon that names no project is older than this one; a bot's call names none, a bot
+    // having no project, and carries its scope instead.
+    if call.project.trim().is_empty() && call.bot.is_none() {
         return Err(format!(
             "the daemon of {name} needs updating to call the sessions of this machine"
         )

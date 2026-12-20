@@ -994,6 +994,8 @@ async fn serve(
     crate::launches::interrupted_at_start(&daemon);
     workspaces::resume_at_start(&daemon);
     agents::settle_at_start(&daemon);
+    // Before a bot's process starts: a bot of before ran in a project's checkout.
+    crate::bots::settle(&daemon);
     tree::brief_at_start(&daemon);
     crate::subscriptions::resume_at_start(&daemon);
     approvals::settle_at_start(&daemon);

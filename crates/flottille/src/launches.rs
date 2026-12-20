@@ -133,10 +133,17 @@ pub(crate) async fn runner_named(
     Ok(remote)
 }
 
-/// Starts what `caller` asked on the machine named `machine`, in a copy of its place there:
-/// refused at once when that machine cannot take it, answered at once with the agent it started
-/// there, or the request that waits for the user there.
-pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: Asked) -> Done {
+/// Starts what `caller` asked on the machine named `machine`, in a copy of its place in `project`
+/// there (a bot's, the main checkout of the project it named): refused at once when that machine
+/// cannot take it, answered at once with the agent it started there, or the request that waits for
+/// the user there.
+pub async fn launch(
+    daemon: &Arc<Daemon>,
+    caller: &Agent,
+    project: &str,
+    machine: &str,
+    asked: Asked,
+) -> Done {
     let remote = runner_named(daemon, machine, "start")
         .await
         .map_err(refused)?;
@@ -146,8 +153,7 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
             actioned(&why, machine, &asked.provider)
         ))
     })?;
-    let project =
-        projects::load_project(daemon, &caller.project).map_err(|f| refused(f.message))?;
+    let project = projects::load_project(daemon, project).map_err(|f| refused(f.message))?;
     let child = asked.kind == LaunchKind::Child;
     let offers = remote.offers();
     let takes = |name: &str| {

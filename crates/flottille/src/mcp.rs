@@ -1023,8 +1023,9 @@ const SERVED: [Definition; 43] = [
         name: "helper",
         title: "Start a helper",
         description: "Starts a helper of yours for a short, one-shot read: a lookup, a summary, \
-            reading many files. It reads only (every write is refused), in your home project's \
-            main checkout, on your helper model unless you name one. Answered at once: its report \
+            reading many files. It reads only (every write is refused), in the main checkout of \
+            project, a project of your scope (the only one when your scope has one), on your \
+            helper model unless you name one. Answered at once: its report \
             comes to you as a message, and it ends with it. For anything long or that writes, \
             launch a session instead.",
         read_only: false,
@@ -1033,6 +1034,7 @@ const SERVED: [Definition; 43] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "brief": {"type": "string", "description": "What to read and what to report: the helper knows nothing else."},
+                "project": {"type": "string", "description": "A project of your scope to read in; required unless your scope has only one."},
                 "model": {"type": "string", "description": "A model of the provider, instead of your helper model."},
                 "effort": {"type": "string", "description": "An effort of that model."}
             }, "required": ["brief"], "additionalProperties": false})
@@ -1043,8 +1045,7 @@ const SERVED: [Definition; 43] = [
         title: "Create a bot",
         description: "Creates a bot of the user's, as the user does with New bot: in their list, \
             theirs to talk to, change or remove. instructions is its role. It never has more leave \
-            than you: scope within yours (yours when left out), home a project of it (yours when \
-            left out), mode at most yours (yours when left out). first_message is sent to it as \
+            than you: scope within yours (yours when left out), mode at most yours (yours when left out). first_message is sent to it as \
             from the user: what it is for. It does not report to you and you have no tool on it. \
             machine creates it on another of the user's machines. Answered at once.",
         read_only: false,
@@ -1054,7 +1055,6 @@ const SERVED: [Definition; 43] = [
             json!({"type": "object", "properties": {
                 "name": {"type": "string", "description": "One line, 40 characters at most."},
                 "instructions": {"type": "string", "description": "Its role: what it may do alone, and what it asks the user first."},
-                "home": {"type": "string", "description": "The project whose main checkout it works in."},
                 "scope": {"description": "\"all\", or a list of projects.", "anyOf": [{"type": "string", "enum": ["all"]}, {"type": "array", "items": {"type": "string"}}]},
                 "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
                 "model": {"type": "string", "description": "A model of the provider it runs on; the provider's default when left out."},
@@ -1383,7 +1383,7 @@ pub const BOT_LAUNCH: Definition = Definition {
             .expect("agent_launch is served")
             .schema)();
         schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "handed"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. handed: a session you start for the user and let go."});
-        schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode as one in your home; your home when left out."});
+        schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
         schema["properties"]["workspace"]["description"] = json!(
             "An existing workspace of the project, for the session to work in; main is the project folder."
         );
@@ -1412,7 +1412,7 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     \"workspace\": \"login\"}; {\"kind\": \"handed\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
     \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
     machines, judged there, in a copy of your place. project: a project of your scope, judged in \
-    your mode as one in your home; one out of it is refused. new_workspace: name its branch by \
+    your mode, required unless your scope has only one; one out of it is refused. new_workspace: name its branch by \
     the repository's convention; steps chooses its setup steps, as workspace create does. \
     provider and effort are yours when left out, model is your settings' session model, and \
     role is lead.";
@@ -2356,7 +2356,10 @@ pub fn grant_of(daemon: &Daemon, agent: &Agent) -> Result<Grant, String> {
         return Ok(crate::across::stand_in_grant(daemon, agent));
     }
     let tools = served(providers::of(agent)?, &agent.tools);
-    let project = projects::load_project(daemon, &agent.project).map_err(|f| f.message)?;
+    let project = match crate::bots::place_of_record(daemon, agent) {
+        Some(own) => own,
+        None => projects::load_project(daemon, &agent.project).map_err(|f| f.message)?,
+    };
     let place = match &agent.workspace {
         Some(name) => {
             let workspace = daemon
@@ -2449,7 +2452,10 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
 /// project's latest.
 pub fn refresh(daemon: &Daemon, agent: &Agent) -> Option<Agent> {
     let projects = daemon.projects.lock().unwrap();
-    let project = projects::load(&projects, &agent.project).ok()?;
+    let project = match crate::bots::place_of_record(daemon, agent) {
+        Some(own) => own,
+        None => projects::load(&projects, &agent.project).ok()?,
+    };
     with_tools_now(daemon, agent, &project)
 }
 
@@ -2643,7 +2649,7 @@ pub fn retire(daemon: &Daemon, agent: &str) {
 /// The project changed (a forge or a tracker declared or gone): its agents that have not ended
 /// get the tools their roles have now. Called under the projects' lock.
 pub fn project_changed(daemon: &Daemon, project: &Project) {
-    // A bot whose home it is gets its tools now too: no list of sessions holds it.
+    // A bot whose scope covers it gets its tools now too: no list of sessions holds it.
     let agents = match daemon.read(|store| {
         let mut agents = store.agents()?;
         agents.extend(store.bot_records()?);
@@ -2662,12 +2668,16 @@ pub fn project_changed(daemon: &Daemon, project: &Project) {
         if (agent.project == project.name || covered) && !agent.state.is_final() {
             match covered {
                 false => with_tools_now(daemon, &agent, project),
-                // Its home read from its file: the projects' lock is held.
-                true => match flottille_core::registry::Registry::new(&daemon.paths)
-                    .load(&agent.project)
-                {
-                    Ok(Some(home)) => with_tools_now(daemon, &agent, &home),
-                    _ => None,
+                // Its own place, or the project of a session read from its file: the projects'
+                // lock is held.
+                true => match crate::bots::place_of_record(daemon, &agent) {
+                    Some(own) => with_tools_now(daemon, &agent, &own),
+                    None => match flottille_core::registry::Registry::new(&daemon.paths)
+                        .load(&agent.project)
+                    {
+                        Ok(Some(found)) => with_tools_now(daemon, &agent, &found),
+                        _ => None,
+                    },
                 },
             };
         }

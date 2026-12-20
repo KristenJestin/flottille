@@ -1840,6 +1840,16 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE bots ADD COLUMN owed TEXT;
 "#,
     ),
+    (
+        "bot_no_home",
+        r#"
+    -- A bot has no home project (`docs/bots.md`, "Its process"): its scope stays as it was, its
+    -- old home already in it, and its agent record is of no project. The daemon puts that record
+    -- in the bot's own folder at its start, which the store does not know.
+    UPDATE agents SET project = '' WHERE id IN (SELECT id FROM bots);
+    ALTER TABLE bots DROP COLUMN home;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

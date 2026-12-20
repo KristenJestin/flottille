@@ -146,6 +146,11 @@ The maintainer's list of decisions, as validated on 2026-12-16:
     It answers every message of the user's with `tell`, a message of theirs read first and, mid
     turn, answered first; a turn the user started that ends without one is reminded once, then its
     last text is shown as its answer. When to tell is in its instructions, the role tunes it.
+41. **A bot has no home project** (2026-12-20, #2072). Its scope is free: `all`, or a list of one
+    or more projects, none forced. It runs in a folder of its own under Flottille's data, never a
+    project's checkout; any work in a project goes through the sessions it launches. A call that
+    names no project takes the only one of its scope, or is refused with those it may name. It
+    replaces P2.
 
 **Rejected**: a single bot; one pilot per session, "Give to", detach; the bot following sessions
 (it would miss some); a wake every N minutes; a button to stop a bot; a bot without tools; and, from earlier versions of
@@ -184,7 +189,7 @@ woken by deliveries instead of polling. The pilot door stays as it is.
 
 **Its own object, not a session** (decisions 15 to 17). A bot is kept in a table of its own
 (`bots`, P1): its name, its role text, its scope, its look, its mode, its notebook, its default
-models, its home place and its machine; its tasks beside it. Its conversation is stored as a
+models, its own folder and its machine; its tasks beside it. Its conversation is stored as a
 session's events are, so the window draws it with the conversation the session page already has,
 but it has **no row in any project's tree**: it is not in a project's sidebar list, it counts in no
 children cap, it is nobody's parent and nobody's child, and the inactivity sweep never looks at it.
@@ -194,9 +199,8 @@ Flottille's tools only, every call through the gate, in the mode the user sets o
 Auto or Full, decision 22). Its process is started when it has something to answer, and released
 when it is at rest, as an idle session's is.
 
-**Its place.** Its files and commands need a folder: the bot works in the main checkout of a
-project of its scope, its **home project**, picked in its settings, with no worktree made (P2). A
-place in no project, with no folder, is for later.
+**Its place.** Its files and commands need a folder: the bot works in a folder of its own under
+Flottille's data, in no project (decision 41, which replaced P2's home project).
 
 **Its tools** (decision 11) are a root session's, with these differences (P3):
 
@@ -557,7 +561,7 @@ machine. No rule of its own.
 | | Proposal | Section |
 |---|---|---|
 | P1 | A bot is a row of a `bots` table, its conversation stored as a session's events, with no row in any project's tree | "What a bot is" |
-| P2 | Its home is the main checkout of a project of its scope | "What a bot is" |
+| P2 | Its home is the main checkout of a project of its scope (replaced by decision 41: no home project) | "What a bot is" |
 | P3 | Its tools: a root's, reaching every root of its scope, plus `sessions`, `bot_task`, `notebook`, `helper` | "What a bot is" |
 | P4 | Its picture stored small, never sent to an agent | "What a bot is" |
 | P5 | Pinning a session: `agent.pin`, "Stays open: never closed for inactivity" | "What a bot is" |

@@ -3785,10 +3785,11 @@ its conversation by the bot's id; the others answer `not-found`: a bot is no ses
 
 #### `bot.create`
 
-`{"name", "look", "role"?, "picture"?, "mode"?, "home"?, "models"?, "scope"?, "default"?}` →
+`{"name", "look", "role"?, "picture"?, "mode"?, "models"?, "scope"?, "default"?}` →
 `{"bot"}`. `picture` is the picture of a `{"picture": true}` look, in base64. Its role is empty
-when none is given; its home project the first registered, its scope all projects, its mode the
-one new sessions start in. `models` is `{"bot"?, "sessions"?, "helpers"?, "bot_effort"?,
+when none is given, its scope all projects, its mode the one new sessions start in. It has no
+project: its agent record runs in a folder of its own, `$XDG_DATA_HOME/flottille/bots/<id>/`, made
+now and removed with it. `models` is `{"bot"?, "sessions"?, "helpers"?, "bot_effort"?,
 "sessions_effort"?, "helpers_effort"?}`: the model it runs on and the defaults of the sessions
 and helpers it launches, each its provider's default when left out, and the effort of each, the
 model's own when left out (`bot.set` takes the same, whole; a new `bot` model is taken by its next process). Its agent
@@ -3833,17 +3834,16 @@ tasks with `bot_task`, and no method changes one for the user.
 #### `bot.send`
 
 `{"bot", "message", "images"?, "texts"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
-message, delivered as a session's is; its process starts in its home project's main checkout.
+message, delivered as a session's is; its process starts in its own folder.
 
 #### `bot.set`
 
-`{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "home"?, "scope"?,
+`{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "scope"?,
 "stale_days"?, "show_work"?, "default"?}` → `{"bot"}`. Only what is given changes. `stale_days` is 1 to 30
 (`invalid-params` otherwise). `default: true` unmarks the bot that was. A
-new role or home is taken by its next process, on the same conversation; a new home joins the
-scope. `scope` is `"all"` or a list of projects registered on one of the user's machines (one that is not
-is `not-found`), its
-home added when it is not in it; the tools it brings (the forge or the tracker of a project it
+new role is taken by its next process, on the same conversation. `scope` is `"all"` or a list of
+one or more projects registered on one of the user's machines (one that is not is `not-found`, an
+empty list `invalid-params`); the tools it brings (the forge or the tracker of a project it
 covers) are given to its live process at once.
 
 #### `bot.remove`
@@ -4196,7 +4196,9 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
   "waits_for_settings"}}, "writer"}`: the notes not filed yet, oldest first, each `{"id": "N-3",
   "project", "agent", "noted_by": {agent, session, title, role, place, branch}, "at", "text",
   "why", "sources", "outside", "batch"}` (`batch` `null` while the turn it was taken in runs), and
-  why each project's wait (its last error, `the memory is off`).
+  why each project's wait (its last error, `the memory is off`). A bot's notes are of no project:
+  their `project` is `""`, and so is the key of their wait, which follows the memory of the
+  machine and its writer settings, never a project's switch.
 - `memory.file_now` files every project's notes waiting now, their failures forgotten, and answers
   `{"projects"}`, those it files.
 

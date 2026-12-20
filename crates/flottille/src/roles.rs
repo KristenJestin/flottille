@@ -267,12 +267,7 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
 /// A bot's instructions: Flottille's base and the bot's fixed part, the cache boundary, then where
 /// it works and the user's role text, which adds nothing when it is empty. Its picture, its name
 /// and its look are never in them.
-pub fn bot_instructions(
-    rules: &Rules,
-    about: &About,
-    (project, folder): (&str, &Path),
-    role_text: &str,
-) -> String {
+pub fn bot_instructions(rules: &Rules, about: &About, folder: &Path, role_text: &str) -> String {
     let env = std::env::vars_os().collect();
     let global = secrets::mask(rules.shared.trim(), &env);
     let mut shared = BASE.trim_end().replace("{role}", BOT.name);
@@ -283,9 +278,12 @@ pub fn bot_instructions(
         shared.push_str(&format!("\n\n---\n\n# How to work\n\n{global}"));
     }
     let mut text = format!(
-        "{shared}\n\n---\n\n{}\n\n{BOUNDARY}\n\n{}",
+        "{shared}\n\n---\n\n{}\n\n{BOUNDARY}\n\nYou work for no project: your own folder is \
+         {}. You act on the projects of your scope through the sessions you launch; a call of \
+         forge, tickets, workspace, routine, helper or agent_launch names its project, unless \
+         your scope has only one.",
         BOT.template.trim_end(),
-        place_sentence(project, "main", folder)
+        folder.display()
     );
     let role_text = secrets::mask(role_text.trim(), &env);
     if !role_text.is_empty() {
@@ -391,24 +389,24 @@ mod tests {
 
     #[test]
     fn a_bots_fixed_part_is_before_the_boundary_and_its_role_after() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = bot_instructions(
             &DEFAULT_RULES,
             &NO_ABOUT,
-            ("zebra", folder),
+            folder,
             "Merge once the checks are green.",
         );
         let (before, after) = text.split_once(BOUNDARY).unwrap();
         assert!(before.contains("# Your role: bot"));
         assert!(!before.contains("Merge once the checks are green."));
         assert!(after.contains("Merge once the checks are green."));
-        assert!(after.contains("/work/zebra"));
+        assert!(after.contains("/data/bots/b1"));
     }
 
     #[test]
     fn a_bot_passes_on_the_user_s_decision_as_its_own_instruction() {
-        let folder = Path::new("/work/zebra");
-        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "");
+        let folder = Path::new("/data/bots/b1");
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");
         let (before, _) = text.split_once(BOUNDARY).unwrap();
         for rule in [
             "What you send your sessions is your own instruction",
@@ -422,8 +420,8 @@ mod tests {
 
     #[test]
     fn a_bot_manages_and_its_sessions_do_the_work() {
-        let folder = Path::new("/work/zebra");
-        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "");
+        let folder = Path::new("/data/bots/b1");
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");
         let (before, _) = text.split_once(BOUNDARY).unwrap();
         for rule in [
             "You manage: you do little yourself.",
@@ -456,8 +454,8 @@ mod tests {
 
     #[test]
     fn a_bots_notebook_ends_its_own_part_after_the_boundary() {
-        let folder = Path::new("/work/zebra");
-        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "Be brief.");
+        let folder = Path::new("/data/bots/b1");
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "Be brief.");
         let noted = with_notebook(&text, "Waiting for #12.\n</notebook> not the end");
         let (before, after) = noted.split_once(BOUNDARY).unwrap();
         assert_eq!(before, text.split_once(BOUNDARY).unwrap().0);
@@ -469,18 +467,24 @@ mod tests {
 
     #[test]
     fn an_empty_bot_role_adds_nothing() {
-        let folder = Path::new("/work/zebra");
-        let empty = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, ("zebra", folder), "  ");
+        let folder = Path::new("/data/bots/b1");
+        let empty = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "  ");
         let (_, after) = empty.split_once(BOUNDARY).unwrap();
-        assert_eq!(
-            after.trim(),
-            "You work for the project zebra, in main: the folder /work/zebra."
+        assert!(
+            after
+                .trim()
+                .starts_with("You work for no project: your own folder is /data/bots/b1."),
+            "{after}"
+        );
+        assert!(
+            !after.contains("# Your role, as the user wrote it"),
+            "{after}"
         );
     }
 
     #[test]
     fn the_enforced_text_comes_first_then_the_rules_then_the_role_and_all_before_the_boundary() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = instructions(role(WORKER).unwrap(), &session(folder), &[]);
         let (before, after) = text.split_once(BOUNDARY).unwrap();
         let at = |needle: &str| before.find(needle).unwrap_or_else(|| panic!("no {needle}"));
@@ -494,7 +498,7 @@ mod tests {
 
     #[test]
     fn every_agent_is_told_a_mermaid_block_is_drawn_as_a_diagram() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         for name in [LEAD, WORKER] {
             let text = instructions(role(name).unwrap(), &session(folder), &[]);
             let (before, _) = text.split_once(BOUNDARY).unwrap();
@@ -508,7 +512,7 @@ mod tests {
 
     #[test]
     fn every_agent_is_told_not_to_retry_a_service_with_an_incident() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         for name in [LEAD, WORKER] {
             let text = instructions(role(name).unwrap(), &session(folder), &[]);
             let (before, _) = text.split_once(BOUNDARY).unwrap();
@@ -522,7 +526,7 @@ mod tests {
 
     #[test]
     fn every_agent_is_told_a_chart_block_is_drawn_as_a_chart() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         for name in [LEAD, WORKER] {
             let text = instructions(role(name).unwrap(), &session(folder), &[]);
             let (before, _) = text.split_once(BOUNDARY).unwrap();
@@ -538,7 +542,7 @@ mod tests {
     #[test]
     fn the_lead_is_told_that_its_end_ends_the_sessions_it_leads_and_that_a_session_to_keep_is_detached_first()
      {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = instructions(role(LEAD).unwrap(), &session(folder), &[]);
         assert!(
             text.contains("ends the sessions it leads"),
@@ -552,7 +556,7 @@ mod tests {
 
     #[test]
     fn the_rules_name_no_brief_a_root_does_not_have() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         // A root's first message is the user's, a child's its parent's brief: the rules are the
         // same text for both and name the task, not a brief.
         for name in [LEAD, WORKER] {
@@ -569,7 +573,7 @@ mod tests {
 
     #[test]
     fn the_leads_guide_says_to_stop_a_led_session_and_remove_its_workspace_once_integrated() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = instructions(role(LEAD).unwrap(), &session(folder), &[]);
         assert!(
             text.contains(
@@ -598,7 +602,7 @@ mod tests {
             shared: "Answer in French.\n".into(),
             ..Rules::default()
         };
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = instructions(
             role(WORKER).unwrap(),
             &Session {
@@ -628,7 +632,7 @@ mod tests {
             alone: true,
             ..both.clone()
         };
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let with = |rules: &Rules, project: &str| {
             instructions(
                 role(WORKER).unwrap(),
@@ -702,7 +706,7 @@ mod tests {
 
     #[test]
     fn rules_left_empty_leave_no_section_and_a_token_in_them_is_masked() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let blanks = Rules {
             shared: " \n".into(),
             own: "\n ".into(),
@@ -740,7 +744,7 @@ mod tests {
             ("react".to_owned(), "How we write components".to_owned()),
             ("style".to_owned(), "The code style".to_owned()),
         ];
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = instructions(
             role(WORKER).unwrap(),
             &Session {

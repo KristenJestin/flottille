@@ -48,13 +48,13 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The bot Ada, the default one, at home in `app`, its work shown: what woke it and the reports
+/// The bot Ada, the default one, its work shown: what woke it and the reports
 /// it reads are its work (#2048), which its page hides otherwise: its id.
 fn made(user: &User) -> String {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app", "mode": "full",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
                 "default": true}),
         )
         .unwrap();
