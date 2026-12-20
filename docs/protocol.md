@@ -448,9 +448,10 @@ for each gap, which `flottille doctor` adds to its warnings.
 
 ### `daemon.stop`
 
-No parameters. The result is `{"stopping": true, "compacting": <bool>}`, `compacting` when bots
-compact first (`docs/bots.md`, "Its compaction": 90 seconds at most); the daemon then removes its
-socket, lets its bots compact, emits `daemon.stopping`, lets the subscribers receive what remains, closes every connection and exits.
+No parameters. The result is `{"stopping": true, "compacting": <bool>}`, `compacting` when bots,
+picked now, compact before it goes (`docs/bots.md`, "Its compaction": 90 seconds in all); the
+daemon then removes its socket, emits `daemon.stopping`, stops everything but those bots, lets them
+compact, lets the subscribers receive what remains, closes every connection and exits.
 
 ### `events.watch`
 
@@ -4287,6 +4288,12 @@ the writer's settings change or its provider is ready, or at `memory.file_now`
 `{"ms"}`. Only when the daemon runs with `FLOTTILLE_TEST_CLOCK` set (`docs/agents.md`, "For tests
 and development"); otherwise `unknown-method`. Moves the daemon's clock `ms` milliseconds ahead and
 runs the sweep at once: `{"now"}`, the clock's time.
+
+### `test.restart`
+
+No parameters. Only in a test build run with `FLOTTILLE_TEST_CLOCK` set; otherwise
+`unknown-method`. A restart to update as Restart now asks it, nothing staged: the daemon stops (its
+bots compacting first, `daemon.stop`) and starts again from its own binary. `{}`.
 
 ### `test.travel`, `test.travel_back`
 

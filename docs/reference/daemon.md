@@ -88,7 +88,14 @@ cannot refuse a client an agent started, so the command refuses itself (`refused
 started by an agent; it does not end the daemon`), and one whose ancestry cannot be read counts as
 such a client. One that answered is stopping its agents, one after
 another and up to 4 s each, so it is given 30 s more and 5 s for each process it runs before it is
-ended in turn.
+ended in turn, and 90 s more when it said its bots compact first (`compacting`).
+
+The order of a stop: the socket goes, the daemon says `daemon.stopping` and its connections, sweep
+and routines end, the link closes, every agent but the bots picked to compact is stopped, with the
+runs and the extensions; then those bots compact, together, 90 s in all at most, the MCP server
+serving them alone (any other caller is answered "Flottille is stopping"), while
+`daemon.finishing` tells a client to wait; a second `SIGTERM` or `SIGINT` cuts it at once. Then the
+bots are stopped and the daemon exits.
 
 Ending it: the daemon and the processes below it that are its own, those of its session (its
 agents and their process groups) and of the sessions it started (runs, setup steps, probes), are

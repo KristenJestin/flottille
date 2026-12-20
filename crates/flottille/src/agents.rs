@@ -1638,7 +1638,23 @@ pub fn order(daemon: &Arc<Daemon>, id: &str, order: Order) {
 /// has not answered in time (stuck while its agent opens a session, say) is left no process: its
 /// group is killed, so that the daemon goes with nothing of its own running.
 pub async fn stop_all(daemon: &Daemon) {
-    let tasks: Vec<_> = daemon.agents.tasks.lock().unwrap().drain().collect();
+    stop_all_but(daemon, &[]).await;
+}
+
+/// [`stop_all`] but the agents `kept`, which go on: the bots that compact as the daemon stops.
+pub async fn stop_all_but(daemon: &Daemon, kept: &[String]) {
+    let tasks: Vec<_> = {
+        let mut tasks = daemon.agents.tasks.lock().unwrap();
+        let stopped: Vec<String> = tasks
+            .keys()
+            .filter(|id| !kept.contains(id))
+            .cloned()
+            .collect();
+        stopped
+            .into_iter()
+            .filter_map(|id| tasks.remove(&id).map(|task| (id, task)))
+            .collect()
+    };
     let mut stuck = Vec::new();
     for (_, (sender, mut task)) in tasks {
         let _ = sender.send(Order::Stop);
@@ -1652,7 +1668,18 @@ pub async fn stop_all(daemon: &Daemon) {
     if !stuck.is_empty() {
         // The processes of the tasks that finished are gone: those left are the stuck ones',
         // killed while their leader is alive (the task is aborted after, which kills it too).
-        let left: Vec<_> = daemon.agents.processes.lock().unwrap().drain().collect();
+        let left: Vec<_> = {
+            let mut processes = daemon.agents.processes.lock().unwrap();
+            let stopped: Vec<u32> = processes
+                .iter()
+                .filter(|(_, (_, agent))| !kept.contains(agent))
+                .map(|(pid, _)| *pid)
+                .collect();
+            stopped
+                .into_iter()
+                .filter_map(|pid| processes.remove(&pid).map(|process| (pid, process)))
+                .collect()
+        };
         let _ = daemon.read(|store| {
             for (pid, (started, _)) in left {
                 kill_left(store, pid, started);

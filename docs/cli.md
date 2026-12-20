@@ -5,7 +5,10 @@ what it needs, and starts it in the background when nobody listens. It waits 10 
 daemon to listen, and as long as the daemon migrates its store first (the first start after an
 update, on a large store), up to 5 minutes: the daemon leaves `daemon.updating` with its pid in
 the runtime folder meanwhile, and the command says "Updating the store…" once on the standard
-error. A mark is trusted only when its pid is the one the daemon holding the lock wrote in it.
+error. A daemon that stops and lets its bots compact before it goes (`docs/bots.md`, "Its
+compaction": 90 seconds in all) leaves `daemon.finishing` the same way: the command waits for it
+to go, says "Flottille is finishing, starting in a moment…" once, then starts a new one. A mark is
+trusted only when its pid is the one the daemon holding the lock wrote in it.
 Past the 5 minutes the command says the update of the store took too long, and where the daemon's
 log is.
 A daemon that holds its lock and does not listen yet (it starts, or it stops) is waited for, never
@@ -2129,7 +2132,8 @@ Opens the window, one more client of the daemon (`docs/design.md` §10): your pr
 work happens (`main`, the project folder, and its workspaces), the sessions in each place, and a
 bell counting what waits for you. It starts the daemon like any command when nobody listens, and
 when the daemon goes away it connects again and catches up with the events it missed. While the
-daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting…".
+daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting…", and
+while it finishes before it goes (its bots compacting), "Restarting in a moment…".
 
 There is **one window**: a second `flottille window` while one is open does not open another. The
 open window holds a lock in the runtime folder (`window.lock`, beside the daemon's) and listens on

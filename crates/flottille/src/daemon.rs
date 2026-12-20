@@ -479,6 +479,9 @@ pub struct Daemon {
     pub uploads: crate::uploads::Uploads,
     /// Becomes true when the daemon stops.
     stopping: watch::Sender<bool>,
+    /// Becomes true once the daemon is done: the MCP server ends then, after the bots' last
+    /// compaction (`stopping` comes before it).
+    closed: watch::Sender<bool>,
     /// Becomes true when the daemon is asked to stop: its bots compact first, while all the rest
     /// still runs, then it stops (`stopping`).
     asked_to_stop: watch::Sender<bool>,
@@ -651,6 +654,7 @@ impl Daemon {
             uploads: crate::uploads::Uploads::default(),
             stopping: watch::Sender::new(false),
             asked_to_stop: watch::Sender::new(false),
+            closed: watch::Sender::new(false),
         }
     }
 
@@ -662,6 +666,11 @@ impl Daemon {
     /// Becomes true when the daemon stops.
     pub fn stopping(&self) -> watch::Receiver<bool> {
         self.stopping.subscribe()
+    }
+
+    /// Whether the daemon stops: only the bots that compact before it goes are served.
+    pub fn is_stopping(&self) -> bool {
+        *self.stopping.borrow()
     }
 
     /// Stores the event and hands it to the subscribers under one lock, so that they see the
@@ -997,11 +1006,7 @@ async fn serve(
     let picking = daemon.clone();
     // Files written: off the daemon's workers.
     let _ = crate::timings::spawn_blocking(move || providers::pick_judge(&picking)).await;
-    tokio::spawn(mcp::serve(
-        daemon.clone(),
-        tools,
-        daemon.stopping.subscribe(),
-    ));
+    tokio::spawn(mcp::serve(daemon.clone(), tools, daemon.closed.subscribe()));
     // Once the tools are served: a run started again is an agent's, which reaches them.
     tokio::spawn(runs::after_stop_at_start(daemon.clone(), updated));
     tokio::spawn(sweep::run(daemon.clone(), daemon.stopping.subscribe()));
@@ -1079,17 +1084,51 @@ async fn serve(
     if judge(socket_identity(&socket), ours) == Socket::Ours {
         std::fs::remove_file(&socket)?;
     }
-    // Before anything stops: a bot's memory-first turn needs its tools and its sessions.
-    crate::compaction::bot::at_stop(&daemon).await;
+    // The bots that compact before it goes (`docs/bots.md`, "Its compaction"): everything else
+    // stops first, and a client that finds the daemon meanwhile waits for it, told why.
+    let bots = crate::compaction::bot::picked_at_stop(&daemon);
+    if !bots.is_empty() {
+        mark_finishing(&daemon.paths);
+    }
+    say_stopping(&daemon, reason)?;
     if let Some(Ok(remote)) = daemon.link() {
         remote.close().await;
     }
-    agents::stop_all(&daemon).await;
+    agents::stop_all_but(&daemon, &bots).await;
     runs::stop_all(&daemon).await;
     extensions::stop_all(&daemon).await;
+    // A second signal ends the wait at once.
+    crate::compaction::bot::at_stop(&daemon, &bots, async {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+    .await;
+    agents::stop_all(&daemon).await;
     wind_down(&daemon, &mut connections, reason).await?;
+    let _ = std::fs::remove_file(daemon.paths.finishing());
     eprintln!("flottille daemon stopped ({reason})");
     Ok(())
+}
+
+/// Says once that the daemon stops: the event, then `stopping`, which ends the connections, the
+/// sweep and the rest. The MCP server goes on for the bots that compact (`closed`).
+fn say_stopping(daemon: &Daemon, reason: &str) -> Result<()> {
+    if *daemon.stopping.borrow() {
+        return Ok(());
+    }
+    daemon.emit("daemon.stopping", json!({"reason": reason}))?;
+    daemon.stopping.send_replace(true);
+    Ok(())
+}
+
+/// There, with the daemon's pid, while it lets its bots compact before it goes: a client waits for
+/// it rather than give up (`Client::connect_or_start_while`).
+fn mark_finishing(paths: &Paths) {
+    if let Err(error) = std::fs::write(paths.finishing(), format!("{}\n", std::process::id())) {
+        eprintln!("flottille daemon: cannot mark that it is finishing: {error}");
+    }
 }
 
 /// Tells the subscribers and the connections the daemon stops, waits for them `GRACE` at most,
@@ -1099,9 +1138,9 @@ async fn wind_down(
     connections: &mut JoinSet<()>,
     reason: &str,
 ) -> Result<()> {
-    daemon.emit("daemon.stopping", json!({"reason": reason}))?;
+    say_stopping(daemon, reason)?;
     daemon.events.lock().unwrap().bus = None;
-    daemon.stopping.send_replace(true);
+    daemon.closed.send_replace(true);
     let _ = tokio::time::timeout(GRACE, async {
         while connections.join_next().await.is_some() {}
     })
@@ -1500,7 +1539,7 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
         ),
         "daemon.stop" => {
             // Said so that `daemon stop` waits for them.
-            let compacting = !crate::compaction::bot::worth_at_stop(daemon).is_empty();
+            let compacting = !crate::compaction::bot::picked_at_stop(daemon).is_empty();
             daemon.stop();
             (
                 Message::result(id, json!({"stopping": true, "compacting": compacting})),

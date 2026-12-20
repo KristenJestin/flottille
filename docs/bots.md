@@ -311,11 +311,15 @@ session resumed after its cache expired**).
     session would, with **Automatic** on, whatever **Compact before the cache expires** says),
     never once it expired;
   - **when the daemon stops** (`flottille daemon stop`, the machine shutting down, a restart to
-    update; closing the window is not a stop): every bot at rest that is worth it compacts first,
-    together, its new session's first turn included, while the daemon still serves its tools;
-    then the daemon stops. At most 90 seconds in all: one still at it then is let go, its
-    compaction failed, and it starts cold in the session it had, nothing lost. `daemon stop` waits
-    for it.
+    update; closing the window is not a stop): everything else stops first (the other agents,
+    the runs, the sweep, the routines, the link), then every bot at rest that is worth it, picked
+    when the stop is asked, compacts, its new session's first turn included, the daemon serving
+    its tools alone. **90 seconds in all, the bots in parallel**: one still at it then is cut, its
+    turn cancelled and its compaction failed (quietly), and it starts cold in the session it had,
+    nothing lost; a second signal cuts it at once. `daemon stop` waits for it; a command or the
+    window that finds the daemon meanwhile waits for it to go and starts a new one, saying
+    "Flottille is finishing, starting in a moment…" (the window, "Restarting in a moment…"),
+    never "already running".
 
   **Worth it** is one rule for both: its context passed **a third** of the size that compacts it
   (the threshold's share of its window, or the maximum size), and grew past where its session

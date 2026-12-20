@@ -887,6 +887,8 @@ pub struct Live {
     /// The bots in a turn of their compaction's, which nobody sees: what they say and do is kept
     /// and marked `quiet`.
     quiet: crate::locks::Lock<HashSet<String>>,
+    /// The bots that compact as the daemon stops, once picked (`bot::picked_at_stop`).
+    at_stop: crate::locks::Lock<Option<Vec<String>>>,
 }
 
 /// A handoff asked of an agent: the message that asks it, and the context it had then.

@@ -41,6 +41,20 @@ impl std::fmt::Display for StoreUpdating {
 
 impl std::error::Error for StoreUpdating {}
 
+/// Why a [`Connect`] did not connect: the daemon stops and lets its bots compact before it goes,
+/// a minute or so at most; a new one starts after it. The link says it ([`Update::Finishing`]) and
+/// tries again.
+#[derive(Debug)]
+pub struct Finishing;
+
+impl std::fmt::Display for Finishing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Flottille is finishing, starting in a moment")
+    }
+}
+
+impl std::error::Error for Finishing {}
+
 /// Signs a request for the machine named first with this device's key, which the window reads
 /// and the daemon never holds (`docs/remote.md`, "Requests from another machine's clients"): what
 /// the line written is then. The binary gives the command line's own; a test, a key of its own.
@@ -88,6 +102,9 @@ pub enum Update {
     /// No connection, the daemon migrating its store, with the generation of the machine shown
     /// it was asked for; the link tries again.
     StoreUpdating(u64),
+    /// No connection, the daemon finishing before it goes, with the generation of the machine
+    /// shown it was asked for; the link tries again, and a new daemon starts once it went.
+    Finishing(u64),
     /// Flottille has not answered the link for `NOT_ANSWERING`: since when it was asked, in ms
     /// after the epoch; `None` once it answers again.
     NotAnswering(Option<u64>),
@@ -514,14 +531,15 @@ fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
                 }
             }
             Err(error)
-                if error
-                    .get_ref()
-                    .is_some_and(|inner| inner.is::<StoreUpdating>()) =>
+                if error.get_ref().is_some_and(|inner| {
+                    inner.is::<StoreUpdating>() || inner.is::<Finishing>()
+                }) =>
             {
-                if updates
-                    .unbounded_send(Update::StoreUpdating(aimed))
-                    .is_err()
-                {
+                let update = match error.get_ref().is_some_and(|inner| inner.is::<Finishing>()) {
+                    true => Update::Finishing(aimed),
+                    false => Update::StoreUpdating(aimed),
+                };
+                if updates.unbounded_send(update).is_err() {
                     return;
                 }
                 std::thread::sleep(UPDATING_RETRY);

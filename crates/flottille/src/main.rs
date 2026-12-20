@@ -981,15 +981,23 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             flottille_window::run(
                 // A daemon that migrates its store is not waited for here: the window says it,
                 // and tries again.
+                // Nor one that finishes before it goes: the window says it is restarting.
                 std::sync::Arc::new(move || {
-                    Client::connect_or_start_while(&paths, || {
-                        Err(flottille_window::link::StoreUpdating.into())
+                    use flottille_window::link::{Finishing, StoreUpdating};
+                    Client::connect_or_start_while(&paths, |waiting| {
+                        Err(match waiting {
+                            client::Waiting::Store => StoreUpdating.into(),
+                            client::Waiting::Finishing => Finishing.into(),
+                        })
                     })
                     .map(Client::into_stream)
                     .map_err(|error| {
-                        match error.downcast::<flottille_window::link::StoreUpdating>() {
+                        match error.downcast::<StoreUpdating>() {
                             Ok(updating) => std::io::Error::other(*updating),
-                            Err(error) => std::io::Error::other(error.to_string()),
+                            Err(error) => match error.downcast::<Finishing>() {
+                                Ok(finishing) => std::io::Error::other(*finishing),
+                                Err(error) => std::io::Error::other(error.to_string()),
+                            },
                         }
                     })
                 }),

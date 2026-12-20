@@ -9,6 +9,7 @@
 //! Its cache is kept from going cold on a whole context: a bot at rest whose context is worth it
 //! compacts the margin before its cache expires, and when the daemon stops (`at_stop`).
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -165,6 +166,10 @@ pub(super) fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64, settings: &
 
 /// Starts the bot's memory-first turn, unless its compaction is under way. Whether it started.
 fn start(daemon: &Arc<Daemon>, agent: &str) -> bool {
+    // A daemon that stops starts none but those it lets compact.
+    if daemon.is_stopping() && !compacting_at_stop(daemon, agent) {
+        return false;
+    }
     let mut phases = daemon.compactions.phases.lock().unwrap();
     if phases.contains_key(agent) {
         return false;
@@ -184,22 +189,53 @@ pub fn agents(daemon: &Daemon) -> Vec<Agent> {
         .collect()
 }
 
-/// The bots worth compacting as the daemon stops: at rest, nothing waiting for them.
-pub fn worth_at_stop(daemon: &Daemon) -> Vec<String> {
-    let Ok(settings) = Settings::load(&daemon.paths) else {
-        return Vec::new();
-    };
-    agents(daemon)
+/// The bots that compact as the daemon stops, picked once (`daemon.stop` says whether there are
+/// any, and its stop then runs them): each at rest and worth it, nothing waiting for it, and each
+/// whose compaction is under way already, which is let end.
+pub fn picked_at_stop(daemon: &Daemon) -> Vec<String> {
+    let mut picked = daemon.compactions.at_stop.lock().unwrap();
+    if let Some(bots) = &*picked {
+        return bots.clone();
+    }
+    let settings = Settings::load(&daemon.paths).ok();
+    let bots: Vec<String> = agents(daemon)
         .into_iter()
-        .filter(|agent| resting(daemon, agent) && worth_it(daemon, &agent.id, &settings))
+        .filter(|agent| {
+            under_way(daemon, &agent.id)
+                || settings.as_ref().is_some_and(|settings| {
+                    resting(daemon, agent) && worth_it(daemon, &agent.id, settings)
+                })
+        })
         .map(|agent| agent.id)
-        .collect()
+        .collect();
+    *picked = Some(bots.clone());
+    bots
 }
 
-/// The daemon stops: each bot worth it compacts first, all together, its new session's first turn
-/// included, for [`stop_cap`] at most. One still at it then is let go: its memory-first turn
-/// failed, and the bot starts in the session it had.
-pub async fn at_stop(daemon: &Arc<Daemon>) {
+/// Whether the bot's compaction is under way: its memory-first turn, or its new session starting.
+fn under_way(daemon: &Daemon, agent: &str) -> bool {
+    matches!(
+        daemon.compactions.phases.lock().unwrap().get(agent),
+        Some(Phase::Remembering | Phase::Running)
+    )
+}
+
+/// Whether the daemon, stopping, lets the bot compact: it alone is served meanwhile.
+pub fn compacting_at_stop(daemon: &Daemon, agent: &str) -> bool {
+    daemon
+        .compactions
+        .at_stop
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|bots| bots.iter().any(|bot| bot == agent))
+}
+
+/// The daemon stops, everything else stopped: the bots `picked` compact, all together, each up to
+/// its new session's first turn, for [`stop_cap`] in all at most, or until `abort` (a second
+/// signal). One still at it then is cut: its memory-first message withdrawn, its turn cancelled,
+/// its compaction failed (quietly, as any), and it starts in the session it had next time.
+pub async fn at_stop(daemon: &Arc<Daemon>, picked: &[String], abort: impl Future<Output = ()>) {
     let last = |agent: &str, name: &str| {
         daemon
             .read(|store| store.last_agent_events(agent, name, 1))
@@ -207,12 +243,18 @@ pub async fn at_stop(daemon: &Arc<Daemon>) {
             .and_then(|events| events.into_iter().next())
             .map_or(0, |event| event.seq)
     };
-    let started: Vec<(String, u64)> = worth_at_stop(daemon)
-        .into_iter()
-        .map(|agent| (last(&agent, "agent.turn_ended"), agent))
-        .filter(|(_, agent)| start(daemon, agent))
-        .map(|(since, agent)| (agent, since))
-        .collect();
+    let mut started: Vec<(String, u64)> = Vec::new();
+    for agent in picked {
+        let since = last(agent, "agent.turn_ended");
+        let found = daemon.read(|store| store.agent(agent)).ok().flatten();
+        let goes = under_way(daemon, agent)
+            || found.is_some_and(|found| resting(daemon, &found) && start(daemon, agent));
+        match goes {
+            true => started.push((agent.clone(), since)),
+            // Busy since it was picked: stopped as any other.
+            false => let_go(daemon, agent),
+        }
+    }
     if started.is_empty() {
         return;
     }
@@ -227,23 +269,49 @@ pub async fn at_stop(daemon: &Arc<Daemon>) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    if tokio::time::timeout(stop_cap(), all_done).await.is_ok() {
-        return;
+    tokio::select! {
+        finished = tokio::time::timeout(stop_cap(), all_done) => if finished.is_ok() {
+            return;
+        },
+        _ = abort => {}
     }
     for (agent, _) in started.iter().filter(|started| !done(started)) {
-        let asked = daemon
-            .compactions
-            .remembering
-            .lock()
-            .unwrap()
-            .get(agent)
-            .map(|asked| asked.delivery.clone());
-        // Not taken yet: it would be its first prompt next time.
-        if let Some(delivery) = asked {
-            let _ = deliveries::withdraw(daemon, agent, &delivery, false);
-        }
-        fail(daemon, agent, "the daemon stopped before it ended");
+        cut(daemon, agent);
     }
+}
+
+/// The bot is no longer let compact as the daemon stops: it is not served, and starts no
+/// compaction.
+fn let_go(daemon: &Daemon, agent: &str) {
+    if let Some(bots) = &mut *daemon.compactions.at_stop.lock().unwrap() {
+        bots.retain(|bot| bot != agent);
+    }
+}
+
+/// Cuts the bot's compaction as the daemon stops past the cap.
+fn cut(daemon: &Arc<Daemon>, agent: &str) {
+    let_go(daemon, agent);
+    let asked = daemon
+        .compactions
+        .remembering
+        .lock()
+        .unwrap()
+        .get(agent)
+        .map(|asked| asked.delivery.clone());
+    // Not taken yet: it would be its first prompt next time.
+    if let Some(delivery) = asked {
+        let _ = deliveries::withdraw(daemon, agent, &delivery, false);
+    }
+    daemon.developer.write(
+        "compaction",
+        json!({"agent": agent, "source": "bot", "cut": "the daemon stopped past the cap"}),
+        &[],
+    );
+    fail(daemon, agent, "the daemon stopped before it ended");
+    // A turn of it that runs ends cancelled, quiet, before its process goes.
+    over(daemon, agent);
+    let (answer, _) = tokio::sync::oneshot::channel();
+    agents::order(daemon, agent, Order::Cancel(answer));
 }
 
 /// Whether Flottille compacts the bot now: compaction automatic, its context past the threshold or
