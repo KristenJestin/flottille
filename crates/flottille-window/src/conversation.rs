@@ -1038,6 +1038,9 @@ pub struct Conversation {
     names: HashMap<String, String>,
     /// A bot's conversation: what woke it reads as words.
     bot: bool,
+    /// The events of what a bot told the user (`agent.told`): their rows are its messages, the
+    /// rest of its conversation is its work.
+    told: HashSet<u64>,
     /// A child was launched since the last row that was not a tool call: its list follows the
     /// calls.
     launched: bool,
@@ -1182,6 +1185,7 @@ impl Conversation {
             project: None,
             names: HashMap::new(),
             bot: false,
+            told: HashSet::new(),
             launched: false,
             has_sub_agents: false,
             child_launches: HashSet::new(),
@@ -1317,6 +1321,42 @@ impl Conversation {
     /// Makes it a bot's conversation: what woke the bot reads as words.
     pub fn set_bot(&mut self) {
         self.bot = true;
+    }
+
+    pub fn is_bot(&self) -> bool {
+        self.bot
+    }
+
+    /// Whether the block `at` is a bot's work, which its page shows only when the user asks
+    /// (`docs/bots.md`, "What the user sees"): everything but what it told, the user's messages,
+    /// what waits for the user, its tasks' cards and Flottille's own lines. Never on a session's
+    /// page.
+    pub fn is_work(&self, at: usize) -> bool {
+        if !self.bot {
+            return false;
+        }
+        match &self.blocks[at] {
+            Block::Text { .. } => !self.told.contains(&self.seqs[at]),
+            Block::Message { from, .. } => from != USER,
+            Block::Notice { kind, .. } => !matches!(
+                kind.as_str(),
+                "failed"
+                    | "ended"
+                    | "resumed"
+                    | REPLACED_KIND
+                    | COMPACTED_KIND
+                    | COMPACTION_FAILED_KIND
+                    | TASK_KIND
+                    | CREATED_KIND
+            ),
+            Block::Relayed { .. }
+            | Block::Thought { .. }
+            | Block::Steps { .. }
+            | Block::SubAgents
+            | Block::Report { .. }
+            | Block::Diff { .. } => true,
+            _ => false,
+        }
     }
 
     /// Whether the block `at` stays in sight between the groups ([`in_sight`]): on a bot's page a
@@ -1470,6 +1510,15 @@ impl Conversation {
                         changes.extend(self.push(Block::Text { text: text("text") }));
                     }
                 }
+                changes
+            }
+            "agent.told" => {
+                // A message of the bot's to the user: its own row, never a piece of the text
+                // around it.
+                self.open_text = Some(Some(format!("told-{}", event.seq)));
+                let mut changes = self.close(Some(event.at));
+                changes.extend(self.push(Block::Text { text: text("text") }));
+                self.told.insert(event.seq);
                 changes
             }
             "agent.tool_call" if data["update"] != true => {

@@ -10519,8 +10519,12 @@ impl Shell {
         let menu = self
             .bot_menus
             .entry(bot.id.clone())
-            .or_insert_with(|| crate::bots::page_menu(shell, &bot.id, window, cx))
+            .or_insert_with(|| crate::bots::page_menu(shell, &bot.id, bot.show_work, window, cx))
             .clone();
+        // Another client may have changed it: the switch follows the bot.
+        menu.update(cx, |menu, cx| {
+            menu.set_switch(&crate::bots::bot_work_entry_id(), bot.show_work, cx)
+        });
         crate::session::BotHead {
             bot: bot.clone(),
             picture: self.bot_pictures.get(&bot.id).cloned(),
@@ -10706,6 +10710,40 @@ impl Shell {
         );
     }
 
+    /// "Show its work" of a bot's ⋯: its page shows or folds its work at once, and the bot keeps
+    /// the choice (`bot.set`), on its machine.
+    pub fn toggle_bot_work(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        let shown = !bot.show_work;
+        self.show_bot_work(id, shown, cx);
+        self.ask_bot(
+            "bot.set",
+            serde_json::json!({"bot": id, "show_work": shown}),
+            crate::bots::Then::ShowWork(id.to_owned()),
+            bot.machine.clone(),
+            cx,
+        );
+    }
+
+    /// The bot's page and its menu say whether its work is shown.
+    fn show_bot_work(&mut self, id: &str, shown: bool, cx: &mut Context<Self>) {
+        if let Some(bot) = self.snapshot.bots.iter_mut().find(|bot| bot.id == id) {
+            bot.show_work = shown;
+        }
+        if let Some(menu) = self.bot_menus.get(id) {
+            menu.update(cx, |menu, cx| {
+                menu.set_switch(&crate::bots::bot_work_entry_id(), shown, cx)
+            });
+        }
+        if let Some(page) = self.session_page.clone()
+            && page.read(cx).id() == id
+        {
+            page.update(cx, |page, cx| page.show_bot_work(shown, cx));
+        }
+    }
+
     pub fn open_bot_removal(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(bot) = self.snapshot.bot(id).cloned() else {
             return;
@@ -10733,6 +10771,17 @@ impl Shell {
                     self.bot_to_open = Some(id.to_owned());
                     toast(Toast::success("Bot made"), cx);
                     self.sync_bots(window, cx);
+                }
+            }
+            // Refused: its page and its menu go back to what the bot keeps.
+            crate::bots::Then::ShowWork(id) => {
+                if let Some(why) = refused {
+                    let kept = self.snapshot.bot(&id).is_some_and(|bot| !bot.show_work);
+                    self.show_bot_work(&id, kept, cx);
+                    toast(
+                        Toast::failure("Its work could not be shown").detail(why),
+                        cx,
+                    );
                 }
             }
             crate::bots::Then::Set(_) => {

@@ -346,6 +346,10 @@ pub struct LightBot {
     pub mode: String,
     /// The bot the windows open at start.
     pub default: bool,
+    /// Its page shows its work beside what it tells: said only when on, so that a machine of
+    /// before still reads the list of a bot that never turned it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_work: bool,
 }
 
 /// The most bots a list names.

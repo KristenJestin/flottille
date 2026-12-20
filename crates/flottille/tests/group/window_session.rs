@@ -25,6 +25,8 @@ mod window_bot_create;
 mod window_bot_questions;
 #[path = "../window_bot_tasks.rs"]
 mod window_bot_tasks;
+#[path = "../window_bot_tell.rs"]
+mod window_bot_tell;
 #[path = "../window_browser.rs"]
 mod window_browser;
 #[path = "../window_cards.rs"]
