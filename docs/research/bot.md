@@ -365,7 +365,7 @@ A free list of projects, or all (decisions 4, 21), set in the bot's settings.
 - **"All"** follows the projects as they are registered.
 - **The home project** is always in the scope; its other tools (`tickets`, `forge`, `workspace`)
   take a `project` of its scope (P12), so that it closes a ticket or removes a workspace anywhere it
-  works without asking a session to. (Replaced by decision 40: no home project; a call names its
+  works without asking a session to. (Replaced by decision 41: no home project; a call names its
   project unless the scope has only one.)
 
 **By project or by role, still open.** Nothing at creation asks the user to choose. The references
@@ -414,7 +414,7 @@ One-shot helpers of its own (decision 6): a lookup, a summary, reading many file
 agent of the bot's, **not a session** (P14): worker tools, read only by default, a cheap model, in
 the bot's home place, ended by its `report`, which is the bot's next prompt. It has no row in the
 sidebar; a quiet line in the conversation says it runs and folds away when it reports. It counts in
-the home project's children cap, as an extension's agents do. (Replaced by decision 40: it runs in
+the home project's children cap, as an extension's agents do. (Replaced by decision 41: it runs in
 the main checkout of the project it names, counted in that project's cap.)
 
 **The model and effort** of what it launches: a default per kind in the bot's settings (sessions:
@@ -500,7 +500,7 @@ Variant A, in the application's real design (decisions 1, 28, 32):
   a count of its questions waiting, its state (in a turn, at rest, `offline`). "New bot" opens
   the creation dialog: a name, a look, and the role, an empty field with its placeholder; the rest
   has defaults (its scope all projects, its mode the one of new sessions, its home project the first
-  of its scope; the home replaced by decision 40: none), changed in its settings. The section folds as the others do.
+  of its scope; the home replaced by decision 41: none), changed in its settings. The section folds as the others do.
 - **The default bot opens at start**; the user marks it from its row's menu. With no bot, the
   window opens as today.
 - **The page is its conversation**: the header says its name, its avatar and its state, nothing
@@ -508,7 +508,7 @@ Variant A, in the application's real design (decisions 1, 28, 32):
   none; the conversation holds its messages, its task cards and its ask cards; the composer at the
   bottom.
 - **Its settings** (the header's ⋯ menu): its role, its scope, its mode, its models (sessions,
-  helpers), its home project (replaced by decision 40: none), its look, its routines, the days
+  helpers), its home project (replaced by decision 41: none), its look, its routines, the days
   before a task counts as not moving;
   a read-only "Notebook" and the task history; and "Remove bot…". There is no Stop and no Start
   (decision 34).
@@ -591,7 +591,7 @@ Small tickets, in this order, each usable on its own, each with its tests on the
    its agent process with a root's tools in its home project, the sidebar's "Bots" section, its
    page as its conversation with its header, its settings, the default bot at start; always on,
    `offline` and back by itself, "Remove bot…", no Stop. Usable alone: a bot that reads and acts in
-   its home project. (The home replaced by decision 40: it runs in a folder of its own.)
+   its home project. (The home replaced by decision 41: it runs in a folder of its own.)
 3. **Its scope** (P3, P11, P12): the scope in its settings; `sessions`; `session_read`,
    `session_send` and `agent_stop` across the scope with no leave of its own; launches and closes
    judged; refused outside.
