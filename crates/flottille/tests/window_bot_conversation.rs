@@ -506,6 +506,8 @@ fn what_is_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_once_
             "its {place}"
         );
     }
+    // The dashed ring on its row.
+    assert!(present(cx, format!("bot-row-{id}-off")), "the off ring");
 
     // Written while it is off: it waits here, marked as a message that waits.
     let row = flottille_window::model::elsewhere_id("server", &id);
@@ -550,6 +552,11 @@ fn what_is_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_once_
     until(&shell, cx, "the bot's state again", |cx| {
         state_in(cx, "bot-header", &state).as_deref() != Some("server is off")
     });
+    settle(&shell, cx);
+    assert!(
+        !present(cx, format!("bot-row-{id}-off")),
+        "the ring left with the machine"
+    );
     eventually("the message reaches the bot", || {
         server
             .user

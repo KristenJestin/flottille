@@ -557,3 +557,83 @@ fn a_bots_row_is_chosen_as_soon_as_its_page_opens(cx: &mut TestAppContext) {
     });
     assert_eq!(chosen, Some(id));
 }
+
+#[gpui_kit::test]
+fn a_removal_keeps_the_name_and_the_next_page_it_was_asked_with_across_a_read(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let ada = made(&user, "Ada", true);
+    made(&user, "Grace", false);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "Ada's page", |cx| {
+        label(cx, "bot-title").as_deref() == Some("Ada")
+    });
+    settle(&shell, cx);
+
+    // Asked, then the window reads the bots without Ada before it hears the answer.
+    shell.update(cx, |shell, cx| {
+        let bot = shell.snapshot().bot(&ada).cloned().unwrap();
+        shell.remove_bot(&bot, cx);
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while bots(&user).iter().any(|bot| bot["id"] == ada.as_str()) {
+        assert!(Instant::now() < deadline, "Ada never went");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+
+    until(&shell, cx, "the toast", |cx| !toasts(&shell, cx).is_empty());
+    assert!(
+        toasts(&shell, cx).contains(&"Ada removed. Its sessions stay yours.".to_owned()),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+    until(&shell, cx, "Grace's page", |cx| {
+        label(cx, "bot-title").as_deref() == Some("Grace")
+    });
+}
+
+#[gpui_kit::test]
+fn the_rows_mark_comes_and_goes_with_its_state(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| present(cx, bot_row_id(&id)));
+    settle(&shell, cx);
+    let mark = ElementId::Name(format!("bot-row-{id}-mark").into());
+    let width = |cx: &mut VisualTestContext| bounds(cx, mark.clone()).map_or(0., |b| b.2);
+    assert!(!present(cx, mark.clone()), "no mark while idle");
+
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    until(&shell, cx, "the spinner starts to come", |cx| {
+        width(cx) > 0.
+    });
+    let mut widths = Vec::new();
+    for _ in 0..30 {
+        widths.push(width(cx));
+        step(&shell, cx);
+    }
+    let full = *widths.last().unwrap();
+    assert!(full > 0.);
+    assert!(
+        widths.iter().any(|w| *w > 0. && *w < full),
+        "it unfolds: {widths:?}"
+    );
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    until(&shell, cx, "the spinner starts to go", |cx| {
+        width(cx) < full
+    });
+    let mut widths = Vec::new();
+    for _ in 0..30 {
+        widths.push(width(cx));
+        step(&shell, cx);
+    }
+    assert!(
+        widths.iter().any(|w| *w > 0. && *w < full),
+        "it folds away: {widths:?}"
+    );
+    assert!(!present(cx, mark.clone()), "gone once idle");
+}

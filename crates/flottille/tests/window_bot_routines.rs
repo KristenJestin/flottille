@@ -293,3 +293,42 @@ fn the_bots_menu_counts_its_routines_and_opens_the_routines_showing_its_own(
     settle(&shell, cx);
     assert!(!present(cx, "routines-only"));
 }
+
+#[gpui_kit::test]
+fn the_routines_of_a_bot_are_its_own_by_id_not_those_of_a_bot_of_the_same_name(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let made = mcp.call(
+        "routine",
+        json!({"action": "create", "name": "Reviews", "prompt": LIST_REVIEWS,
+            "schedule": "weekdays 08:30"}),
+    );
+    assert!(!made.error, "{}", made.text);
+    // Another bot, named Ada too, which owns none.
+    let twin = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "home": "app"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_routines(&twin, window, cx)
+    });
+    until(&shell, cx, "the Routines showing the twin's", |cx| {
+        present(cx, "routines-only")
+    });
+    settle(&shell, cx);
+    assert!(
+        !present(cx, "routine-Reviews"),
+        "the other Ada's routine is not shown"
+    );
+}

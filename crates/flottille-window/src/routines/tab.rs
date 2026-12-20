@@ -122,9 +122,9 @@ pub struct RoutinesTab {
     /// A notification's run to open once the list read after it came: the run's session, its
     /// routine's name, and the read that settles it.
     waiting: Option<(String, String, u64)>,
-    /// The bot whose routines alone the list shows, by its name: its menu's Routines asks it
-    /// (#2042); Show all, or the list opened from elsewhere, shows them all again.
-    only: Option<String>,
+    /// The bot whose routines alone the list shows, by its id and its name: its menu's Routines
+    /// asks it (#2042); Show all, or the list opened from elsewhere, shows them all again.
+    only: Option<(String, String)>,
 }
 
 impl RoutinesTab {
@@ -385,9 +385,10 @@ impl RoutinesTab {
         cx.notify();
     }
 
-    /// Shows the list with only the routines the bot `bot` owns, read again: its menu asks it.
-    pub fn show_only(&mut self, bot: &str, cx: &mut Context<Self>) {
-        self.only = Some(bot.to_owned());
+    /// Shows the list with only the routines the bot `id`, named `name`, owns, read again: its
+    /// menu asks it.
+    pub fn show_only(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        self.only = Some((id.to_owned(), name.to_owned()));
         self.at = Where::List;
         self.status = None;
         self.read(cx);
@@ -725,7 +726,10 @@ impl RoutinesTab {
         let routines: Vec<Routine> = self
             .routines()
             .iter()
-            .filter(|routine| only.is_none() || routine.bot == only)
+            .filter(|routine| {
+                only.as_ref()
+                    .is_none_or(|(id, _)| routine.bot_id.as_deref() == Some(id.as_str()))
+            })
             .cloned()
             .collect();
         let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
@@ -774,7 +778,7 @@ impl RoutinesTab {
         let shows_all = cx.entity().downgrade();
         let only_line = presence_of(
             "routines-only-block",
-            only.map(SharedString::from),
+            only.map(|(_, name)| SharedString::from(name)),
             move |bot| {
                 let said = SharedString::from(format!("{bot}'s routines"));
                 let shows_all = shows_all.clone();

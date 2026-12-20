@@ -288,10 +288,11 @@ pub fn avatar(
         return face;
     }
     let p = palette(cx);
+    // A rounded square, as the prototype's: 6 px of radius at 22 px.
     let frame = div()
         .size(px(size))
         .flex_none()
-        .rounded_full()
+        .rounded(px(size * 6. / 22.))
         .overflow_hidden()
         .flex()
         .items_center()
@@ -363,6 +364,7 @@ pub fn status_mark(
     scope: &str,
     status: &BotStatus,
     icon: Option<Entity<StateIcon>>,
+    gap: gpui_kit::Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -390,26 +392,30 @@ pub fn status_mark(
         .when_some(icon.filter(|_| shown > 0.0), |d, icon| {
             d.child(
                 div()
+                    .id(ElementId::Name(format!("{scope}-mark").into()))
                     .flex_none()
                     .overflow_hidden()
                     .w(px(MARK * shown))
-                    .mr(space::XS * shown)
+                    .mr(gap * shown)
                     .opacity(shown)
-                    .child(icon),
+                    .child(icon)
+                    .test_support(),
             )
         })
         .when(ringed > 0.0, |d| {
             d.child(
                 div()
+                    .id(ElementId::Name(format!("{scope}-off").into()))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
                     .w(px(MARK * ringed))
-                    .mr(space::XS * ringed)
+                    .mr(gap * ringed)
                     .opacity(ringed)
-                    .child(off_mark(faint)),
+                    .child(off_mark(faint))
+                    .test_support(),
             )
         })
         .into_any_element()
@@ -586,6 +592,7 @@ impl Render for BotsSection {
                 &format!("bot-row-{}", bot.id),
                 &status,
                 shown.as_ref().map(|shown| shown.icon.clone()),
+                gpui_kit::Pixels::ZERO,
                 window,
                 cx,
             );
@@ -599,9 +606,12 @@ impl Render for BotsSection {
                 cx,
             )
             .unwrap_or_else(|| avatar(&bot, ROW_AVATAR, picture, window, cx));
+            // 4 px inside the chosen fill, as the prototype's bot row: the row's own inset less
+            // a step.
             let leading = div()
                 .id(bot_row_avatar_id(&bot.id))
                 .flex_none()
+                .ml(-space::XS)
                 .size(px(ROW_AVATAR))
                 .flex()
                 .items_center()
@@ -665,7 +675,7 @@ impl Render for BotsSection {
         // While there is no bot, a quiet line under the heading; it folds away with the first.
         let none = div()
             .id(no_bot_id())
-            .px(space::SM)
+            .px(space::XS)
             .pb(space::XS)
             .text_size(px(12.5))
             .text_color(p.faint)
@@ -2329,15 +2339,7 @@ impl BotSettings {
         let shell = self.shell.clone();
         cx.defer(move |cx| {
             shell
-                .update(cx, |shell, cx| {
-                    shell.ask_bot(
-                        "bot.remove",
-                        json!({"bot": bot.id}),
-                        Then::Removed(bot.id.clone()),
-                        bot.machine.clone(),
-                        cx,
-                    )
-                })
+                .update(cx, |shell, cx| shell.remove_bot(&bot, cx))
                 .ok();
         });
         cx.notify();
@@ -3085,7 +3087,7 @@ pub fn header(
                 .flex()
                 .items_center()
                 .text_size(px(12.5))
-                .child(status_mark("bot-page", status, icon, window, cx))
+                .child(status_mark("bot-page", status, icon, space::SM, window, cx))
                 .child(state_words(&bot.id, status, false, cx)),
         )
         .child(div().flex_1())

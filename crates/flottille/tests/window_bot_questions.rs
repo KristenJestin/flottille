@@ -332,6 +332,13 @@ fn a_bot_whose_question_waits_says_needs_you_on_its_row_and_its_header(cx: &mut 
         said(cx, "bots-section").as_deref() == Some("needs you")
     });
     assert_eq!(said(cx, "bot-header").as_deref(), Some("Needs you"));
+    // Its pulsing dot on the row, which leaves with the state.
+    let dot = gpui_kit::ElementId::Name(format!("bot-row-{id}-mark").into());
+    let drawn = |cx: &mut VisualTestContext| {
+        let dot = dot.clone();
+        cx.update(|window, _| window.try_find(dot).is_some())
+    };
+    assert!(drawn(cx), "the needs-you dot on the row");
 
     for ask in asks(&shell, cx) {
         user.call(
@@ -346,6 +353,8 @@ fn a_bot_whose_question_waits_says_needs_you_on_its_row_and_its_header(cx: &mut 
     until(&shell, cx, "it no longer needs you", |cx| {
         said(cx, "bots-section").as_deref() != Some("needs you")
     });
+    settle(&shell, cx);
+    assert!(!drawn(cx), "the dot left with the state");
     let row = cx.update(|window, _| {
         window
             .try_find(flottille_window::bots::bot_row_id(&id))

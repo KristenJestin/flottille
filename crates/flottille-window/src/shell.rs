@@ -455,6 +455,9 @@ pub struct Shell {
     bot_routines: HashMap<String, Vec<String>>,
     /// Each bot's status as its row and its page's header mark it, and their two icons.
     bot_marks: HashMap<String, BotMarks>,
+    /// Each removal asked, by the bot's id: its name and what opens after it, taken as it was
+    /// asked, so that a read of the bots in between changes neither.
+    bot_removals: HashMap<String, (String, Option<Selection>)>,
     /// Whether the default bot was opened, as the window opens: once.
     default_bot_opened: bool,
     /// The bots whose picture was asked for.
@@ -1269,6 +1272,7 @@ impl Shell {
             bot_row_menus: HashMap::new(),
             bot_routines: HashMap::new(),
             bot_marks: HashMap::new(),
+            bot_removals: HashMap::new(),
             default_bot_opened: false,
             bot_pictures_asked: HashSet::new(),
             bot_to_open: None,
@@ -10826,7 +10830,7 @@ impl Shell {
         if let Some(page) = self.main.read(cx).project_page().cloned()
             && page.read(cx).name() == project
         {
-            page.update(cx, |page, cx| page.show_routines_of(&bot.name, cx));
+            page.update(cx, |page, cx| page.show_routines_of(&bot.id, &bot.name, cx));
         }
     }
 
@@ -10837,6 +10841,32 @@ impl Shell {
             serde_json::json!({"bot": id, "default": true}),
             crate::bots::Then::Set(id.to_owned()),
             machine,
+            cx,
+        );
+    }
+
+    /// Asks its machine to remove `bot`: its name and what opens after it (the next bot's page,
+    /// the one before it for the last, else its home project's) are taken now.
+    pub fn remove_bot(&mut self, bot: &crate::model::Bot, cx: &mut Context<Self>) {
+        let bots = &self.snapshot.bots;
+        let at = bots.iter().position(|listed| listed.id == bot.id);
+        let next = at.and_then(|at| {
+            bots.get(at + 1)
+                .or_else(|| at.checked_sub(1).and_then(|before| bots.get(before)))
+        });
+        let then = match next {
+            Some(next) => Some(Selection::Bot(next.id.clone())),
+            None => Some(bot.home.clone())
+                .filter(|home| !home.is_empty())
+                .map(Selection::Project),
+        };
+        self.bot_removals
+            .insert(bot.id.clone(), (bot.name.clone(), then));
+        self.ask_bot(
+            "bot.remove",
+            serde_json::json!({"bot": bot.id}),
+            crate::bots::Then::Removed(bot.id.clone()),
+            bot.machine.clone(),
             cx,
         );
     }
@@ -10893,27 +10923,13 @@ impl Shell {
             crate::bots::Then::Removed(id) => {
                 self.bot_settings
                     .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+                let asked = self.bot_removals.remove(&id);
                 if refused.is_none() {
-                    let bots = &self.snapshot.bots;
-                    let at = bots.iter().position(|bot| bot.id == id);
-                    let name = at.map_or("The bot", |at| bots[at].name.as_str());
+                    let (name, then) = asked.unwrap_or_else(|| ("The bot".to_owned(), None));
                     toast(
                         Toast::success(format!("{name} removed. Its sessions stay yours.")),
                         cx,
                     );
-                    // Its page gives way to the next bot's, the one before it for the last, else
-                    // to its home project's.
-                    let next = at.and_then(|at| {
-                        bots.get(at + 1)
-                            .or_else(|| at.checked_sub(1).and_then(|before| bots.get(before)))
-                    });
-                    let then = match next {
-                        Some(next) => Some(Selection::Bot(next.id.clone())),
-                        None => at
-                            .map(|at| bots[at].home.clone())
-                            .filter(|home| !home.is_empty())
-                            .map(Selection::Project),
-                    };
                     if self.selected == Some(Selection::Bot(id.clone()))
                         && let Some(then) = then
                     {
