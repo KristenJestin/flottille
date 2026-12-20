@@ -13907,6 +13907,9 @@ pub struct Reply {
     /// The rows of the `/` list, which unfold as a command matches and fold away as it does not.
     /// Kept as they were while the list closes, so that it folds away with its rows.
     slash_rows: Listing<(String, String)>,
+    /// Until when the closed `/` list still folds away above the page; past it the list is drawn
+    /// in place, folded, and not deferred (see [`Reply::render_slash`]).
+    slash_leaving: Option<std::time::Instant>,
     /// The entry of the `/` list the keyboard is on.
     highlighted: usize,
     /// Escape closed the `/` list: it stays closed until the message is no longer a `/` word.
@@ -14056,6 +14059,7 @@ impl Reply {
             slash: None,
             slash_at: 0..0,
             slash_rows: Listing::default(),
+            slash_leaving: None,
             highlighted: 0,
             dismissed: false,
             review: false,
@@ -14876,7 +14880,7 @@ impl Reply {
 
     /// The `/` list, over the composer: the commands offered. It unfolds when it opens and folds
     /// away when it closes, and its height follows its rows.
-    fn render_slash(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_slash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         let entries = self.slash_entries();
         // A word that names no command is a message like any other: nothing to show, unless the
@@ -14981,14 +14985,31 @@ impl Reply {
             .children(project)
             .child(presence("slash-note", none, note).gap(space::XS))
             .test_support();
-        div()
+        let panel = div()
             .absolute()
             .left_0()
             .right_0()
             .bottom(gpui_kit::relative(1.))
             .pb(space::SM)
-            .child(presence("slash-panel", open, card))
-            .into_any_element()
+            .child(presence("slash-panel", open, card));
+        // Drawn over the page (deferred) only while it is open or folds away: a deferred draw
+        // keeps GPUI from drawing the views around it again from their last frame, so a closed
+        // list would have every frame of a face on the page or in the sidebar build the page
+        // or the whole shell again (#2047). Folded, it draws nothing, in place.
+        let now = cx.background_executor().now();
+        if open {
+            self.slash_leaving = Some(now + PANEL);
+        }
+        if self.slash_leaving.is_some_and(|until| now < until) {
+            if !open {
+                // One frame past the fold, to draw it in place again.
+                window.request_animation_frame();
+            }
+            gpui_kit::deferred(panel).priority(1).into_any_element()
+        } else {
+            self.slash_leaving = None;
+            panel.into_any_element()
+        }
     }
 
     /// Sends what the field holds to the root agent: it leaves the composer at once and shows as
@@ -15269,7 +15290,7 @@ impl Render for Reply {
         let strip = self.attached.strip(window, cx, |this, at, window, cx| {
             this.detach(at, window, cx)
         });
-        let slash = self.render_slash(cx);
+        let slash = self.render_slash(window, cx);
         // The quotes unfold above the field, each folding its gap with it (#1933).
         let quoted = crate::quotes::Quotes::render(self, space::XS, cx);
         Attachments::taken_by(div().id("reply").relative().w_full(), cx, Self::attached_of)
@@ -15294,7 +15315,7 @@ impl Render for Reply {
                     cx.notify();
                 }
             }))
-            .child(gpui_kit::deferred(slash).priority(1))
+            .child(slash)
             // Escape interrupts the turn that runs; with none running it is left to others.
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if this.running && event.keystroke.key == "escape" {

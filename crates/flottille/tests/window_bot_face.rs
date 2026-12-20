@@ -1,6 +1,6 @@
 //! A face as a bot's look (#2026, `docs/bots.md`, "Its settings"): one of ten heads in a colour of
 //! Flottille's palette, drawn by the window's own face, whose expression follows the bot's state:
-//! asleep at rest, thinking in a turn, asking while a question waits, offline. Still in the
+//! awake at rest, thinking in a turn, asking while a question waits, offline. Still in the
 //! sidebar's rows, at 22 px, alive on its page's header; chosen in New bot and in its settings;
 //! changed from the command line, which the window follows. On GPUI's test platform in front of a
 //! real daemon with its own temporary HOME and XDG folders, a fake agent and a throwaway
@@ -206,8 +206,8 @@ fn its_expression_follows_its_state(cx: &mut TestAppContext) {
     until(&shell, cx, "its face", |cx| present(cx, row_face_id(&id)));
     let says = |cx: &mut VisualTestContext, id: &str| label(cx, row_face_id(id));
 
-    // At rest: asleep.
-    assert_eq!(says(cx, &id).as_deref(), Some("Asleep"));
+    // At rest: awake.
+    assert_eq!(says(cx, &id).as_deref(), Some("Awake"));
 
     // In a turn: thinking; at rest again once it ends.
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
@@ -216,8 +216,8 @@ fn its_expression_follows_its_state(cx: &mut TestAppContext) {
         says(cx, &id).as_deref() == Some("Thinking")
     });
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    until(&shell, cx, "asleep after its turn", |cx| {
-        says(cx, &id).as_deref() == Some("Asleep")
+    until(&shell, cx, "awake after its turn", |cx| {
+        says(cx, &id).as_deref() == Some("Awake")
     });
 
     // A question waits for the user: asking.
@@ -234,7 +234,7 @@ fn its_expression_follows_its_state(cx: &mut TestAppContext) {
         let answered = user
             .call("agent.show", json!({"agent": other}))
             .is_ok_and(|shown| shown.to_string().contains("Done."));
-        answered && says(cx, &other).as_deref() == Some("Asleep")
+        answered && says(cx, &other).as_deref() == Some("Awake")
     });
     let pid = user
         .received()
@@ -256,28 +256,110 @@ fn its_expression_follows_its_state(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_sidebar_is_at_rest_when_no_bot_changes(cx: &mut TestAppContext) {
+fn an_at_rest_bots_face_is_the_awake_expression(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", "dome", "blue", false);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its face", |cx| present(cx, row_face_id(&id)));
+    assert_eq!(bots(&user)[0]["state"], "at_rest");
+    assert_eq!(label(cx, row_face_id(&id)).as_deref(), Some("Awake"));
+    assert_eq!(
+        flottille_window::bots::face_expression("at_rest", false),
+        Expression::Awake
+    );
+}
+
+/// The steps of `blinks` where a blink began.
+fn blink_starts(blinks: &[f32]) -> Vec<usize> {
+    (1..blinks.len())
+        .filter(|&i| blinks[i] > 0.0 && blinks[i - 1] == 0.0)
+        .collect()
+}
+
+#[gpui_kit::test]
+fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut TestAppContext) {
     let user = user();
     let ids = [
         made(&user, "Ada", "dome", "blue", false),
         made(&user, "Grace", "cloud", "teal", false),
-        made(&user, "Linus", "tv", "orange", false),
     ];
     let (shell, cx) = window(&user, cx);
     for id in &ids {
         until(&shell, cx, "its face", |cx| present(cx, row_face_id(id)));
     }
-    settle(&shell, cx);
-    for _ in 0..3 {
+    for _ in 0..4 {
         settle(&shell, cx);
     }
-    let mut asked = 0;
-    for _ in 0..120 {
+    // Twenty seconds of two bots at rest, the window's link quiet: their faces blink, each at
+    // its own times, and ask for frames only while one of them moves.
+    let before = renders(&shell, cx);
+    let names = ids.clone().map(|id| {
+        let ElementId::Name(name) = row_face_id(&id) else {
+            unreachable!()
+        };
+        name
+    });
+    let (mut asked, mut blinks, mut tilts) = (
+        Vec::new(),
+        [Vec::new(), Vec::new()],
+        [Vec::new(), Vec::new()],
+    );
+    for _ in 0..1250 {
         cx.executor().advance_clock(Duration::from_millis(16));
         cx.run_until_parked();
-        asked += cx.update(|window, cx| window.simulate_next_frame(cx));
+        asked.push(cx.update(|window, cx| window.simulate_next_frame(cx)));
+        cx.run_until_parked();
+        for ((blink, tilt), name) in blinks.iter_mut().zip(tilts.iter_mut()).zip(&names) {
+            blink.push(seen(format!("{name}-blink")).unwrap_or(0.0));
+            tilt.push(seen(format!("{name}-tilt")).unwrap_or(0.0));
+        }
     }
-    assert_eq!(asked, 0, "no frame while no bot changes");
+    let starts = blinks.each_ref().map(|b| blink_starts(b));
+    assert!(
+        starts.iter().all(|s| s.len() >= 2),
+        "each bot at rest blinks: {starts:?}"
+    );
+    assert_ne!(starts[0], starts[1], "two bots never in step");
+    let moves = tilts.each_ref().map(|t| {
+        (1..t.len())
+            .filter(|&i| (t[i] - t[i - 1]).abs() > 1e-4)
+            .collect::<Vec<usize>>()
+    });
+    for (i, &n) in asked.iter().enumerate() {
+        // A blink asks for the frame that starts it and the one that ends it, and a double
+        // blink for the 8 frames between its two; a glance for each frame the head moves, the
+        // one after, and those of the eyes leading it.
+        let blinking = blinks.iter().any(|l| {
+            l[i.saturating_sub(8)..(i + 3).min(l.len())]
+                .iter()
+                .any(|lid| *lid > 0.0)
+        });
+        let moving = moves
+            .iter()
+            .any(|m| m.iter().any(|&m| m + 2 >= i && m <= i + 10));
+        assert!(
+            n == 0 || blinking || moving,
+            "a frame asked at step {i}, out of a blink or a glance"
+        );
+    }
+    // No more frames than their blinks (a double one: 0.64 s and the frames around it, 42) and
+    // their glances (the eyes, then the head over 0.78 s, 52) take.
+    let glances: usize = moves
+        .iter()
+        .map(|m| m.windows(2).filter(|w| w[1] > w[0] + 10).count() + usize::from(!m.is_empty()))
+        .sum();
+    let blinked: usize = starts.iter().map(Vec::len).sum();
+    let total: usize = asked.iter().sum();
+    assert!(total > 0, "the faces live");
+    assert!(
+        total <= blinked * 42 + glances * 52,
+        "{total} frames for {blinked} blinks and {glances} glances"
+    );
+    assert_eq!(
+        renders(&shell, cx),
+        before,
+        "(shell, Bots section) not rendered again for a face"
+    );
 }
 
 #[gpui_kit::test]
@@ -457,7 +539,7 @@ fn the_page_header_asks_while_a_question_of_its_bot_waits(cx: &mut TestAppContex
     let id = made(&user, "Ada", "circle", "red", true);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its page", |cx| present(cx, page_face_id(&id)));
-    assert_eq!(label(cx, page_face_id(&id)).as_deref(), Some("Asleep"));
+    assert_eq!(label(cx, page_face_id(&id)).as_deref(), Some("Awake"));
     user.call("bot.send", json!({"bot": id, "message": "ship it"}))
         .unwrap();
     until(&shell, cx, "its page's face asking", |cx| {
@@ -520,8 +602,8 @@ fn a_session_rows_face_follows_its_bot_from_working_to_at_rest(cx: &mut TestAppC
     assert_eq!(side(cx, face.clone()), 14.0, "drawn at the row's 14 px");
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    until(&shell, cx, "asleep with its bot", |cx| {
-        label(cx, face.clone()).as_deref() == Some("Asleep")
+    until(&shell, cx, "awake with its bot", |cx| {
+        label(cx, face.clone()).as_deref() == Some("Awake")
     });
 }
 

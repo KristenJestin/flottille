@@ -582,10 +582,10 @@ impl Life {
                 } else {
                     0.0
                 };
-        let still_life = if e.idle == Idle::Fume {
-            self.fuming(t)
-        } else {
-            glances_when_still(self.state) && t - self.idling.gaze.t0 < GLANCE
+        let still_life = match e.idle {
+            Idle::Fume => self.fuming(t),
+            Idle::Breathe => self.breathing(t),
+            _ => glances_when_still(self.state) && t - self.idling.gaze.t0 < GLANCE,
         };
         t - self.t0 < self.len.max(beat)
             || blinking
@@ -606,10 +606,10 @@ impl Life {
         self.mouth.to > 0.0 && matches!(mouth_def(self.state).motion, MouthMotion::Still { .. })
     }
 
-    /// When a still face's next event is due (a blink, a glance, a fume), if it has one.
+    /// When a still face's next event is due (a blink, a glance, a fume, a breath), if it has one.
     pub(crate) fn next_event(&self) -> Option<f64> {
         let e = expression_def(self.state);
-        let life = if e.idle == Idle::Fume {
+        let life = if matches!(e.idle, Idle::Fume | Idle::Breathe) {
             self.idling.event_at
         } else if glances_when_still(self.state) {
             self.idling.glance_at
@@ -686,12 +686,15 @@ impl Life {
         if !still {
             match def.motion {
                 MouthMotion::Breathe { open, narrow } => {
-                    if live {
-                        let b = breath(t, s);
-                        m.top *= 1.0 + open * b;
-                        m.bottom *= 1.0 + open * b;
-                        m.w *= 1.0 - narrow * b;
-                    }
+                    // Still, the "o" opens with the slow breath now and then, as the head does.
+                    let b = if live {
+                        breath(t, s)
+                    } else {
+                        self.still_breath(t)
+                    };
+                    m.top *= 1.0 + open * b;
+                    m.bottom *= 1.0 + open * b;
+                    m.w *= 1.0 - narrow * b;
                 }
                 MouthMotion::Purse {
                     follow,
@@ -938,6 +941,14 @@ impl Life {
             Idle::Wave => {
                 out.sy = 0.015 * (TAU_ * t / WAVE_PERIOD).sin();
             }
+            Idle::Glance => {
+                let g = self.glance(t);
+                out.gx += g.gx;
+                out.gy += g.gy;
+                out.yaw = g.yaw;
+                out.pitch = g.pitch;
+                out.roll += g.roll;
+            }
             Idle::None => {}
         }
         (out, roll_mul)
@@ -967,18 +978,56 @@ impl Life {
         t - self.idling.event_start + FUME_TREMBLE_FROM < FUME_LENGTH
     }
 
+    /// Asleep and still, one slow breath every 7 to 13 s: in and out, nothing at both ends.
+    fn breathe_again(&mut self, t: f64) -> Pose {
+        if t >= self.idling.event_at {
+            self.idling.event_start = t;
+            self.idling.event_at = t + self.rand.within(STILL_BREATH_EVERY);
+        }
+        let mut out = Pose::default();
+        let b = self.still_breath(t);
+        if b > 0.0 {
+            out.sy = 0.028 * b;
+            out.sx = -0.012 * b;
+            out.bob = -0.3 * b;
+            out.pitch = 0.04 * b;
+        }
+        out
+    }
+
+    /// A still face's slow breath at `t`, as deep as an alive face's: from its bottom (0) to its
+    /// top (2) and back, nothing between two.
+    fn still_breath(&self, t: f64) -> f64 {
+        if self.breathing(t) {
+            2.0 * bump((t - self.idling.event_start) / BREATH_PERIOD)
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether a still face's breath is under way at `t`.
+    fn breathing(&self, t: f64) -> bool {
+        let d = t - self.idling.event_start;
+        (0.0..BREATH_PERIOD).contains(&d)
+    }
+
     /// The life of a still face: no drift and no breathing, which would draw every frame, but
-    /// now and then a glance with the head following (an expression with open eyes), or the
-    /// fume (blocked). Between them it is at rest.
+    /// now and then a glance with the head following (an expression with open eyes), the fume
+    /// (blocked) or a slow breath (asleep). Between them it is at rest.
     fn still_life(&mut self, t: f64) -> Pose {
         let e = expression_def(self.state);
+        match e.idle {
+            Idle::Fume => self.fume_again(t),
+            Idle::Breathe => self.breathe_again(t),
+            _ if glances_when_still(self.state) => self.glance(t),
+            _ => Pose::default(),
+        }
+    }
+
+    /// A glance now and then, every 3 to 8 s: the eyes to a point around their resting gaze, the
+    /// head following and tilting a little towards it.
+    fn glance(&mut self, t: f64) -> Pose {
         let mut out = Pose::default();
-        if e.idle == Idle::Fume {
-            return self.fume_again(t);
-        }
-        if !glances_when_still(self.state) {
-            return out;
-        }
         if t >= self.idling.glance_at {
             let to = [
                 self.rand.within(STILL_GLANCE_AREA[0]),
@@ -1403,6 +1452,7 @@ fn glances_when_still(e: Expression) -> bool {
             | Expression::Asking
             | Expression::Done
             | Expression::Error
+            | Expression::Awake
     )
 }
 
@@ -2092,6 +2142,28 @@ mod tests {
             (0..4).map(|i| (p[i] - q[i]).abs()).fold(0.0, f64::max)
         };
         moved(&a.mouth, &b.mouth)
+    }
+
+    #[test]
+    fn a_still_asleep_mouth_opens_with_its_slow_breath() {
+        let mut life = Life::new(9, Expression::Asleep, Head::Egg, TEAL, FaceSize::Medium);
+        life.set_mouth(true, 0.0, true);
+        let at_rest = measure(&life.draw(0.5, false, false).mouth).1;
+        // Twenty seconds, every 20 ms: the "o" opens during a breath, and is the same between.
+        let (mut opened, mut t) = (0.0f64, 0.5);
+        while t < 20.0 {
+            let tall = measure(&life.draw(t, false, false).mouth).1;
+            if life.moving(t, false) {
+                opened = opened.max(tall / at_rest);
+            } else {
+                assert!(
+                    (tall - at_rest).abs() < 1e-9,
+                    "still between breaths at {t}"
+                );
+            }
+            t += 0.02;
+        }
+        assert!(opened > 1.3, "it opens with the breath: {opened}");
     }
 
     #[test]

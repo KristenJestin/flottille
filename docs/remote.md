@@ -1988,7 +1988,7 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   opens its page, an offline bot's too.
 - **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
   "Its face"), still in its row and alive in its page's header, its expression following its
-  state (asleep, thinking, asking, offline, loading). The phone's face and the window's are held
+  state (awake, thinking, asking, offline, loading). The phone's face and the window's are held
   to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
