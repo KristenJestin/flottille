@@ -1329,8 +1329,8 @@ impl Conversation {
 
     /// Whether the block `at` is a bot's work, which its page shows only when the user asks
     /// (`docs/bots.md`, "What the user sees"): everything but what it told, the user's messages,
-    /// what waits for the user, its tasks' cards and Flottille's own lines. Never on a session's
-    /// page.
+    /// what waits for the user, its tasks' cards and Flottille's own lines (its memory's digest
+    /// among them). Never on a session's page.
     pub fn is_work(&self, at: usize) -> bool {
         if !self.bot {
             return false;
@@ -1348,6 +1348,8 @@ impl Conversation {
                     | COMPACTION_FAILED_KIND
                     | TASK_KIND
                     | CREATED_KIND
+                    // What it remembers, beside its first message.
+                    | MEMORY_KIND
             ),
             Block::Relayed { .. }
             | Block::Thought { .. }
