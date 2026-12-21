@@ -257,22 +257,38 @@ pub fn open_shown(target: &str, cx: &mut App) {
         .ok();
 }
 
-/// Opens a folder of this machine an agent wrote in its message, in the file manager, once it is
-/// still a folder (`crate::inline_paths`).
-pub fn open_folder(target: &str, cx: &mut App) {
-    let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
-        return;
-    };
-    let is_folder = std::fs::symlink_metadata(target).is_ok_and(|meta| meta.is_dir());
-    if !is_folder {
-        failed(&format!("{target} is no longer a folder"), cx);
-        return;
+/// Opens what an agent showed (a line of a card of links, its toast, a path of its message),
+/// whichever machine it is of, by one route (`docs/remote.md`, "Machines are one"): of this
+/// machine after the checks Open makes (a folder in the file manager, a program shown in its
+/// folder); of another, an address through [`Shell::open_shown`], a folder in that machine's
+/// folder picker, a program's folder there, and any other file through the copy that machine
+/// sends. `opened` runs once the handler was given it, or it failed.
+pub fn open_link_then(
+    link: &crate::conversation::ShownLink,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+    opened: impl FnOnce(&mut App) + 'static,
+) {
+    let address = link.target.starts_with("http://") || link.target.starts_with("https://");
+    match crate::machines::shown_machine(cx) {
+        Some(machine) if !address && link.folder => {
+            browse_folder(&machine, &link.target, window, cx);
+            opened(cx);
+        }
+        Some(machine) if !address && link.program => {
+            let folder = std::path::Path::new(&link.target)
+                .parent()
+                .map(|parent| parent.display().to_string())
+                .unwrap_or_default();
+            browse_folder(&machine, &folder, window, cx);
+            opened(cx);
+        }
+        Some(_) if !address => crate::shown_files::open_then(link, cx, opened),
+        _ => {
+            open_shown(&link.target, cx);
+            opened(cx);
+        }
     }
-    shell
-        .update(cx, |shell, _| {
-            shell.open_local(std::path::Path::new(target))
-        })
-        .ok();
 }
 
 /// Opens a folder of another machine a message wrote in that machine's folder picker

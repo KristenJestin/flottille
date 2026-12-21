@@ -366,6 +366,8 @@ mod tests {
                 target: "/work/app/shot.png".into(),
                 agent: "a1".into(),
                 seq: 7,
+                folder: false,
+                program: false,
             },
             size: 70,
             width,

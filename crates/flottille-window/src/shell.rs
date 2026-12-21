@@ -7608,29 +7608,37 @@ impl Shell {
                 let target = only.target.clone();
                 let video = crate::shown_files::is_video(&target);
                 let sent = video || crate::links_card::is_picture(&target);
+                let link = crate::conversation::ShownLink {
+                    title: only.title.clone(),
+                    whence: only.whence.clone(),
+                    target: target.clone(),
+                    agent: only.agent.clone(),
+                    seq: only.seq,
+                    folder: only.folder,
+                    program: only.program,
+                };
                 match self.front.clone().filter(|_| !is_address(&target)) {
                     // A picture or a video of another machine: that machine sends a copy.
                     Some(machine) if sent => {
-                        let link = crate::conversation::ShownLink {
-                            title: only.title.clone(),
-                            whence: only.whence.clone(),
-                            target: target.clone(),
-                            agent: only.agent.clone(),
-                            seq: only.seq,
-                        };
                         let kind = if video { "video" } else { "picture" };
                         gpui_design_system::Toast::success(format!(
                             "The agent shares a {kind} of {machine}: {}",
                             only.name()
                         ))
-                        .action(if video { "Play" } else { "Open" }, move |_, cx| {
-                            crate::shown_files::open(&link, cx)
-                        })
+                        .action(
+                            if video { "Play" } else { "Open" },
+                            move |window, cx| {
+                                crate::tunnels::open_link_then(&link, window, cx, |_| {})
+                            },
+                        )
                     }
-                    // A file of another machine is shown where it is, never opened here.
+                    // Any other file of another machine opens as its line of the card does.
                     Some(machine) => gpui_design_system::Toast::success(format!(
                         "The agent shares a file of {machine}: {target}"
-                    )),
+                    ))
+                    .action("Open", move |window, cx| {
+                        crate::tunnels::open_link_then(&link, window, cx, |_| {})
+                    }),
                     None => gpui_design_system::Toast::success(format!(
                         "The agent shares a link: {}",
                         only.name()

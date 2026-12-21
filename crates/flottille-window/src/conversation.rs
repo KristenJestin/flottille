@@ -416,6 +416,8 @@ impl ShownPicture {
                         target,
                         agent: text("agent")?,
                         seq: event.seq,
+                        folder: false,
+                        program: false,
                     },
                     size: number("size")?,
                     width: u32::try_from(number("width")?).ok()?,
@@ -440,9 +442,6 @@ impl ShownPicture {
 pub struct ShownPath {
     /// `whence` is its path in the place, `target` where it really is.
     pub link: ShownLink,
-    pub folder: bool,
-    /// A file a desktop would run: a click opens its folder with it selected.
-    pub program: bool,
     /// The line it points at, when it says one.
     pub line: Option<u32>,
     /// Why a Markdown link to it opens nothing, when it does not: a click says it.
@@ -470,9 +469,9 @@ impl ShownPath {
                 target,
                 agent,
                 seq: event.seq,
+                folder: data["kind"] == "folder",
+                program: data["program"] == true,
             },
-            folder: data["kind"] == "folder",
-            program: data["program"] == true,
             line: data["line"]
                 .as_u64()
                 .and_then(|line| u32::try_from(line).ok()),
@@ -499,6 +498,10 @@ pub struct ShownLink {
     /// the machine that serves it (`agent.file`).
     pub agent: String,
     pub seq: u64,
+    /// A folder: it opens in the file manager, or in its machine's folder picker.
+    pub folder: bool,
+    /// A file a desktop would run: its folder opens with it, never the file.
+    pub program: bool,
 }
 
 impl ShownLink {
@@ -1776,6 +1779,8 @@ impl Conversation {
                     target: shown.target,
                     agent: shown.agent,
                     seq: event.seq,
+                    folder: shown.folder,
+                    program: shown.program,
                 };
                 let mut changes = self.close(Some(event.at));
                 // Links shown in a row are one card: only thoughts, and the calls that show them,
@@ -4337,6 +4342,8 @@ mod tests {
             target: target.to_owned(),
             agent: "a1".to_owned(),
             seq,
+            folder: false,
+            program: false,
         }
     }
 

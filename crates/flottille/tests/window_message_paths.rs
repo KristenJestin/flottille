@@ -539,3 +539,77 @@ fn a_program_written_in_the_message_opens_its_folder_with_it_selected(cx: &mut T
         [std::fs::canonicalize(folder.join("build.sh")).unwrap()]
     );
 }
+
+/// Clicks the start of the reply that writes `words`, where its first link is.
+fn click_first_link(shell: &Entity<Shell>, words: &str, cx: &mut VisualTestContext) {
+    let page = session_page(shell, cx);
+    let at = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, cx| {
+            page.conversation()
+                .read(cx)
+                .blocks()
+                .iter()
+                .position(|block| matches!(block, Block::Text { text } if text.contains(words)))
+        })
+    };
+    until(shell, cx, "the reply is drawn", |cx| at(cx).is_some());
+    settle(cx);
+    let at = at(cx).unwrap();
+    cx.update(|window, cx| {
+        window.click_at(
+            format!("row-{at}-text-region"),
+            gpui_kit::point(px(4.), px(4.)),
+            cx,
+        )
+    });
+    settle(cx);
+}
+
+fn failures(cx: &mut VisualTestContext) -> Vec<String> {
+    every_label(cx)
+        .into_iter()
+        .filter(|label| label.starts_with("Not opened"))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_markdown_link_to_a_path_no_event_said_says_why_in_a_toast(cx: &mut TestAppContext) {
+    let (user, _text) = user(
+        |_, _| "[the notes](docs/notes.md) are ready.".to_owned(),
+        |_, _| {},
+    );
+    let (shell, cx, opened) = said(&user, cx);
+
+    click_first_link(&shell, "are ready", cx);
+
+    assert!(opened.lock().unwrap().is_empty());
+    assert!(
+        failures(cx)
+            .iter()
+            .any(|label| label
+                .contains("docs/notes.md is no web address nor a file this agent showed")),
+        "{:?}",
+        every_label(cx)
+    );
+}
+
+#[gpui_kit::test]
+fn a_markdown_link_of_another_scheme_says_why_in_a_toast(cx: &mut TestAppContext) {
+    let (user, _text) = user(
+        |_, _| "[write to us](mailto:team@example.org) any time.".to_owned(),
+        |_, _| {},
+    );
+    let (shell, cx, opened) = said(&user, cx);
+
+    click_first_link(&shell, "any time", cx);
+
+    assert!(opened.lock().unwrap().is_empty());
+    assert!(
+        failures(cx)
+            .iter()
+            .any(|label| label
+                .contains("mailto:team@example.org is no web address this window opens")),
+        "{:?}",
+        every_label(cx)
+    );
+}

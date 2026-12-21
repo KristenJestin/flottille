@@ -239,7 +239,7 @@ fn link(
     let p = palette(cx);
     let id = format!("path-{}-{}", written.src, written.at);
     let fetching = paths.fetching(path.link.seq);
-    let label = match (path.folder, path.program) {
+    let label = match (path.link.folder, path.link.program) {
         (true, _) => format!("Open the folder {}", written.src),
         (false, true) => format!("Show {} in its folder", written.src),
         (false, false) => format!("Open the file {}", written.src),
@@ -270,10 +270,9 @@ fn link(
     )
 }
 
-/// Opens a path the daemon said, as a link opens: a file of this machine after the checks Open
-/// makes (a program shown in its folder, never run), a folder in the file manager, a file of
-/// another machine through the copy it sends, a folder of another machine, or the folder of a
-/// program of it, in that machine's folder picker. A Markdown link the daemon refused says why.
+/// Opens a path the daemon said as a link an agent showed opens (`tunnels::open_link_then`),
+/// its ink faint while another machine's copy is fetched. A Markdown link the daemon refused says
+/// why.
 pub fn open(paths: &Paths, path: &ShownPath, window: &mut Window, cx: &mut App) {
     if let Some(why) = &path.refused {
         gpui_design_system::toast(
@@ -282,28 +281,12 @@ pub fn open(paths: &Paths, path: &ShownPath, window: &mut Window, cx: &mut App) 
         );
         return;
     }
-    match (crate::machines::shown_machine(cx), path.folder) {
-        (None, false) => crate::tunnels::open_shown(&path.link.target, cx),
-        (None, true) => crate::tunnels::open_folder(&path.link.target, cx),
-        (Some(machine), false) if path.program => {
-            let folder = std::path::Path::new(&path.link.target)
-                .parent()
-                .map(|parent| parent.display().to_string())
-                .unwrap_or_default();
-            crate::tunnels::browse_folder(&machine, &folder, window, cx)
-        }
-        (Some(_), false) => {
-            let seq = path.link.seq;
-            paths.0.lock().unwrap().fetching.insert(seq);
-            cx.refresh_windows();
-            let paths = paths.clone();
-            crate::shown_files::open_then(&path.link, cx, move |cx| {
-                paths.0.lock().unwrap().fetching.remove(&seq);
-                cx.refresh_windows();
-            });
-        }
-        (Some(machine), true) => {
-            crate::tunnels::browse_folder(&machine, &path.link.target, window, cx)
-        }
-    }
+    let seq = path.link.seq;
+    paths.0.lock().unwrap().fetching.insert(seq);
+    cx.refresh_windows();
+    let paths = paths.clone();
+    crate::tunnels::open_link_then(&path.link, window, cx, move |cx| {
+        paths.0.lock().unwrap().fetching.remove(&seq);
+        cx.refresh_windows();
+    });
 }

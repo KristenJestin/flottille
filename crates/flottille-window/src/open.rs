@@ -40,31 +40,53 @@ pub fn system_reveal() -> Opener {
     Arc::new(|file: &Path| {
         let file = file.to_owned();
         std::thread::spawn(move || {
-            let shown = if cfg!(target_os = "macos") {
-                Command::new("open").arg("-R").arg(&file).status()
+            let program = if cfg!(target_os = "macos") {
+                "open"
             } else {
-                Command::new("dbus-send")
-                    .args([
-                        "--session",
-                        "--dest=org.freedesktop.FileManager1",
-                        "--type=method_call",
-                        "/org/freedesktop/FileManager1",
-                        "org.freedesktop.FileManager1.ShowItems",
-                    ])
-                    .arg(format!("array:string:{}", file_address(&file)))
-                    .arg("string:")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
+                "dbus-send"
             };
-            if !shown.is_ok_and(|status| status.success())
-                && let Some(folder) = file.parent()
-            {
-                system()(folder);
-            }
+            reveal_with(std::ffi::OsStr::new(program), &file, &|folder| {
+                system()(folder)
+            })
         });
     })
+}
+
+/// How long the file manager has to answer before its folder opens without it.
+const REVEAL_WAIT_MS: u32 = 3_000;
+
+/// Shows `file` selected in its folder with `program` (`dbus-send`, or macOS's `open`), waiting for
+/// its answer: when it says nothing came of it (no file manager owns `FileManager1`, it took too
+/// long), `fallback` is given the folder. `dbus-send` without `--print-reply` ends well with no
+/// service at all, so it is asked for the reply.
+fn reveal_with(program: &std::ffi::OsStr, file: &Path, fallback: &dyn Fn(&Path)) {
+    let mut command = Command::new(program);
+    if program == std::ffi::OsStr::new("open") {
+        command.arg("-R").arg(file);
+    } else {
+        command
+            .args([
+                "--session",
+                "--print-reply",
+                &format!("--reply-timeout={REVEAL_WAIT_MS}"),
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+            ])
+            .arg(format!("array:string:{}", file_address(file)))
+            .arg("string:");
+    }
+    let shown = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !shown.is_ok_and(|status| status.success())
+        && let Some(folder) = file.parent()
+    {
+        fallback(folder);
+    }
 }
 
 /// The `file://` address of an absolute path, each byte but the unreserved ones and `/` written
@@ -102,6 +124,56 @@ pub fn shown(opener: &Opener, reveal: &Opener, target: &str, cx: &mut gpui_kit::
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// A `dbus-send` that acts as the real one with no file manager on the bus: it ends well
+    /// unless it is asked for the reply, which never comes. It writes its arguments beside it.
+    fn no_file_manager(folder: &Path) -> PathBuf {
+        let program = folder.join("dbus-send");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/asked\"\n\
+             for word in \"$@\"; do [ \"$word\" = --print-reply ] && exit 1; done\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[test]
+    fn a_reveal_no_file_manager_answers_opens_the_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = no_file_manager(folder.path());
+        let opened = Mutex::new(Vec::new());
+        super::reveal_with(
+            program.as_os_str(),
+            Path::new("/w/out/build.sh"),
+            &|folder| opened.lock().unwrap().push(folder.to_owned()),
+        );
+        assert_eq!(*opened.lock().unwrap(), [PathBuf::from("/w/out")]);
+        let asked = std::fs::read_to_string(folder.path().join("asked")).unwrap();
+        assert!(asked.contains("--print-reply"), "{asked}");
+        assert!(
+            asked.contains("array:string:file:///w/out/build.sh"),
+            "{asked}"
+        );
+    }
+
+    #[test]
+    fn a_reveal_the_file_manager_answers_opens_nothing_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("dbus-send");
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let opened = Mutex::new(Vec::<PathBuf>::new());
+        super::reveal_with(program.as_os_str(), Path::new("/w/build.sh"), &|folder| {
+            opened.lock().unwrap().push(folder.to_owned())
+        });
+        assert!(opened.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn a_file_address_writes_what_is_not_plain() {
         assert_eq!(
