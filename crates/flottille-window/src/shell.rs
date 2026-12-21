@@ -5107,6 +5107,13 @@ impl Shell {
                     page.update(cx, |page, cx| page.command_answered(answer, cx));
                 }
             }
+            Outcome::LineStarted { session, started } => {
+                if let Some(page) = self.session_page.clone()
+                    && page.read(cx).id() == session
+                {
+                    page.update(cx, |page, cx| page.line_started(started, cx));
+                }
+            }
             // Asked once for each, unless the daemon could not: the next look asks again.
             Outcome::NotificationsRead { failed } => {
                 if failed {

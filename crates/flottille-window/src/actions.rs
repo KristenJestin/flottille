@@ -836,6 +836,12 @@ pub enum Command {
         run: String,
         act: RunAct,
     },
+    /// Runs a command of the conversation of `agent` for the user (`run.start`, #2140).
+    RunLine {
+        session: String,
+        agent: String,
+        line: String,
+    },
     /// Shows the browser `browser` of the connection `name` on the screen of its machine, or
     /// hides it (`connection.show_browser`, #1691).
     ShowBrowser {
@@ -1788,6 +1794,11 @@ pub enum Outcome {
     RunAnswered {
         session: String,
         answer: RunAnswer,
+    },
+    /// A command of the conversation was started, as the run given, or not, with why.
+    LineStarted {
+        session: String,
+        started: Result<String, String>,
     },
     /// Notifications were marked read, or the daemon could not: the centre's own event says
     /// what changed; a failure lets the window ask again.
@@ -4847,6 +4858,20 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             answer: ask_run(connect, act, &run, bounds.quick),
         },
+        Command::RunLine {
+            session,
+            agent,
+            line,
+        } => {
+            let params = json!({"agent": agent, "line": line});
+            let started = ask_alone(connect, "run.start", params, bounds.quick)
+                .and_then(|answer| answer)
+                .map(|answer| {
+                    let run = answer["run"]["run"].as_str();
+                    run.unwrap_or_default().to_owned()
+                });
+            Outcome::LineStarted { session, started }
+        }
         Command::ShowBrowser {
             session,
             name,

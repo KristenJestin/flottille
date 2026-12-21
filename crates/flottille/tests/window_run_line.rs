@@ -1,0 +1,346 @@
+//! The scenarios of #2140: a shell block of an agent's message has Run beside Copy; a click asks
+//! first, in the confirmation dialog, with the command whole and where it runs; confirmed, it is a
+//! run of the conversation's agent, marked as the user's in the Runs, and its end is a toast. On
+//! GPUI's test platform in front of a real daemon whose agents are the fake ACP agent, with
+//! throwaway users. No window opens on a screen.
+
+use crate::common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::User;
+use flottille_window::Shell;
+use flottille_window::session::SessionPage;
+use flottille_window::tree::session_id;
+use gpui_design_system::omarchy::Environment;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    ElementId, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px, size,
+};
+use serde_json::{Value, json};
+
+/// A command, a block of another language, and a command that needs a shell.
+const REPLY: &str = "Open it:\n\n```sh\necho opened proto.html\n```\n\nIt is:\n\n\
+    ```rust\nfn main() {}\n```\n\nOr count:\n\n```bash\nls | wc -l\n```\n\nThat is all.";
+const LINE: &str = "echo opened proto.html";
+
+fn user() -> User {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [{"when": "show the blocks", "do": [{"say": REPLY}]}]}));
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user
+}
+
+fn idle(user: &User, agent: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while user.call("agent.show", json!({"agent": agent})).unwrap()["agent"]["state"] != "idle" {
+        assert!(Instant::now() < deadline, "the first turn never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A session in the workspace `w` of the project `app`, its first turn ended on [`REPLY`].
+fn session(user: &User) -> String {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let workspace = user
+        .call(
+            "workspace.create",
+            json!({"project": "app", "name": "w", "offline": true}),
+        )
+        .unwrap();
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+    let answer = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "workspace": "w", "message": "show the blocks"}),
+        )
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    idle(user, &id);
+    id
+}
+
+fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+fn until(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        step(shell, cx);
+        if check(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    for _ in 0..40 {
+        step(shell, cx);
+    }
+}
+
+fn window<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect = Arc::new(user.connector());
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    cx.simulate_resize(size(px(1600.), px(1200.)));
+    (shell, cx)
+}
+
+/// The session's page, its reply shown.
+fn open<'a>(
+    user: &User,
+    agent: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let (shell, cx) = window(user, cx);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(agent)).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(agent), cx));
+    until(&shell, cx, "the reply shows", |cx| {
+        buttons(cx, "copy-code").len() == 3
+    });
+    settle(&shell, cx);
+    (shell, cx)
+}
+
+/// The buttons `<name>-<at>` of the blocks on screen, in the order of their blocks.
+fn buttons(cx: &mut VisualTestContext, name: &str) -> Vec<ElementId> {
+    cx.update(|window, _| {
+        (0..REPLY.len())
+            .map(|at| ElementId::from(format!("{name}-{at}")))
+            .filter(|id| window.try_find(id.clone()).is_some())
+            .collect()
+    })
+}
+
+fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    let id = id.into();
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+fn drawn(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
+    let id = id.into();
+    cx.update(|window, _| window.try_find(id).is_some())
+}
+
+fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let id = id.into();
+    cx.update(|window, cx| window.click(id, cx));
+    settle(shell, cx);
+}
+
+fn page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
+    shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap()
+}
+
+fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
+    shell.read_with(cx, |s, cx| {
+        s.toasts()
+            .read(cx)
+            .toasts()
+            .map(|toast| toast.title().to_owned())
+            .collect()
+    })
+}
+
+/// Every run the daemon knows, ended ones too.
+fn runs(user: &User) -> Vec<Value> {
+    user.call("run.list", json!({"ended": true})).unwrap()["commands"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[gpui_kit::test]
+fn a_shell_block_has_run_beside_copy_and_another_block_has_none(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let (_shell, cx) = open(&user, &agent, cx);
+
+    let (run, copy) = (buttons(cx, "run-code"), buttons(cx, "copy-code"));
+
+    assert_eq!(copy.len(), 3, "every block has Copy");
+    assert_eq!(run.len(), 2, "the two shell blocks alone have Run");
+    assert_eq!(label(cx, run[0].clone()).as_deref(), Some("Run"));
+    cx.update(|window, _| {
+        let (run, copy) = (
+            window.find(run[0].clone()).bounds(),
+            window.find(copy[0].clone()).bounds(),
+        );
+        assert_eq!(run.origin.y, copy.origin.y, "on one line");
+        assert!(run.right() <= copy.left(), "Run before Copy, not over it");
+    });
+}
+
+#[gpui_kit::test]
+fn run_opens_the_dialog_with_the_command_and_where_it_runs(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let (shell, cx) = open(&user, &agent, cx);
+    assert!(!drawn(cx, "run-line-command"));
+
+    let run = buttons(cx, "run-code")[0].clone();
+    click(&shell, cx, run);
+
+    assert_eq!(label(cx, "run-line-command").as_deref(), Some(LINE));
+    let place = label(cx, "run-line-sentence").unwrap();
+    assert!(place.contains("the workspace w of app"), "{place}");
+    assert!(runs(&user).is_empty(), "nothing runs before the answer");
+}
+
+#[gpui_kit::test]
+fn confirming_starts_a_run_of_the_agent_listed_as_the_user_s(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let (shell, cx) = open(&user, &agent, cx);
+    let run = buttons(cx, "run-code")[0].clone();
+    click(&shell, cx, run);
+
+    // Run has the focus: Enter is the answer, once the key is released.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+
+    until(&shell, cx, "its end said in a toast", |cx| {
+        toasts(&shell, cx) == ["The command ended"]
+    });
+    let listed = runs(&user);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["agent"], agent.as_str());
+    assert_eq!(listed[0]["by_user"], true);
+    assert_eq!(listed[0]["line"], LINE);
+    assert_eq!(listed[0]["workspace"], "w");
+    let id = listed[0]["run"].as_str().unwrap().to_owned();
+    let page = page(&shell, cx);
+    until(&shell, cx, "it is in the page's Runs", |cx| {
+        page.read_with(cx, |page, cx| {
+            let list = page.commands(cx).read(cx);
+            list.arranged().kept.iter().any(|row| row.run == id)
+                && list.said_by(&id).as_deref() == Some("you")
+        })
+    });
+    settle(&shell, cx);
+    assert!(!drawn(cx, "run-line-command"), "the dialog closed");
+}
+
+#[gpui_kit::test]
+fn escape_and_cancel_run_nothing(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let (shell, cx) = open(&user, &agent, cx);
+    let run = buttons(cx, "run-code")[0].clone();
+
+    click(&shell, cx, run.clone());
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    assert!(!drawn(cx, "run-line-command"), "Escape closed it");
+
+    click(&shell, cx, run);
+    click(&shell, cx, "run-line-cancel");
+    assert!(!drawn(cx, "run-line-command"), "Cancel closed it");
+    assert!(runs(&user).is_empty(), "nothing ran");
+}
+
+#[gpui_kit::test]
+fn a_command_that_needs_a_shell_says_why_and_does_not_run(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let (shell, cx) = open(&user, &agent, cx);
+
+    let run = buttons(cx, "run-code")[1].clone();
+    click(&shell, cx, run);
+
+    assert_eq!(label(cx, "run-line-command").as_deref(), Some("ls | wc -l"));
+    let why = label(cx, "run-line-refused").unwrap();
+    assert!(why.contains("without a shell"), "{why}");
+    click(&shell, cx, "run-line-action");
+    assert!(drawn(cx, "run-line-command"), "its button does nothing");
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    assert!(!drawn(cx, "run-line-command"));
+    assert!(runs(&user).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_command_of_a_bot_s_message_runs_in_the_home_and_opens_its_drawer(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    // A bot speaks to the user through `tell` alone.
+    user.fake_script(json!({"turns": [{"when": "show the blocks", "do": [
+        {"mcp": {"tool": "tell", "arguments": {"text": REPLY}}}]}]}));
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask",
+                "default": true}),
+        )
+        .unwrap();
+    let bot = made["bot"]["id"].as_str().unwrap().to_owned();
+    user.call(
+        "bot.send",
+        json!({"bot": bot, "message": "show the blocks"}),
+    )
+    .unwrap();
+    idle(&user, &bot);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's reply", |cx| {
+        buttons(cx, "run-code").len() == 2
+    });
+    settle(&shell, cx);
+
+    let run = buttons(cx, "run-code")[0].clone();
+    click(&shell, cx, run);
+    let place = label(cx, "run-line-sentence").unwrap();
+    assert!(place.contains("your home folder"), "{place}");
+    click(&shell, cx, "run-line-action");
+
+    let page = page(&shell, cx);
+    until(&shell, cx, "its output in its drawer", |cx| {
+        page.read_with(cx, |page, cx| {
+            let panel = page.command_panel().read(cx);
+            panel.run().is_some() && panel.text().contains("opened proto.html")
+        })
+    });
+    let listed = runs(&user);
+    assert_eq!(listed[0]["agent"], bot.as_str(), "{listed:?}");
+    assert_eq!(
+        listed[0]["folder"],
+        user.path("home").canonicalize().unwrap().to_str().unwrap()
+    );
+}

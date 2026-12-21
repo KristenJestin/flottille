@@ -2240,7 +2240,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   are the project's `/name` instructions), running first, each with its line, who started it (the
   agent, and the task), how long, its last output line and Stop, then the last five that ended,
   greyed, folded under `N ended` (unfolded by a click, as the Agents' `N ended`), with how they
-  ended. A one-off line (`run {"line": …}`) is not listed, running or ended: its card in the
+  ended. A command of a message the user ran (**Run**, below) is listed too,
+  as `you`. A one-off line (`run {"line": …}`) is not listed, running or ended: its card in the
   conversation is where it is seen, and the section folds away when there is no task run and the
   project has no task. Its title holds **Run a task**, which opens the list of the project's tasks;
   picking one runs it as the user, in the session's workspace (or the project folder), without the
@@ -2262,6 +2263,15 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   server is forgotten. The conversation draws a run as one line, its ANSI colours turned into the
   palette's in the panel (the stored output keeps the program's bytes, masked); a call that came
   back through an approval is the same line with "allowed by you", never the daemon's raw text;
+- **Run on a shell block** (#2140): a fenced block of an agent's message whose language is a shell
+  (`sh`, `bash`, `zsh`, `fish`, `ksh`, `shell`) has **Run** beside Copy, held until the reply ended
+  (a command still arriving may be cut). It opens the confirmation dialog: the command whole, in
+  monospace, scrolling, and where it runs, **Run** focused, Escape cancelling. A command with shell
+  syntax says why it cannot run there, its Run disabled. Confirmed, it is a run of the agent of the
+  conversation shown, on its machine, started by the user (`docs/tools.md`, "Tasks and runs"): its
+  row unfolds in the Runs, or its drawer opens where the Runs are not in sight (a bot's page, a
+  narrower window), and its end is a toast. The phone has Copy only: the command would show and act
+  on the machine of the session, which is not the screen in hand;
 - **a dialog opens over the page it is asked from**, whichever page that is (#1018): the window
   never goes to a page only to open a dialog there. An agent's request for a vault entry, **New
   entry**, an agent's request to write a connection, **Edit** or **Review**, a project's
