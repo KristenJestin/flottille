@@ -1,0 +1,456 @@
+//! A bot and the user's other machines (`docs/bots.md`, "Machines are one"): a bot runs on its
+//! machine; every machine lists every bot, as a session of another machine is shown; the user's
+//! requests for it go to its machine through the same code (signed, carried); with that machine
+//! off it shows `offline`, and it comes back by itself. A hub served in the test on 127.0.0.1 and
+//! two daemons, each with its own temporary HOME and XDG folders and fake agents; a machine "off"
+//! is its daemon stopped, then started again on the same folders; throwaway repositories.
+
+use crate::common;
+use crate::remote::{Machine, eventually, json_of, pc_and_server_on, signed};
+
+use common::User;
+use common::mcp::{Mcp, server_of};
+use serde_json::{Value, json};
+
+fn add_app(user: &User) {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+}
+
+fn agent_user() -> User {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hello from the server's bot."}]}
+    ]}));
+    user
+}
+
+/// The bot of this id as `machine` lists it.
+fn listed(machine: &Machine, id: &str) -> Option<Value> {
+    machine.user.call("bot.list", json!({})).ok()?["bots"]
+        .as_array()?
+        .iter()
+        .find(|bot| bot["id"] == id)
+        .cloned()
+}
+
+/// What an agent said in the conversation `shown` gives, its pieces joined.
+fn said(shown: &Value) -> String {
+    shown["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["name"] == "agent.message")
+        .filter_map(|event| event["data"]["text"].as_str())
+        .collect()
+}
+
+#[test]
+fn a_bot_runs_on_its_machine_is_listed_everywhere_and_is_offline_while_its_machine_is() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+
+    // Made on the server from the pc's command line: carried there, through the same code.
+    let made = json_of(pc.on(
+        "server",
+        &["bot", "create", "Ada", "--colour", "#4f8cf7", "--json"],
+    ));
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    assert!(listed(&server, &id).is_some_and(|bot| bot["machine"].is_null()));
+    assert!(pc.user.call("bot.show", json!({"bot": id})).is_err());
+
+    eventually("pc lists the server's bot", || {
+        listed(&pc, &id).is_some_and(|bot| bot["machine"] == "server" && bot["state"] == "at_rest")
+    });
+
+    // Written to from the pc: its machine answers in its conversation.
+    let sent = pc.on("server", &["bot", "send", "Ada", "hello", "--json"]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    let answered = || {
+        server
+            .user
+            .call("agent.show", json!({"agent": id}))
+            .is_ok_and(|shown| said(&shown).contains("Hello from the server"))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !answered() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        answered(),
+        "sent: {}\n{}\n{}",
+        String::from_utf8_lossy(&sent.stdout),
+        server
+            .user
+            .call("agent.show", json!({"agent": id}))
+            .unwrap(),
+        server.log()
+    );
+
+    // Its machine off: offline everywhere it is shown; back with its machine.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    eventually("the bot offline on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "offline")
+    });
+    server.user.status();
+    eventually("the bot back on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "at_rest")
+    });
+}
+
+#[test]
+fn a_message_waiting_for_the_bot_while_its_machine_is_off_is_answered_once_it_is_back() {
+    let server_user = agent_user();
+    server_user.fake_script(json!({"turns": [
+        {"when": "think long", "do": [{"hold": "release"}]},
+        {"when": "hello", "do": [{"say": "Hello from the server's bot."}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), server_user);
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's default bot", || {
+        listed(&pc, &id).is_some_and(|bot| bot["default"] == true)
+    });
+
+    // A long turn, and a message that waits behind it on the bot's machine.
+    let sent = pc.on("server", &["bot", "send", "Ada", "think long"]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    eventually("the long turn", || {
+        listed(&server, &id).is_some_and(|bot| bot["state"] == "working")
+    });
+    let sent = pc.on("server", &["bot", "send", "Ada", "hello"]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+
+    // Its machine off: it waits there.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    eventually("the bot offline on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "offline")
+    });
+    server.user.status();
+
+    eventually("the message answered once its machine is back", || {
+        server
+            .user
+            .call("agent.show", json!({"agent": id}))
+            .is_ok_and(|shown| said(&shown).contains("Hello from the server"))
+    });
+    eventually("the bot back on the pc", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] != "offline")
+    });
+}
+
+#[test]
+fn a_message_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_once_it_is_back() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+
+    // Its machine off: what the user writes to it is kept on the machine that sends it.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    pc.wait_for("server", "offline");
+    let device = pc.device();
+    let kept = pc.raw(&signed(
+        &device,
+        "write-1",
+        "server",
+        "bot.send",
+        json!({"bot": id, "message": "hello", "delivery": "user-0123456789abcdef"}),
+    ));
+    let waits = kept["result"]["waits"].as_str().unwrap_or_default();
+    assert!(
+        waits.starts_with("server is offline since "),
+        "{kept}\n{}",
+        pc.log()
+    );
+    let sent = pc.on("server", &["bot", "send", &id, "hello again"]);
+    let said = String::from_utf8_lossy(&sent.stdout);
+    assert!(
+        sent.status.success() && said.starts_with("Kept here until its machine is back: "),
+        "{said}{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+
+    // Back, both reach it, in order, each once, the first by the delivery it named.
+    server.user.status();
+    eventually("the messages reach the bot", || {
+        server
+            .user
+            .call("agent.show", json!({"agent": id}))
+            .is_ok_and(|shown| said_to(&shown).contains("hello again"))
+    });
+    let shown = server
+        .user
+        .call("agent.show", json!({"agent": id}))
+        .unwrap();
+    let told = said_to(&shown);
+    assert_eq!(told.matches("hello").count(), 2, "{told}");
+    assert!(told.find("hello") < told.find("hello again"), "{told}");
+    // The delivery it named is the one its prompt says.
+    assert!(
+        shown["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|event| event["data"]["deliveries"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == "user-0123456789abcdef"))),
+        "{shown}"
+    );
+}
+
+/// What the user wrote to an agent, as the conversation `shown` gives it.
+fn said_to(shown: &Value) -> String {
+    shown["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["name"] == "agent.prompted")
+        .filter_map(|event| event["data"]["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_notebook_of_a_bot_on_another_machine_is_read_on_that_machine() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    // The bot writes its notebook on its machine.
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&server.user, opened);
+    let written = Mcp::initialize(&url, &authorization).call(
+        "notebook",
+        json!({"action": "write", "text": "Waiting for the checks of #12."}),
+    );
+    assert!(!written.error, "{}", written.text);
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+
+    // Read from the pc: carried to the server, which reads its own store.
+    let read = pc.raw(&signed(
+        &pc.device(),
+        "n",
+        "server",
+        "bot.notebook",
+        json!({"bot": id}),
+    ));
+    assert_eq!(read["result"]["bot"], id.as_str(), "{read}");
+    assert_eq!(
+        read["result"]["text"], "Waiting for the checks of #12.",
+        "{read}"
+    );
+    // The pc holds no notebook of it: the text came from the bot's machine.
+    assert!(pc.user.call("bot.notebook", json!({"bot": id})).is_err());
+}
+
+#[test]
+fn a_bot_on_another_machine_notes_and_recalls_through_the_same_code() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+
+    // The user writes in the bot's own memory from the pc: carried to the server, which keeps it.
+    let written = pc.raw(&signed(
+        &pc.device(),
+        "w",
+        "server",
+        "memory.write",
+        json!({"scope": "bot", "bot": id, "type": "memo",
+            "title": "Report to the user in three lines"}),
+    ));
+    assert_eq!(written["result"]["entry"]["scope"], "bot", "{written}");
+    let listed_there = pc.raw(&signed(
+        &pc.device(),
+        "l",
+        "server",
+        "memory.list",
+        json!({"bot": id}),
+    ));
+    assert_eq!(
+        listed_there["result"]["entries"][0]["title"], "Report to the user in three lines",
+        "{listed_there}"
+    );
+    // The pc keeps nothing of it.
+    assert!(pc.user.call("memory.list", json!({"bot": id})).is_err());
+
+    // On its machine, the bot notes and recalls as it would on any.
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&server.user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let noted = mcp.call(
+        "memory",
+        json!({"action": "note", "text": "The user reads reports on the phone"}),
+    );
+    assert!(!noted.error, "{}", noted.text);
+    let recalled = mcp.call("memory", json!({"action": "recall", "scope": "bot"}));
+    assert!(!recalled.error, "{}", recalled.text);
+    assert!(
+        recalled.text.contains("Report to the user in three lines"),
+        "{}",
+        recalled.text
+    );
+}
+
+#[test]
+fn the_memory_of_a_bot_on_another_machine_is_listed_written_and_moved_into_from_the_command_line() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
+
+    // From the pc's command line, with no --machine: the bot's machine is asked.
+    let written = json_of(pc.user.run(&[
+        "memory",
+        "write",
+        "--bot",
+        "Ada",
+        "--type",
+        "memo",
+        "--title",
+        "Report to the user in three lines",
+        "--json",
+    ]));
+    assert_eq!(written["entry"]["scope"], "bot", "{written}");
+    assert_eq!(written["entry"]["bot"], id.as_str());
+    let on_server = server.user.call("memory.list", json!({"bot": id})).unwrap();
+    assert_eq!(
+        on_server["entries"][0]["title"], "Report to the user in three lines",
+        "{on_server}"
+    );
+
+    let listed_from_pc = json_of(pc.user.run(&["memory", "list", "--bot", "Ada", "--json"]));
+    assert_eq!(
+        listed_from_pc["entries"][0]["title"], "Report to the user in three lines",
+        "{listed_from_pc}"
+    );
+
+    // An entry of the server's project moves into the bot's memory, on the server.
+    let entry = server
+        .user
+        .call(
+            "memory.write",
+            json!({"scope": "project", "project": "app", "type": "memo",
+                "title": "Ada reports on Fridays"}),
+        )
+        .unwrap()["entry"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let moved = json_of(
+        pc.user
+            .run(&["memory", "move", &entry, "--to-bot", "Ada", "--json"]),
+    );
+    assert_eq!(moved["entry"]["scope"], "bot", "{moved}");
+    let own = server.user.call("memory.list", json!({"bot": id})).unwrap();
+    assert_eq!(own["entries"].as_array().unwrap().len(), 2, "{own}");
+
+    // The pc keeps nothing of it.
+    assert!(pc.user.call("memory.list", json!({"bot": id})).is_err());
+}
+
+#[test]
+fn a_face_look_is_the_same_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), agent_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+
+    // Made on the server from the pc's command line, with a face.
+    let made = json_of(pc.on(
+        "server",
+        &[
+            "bot",
+            "create",
+            "Ada",
+            "--look",
+            "face:egg:orange",
+            "--json",
+        ],
+    ));
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let face = |head: &str, colour: &str| json!({"face": {"head": head, "colour": colour}});
+    assert_eq!(listed(&server, &id).unwrap()["look"], face("egg", "orange"));
+    eventually("the pc lists the server's bot with its face", || {
+        listed(&pc, &id).is_some_and(|bot| bot["look"] == face("egg", "orange"))
+    });
+
+    // Changed from the pc: on its machine, and the pc's list follows.
+    let set = pc.on(
+        "server",
+        &["bot", "set", "Ada", "--look", "face:bean:green"],
+    );
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    assert_eq!(listed(&server, &id).unwrap()["look"], face("bean", "green"));
+    eventually("the pc lists the new face", || {
+        listed(&pc, &id).is_some_and(|bot| bot["look"] == face("bean", "green"))
+    });
+}

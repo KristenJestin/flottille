@@ -156,6 +156,8 @@ pub struct Remote {
     refused: Mutex<Refused>,
     /// The closes of sessions of this machine served, so that one is served once.
     closes: Mutex<flottille_link::ClosesServed>,
+    /// The messages kept by another machine that were served, each once.
+    writes: Mutex<flottille_link::ClosesServed>,
     /// Held while the peers' file is read and written again: apart from `peers`, so that a link
     /// coming in is not judged after a write to the disk.
     writing: Mutex<()>,
@@ -197,6 +199,8 @@ pub struct Remote {
     /// The pilots of another machine of this machine's led sessions, while its member is a runner:
     /// sent as a message of its own, as the projects are.
     pilots: tokio::sync::watch::Sender<Option<flottille_link::PilotList>>,
+    /// This machine's bots, light, while its member is a runner (`docs/bots.md`).
+    bots: tokio::sync::watch::Sender<Option<flottille_link::BotList>>,
     /// What this machine's routines hold for the user, while its member is a runner: sent as a
     /// message of its own, as the projects are (#1893).
     routines: tokio::sync::watch::Sender<Option<flottille_link::RoutineList>>,
@@ -382,6 +386,7 @@ impl Remote {
             links: Default::default(),
             refused: Mutex::new(Refused::new(Instant::now())),
             closes: Mutex::new(flottille_link::ClosesServed::default()),
+            writes: Mutex::new(flottille_link::ClosesServed::default()),
             writing: Mutex::new(()),
             control: std::sync::OnceLock::new(),
             heard: tokio::sync::watch::Sender::new(Some(tokio::time::Instant::now())),
@@ -397,6 +402,7 @@ impl Remote {
             sessions: tokio::sync::watch::Sender::new(None),
             projects: tokio::sync::watch::Sender::new(None),
             pilots: tokio::sync::watch::Sender::new(None),
+            bots: tokio::sync::watch::Sender::new(None),
             routines: tokio::sync::watch::Sender::new(None),
             words: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
@@ -758,6 +764,15 @@ impl Remote {
         ));
         tokio::spawn(offer(
             link.clone(),
+            self.bots.subscribe(),
+            MachineMessage::Bots,
+            Some((
+                name.to_owned(),
+                "this machine's bots: its sessions go on, its bots are not shown there",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
             self.routines.subscribe(),
             MachineMessage::Routines,
             Some((
@@ -984,7 +999,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, routines, words) =
+        let (offers, sessions, projects, pilots, routines, words, bots) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1015,6 +1030,7 @@ impl Remote {
                     pilots,
                     routines,
                     remote.words_here(listed.as_ref()),
+                    remote.daemon().and_then(|daemon| bots_of(&daemon)),
                 )
             })
             .await
@@ -1055,6 +1071,61 @@ impl Remote {
             *current = words;
             changed
         });
+        if let Some(bots) = bots.filter(|_| !holding_bots_offer()) {
+            self.bots.send_if_modified(|current| {
+                let changed = current.as_ref() != Some(&bots);
+                *current = Some(bots);
+                changed
+            });
+        }
+    }
+
+    /// Whether the machine of `key` (hexadecimal) is linked to this one now.
+    pub(crate) fn linked_now(&self, key: &str) -> bool {
+        self.seen.lock().unwrap().iter().any(|(seen, state)| {
+            seen.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+                == key
+                && state.link.is_some()
+        })
+    }
+
+    /// The bots of another machine the machine of key `key` lists, said over its link: kept beside
+    /// its sessions under the same conditions as them (`took_sessions`).
+    fn took_bots(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::BotList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner lists bots",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let bots = serde_json::to_value(&list.bots).map_err(|error| error.to_string())?;
+        daemon
+            .write(|store| {
+                store.keep_machine_part(&hex_of(key), &member.name, "bots", &bots, now())?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            })
+            .map_err(|error| error.to_string())?;
+        let _ = daemon.emit("bot.updated", json!({"machine": member.name}));
+        Ok(json!({}))
     }
 
     /// What the machine of `key` offers, said over its link of `generation`: kept when its member
@@ -1155,6 +1226,8 @@ fn moves_offer(name: &str) -> bool {
                 | "agent.plan"
         ))
         || name.starts_with("approval.")
+        // A bot made, changed, removed, or its state: its light row on the other machines.
+        || name.starts_with("bot.")
         || name.starts_with("project.")
         || name.starts_with("provider.")
         // A run that starts, ends or is opened changes what the routines hold.
@@ -1274,7 +1347,9 @@ fn sessions_among(
     projects: Option<&HashSet<String>>,
 ) -> flottille_core::Result<flottille_link::SessionList> {
     use flottille_core::agent::AgentState;
-    let live = daemon.read(|store| store.live_agents())?;
+    let mut live = daemon.read(|store| store.live_agents())?;
+    // A bot's helpers are no session: no machine lists them.
+    crate::bots::without_helpers(daemon, &mut live);
     let ids: HashSet<&str> = live.iter().map(|agent| agent.id.as_str()).collect();
     let ended_above = live.iter().any(|agent| {
         agent
@@ -1288,7 +1363,9 @@ fn sessions_among(
     });
     drop(ids);
     let agents = if ended_above {
-        daemon.read(|store| store.agents())?
+        let mut agents = daemon.read(|store| store.agents())?;
+        crate::bots::without_helpers(daemon, &mut agents);
+        agents
     } else {
         live
     };
@@ -1433,7 +1510,8 @@ const MOST_FOLLOWED: usize = 100;
 /// Each session of another machine's list with what its ghost holds of its line and of what its
 /// tree follows (`line`, `subscriptions`, `sub_agents`), as that machine's `agent.list` and
 /// `subscription.list` say them: its row there says its place, its subject, its runs, whom it
-/// waits on (`blocked`) and the last run it followed that ended (`run`) from them, as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
+/// waits on (`blocked`), the last run it followed that ended (`run`) and whether the user keeps
+/// it open (`pinned`) from them, as a row of this machine does from its own (`docs/remote.md`, "Machines are one"). Only the
 /// fields the window reads are carried: who leads it there (a stand-in of this machine's pilot)
 /// stays the list's to say. Of its tree, only the sub-agents that follow something, and those
 /// between them and it, so that the window finds whose each subscription is. One with no ghost
@@ -1495,6 +1573,7 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
                 "blocked",
                 "run",
                 "browsers",
+                "pinned",
             ],
         );
         session["sub_agents"] = sub_agents
@@ -1512,6 +1591,108 @@ fn only(value: &Value, fields: &[&str]) -> Value {
         .map(|field| ((*field).to_owned(), value[*field].clone()))
         .collect::<serde_json::Map<_, _>>()
         .into()
+}
+
+/// Whether a test holds a bot's launch or call before it is sent, as one sent just as both
+/// machines dial again: in a test build, while the file `FLOTTILLE_TEST_HELD_BOT_SEND_FILE` names
+/// exists. Said once in the log.
+fn holding_bot_send() -> bool {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let held = cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_HELD_BOT_SEND_FILE")
+            .is_some_and(|file| std::path::Path::new(&file).exists());
+    if held {
+        SAID.call_once(|| eprintln!("flottille daemon: holds a bot's send"));
+    }
+    held
+}
+
+/// Whether `message` is a launch or a call of one of this machine's bots: it carries the bot's
+/// scope.
+fn from_bot(message: &Message) -> bool {
+    match message {
+        Message::Machine(MachineMessage::Launch(launch)) => launch.bot.is_some(),
+        Message::Machine(MachineMessage::Call(call)) => call.bot.is_some(),
+        _ => false,
+    }
+}
+
+/// Whether a test holds back this machine's own offers of its bots (`keep_offering`), so that
+/// only the list sent before a bot's launch or call reaches the others: in a test build, while
+/// `FLOTTILLE_TEST_HOLD_BOTS_OFFER` is set.
+fn holding_bots_offer() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("FLOTTILLE_TEST_HOLD_BOTS_OFFER").is_some()
+}
+
+/// This machine's bots, light, as the machines it links to show them; `None` when the store cannot
+/// be read, which says nothing of them.
+pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
+    let bots = daemon.read(|store| store.bots()).ok()?;
+    Some(flottille_link::BotList {
+        bots: bots
+            .iter()
+            .map(|bot| flottille_link::LightBot {
+                id: bot.id.clone(),
+                name: bot.name.clone(),
+                look: serde_json::to_string(&bot.look).unwrap_or_default(),
+                state: crate::bots::state(daemon, &bot.id).as_str().to_owned(),
+                home_of_before: crate::bots::said_to_before(daemon, &bot.scope),
+                mode: bot.mode.as_str().to_owned(),
+                default: bot.default,
+                show_work: bot.show_work,
+            })
+            .take(flottille_link::MOST_BOTS)
+            .collect(),
+    })
+}
+
+/// The bots other machines listed, as `bot.list` shows them: each with its machine's name, and
+/// `offline` while that machine is not linked. What waits for it waits there.
+/// The bot of another machine a caller stood in for here (`<id>@<machine's key>`) is, by its name
+/// and its machine's name, as that machine's list says it: `None` for any other caller.
+pub(crate) fn bot_stood_in(daemon: &Daemon, stand_in: &str) -> Option<(String, String)> {
+    let (id, key) = stand_in.split_once('@')?;
+    let kept = daemon.read(|store| store.machine_sessions()).ok()?;
+    let (_, machine, list, _) = kept.into_iter().find(|(machine, ..)| machine == key)?;
+    let listed: Vec<flottille_link::LightBot> =
+        serde_json::from_value(list["bots"].clone()).unwrap_or_default();
+    listed
+        .into_iter()
+        .find(|bot| bot.id == id)
+        .map(|bot| (bot.name, machine))
+}
+
+pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
+    let Ok(remote) = remote_of(daemon) else {
+        return Vec::new();
+    };
+    let peers = remote.peers().machines;
+    let kept = daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default();
+    let mut bots = Vec::new();
+    for (machine, name, list, _) in kept {
+        if !peers.iter().any(|peer| hex_of(&peer.key) == machine) {
+            continue;
+        }
+        let linked = remote.linked_now(&machine);
+        let listed: Vec<flottille_link::LightBot> =
+            serde_json::from_value(list["bots"].clone()).unwrap_or_default();
+        for bot in listed {
+            let look: Value = serde_json::from_str(&bot.look).unwrap_or_default();
+            bots.push(json!({
+                "id": bot.id,
+                "name": bot.name,
+                "look": look,
+                "state": if linked { bot.state.as_str() } else { "offline" },
+                "mode": bot.mode,
+                "machine": name,
+                "default": bot.default,
+                "show_work": bot.show_work,
+            }));
+        }
+    }
+    bots
 }
 
 /// The pilots of another machine of the led sessions of `list`, this machine's: each session led by
@@ -1951,6 +2132,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            Message::Machine(MachineMessage::Bots(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_bots(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the bots could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: the bots {name} lists were not kept: {why}");
+                }
+                received.answer(answer);
+            }
             Message::Machine(MachineMessage::Routines(list)) => {
                 let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
                 let answer = crate::timings::spawn_blocking(move || {
@@ -1981,6 +2174,14 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 tokio::spawn(async move {
                     let answered = remote.closed(&peer, request).await;
                     received.answer(crate::across::answer_of(answered, "a close"));
+                });
+            }
+            // In a task of its own: the message is served as any request of the user's.
+            Message::Machine(MachineMessage::Write(request)) => {
+                let (remote, request, peer) = (remote.clone(), (**request).clone(), link.peer());
+                tokio::spawn(async move {
+                    let answered = remote.written(&peer, request).await;
+                    received.answer(crate::across::answer_of(answered, "a message"));
                 });
             }
             // Each in a task of its own: a bundle offered is read back on this same link.
@@ -2405,6 +2606,71 @@ impl Remote {
 }
 
 impl Remote {
+    /// What the user wrote to a session or a bot of this machine while it was off, kept by
+    /// another machine and sent now (`docs/remote.md`, "Machines are one"): served once, as the
+    /// method it was signed as, through the very path a request of theirs takes.
+    async fn written(
+        self: &Arc<Self>,
+        from: &PublicKey,
+        request: flottille_link::Request,
+    ) -> Result<Value, crate::across::Refused> {
+        use crate::across::Refused;
+        if self.daemon().is_none() {
+            return Err(Refused::Now("the daemon is stopping".to_owned()));
+        }
+        let checking = (self.clone(), request.clone());
+        let member = crate::timings::spawn_blocking(move || {
+            let (remote, request) = checking;
+            let (members, name) = remote.listed().map_err(Refused::Now)?;
+            if members.get(&request.signed.device).is_none() {
+                return Err(Refused::Now(
+                    "the message is not signed by a member this machine knows yet".to_owned(),
+                ));
+            }
+            flottille_link::kept_write(&request, &name, &members, wall_now())
+                .map_err(|error| Refused::Never(error.to_string()))
+        })
+        .await
+        .map_err(|_| Refused::Now("the message could not be checked".to_owned()))??;
+        if !self.writes.lock().unwrap().serve(&request, wall_now()) {
+            return Ok(json!({}));
+        }
+        let from = self.name_of(from).unwrap_or_default();
+        let accepted = flottille_link::Accepted {
+            device: member,
+            id: request.id.clone(),
+            method: request.signed.method.clone(),
+            params: serde_json::from_str(&request.signed.params).unwrap_or_default(),
+        };
+        let signed = serde_json::to_string(&request).unwrap_or_default();
+        let mut serving = match self.start(accepted, signed, &from).await {
+            Ok(serving) => serving,
+            Err(refused) => {
+                return Err(Refused::Never(
+                    serde_json::to_value(&*refused)
+                        .ok()
+                        .and_then(|answer| answer["error"]["message"].as_str().map(str::to_owned))
+                        .unwrap_or_else(|| "the message could not be served".to_owned()),
+                ));
+            }
+        };
+        let line = serving.lines.next_line().await.ok().flatten();
+        let answer: Value = line
+            .as_deref()
+            .and_then(|line| serde_json::from_str(line).ok())
+            .unwrap_or_default();
+        if answer["error"].is_null() && line.is_some() {
+            return Ok(json!({}));
+        }
+        Err(Refused::Never(
+            answer["error"]["message"]
+                .as_str()
+                .map_or_else(|| "the message was not answered".to_owned(), str::to_owned),
+        ))
+    }
+}
+
+impl Remote {
     /// Forgets the list of each machine that is no runner among the members any more (removed, or
     /// added again as another role): what it told before is no one's to show. Left as it is when
     /// the member list cannot be read now.
@@ -2461,26 +2727,53 @@ impl Remote {
     }
 
     /// The live root sessions each other machine of the user's last listed, without those whose
-    /// close waits to be sent: each with its machine's key, as hex, and name. It reads the store.
+    /// close waits to be sent: each with its machine's key, as hex, and name, and whether it is
+    /// one of the user's (`tree::users_session`): no agent leads it, of its machine (`pilot`, a
+    /// bot being none of its list's) or of another (`pilots`), but a bot. It reads the store.
     pub(crate) fn sessions_elsewhere(
         &self,
         daemon: &Daemon,
-    ) -> Vec<(String, String, flottille_link::LightSession)> {
+    ) -> Vec<(String, String, flottille_link::LightSession, bool)> {
         let closing = crate::across::closing(daemon);
         let kept = daemon
             .read(|store| store.machine_sessions())
             .unwrap_or_default();
         let peers = self.peers().machines;
-        kept.into_iter()
+        let kept: Vec<_> = kept
+            .into_iter()
             .filter(|(machine, _, _, _)| peers.iter().any(|peer| hex_of(&peer.key) == *machine))
+            .collect();
+        let this = crate::across::own_name(daemon);
+        // Whether the agent `pilot` of the machine named `machine` is a bot, as this machine knows
+        // its own and each other one's list says its bots.
+        let is_bot = |machine: &str, pilot: &str| match this.as_deref() == Some(machine) {
+            true => crate::bots::is_bot(daemon, pilot),
+            false => kept.iter().any(|(_, name, list, _)| {
+                name == machine
+                    && serde_json::from_value::<Vec<flottille_link::LightBot>>(list["bots"].clone())
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|bot| bot.id == pilot)
+            }),
+        };
+        kept.iter()
             .flat_map(|(machine, name, list, _)| {
                 // The list kept may hold more than its sessions (its machine's projects).
                 let sessions: Vec<flottille_link::LightSession> =
                     serde_json::from_value(list["sessions"].clone()).unwrap_or_default();
+                let pilots: Vec<flottille_link::LightPilot> =
+                    serde_json::from_value(list["pilots"].clone()).unwrap_or_default();
                 sessions
                     .into_iter()
                     .filter(|session| !closing.contains(&(machine.clone(), session.id.clone())))
-                    .map(|session| (machine.clone(), name.clone(), session))
+                    .map(|session| {
+                        let users = session.pilot.is_none()
+                            && pilots
+                                .iter()
+                                .find(|pilot| pilot.session == session.id)
+                                .is_none_or(|pilot| is_bot(&pilot.machine, &pilot.pilot));
+                        (machine.clone(), name.clone(), session, users)
+                    })
                     .collect::<Vec<_>>()
             })
             .collect()
@@ -2784,7 +3077,10 @@ impl Remote {
     }
 
     async fn sent(&self, link: &Link, message: &Message, again: bool) -> Result<Value, LinkError> {
-        let failed = match link.send(message).await {
+        while from_bot(message) && holding_bot_send() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let failed = match self.with_bots(link, message).await {
             Err(failed) if unserved_for_another(&failed) => failed,
             Err(failed @ LinkError::Closed(_))
                 if again && link.closed_for().as_deref() == Some(LINKED_ALREADY) =>
@@ -2794,9 +3090,27 @@ impl Remote {
             sent => return sent,
         };
         match self.kept_instead_of(link).await {
-            Some(kept) => kept.send(message).await,
+            Some(kept) => self.with_bots(&kept, message).await,
             None => Err(failed),
         }
+    }
+
+    /// Sends `message` on `link`, after this machine's list of bots when it is a bot's launch or
+    /// call. The other machine names a bot by that list, which its own offer may not have brought
+    /// yet: a session a bot launches there works for it from its start, as on one machine, only
+    /// if the list comes first. Sent on the same link and answered once kept, so it is there
+    /// before the launch or the call is read; on every link the message goes on, since a link let
+    /// go turns the list away as it does the message. A machine that does not take it is told the
+    /// rest as before.
+    async fn with_bots(&self, link: &Link, message: &Message) -> Result<Value, LinkError> {
+        if from_bot(message)
+            && let Some(bots) = self.daemon().and_then(|daemon| bots_of(&daemon))
+        {
+            let _ = link
+                .send(&Message::Machine(MachineMessage::Bots(bots)))
+                .await;
+        }
+        link.send(message).await
     }
 
     /// The link to ask a stream again on, from its start (a bundle's bytes), when `link` was let
@@ -3316,11 +3630,22 @@ fn time_of_day(since: u64) -> String {
         .unwrap_or_default()
 }
 
+/// The request carried, when it is a message the user wrote ([`flottille_link::KEPT_WRITES`])
+/// with no upload of its own: what is kept for a machine that is off.
+fn kept_write(request: &Value) -> Option<flottille_link::Request> {
+    let request: flottille_link::Request = serde_json::from_value(request.clone()).ok()?;
+    let params: Value = serde_json::from_str(&request.signed.params).ok()?;
+    (flottille_link::KEPT_WRITES.contains(&request.signed.method.as_str())
+        && params["upload"].is_null())
+    .then_some(request)
+}
+
 /// A request a client of this machine signed for the machine it names (`docs/remote.md`,
 /// "Requests from another machine's clients"), written on `out` as its answer then, for a watch,
 /// the events that came back. Carried as it is: this daemon holds no device key, and the
 /// machine it is for checks it. One for this machine is checked and served here the same way.
-/// What the user sends to a machine that is off is refused, never kept. `true` when a watch the
+/// What the user writes to a machine that is off (a message) waits here and is sent once it is
+/// back; anything else it sends there is refused. `true` when a watch the
 /// other machine answered ended with its link: the connection is to end, so that its client
 /// resumes it after the last event it saw.
 pub(crate) async fn forward(
@@ -3398,6 +3723,20 @@ pub(crate) async fn forward(
         return false;
     };
     if let Err(offline) = remote.machine_link(&peer) {
+        // What the user writes to a machine that is off waits here, sent once it is back
+        // (`docs/remote.md`, "Machines are one"). Its pictures travel before it, which they
+        // cannot now: one that names an upload is refused, as before.
+        if let Some(kept) = kept_write(&request) {
+            let waits =
+                match crate::across::keep_write(&daemon, &hex_of(&peer.key), &peer.name, kept) {
+                    Ok(()) => {
+                        Answer::result(id.clone().unwrap_or_default(), json!({"waits": offline}))
+                    }
+                    Err(why) => error("unavailable", format!("{offline}: {why}")),
+                };
+            send(waits).await;
+            return false;
+        }
         send(error("unavailable", offline)).await;
         return false;
     }

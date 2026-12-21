@@ -80,6 +80,12 @@ impl Paths {
         self.runtime.join("daemon.updating")
     }
 
+    /// There, with its pid, while a stopping daemon lets its bots compact before it goes: a
+    /// client waits for it rather than give up (`docs/cli.md`).
+    pub fn finishing(&self) -> PathBuf {
+        self.runtime.join("daemon.finishing")
+    }
+
     /// Why a restart to update could not start the daemon again: the next daemon says it in the
     /// update's place, then removes it.
     pub fn restart_failed(&self) -> PathBuf {
@@ -149,6 +155,12 @@ impl Paths {
     /// The images the user sent to an agent, one folder per agent: never the project's.
     pub fn images(&self, agent: &str) -> PathBuf {
         self.data.join("images").join(agent)
+    }
+
+    /// The folder a bot runs in, its own: never a project's checkout (`docs/bots.md`, "Its
+    /// process").
+    pub fn bot(&self, id: &str) -> PathBuf {
+        self.data.join("bots").join(id)
     }
 
     /// The pictures and pasted texts of messages that came in chunks and wait for their message

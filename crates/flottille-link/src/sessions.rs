@@ -323,6 +323,86 @@ impl WordList {
     }
 }
 
+/// The sender's bots, light (`docs/bots.md`, "Machines are one"): what every client of the user
+/// shows of a bot of another machine, never its conversation, its role or its picture. A message of
+/// its own, for the reason of [`ProjectList`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotList {
+    pub bots: Vec<LightBot>,
+}
+
+/// A bot as another machine's list shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightBot {
+    pub id: String,
+    pub name: String,
+    /// `{"colour": "#rrggbb"}`, `{"icon": name}` or `{"picture": true}`, as a string of JSON.
+    pub look: String,
+    /// `working`, `at_rest` or `offline`.
+    pub state: String,
+    /// What a machine of an earlier 0.7 build reads as the bot's home project, which it covers
+    /// and requires: a project of the scope, said for it alone and read by none here (a bot has no
+    /// home since #2072). Empty when no project is known.
+    #[serde(rename = "home", default, skip_serializing_if = "String::is_empty")]
+    pub home_of_before: String,
+    pub mode: String,
+    /// The bot the windows open at start.
+    pub default: bool,
+    /// Its page shows its work beside what it tells: said only when on, so that a machine of
+    /// before still reads the list of a bot that never turned it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_work: bool,
+}
+
+/// The most bots a list names.
+pub const MOST_BOTS: usize = 64;
+
+impl BotList {
+    /// Whether another machine's bots are ones to keep: within the bounds of a list, every id one
+    /// of the sender's form, every text one a client may show as it is, each bot once.
+    pub fn check(&self) -> Result<(), String> {
+        if self.bots.len() > MOST_BOTS {
+            return Err(format!("a list names {MOST_BOTS} bots at most"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for bot in &self.bots {
+            if !an_id(&bot.id) {
+                return Err(
+                    "an id of a list is 1 to 64 letters, digits, dashes or underscores".to_owned(),
+                );
+            }
+            if !bot.home_of_before.is_empty() && !showable(&bot.home_of_before, NAME_LIMIT) {
+                return Err(format!(
+                    "a bot's project is 1 to {NAME_LIMIT} characters, none of them a control or \
+                     an invisible one"
+                ));
+            }
+            for text in [&bot.name, &bot.look] {
+                if text.is_empty() || !showable(text, NAME_LIMIT) {
+                    return Err(format!(
+                        "a bot's name and look are 1 to {NAME_LIMIT} characters, none of \
+                         them a control or an invisible one"
+                    ));
+                }
+            }
+            if !["working", "at_rest", "offline"].contains(&bot.state.as_str())
+                || !["ask", "auto", "full"].contains(&bot.mode.as_str())
+            {
+                return Err(format!(
+                    "the bot {} has a state or a mode of no list",
+                    bot.id
+                ));
+            }
+            if !seen.insert(bot.id.as_str()) {
+                return Err(format!("the bot {} is listed twice", bot.id));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl PilotList {
     /// Whether another machine's pilots are ones to keep: within the bounds of a list, every id
     /// one of the sender's form, every name one a client may show as it is, each session once.
@@ -354,6 +434,29 @@ impl PilotList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_list_reads_both_ways_with_a_machine_of_an_earlier_build() {
+        // An earlier 0.7 build says each bot's home, and requires it.
+        let before = serde_json::json!({"bots": [{"id": "b1", "name": "Ada",
+            "look": "{\"colour\":\"#3b82f6\"}", "state": "at_rest", "home": "app",
+            "mode": "ask", "default": false}]});
+        let read: BotList = serde_json::from_value(before.clone()).unwrap();
+        assert_eq!(read.check(), Ok(()));
+        // This build says the first project of the scope there, which such a machine reads.
+        assert_eq!(serde_json::to_value(&read).unwrap(), before);
+        let none = LightBot {
+            home_of_before: String::new(),
+            ..read.bots[0].clone()
+        };
+        let list = BotList { bots: vec![none] };
+        assert_eq!(list.check(), Ok(()));
+        assert!(
+            serde_json::to_value(&list).unwrap()["bots"][0]
+                .get("home")
+                .is_none()
+        );
+    }
 
     fn session(id: &str) -> LightSession {
         LightSession {

@@ -353,6 +353,39 @@ fn the_window_says_the_store_is_being_updated(cx: &mut TestAppContext) {
     assert_eq!(offline_said(cx).as_deref(), Some("reconnecting…"));
 }
 
+/// A daemon that finishes before it goes, its bots compacting, a new one starting after it: the
+/// window is not left waiting for ever, it says it restarts, then reconnects once it is only
+/// unreachable.
+#[gpui_kit::test]
+fn the_window_says_it_restarts_while_the_daemon_finishes(cx: &mut TestAppContext) {
+    let user = user();
+    let finishing = Arc::new(AtomicBool::new(true));
+    let still = finishing.clone();
+    let connect: Connect = Arc::new(move || {
+        Err(if still.load(Ordering::SeqCst) {
+            std::io::Error::other(flottille_window::link::Finishing)
+        } else {
+            std::io::Error::other("nobody listens")
+        })
+    });
+    cx.update(|cx| flottille_window::start(env_of(&user), Some(memory_of(&user)), cx));
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    until(&shell, cx, "the window says it restarts", |cx| {
+        shell.read_with(cx, |shell, cx| shell.top().read(cx).finishing())
+    });
+    settle(cx);
+    assert_eq!(offline_said(cx).as_deref(), Some("Restarting in a moment…"));
+    assert!(!shown("main-skeleton", cx), "no skeleton pulses for ever");
+
+    finishing.store(false, Ordering::SeqCst);
+    until(&shell, cx, "the window says it reconnects", |cx| {
+        !shell.read_with(cx, |shell, cx| shell.top().read(cx).finishing())
+    });
+    settle(cx);
+    assert_eq!(offline_said(cx).as_deref(), Some("reconnecting…"));
+}
+
 #[gpui_kit::test]
 fn the_sidebar_shows_no_skeleton_beside_rows_it_already_has(cx: &mut TestAppContext) {
     let user = user();

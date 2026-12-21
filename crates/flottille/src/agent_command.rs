@@ -122,6 +122,19 @@ pub enum AgentAction {
         #[arg(long)]
         json: bool,
     },
+    /// Pin a session: it stays open, never closed for inactivity (`docs/design.md` §5.7); ending
+    /// it yourself still ends it
+    Pin {
+        agent: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Unpin a session: it may be closed for inactivity again
+    Unpin {
+        agent: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Take a session an agent started away from that agent: it becomes yours alone, its
     /// questions come to you, and there is no undo
     Detach {
@@ -272,8 +285,18 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                     upload: None,
                     compact: (compact || no_compact).then_some(compact),
                     quotes: Vec::new(),
+                    delivery: None,
                 })?,
             )?;
+            // Its machine is off: the message waits here, sent once that machine is back, and
+            // there is no turn to follow yet.
+            if let Some(why) = sent["waits"].as_str() {
+                match json {
+                    true => println!("{sent}"),
+                    false => println!("Kept here until its machine is back: {why}."),
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             let mut code = ExitCode::SUCCESS;
             if following {
                 code = follow(
@@ -446,6 +469,8 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        AgentAction::Pin { agent, json } => pin(paths, agent, true, json),
+        AgentAction::Unpin { agent, json } => pin(paths, agent, false, json),
         AgentAction::Detach { agent, json } => {
             let detached = Client::connect_or_start(paths)?.request(
                 "agent.detach",
@@ -980,6 +1005,28 @@ fn pending_text(agent: &Value) -> String {
 }
 
 /// The agent, then its conversation: chunks joined, thoughts and tool calls in brief.
+/// `agent pin` and `agent unpin`: `agent.pin`, and what it did in words.
+fn pin(paths: &Paths, agent: String, pinned: bool, json: bool) -> Result<ExitCode> {
+    let set = Client::connect_or_start(paths)?.request(
+        "agent.pin",
+        serde_json::json!({"agent": agent, "pinned": pinned}),
+    )?;
+    if json {
+        println!("{set}");
+    } else if pinned {
+        println!(
+            "Pinned agent {}: it stays open, never closed for inactivity.",
+            text(&set["agent"], "id")
+        );
+    } else {
+        println!(
+            "Unpinned agent {}: it may be closed for inactivity again.",
+            text(&set["agent"], "id")
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn show_text(shown: &Value) -> String {
     let agent = &shown["agent"];
     let mut out = format!(
@@ -1014,6 +1061,9 @@ fn show_text(shown: &Value) -> String {
     }
     if let Some(parent) = parent_afar(agent) {
         out.push_str(&format!("  {parent}: only its parent writes to it\n"));
+    }
+    if agent["pinned"] == true {
+        out.push_str("  pinned: stays open, never closed for inactivity\n");
     }
     if agent["tools_outdated"] == true {
         out.push_str(&format!("  {OUTDATED}\n"));

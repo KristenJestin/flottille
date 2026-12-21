@@ -41,6 +41,9 @@ pub struct Snapshot {
     /// The name of the machine this was read from, once there is another machine: this one, or the
     /// one in front.
     pub this_machine: Option<String>,
+    /// The bots of every machine, as `bot.list` gives them (`docs/bots.md`): the sidebar's Bots
+    /// section.
+    pub bots: Vec<Bot>,
     /// What each project's routines hold for the user (#1893), by machine: `None` for the one
     /// this was read from. A project's group in the sidebar says it.
     pub routines: Vec<Routines>,
@@ -53,6 +56,245 @@ pub struct Routines {
     pub machine: Option<String>,
     pub project: String,
     pub waiting: flottille_core::routine::Waiting,
+}
+
+/// A bot, as its row and its page draw it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bot {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub look: BotLook,
+    /// `working`, `at_rest` or `offline`.
+    pub state: String,
+    pub mode: String,
+    /// Its scope (`docs/bots.md`, "Its scope"): `None` for all projects, else the projects it
+    /// covers. A light list of another machine says none, read with `bot.show` when its settings
+    /// open.
+    pub scope: Option<Vec<String>>,
+    /// Its machine when it is another; `None` for the one read.
+    pub machine: Option<String>,
+    pub default: bool,
+    /// The model it runs on; `None` for its provider's default.
+    pub bot_model: Option<String>,
+    pub sessions_model: Option<String>,
+    pub helpers_model: Option<String>,
+    /// The effort of each model; `None` for the model's own.
+    pub bot_effort: Option<String>,
+    pub sessions_effort: Option<String>,
+    pub helpers_effort: Option<String>,
+    /// The days after which a task of its that has not moved wakes it.
+    pub stale_days: u32,
+    /// Its page shows its work beside what it tells (`docs/bots.md`, "What the user sees").
+    pub show_work: bool,
+    /// The size of its context, in tokens, past which it compacts at rest.
+    pub ceiling: u64,
+}
+
+/// What a bot's avatar is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotLook {
+    /// `#rrggbb`.
+    Colour(String),
+    /// An icon of the kit by its name, on its colour (a name of `FACE_COLOURS`; `None` for an
+    /// icon kept before it had one, on grey).
+    Icon {
+        name: String,
+        colour: Option<String>,
+    },
+    /// Read with `bot.show`.
+    Picture,
+    /// A face: its head and its colour, by the names of `flottille_core::bot::FACE_HEADS` and
+    /// `FACE_COLOURS`, with a mouth or not.
+    Face {
+        head: String,
+        colour: String,
+        mouth: bool,
+    },
+}
+
+impl Bot {
+    pub fn of(value: &Value) -> Option<Bot> {
+        let text = |key: &str| value[key].as_str().map(str::to_owned);
+        let look = &value["look"];
+        let look = if let Some(colour) = look["colour"].as_str() {
+            BotLook::Colour(colour.to_owned())
+        } else if let Some(icon) = look["icon"].as_str() {
+            BotLook::Icon {
+                name: icon.to_owned(),
+                colour: None,
+            }
+        } else if let Some(icon) = look["icon"]["name"].as_str() {
+            BotLook::Icon {
+                name: icon.to_owned(),
+                colour: look["icon"]["colour"].as_str().map(str::to_owned),
+            }
+        } else if look.get("picture").is_some() {
+            BotLook::Picture
+        } else if let (Some(head), Some(colour)) = (
+            look["face"]["head"].as_str(),
+            look["face"]["colour"].as_str(),
+        ) {
+            BotLook::Face {
+                head: head.to_owned(),
+                colour: colour.to_owned(),
+                mouth: look["face"]["mouth"] == true,
+            }
+        } else {
+            BotLook::Colour("#808080".to_owned())
+        };
+        Some(Bot {
+            id: text("id")?,
+            name: text("name")?,
+            role: text("role").unwrap_or_default(),
+            look,
+            state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
+            mode: text("mode").unwrap_or_default(),
+            scope: match &value["scope"] {
+                Value::String(all) if all == "all" => None,
+                Value::Array(projects) => Some(
+                    projects
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                ),
+                _ => None,
+            },
+            machine: text("machine"),
+            default: value["default"] == true,
+            bot_model: value["models"]["bot"].as_str().map(str::to_owned),
+            sessions_model: value["models"]["sessions"].as_str().map(str::to_owned),
+            helpers_model: value["models"]["helpers"].as_str().map(str::to_owned),
+            bot_effort: value["models"]["bot_effort"].as_str().map(str::to_owned),
+            sessions_effort: value["models"]["sessions_effort"]
+                .as_str()
+                .map(str::to_owned),
+            helpers_effort: value["models"]["helpers_effort"]
+                .as_str()
+                .map(str::to_owned),
+            // A light list of another machine says none: the default, until `bot.show` reads it.
+            stale_days: value["stale_days"]
+                .as_u64()
+                .and_then(|days| u32::try_from(days).ok())
+                .unwrap_or(flottille_core::bot::STALE_DAYS),
+            show_work: value["show_work"] == true,
+            ceiling: value["ceiling"]
+                .as_u64()
+                .unwrap_or(flottille_core::bot::CEILING),
+        })
+    }
+
+    /// What it is doing, in the words its row and its page say (#2042): off while its machine
+    /// is, then needing the user while one of its questions or a held request waits for them
+    /// (`needs_you`) or a session it launched needs them, then working in its own turn or while a
+    /// session it launched works, else idle.
+    pub fn status(&self, needs_you: bool, launched: Launched) -> BotStatus {
+        match (self.state.as_str(), &self.machine) {
+            ("offline", machine) => BotStatus::Off(machine.clone()),
+            _ if needs_you || launched.needs_you => BotStatus::NeedsYou,
+            ("working", _) => BotStatus::Working,
+            _ if launched.working => BotStatus::Working,
+            _ => BotStatus::Idle,
+        }
+    }
+
+    /// Whether the machine it runs on, another, is off.
+    pub fn off(&self) -> bool {
+        self.state == "offline" && self.machine.is_some()
+    }
+}
+
+/// What a bot is doing, as the prototype says it: its page's header in these words, its row's
+/// second line in them, lowercased.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotStatus {
+    Working,
+    Idle,
+    NeedsYou,
+    /// Its machine, another, is off (`server is off`); `None`: it is offline here.
+    Off(Option<String>),
+}
+
+impl BotStatus {
+    /// Its word: `Working`, `Idle`, `Needs you`, `server is off`.
+    pub fn word(&self) -> String {
+        match self {
+            Self::Working => "Working".to_owned(),
+            Self::Idle => "Idle".to_owned(),
+            Self::NeedsYou => "Needs you".to_owned(),
+            Self::Off(Some(machine)) => format!("{machine} is off"),
+            Self::Off(None) => "Offline".to_owned(),
+        }
+    }
+
+    /// Its word inside a line (`idle · 2 sessions`): lowercased, a machine's name kept.
+    pub fn in_line(&self) -> String {
+        match self {
+            Self::Off(Some(_)) => self.word(),
+            _ => self.word().to_lowercase(),
+        }
+    }
+}
+
+/// What the sessions a bot launched say of it: how many are open, whether one works and whether
+/// one needs the user.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Launched {
+    pub open: usize,
+    pub working: bool,
+    pub needs_you: bool,
+}
+
+impl Launched {
+    /// `idle · 2 sessions`: its bot's state, then how many of its sessions are open, when any is.
+    pub fn line(&self, status: &BotStatus) -> String {
+        match self.open {
+            0 => status.in_line(),
+            1 => format!("{} · 1 session", status.in_line()),
+            n => format!("{} · {n} sessions", status.in_line()),
+        }
+    }
+}
+
+impl Snapshot {
+    /// What the sessions the bot `id` launched say, on every machine: those that ended are not
+    /// counted.
+    pub fn launched_by_bot(&self, id: &str) -> Launched {
+        self.sessions
+            .iter()
+            .chain(&self.elsewhere)
+            .filter(|session| session.bot.as_deref() == Some(id) && !session.ended)
+            .fold(Launched::default(), |launched, session| Launched {
+                open: launched.open + 1,
+                working: launched.working || session.mark == Some(AgentState::Running),
+                needs_you: launched.needs_you || session.mark == Some(AgentState::NeedsYou),
+            })
+    }
+
+    /// Takes the bots as `bot.list` answered them.
+    pub fn set_bots(&mut self, answer: &Value) {
+        self.bots = list(answer, "bots").iter().filter_map(Bot::of).collect();
+    }
+
+    /// The bot of this id.
+    pub fn bot(&self, id: &str) -> Option<&Bot> {
+        self.bots.iter().find(|bot| bot.id == id)
+    }
+
+    /// The bot whose conversation `session` is, as a bell's item names it: of this machine
+    /// (`machine` none) by its id, of another by its id there (`a1@server`).
+    pub fn bot_of_session(&self, machine: Option<&str>, session: &str) -> Option<&Bot> {
+        self.bots
+            .iter()
+            .find(|bot| match (machine, bot.machine.as_deref()) {
+                (None, None) => bot.id == session,
+                (Some(machine), Some(its)) => {
+                    machine == its && session == elsewhere_id(machine, &bot.id)
+                }
+                _ => false,
+            })
+    }
 }
 
 /// A project with no settings file that the daemon still holds something of.
@@ -463,6 +705,8 @@ pub struct Session {
     pub live: usize,
     /// Its root can be started again on its own session (`agent.resume`).
     pub resumable: bool,
+    /// The user keeps it open: it is never closed for inactivity (`agent.pin`).
+    pub pinned: bool,
     /// Its root ended or failed: the left tree lists it in its project's "Ended" group.
     pub ended: bool,
     /// The last sign of activity of its tree, in milliseconds since the Unix epoch.
@@ -523,6 +767,25 @@ pub struct Session {
     /// It is a routine's run the user did not write to (#1893): it lives in its project's
     /// Routines tab, no row of theirs unless it needs them (`Snapshot::kept_by_routine`).
     pub routine: bool,
+    /// The bot that leads it, of any machine (`docs/bots.md`, "The sessions it launches"): its
+    /// only mark, the bot's avatar on its row. Such a session is the user's, in the sidebar like
+    /// any, with no pilot's row to sit under and nothing more said of who leads it.
+    pub bot: Option<String>,
+}
+
+impl Session {
+    /// The row as it is shown when a bot leads it: the user's own, with no pilot's row to sit
+    /// under and no `led by` or `started by` said of it (`docs/bots.md`, "The sessions it
+    /// launches"); its bot's avatar is its only mark.
+    fn led_by_bot(mut self) -> Session {
+        if self.bot.is_some() {
+            self.started_by = None;
+            self.led_by = None;
+            self.pilot = None;
+            self.led_from_elsewhere = false;
+        }
+        self
+    }
 }
 
 /// The agent of another machine that launched a child here.
@@ -1674,7 +1937,7 @@ impl Snapshot {
                         .map(|(_, what)| *what),
                     _ => None,
                 };
-                Session {
+                let row = Session {
                     title: session_title(agent, &id, answers.briefs.get(&id)),
                     project: text(agent, "project"),
                     place: agent["workspace"].as_str().map(str::to_owned),
@@ -1685,6 +1948,7 @@ impl Snapshot {
                     agents: size.max(1),
                     live,
                     resumable: agent["resumable"] == true,
+                    pinned: agent["pinned"] == true,
                     ended: ended(agent),
                     active_at,
                     exchanged_at: agent["exchanged_at"]
@@ -1726,8 +1990,10 @@ impl Snapshot {
                     own_mark: None,
                     launcher: launcher_of(agent),
                     routine: flottille_core::routine::is_run(agent),
+                    bot: agent["bot"].as_str().map(str::to_owned),
                     id,
-                }
+                };
+                row.led_by_bot()
             })
             .collect();
         // Newest first within a place.
@@ -1802,6 +2068,7 @@ impl Snapshot {
                 .collect(),
             homes: Vec::new(),
             this_machine: None,
+            bots: Vec::new(),
             routines: Vec::new(),
         };
         snapshot.carry_launched();
@@ -2048,6 +2315,7 @@ impl Snapshot {
                 agents: 1,
                 live: 1,
                 resumable: false,
+                pinned: listed.is_some_and(|listed| listed.line["pinned"] == true),
                 ended: false,
                 active_at: launched.heard_at.unwrap_or(launched.at),
                 exchanged_at: launched.at,
@@ -2086,6 +2354,7 @@ impl Snapshot {
                 own_mark: None,
                 launcher: None,
                 routine: false,
+                bot: None,
             });
         }
         self.elsewhere = added;
@@ -2161,78 +2430,83 @@ impl Snapshot {
                     })
                     .unwrap_or_default();
                 let (mark, mark_said, waits, blocked) = there.mark(off.is_none(), mark, said);
-                added.push(Session {
-                    id: elsewhere_id(name, &session.id),
-                    project: session.project.clone(),
-                    place: there.place,
-                    title: match session.title.is_empty() {
-                        true => format!("agent {}", session.id),
-                        false => session.title.clone(),
-                    },
-                    mark,
-                    mark_said,
-                    waits,
-                    needs: None,
-                    agents: 1,
-                    live: 1,
-                    resumable: false,
-                    ended: false,
-                    active_at: session.exchanged_at,
-                    exchanged_at: session.exchanged_at,
-                    ended_at: session.exchanged_at,
-                    created_at: session.created_at,
-                    commands: 0,
-                    browsers: there.browsers,
-                    started_by: None,
-                    led_by: None,
-                    runs: there.runs,
-                    pilot: session
-                        .pilot
-                        .as_deref()
-                        .filter(|pilot| ids.contains(pilot))
-                        .map(|pilot| elsewhere_id(name, pilot))
-                        .or_else(|| {
-                            // Led from a third machine: under its pilot's row, a row of that
-                            // machine. A list never puts a row under this machine's session: an
-                            // agent of this machine's sessions there are its launches, above.
-                            let (by, pilot) = session.pilot_elsewhere.as_ref()?;
-                            if by == name || Some(by.as_str()) == machines.this.as_deref() {
-                                return None;
-                            }
-                            match Some(by.as_str()) == front {
-                                true => fronted.contains(pilot.as_str()).then(|| pilot.clone()),
-                                false => listing
-                                    .get(by.as_str())
-                                    .is_some_and(|ids| ids.contains(pilot.as_str()))
-                                    .then(|| elsewhere_id(by, pilot)),
-                            }
+                added.push(
+                    Session {
+                        id: elsewhere_id(name, &session.id),
+                        project: session.project.clone(),
+                        place: there.place,
+                        title: match session.title.is_empty() {
+                            true => format!("agent {}", session.id),
+                            false => session.title.clone(),
+                        },
+                        mark,
+                        mark_said,
+                        waits,
+                        needs: None,
+                        agents: 1,
+                        live: 1,
+                        resumable: false,
+                        pinned: session.line["pinned"] == true,
+                        ended: false,
+                        active_at: session.exchanged_at,
+                        exchanged_at: session.exchanged_at,
+                        ended_at: session.exchanged_at,
+                        created_at: session.created_at,
+                        commands: 0,
+                        browsers: there.browsers,
+                        started_by: None,
+                        led_by: None,
+                        runs: there.runs,
+                        pilot: session
+                            .pilot
+                            .as_deref()
+                            .filter(|pilot| ids.contains(pilot))
+                            .map(|pilot| elsewhere_id(name, pilot))
+                            .or_else(|| {
+                                // Led from a third machine: under its pilot's row, a row of that
+                                // machine. A list never puts a row under this machine's session: an
+                                // agent of this machine's sessions there are its launches, above.
+                                let (by, pilot) = session.pilot_elsewhere.as_ref()?;
+                                if by == name || Some(by.as_str()) == machines.this.as_deref() {
+                                    return None;
+                                }
+                                match Some(by.as_str()) == front {
+                                    true => fronted.contains(pilot.as_str()).then(|| pilot.clone()),
+                                    false => listing
+                                        .get(by.as_str())
+                                        .is_some_and(|ids| ids.contains(pilot.as_str()))
+                                        .then(|| elsewhere_id(by, pilot)),
+                                }
+                            }),
+                        led_from_elsewhere: false,
+                        elsewhere: Some(Elsewhere {
+                            machine: name.to_owned(),
+                            agent: session.id.clone(),
+                            state,
+                            listed: true,
+                            offline: off.is_some(),
+                            here: machine.is_none(),
+                            look: machines
+                                .members
+                                .iter()
+                                .find(|member| member.name == name)
+                                .map(crate::machines::Member::look_words),
                         }),
-                    led_from_elsewhere: false,
-                    elsewhere: Some(Elsewhere {
-                        machine: name.to_owned(),
-                        agent: session.id.clone(),
-                        state,
-                        listed: true,
-                        offline: off.is_some(),
-                        here: machine.is_none(),
-                        look: machines
-                            .members
-                            .iter()
-                            .find(|member| member.name == name)
-                            .map(crate::machines::Member::look_words),
-                    }),
-                    tag: machine.map(str::to_owned),
-                    child_of: None,
-                    child: false,
-                    blocked,
-                    subject: there.subject,
-                    run_red: there.run_red,
-                    renamed: there.renamed,
-                    held: 0,
-                    own_mark: None,
-                    launcher: None,
-                    routine: session.routine,
-                });
+                        tag: machine.map(str::to_owned),
+                        child_of: None,
+                        child: false,
+                        blocked,
+                        subject: there.subject,
+                        run_red: there.run_red,
+                        renamed: there.renamed,
+                        held: 0,
+                        own_mark: None,
+                        launcher: None,
+                        routine: session.routine,
+                        bot: session.line["bot"].as_str().map(str::to_owned),
+                    }
+                    .led_by_bot(),
+                );
                 if !self
                     .projects
                     .iter()
@@ -2613,6 +2887,72 @@ pub fn ago(now_ms: u64, then_ms: u64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn bot_in(state: &str, machine: Option<&str>) -> Bot {
+        let mut bot = Bot::of(&json!({"id": "b1", "name": "Ada", "state": state})).unwrap();
+        bot.machine = machine.map(str::to_owned);
+        bot
+    }
+
+    #[test]
+    fn a_bot_s_status_says_the_prototype_s_words() {
+        let none = Launched::default();
+        let said = |bot: Bot, needs_you: bool, launched: Launched| {
+            let status = bot.status(needs_you, launched);
+            (status.word(), launched.line(&status))
+        };
+        assert_eq!(
+            said(bot_in("at_rest", None), false, none),
+            ("Idle".into(), "idle".into())
+        );
+        assert_eq!(
+            said(bot_in("working", None), false, none),
+            ("Working".into(), "working".into())
+        );
+        assert_eq!(
+            said(bot_in("at_rest", None), true, none),
+            ("Needs you".into(), "needs you".into())
+        );
+        assert_eq!(
+            said(bot_in("offline", Some("Server")), true, none),
+            ("Server is off".into(), "Server is off".into()),
+            "its machine's name as it is"
+        );
+    }
+
+    #[test]
+    fn a_bot_is_working_while_a_session_it_launched_works() {
+        let launched = Launched {
+            open: 1,
+            working: true,
+            needs_you: false,
+        };
+        assert_eq!(
+            bot_in("at_rest", None).status(false, launched),
+            BotStatus::Working
+        );
+    }
+
+    #[test]
+    fn a_bot_needs_you_while_a_session_it_launched_does() {
+        let launched = Launched {
+            open: 2,
+            working: true,
+            needs_you: true,
+        };
+        let status = bot_in("working", None).status(false, launched);
+        assert_eq!(status, BotStatus::NeedsYou);
+        assert_eq!(launched.line(&status), "needs you · 2 sessions");
+    }
+
+    #[test]
+    fn a_bot_s_line_counts_its_open_sessions() {
+        let one = Launched {
+            open: 1,
+            ..Launched::default()
+        };
+        assert_eq!(one.line(&BotStatus::Idle), "idle · 1 session");
+    }
 
     #[test]
     fn a_wait_on_a_pull_request_reads_its_repository() {

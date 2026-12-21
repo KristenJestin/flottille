@@ -41,6 +41,7 @@ const EVENTS: &[&str] = &[
     "agent.ended",
     "agent.failed",
     "agent.reported",
+    crate::bot_tell::TOLD,
     "vault.asked",
     "vault.ask_answered",
     "session.following_paused",
@@ -581,6 +582,16 @@ fn note(
             )?,
             None => Vec::new(),
         },
+        // What a bot tells the user is its message to them: the rest of its turns rings nothing.
+        crate::bot_tell::TOLD => add(
+            daemon,
+            event,
+            "told",
+            format!("event:{}", event.seq),
+            agent,
+            "Tells you",
+            notification::first_line(data["text"].as_str().unwrap_or_default()),
+        )?,
         "vault.asked" => add(
             daemon,
             event,

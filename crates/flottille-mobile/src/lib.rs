@@ -12,6 +12,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod bot;
 mod join;
 mod keys;
 mod link;
@@ -21,6 +22,7 @@ mod start;
 mod tunnel;
 mod view;
 
+pub use bot::{BotChanges, BotSettings, MemoryEntry};
 pub use join::{HubCard, hub_card};
 pub use keys::Sealer;
 pub use mobile::{Batch, Core, Event, Listener, Picture, Quote, Reply};
@@ -28,9 +30,10 @@ pub use panic::{PANIC_FILE, keep_panics, last_panic};
 pub use start::{StartAgent, StartChoices, StartPlace, StartRepository};
 pub use tunnel::{Opened, TunnelEnd, TunnelView};
 pub use view::{
-    ArgumentView, AskOption, AskQuestion, AskView, ChildView, ConversationView, DismissedView,
-    Entry, FileLink, ListedProjectView, MachineView, MemberView, NoticeView, ProjectView,
-    RequestView, RunView, SessionView, SubjectView, ViewState, WorkspaceView,
+    ArgumentView, AskOption, AskQuestion, AskView, BotView, ChildView, ConversationView,
+    DismissedView, Entry, FileLink, ListedProjectView, MachineView, MemberView, NoticeView,
+    ProjectView, RequestView, RunView, SessionView, SubjectView, TaskSessionView, TaskView,
+    ViewState, WorkspaceView,
 };
 
 /// Why the core could not do what it was asked: a sentence for the user.

@@ -140,6 +140,11 @@ pub enum MachineMessage {
     /// sessions and again when they change, kept by the receiver beside them. A message of its own
     /// for the reason of `projects`. Answered `{}`, or refused.
     Pilots(crate::PilotList),
+    /// The sender's bots, light (`docs/bots.md`, "Machines are one"): sent by a runner after its
+    /// sessions and again when they change, kept by the receiver beside them, which lists them
+    /// with its own and says them `offline` while the sender is off. A message of its own for the
+    /// reason of `projects`. Answered `{}`, or refused.
+    Bots(crate::BotList),
     /// What the sender's routines hold for the user: the sessions of its list that are routines'
     /// runs, and each project's runs under way and results not opened (#1893). Sent by a runner
     /// after its sessions and again when they change, kept by the receiver beside them. A message
@@ -156,6 +161,12 @@ pub enum MachineMessage {
     /// answered, and idempotent (a session ended already is answered as closed). Answered `{}`,
     /// `{"later": why}`, or refused.
     Close(Box<crate::Request>),
+    /// What the user wrote to a session or a bot of the receiver while it was off
+    /// ([`crate::KEPT_WRITES`]), signed by their device and kept by the sender: sent once it links
+    /// again, kept until it is answered, and served once (a message that names its delivery is
+    /// stored once). Answered `{}`, `{"later": why}`, or refused. A machine of before refuses it
+    /// as a kind it does not know: it is then dropped and said, as any message refused.
+    Write(Box<crate::Request>),
     /// The ghosts of the receiver's sessions, asked once a link by a machine that shows them
     /// (`docs/remote.md`, "Machines are one"): each from after the last event the sender holds of
     /// it. Answered `{}`, then, on the same stream, a [`crate::GhostNews`] a frame for as long as
@@ -238,6 +249,76 @@ pub struct Call {
     /// (`docs/remote.md`, "Machines are one"). Left out by a machine of before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
+    /// The caller is a bot (`docs/bots.md`, "Its scope"): the projects it covers,
+    /// its leave on the receiver as on its own machine. Left out for a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotScope>,
+}
+
+/// A bot's scope as a call carries it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotScope {
+    /// What a machine of an earlier 0.7 build reads as the bot's home project, which it covers
+    /// and requires: a project of the scope, said for it alone and read by none here (a bot has no
+    /// home since #2072). Empty when no project is known.
+    #[serde(rename = "home", default, skip_serializing_if = "String::is_empty")]
+    pub home_of_before: String,
+    /// It covers every project, as they are registered.
+    #[serde(default)]
+    pub all: bool,
+    /// The projects it covers, when not all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<String>,
+    /// With an `agent_stop`, the bot's open tasks the session it ends serves: the session writes
+    /// its handoff for them before it ends (#2077). Left out otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<BotTaskRef>,
+}
+
+/// A bot's task, as a call names it: its id on the bot's machine and its title.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotTaskRef {
+    pub id: u64,
+    pub title: String,
+}
+
+/// The most projects a bot's scope carried in a call names.
+pub const MOST_SCOPE_PROJECTS: usize = 256;
+
+/// The most tasks a bot's call names, and the longest title of one, in characters.
+pub const MOST_TASKS: usize = 64;
+pub const TASK_TITLE_LIMIT: usize = 120;
+
+impl BotScope {
+    /// Whether another machine's bot scope is one to take: within bounds, each name one line.
+    pub fn check(&self) -> Result<(), String> {
+        let line = |name: &str| {
+            !name.trim().is_empty()
+                && name.chars().count() <= 64
+                && !name.contains(char::is_control)
+        };
+        if self.projects.len() > MOST_SCOPE_PROJECTS
+            || !(self.home_of_before.is_empty() || line(&self.home_of_before))
+            || !self.projects.iter().all(|project| line(project))
+        {
+            return Err(format!(
+                "a bot's scope names {MOST_SCOPE_PROJECTS} projects at most, each by one line of \
+                 64 characters at most"
+            ));
+        }
+        let title = |title: &str| {
+            title.chars().count() <= TASK_TITLE_LIMIT && !title.contains(char::is_control)
+        };
+        if self.tasks.len() > MOST_TASKS || !self.tasks.iter().all(|task| title(&task.title)) {
+            return Err(format!(
+                "a bot's call names {MOST_TASKS} tasks at most, each titled by one line of \
+                 {TASK_TITLE_LIMIT} characters at most"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A launch another machine asks for one of its agents.
@@ -304,6 +385,14 @@ pub struct LaunchAsk {
     /// whose launch runs on the receiver's active account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The caller is a bot (`docs/bots.md`, "The sessions it launches"): the session it leads
+    /// wakes it as one of its machine's does. Left out for any other caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotScope>,
+    /// The bot's task the session serves, by its id on the bot's machine: what the bot held for
+    /// that task since its last session was stopped goes to it (#2077). Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<u64>,
 }
 
 fn is_zero(depth: &u32) -> bool {
@@ -1405,6 +1494,23 @@ fn answer(answered: Result<Value, String>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_scope_reads_both_ways_with_a_machine_of_an_earlier_build() {
+        // An earlier 0.7 build says the bot's home, covered, and requires it.
+        let before = serde_json::json!({"home": "app", "projects": ["app", "site"]});
+        let read: BotScope = serde_json::from_value(before).unwrap();
+        assert_eq!(read.check(), Ok(()));
+        assert_eq!(read.projects, ["app", "site"]);
+        let said = serde_json::to_value(&read).unwrap();
+        assert_eq!(said["home"], "app", "{said}");
+        let none = BotScope {
+            all: true,
+            ..BotScope::default()
+        };
+        assert_eq!(none.check(), Ok(()));
+        assert!(serde_json::to_value(&none).unwrap().get("home").is_none());
+    }
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()

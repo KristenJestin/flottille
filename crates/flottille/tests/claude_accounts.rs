@@ -554,3 +554,29 @@ fn the_compactor_and_the_reading_of_the_models_run_on_the_active_account() {
         assert_eq!(folder, work.to_str().unwrap(), "{folders:?}");
     }
 }
+
+#[test]
+fn an_account_a_bot_runs_on_cannot_be_removed() {
+    let user = User::with_fake_claude();
+    project(&user);
+    let work = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &work);
+    activate(&user, "Work 1");
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+
+    let (_, message) = user
+        .call(
+            "provider.remove_account",
+            json!({"provider": "claude", "name": "Work 1"}),
+        )
+        .unwrap_err();
+
+    assert!(message.contains("in use by"), "{message}");
+    assert!(message.contains(&id), "{message}");
+}

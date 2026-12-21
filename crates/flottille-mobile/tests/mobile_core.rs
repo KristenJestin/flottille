@@ -23,7 +23,8 @@ use flottille_link::{
     Requests, Role, Tls, ToDevice, arrive,
 };
 use flottille_mobile::{
-    Batch, Core, Listener, MobileError, Picture, Quote, Reply, Sealer, ViewState, hub_card,
+    Batch, BotChanges, Core, Listener, MobileError, Picture, Quote, Reply, Sealer, ViewState,
+    hub_card,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -2519,6 +2520,42 @@ async fn the_mode_is_switched_and_stop_interrupts_the_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_switch_pins_and_unpins_a_root_session_through_agent_pin() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    for pinned in [true, false] {
+        phone
+            .pin("server".to_owned(), "a1".to_owned(), pinned)
+            .await
+            .unwrap();
+    }
+    let pins: Vec<Value> = place
+        .runner
+        .taken("agent.pin")
+        .iter()
+        .map(params_of)
+        .collect();
+    assert_eq!(
+        pins,
+        [
+            json!({"agent": "a1", "pinned": true}),
+            json!({"agent": "a1", "pinned": false})
+        ]
+    );
+
+    // A child is the machine's to refuse, in its words.
+    place
+        .runner
+        .refuse("agent.pin", "only a root session can be pinned");
+    let why = phone
+        .pin("server".to_owned(), "c1".to_owned(), true)
+        .await
+        .unwrap_err();
+    assert!(why.to_string().contains("only a root session"), "{why}");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_child_s_conversation_is_a_child_s_and_the_tree_is_read() {
     let place = Place::new().await;
     place.runner.show(
@@ -4802,6 +4839,520 @@ async fn a_file_of_a_message_is_copied_to_the_phone_with_agent_file() {
     assert_eq!(
         params_of(&asked[0]),
         json!({"agent": "a1", "shown": 7, "offset": 0})
+    );
+    place.served.stop().await;
+}
+
+/// A bot of the runner's, as `bot.list` gives it (`docs/protocol.md`, "The bot methods").
+fn ada(default: bool) -> Value {
+    json!({"id": "b1", "name": "Ada", "role": "", "look": {"colour": "#4f8cf7"}, "mode": "ask",
+        "models": {"sessions": null, "helpers": null}, "home": "app", "scope": "all",
+        "machine": null, "default": default, "state": "at_rest", "created_at": 1,
+        "updated_at": 1})
+}
+
+/// The phone linked to a runner whose bot is Ada, its page followed.
+async fn on_ada_s_page(place: &Place) -> (Arc<Core>, Arc<Taken>) {
+    place
+        .runner
+        .answer("bot.list", json!({"bots": [ada(true)]}));
+    place.runner.show(
+        json!({"id": "b1", "title": "", "parent": null, "state": "idle", "gate_mode": "ask"}),
+        None,
+    );
+    place.runner.answer(
+        "agent.tree",
+        tree_of(
+            json!([{"agent": {"id": "b1", "parent": null}, "doing": "idle",
+            "waiting_on": null, "needs_user": false, "questions": []}]),
+        ),
+    );
+    place
+        .runner
+        .answer("bot.tasks", json!({"bot": "b1", "open": [], "history": []}));
+    let (phone, taken) = place.linked().await;
+    until(&phone, "Ada listed", |view| !view.bots.is_empty()).await;
+    phone
+        .follow("server".to_owned(), "b1".to_owned())
+        .await
+        .unwrap();
+    (phone, taken)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_view_state_lists_the_bots_and_marks_the_default() {
+    let place = Place::new().await;
+    place
+        .runner
+        .answer("bot.list", json!({"bots": [ada(true)]}));
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "Ada listed", |view| !view.bots.is_empty()).await;
+    let bot = &view.bots[0];
+    assert_eq!(
+        (
+            bot.machine.as_str(),
+            bot.bot.as_str(),
+            bot.name.as_str(),
+            bot.state.as_str(),
+            bot.default
+        ),
+        ("server", "b1", "Ada", "at_rest", true)
+    );
+
+    // A bot made at the desk comes whole: its machine's list is read again.
+    let mut bea = ada(false);
+    bea["id"] = json!("b2");
+    bea["name"] = json!("Bea");
+    bea["look"] = json!({"icon": "rocket"});
+    bea["created_at"] = json!(2);
+    place
+        .runner
+        .answer("bot.list", json!({"bots": [ada(true), bea]}));
+    place.runner.emit(
+        "bot.created",
+        json!({"bot": "b2", "name": "Bea", "agent": "b2"}),
+    );
+    let view = until(&phone, "Bea's look", |view| {
+        view.bots.len() == 2 && view.bots[1].icon == "rocket"
+    })
+    .await;
+    assert_eq!(view.bots[1].name, "Bea");
+
+    // A turn starts: the row says it.
+    place
+        .runner
+        .emit("bot.state", json!({"bot": "b1", "state": "working"}));
+    until(&phone, "Ada working", |view| {
+        view.bots[0].state == "working"
+    })
+    .await;
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_from_the_phone_reaches_the_bot_and_its_reply_streams_in() {
+    let place = Place::new().await;
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    let view = phone.view();
+    let page = the_page(&view);
+    assert!(page.bot);
+    assert_eq!(page.title, "Ada");
+
+    phone
+        .send_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            "Ship the export".to_owned(),
+            vec![],
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("bot.send")[0]),
+        json!({"bot": "b1", "message": "Ship the export"})
+    );
+    assert!(place.runner.taken("agent.send").is_empty());
+
+    place.runner.emit(
+        "agent.prompted",
+        json!({"agent": "b1", "text": "Ship the export"}),
+    );
+    place
+        .runner
+        .emit("bot.state", json!({"bot": "b1", "state": "working"}));
+    for piece in ["On it", ", I split it in two."] {
+        place.runner.emit(
+            "agent.message",
+            json!({"agent": "b1", "text": piece, "message_id": "m1"}),
+        );
+    }
+    let view = until(&phone, "the reply streamed in", |view| {
+        view.conversation.as_ref().is_some_and(|page| {
+            page.entries
+                .last()
+                .is_some_and(|entry| entry.text == "On it, I split it in two.")
+        })
+    })
+    .await;
+    assert!(the_page(&view).working);
+
+    // The limits of a message hold as they do for a session's.
+    let why = phone
+        .send_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            " ".to_owned(),
+            vec![],
+            vec![],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(why.to_string(), "the message is empty");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ask_card_answered_on_the_phone_answers_the_bot_s_ask() {
+    let place = Place::new().await;
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    let asked = place.runner.emit(
+        "agent.asked",
+        json!({"agent": "b1", "to": "user", "question": "Merge #7?",
+            "questions": [{"question": "Merge #7?",
+                "options": [{"label": "Merge"}, {"label": "Wait"}]}]}),
+    );
+    let view = until(&phone, "the bot's ask", |view| !view.asks.is_empty()).await;
+    assert_eq!(
+        (view.asks[0].agent.as_str(), view.asks[0].asked),
+        ("b1", asked)
+    );
+    assert_eq!(view.bots[0].waiting, 1);
+
+    phone
+        .answer_ask(
+            "server".to_owned(),
+            "b1".to_owned(),
+            asked,
+            vec![Reply {
+                choices: vec!["Merge".to_owned()],
+                text: String::new(),
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("agent.answer")[0]),
+        json!({"agent": "b1", "question": asked, "answers": [{"choices": ["Merge"]}]})
+    );
+    place
+        .runner
+        .emit("agent.answered", json!({"agent": "b1", "asked": asked}));
+    let view = until(&phone, "the ask answered", |view| view.asks.is_empty()).await;
+    assert_eq!(view.bots[0].waiting, 0);
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_added_by_the_bot_appears_in_the_phone_s_light_list() {
+    let place = Place::new().await;
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    assert_eq!(
+        params_of(&place.runner.taken("bot.tasks")[0]),
+        json!({"bot": "b1"})
+    );
+    let view = phone.view();
+    assert!(the_page(&view).tasks_read && the_page(&view).tasks.is_empty());
+
+    place.runner.emit(
+        "bot_task.changed",
+        json!({"bot": "b1", "agent": "b1", "task": {"id": 3, "bot": "b1",
+            "title": "Add the export", "state": "in_progress",
+            "sessions": [{"id": "s1", "title": "Export", "state": "working", "machine": null,
+                "pull_request": null}],
+            "pull": null, "ticket": null, "proof": null, "reason": null,
+            "created_at": 5, "updated_at": 5}}),
+    );
+    place.runner.emit(
+        "bot.task_card",
+        json!({"agent": "b1", "task": 3, "title": "Add the export"}),
+    );
+    let view = until(&phone, "the task and its card", |view| {
+        view.conversation
+            .as_ref()
+            .is_some_and(|page| !page.tasks.is_empty() && !page.entries.is_empty())
+    })
+    .await;
+    let page = the_page(&view);
+    let task = &page.tasks[0];
+    assert_eq!(
+        (task.title.as_str(), task.said.as_str(), task.open),
+        ("Add the export", "In progress", true)
+    );
+    assert_eq!(
+        (
+            task.sessions[0].machine.as_str(),
+            task.sessions[0].agent.as_str()
+        ),
+        ("server", "s1")
+    );
+    assert_eq!(
+        (page.entries[0].kind.as_str(), page.entries[0].task),
+        ("task", 3)
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_for_a_bot_s_question_carries_its_kind_and_ids_only() {
+    let place = Place::new().await;
+    place
+        .runner
+        .answer("bot.list", json!({"bots": [ada(false)]}));
+    place.runner.answer(
+        "notifications.list",
+        json!({"notifications": [{"id": 4, "at": 1, "kind": "question", "session": "b1",
+            "project": "app", "workspace": null, "title": "Ada asks you",
+            "excerpt": "Merge #7?", "read_at": null, "resolved": false, "needs_you": true,
+            "request": null}],
+            "unread": {"needs_you": 1, "new": 0}}),
+    );
+    let (phone, _taken) = place.linked().await;
+    // Only a kind and ids ride through the hub: a title would be refused on both sides.
+    assert!(
+        serde_json::from_value::<flottille_link::Notice>(
+            json!({"kind": "question", "notification": 4, "session": "b1", "title": "Ada"})
+        )
+        .is_err()
+    );
+    place
+        .runner
+        .notify(json!({"kind": "question", "notification": 4, "session": "b1"}))
+        .await;
+    let view = until(&phone, "the notice", |view| !view.notices.is_empty()).await;
+    let notice = &view.notices[0];
+    assert_eq!(
+        (
+            notice.kind.as_str(),
+            notice.notification,
+            notice.session.as_str()
+        ),
+        ("question", 4, "b1")
+    );
+    // Its words are read from the bot's machine, and its session is the bot whose page it opens.
+    assert_eq!(notice.title, "Ada asks you");
+    assert!(view.bots.iter().any(|bot| bot.bot == notice.session));
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_s_picture_is_read_from_its_machine() {
+    let place = Place::new().await;
+    let mut pictured = ada(false);
+    pictured["look"] = json!({"picture": true});
+    place
+        .runner
+        .answer("bot.list", json!({"bots": [pictured.clone()]}));
+    pictured["picture"] = json!(base64::engine::general_purpose::STANDARD.encode(png()));
+    place.runner.answer("bot.show", json!({"bot": pictured}));
+    let (phone, _taken) = place.linked().await;
+    let view = until(&phone, "Ada listed", |view| !view.bots.is_empty()).await;
+    assert!(view.bots[0].picture);
+    let bytes = phone
+        .bot_picture("server".to_owned(), "b1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(bytes, png());
+    assert_eq!(
+        params_of(&place.runner.taken("bot.show")[0]),
+        json!({"bot": "b1"})
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
+    let place = Place::new().await;
+    let mut shown = ada(false);
+    shown["role"] = json!("Review what I name.");
+    shown["mode"] = json!("auto");
+    shown["scope"] = json!(["app", "site"]);
+    shown["stale_days"] = json!(5);
+    shown["ceiling"] = json!(120000);
+    shown["models"] = json!({"bot": "opus", "sessions": null, "helpers": "haiku",
+        "bot_effort": "high"});
+    place.runner.answer("bot.show", json!({"bot": shown}));
+    let (phone, _taken) = place.linked().await;
+    let settings = phone
+        .bot_settings("server".to_owned(), "b1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("bot.show")[0]),
+        json!({"bot": "b1"})
+    );
+    assert_eq!(settings.name, "Ada");
+    assert_eq!(settings.role, "Review what I name.");
+    assert_eq!(settings.mode, "auto");
+    assert_eq!(settings.scope, ["app", "site"]);
+    assert!(!settings.all_projects);
+    assert_eq!((settings.stale_days, settings.ceiling), (5, 120000));
+    assert_eq!(
+        (
+            settings.bot_model.as_str(),
+            settings.bot_effort.as_str(),
+            settings.sessions_model.as_str(),
+            settings.helpers_model.as_str()
+        ),
+        ("opus", "high", "", "haiku"),
+        "a model left alone is empty"
+    );
+    assert_eq!(settings.machine, "server", "none named: the machine asked");
+
+    // What the user changed, and nothing else.
+    phone
+        .set_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            BotChanges {
+                name: Some("Ada Two".to_owned()),
+                all_projects: Some(true),
+                stale_days: Some(7),
+                ..BotChanges::default()
+            },
+        )
+        .await
+        .unwrap();
+    phone
+        .set_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            BotChanges {
+                scope: Some(vec!["app".to_owned()]),
+                mode: Some("ask".to_owned()),
+                role: Some(String::new()),
+                ceiling: Some(60000),
+                ..BotChanges::default()
+            },
+        )
+        .await
+        .unwrap();
+    phone
+        .set_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            BotChanges {
+                show_work: Some(true),
+                default: Some(true),
+                ..BotChanges::default()
+            },
+        )
+        .await
+        .unwrap();
+    let sets: Vec<Value> = place
+        .runner
+        .taken("bot.set")
+        .iter()
+        .map(params_of)
+        .collect();
+    assert_eq!(
+        sets,
+        [
+            json!({"bot": "b1", "name": "Ada Two", "scope": "all", "stale_days": 7}),
+            json!({"bot": "b1", "scope": ["app"], "mode": "ask", "role": "", "ceiling": 60000}),
+            json!({"bot": "b1", "show_work": true, "default": true}),
+        ]
+    );
+
+    // Refused in its machine's words.
+    place
+        .runner
+        .refuse("bot.set", "there is no project nowhere");
+    let why = phone
+        .set_bot(
+            "server".to_owned(),
+            "b1".to_owned(),
+            BotChanges {
+                scope: Some(vec!["nowhere".to_owned()]),
+                ..BotChanges::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(why.to_string().contains("no project nowhere"), "{why}");
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_s_notebook_is_read_with_bot_notebook() {
+    let place = Place::new().await;
+    place.runner.answer(
+        "bot.notebook",
+        json!({"bot": "b1", "text": "## Now\nThe export waits on a review."}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let text = phone
+        .bot_notebook("server".to_owned(), "b1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(text, "## Now\nThe export waits on a review.");
+    assert_eq!(
+        params_of(&place.runner.taken("bot.notebook")[0]),
+        json!({"bot": "b1"})
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_s_memory_is_listed_and_an_entry_removed() {
+    let place = Place::new().await;
+    place.runner.answer(
+        "memory.list",
+        json!({"entries": [
+            {"id": "m1", "scope": "bot", "bot": "b1", "type": "decision",
+                "title": "Reviews go to the author", "body": "Never to the channel.",
+                "at": 1000, "state": "current"},
+            {"id": "m2", "scope": "bot", "bot": "b1", "type": "fact",
+                "title": "The export is weekly", "body": "", "at": 2000, "state": "current"}],
+            "cursor": null}),
+    );
+    let (phone, _taken) = place.linked().await;
+    let entries = phone
+        .bot_memory("server".to_owned(), "b1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("memory.list")[0]),
+        json!({"bot": "b1", "state": "all", "limit": 50})
+    );
+    let said: Vec<(&str, &str, &str, &str, u64)> = entries
+        .iter()
+        .map(|e| {
+            (
+                e.id.as_str(),
+                e.kind.as_str(),
+                e.title.as_str(),
+                e.body.as_str(),
+                e.at,
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                "m1",
+                "decision",
+                "Reviews go to the author",
+                "Never to the channel.",
+                1000
+            ),
+            ("m2", "fact", "The export is weekly", "", 2000),
+        ]
+    );
+
+    phone
+        .remove_memory("server".to_owned(), "m1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("memory.remove")[0]),
+        json!({"id": "m1"})
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_is_removed_with_bot_remove() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    phone
+        .remove_bot("server".to_owned(), "b1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        params_of(&place.runner.taken("bot.remove")[0]),
+        json!({"bot": "b1"})
     );
     place.served.stop().await;
 }

@@ -14,8 +14,9 @@ agents that it must build in is in [`reference/orchestration.md`](reference/orch
 what the MCP protocol and its main client do today, and the rules Flottille's two MCP doors follow
 because of it, are in [`reference/mcp.md`](reference/mcp.md), how the daemon waits for and ends
 its children is in [`reference/processes.md`](reference/processes.md), what the daemon says and
-does when it stops answering is in [`reference/daemon.md`](reference/daemon.md), and what is known
-about the window toolkit is in [`reference/gpui.md`](reference/gpui.md).
+does when it stops answering is in [`reference/daemon.md`](reference/daemon.md), what is known
+about the window toolkit is in [`reference/gpui.md`](reference/gpui.md), and how another program
+shows a bot's face is in [`reference/face.md`](reference/face.md).
 
 ## 1. What Flottille is, and what it is not
 
@@ -285,7 +286,7 @@ Flottille's own tools:
   answer, which answers that ask alone, the card then folded to the answers in the conversation,
   where it was asked) or a message of the
   user written after it (which answers every question open then), or its session is replaced or
-  resumed. A parent or a pilot reads a several-question ask numbered, and answers it in words.
+  resumed (but for a bot's compaction, whose new session waits on them: `docs/bots.md`). A parent or a pilot reads a several-question ask numbered, and answers it in words.
   `ask_user` and `ask_parent`, the names it replaced, are answered for one release, routed as
   `ask` is.
 - `approval_answer {request_id, decision: forward | deny, why}`: answer a request held for the
@@ -453,7 +454,9 @@ session, told its process died and its last turn was cut, and its conversation i
 counts against the limit all the same, even one while it loads the session. A new session starts
 only when the agent says its session is gone (lost or unreadable: any other failure to load it
 keeps the session and fails the agent, to be resumed) or the agent is stuck, and then from its first message, a summary of its conversation when a compactor is set (§5.8)
-and its latest messages word for word (`docs/agents.md`, "A death", "Replacement").
+and its latest messages word for word (`docs/agents.md`, "A death", "Replacement"); a bot's,
+from its last checkpoint and the user's most recent messages within their budget, unseen
+(`docs/bots.md`, "Its compaction").
 
 A restart resumes the sessions as they were: one at rest gets no prompt, and nothing already
 delivered is delivered again, a first message given again to a compaction's new session
@@ -540,10 +543,18 @@ When it is on, the daemon ends a root that is between turns and had **no activit
 days** in its whole tree: no event of its conversation (a turn, a tool call, a message of the
 user's), no delivery made or sent, no command started or ended, no request asked or answered
 (`docs/events.md` has the events; the three the daemon says on its own, `agent.tools_outdated`,
-`agent.tools_reload` and `agent.released`, do not count). Nothing new is recorded for it: the latest of those is the
+`agent.tools_reload` and `agent.released`, do not count, nor does the user pinning or unpinning
+it, `agent.pinned`). Nothing new is recorded for it: the latest of those is the
 session's last activity. **A session with anything pending or running is never ended, whatever
 the dates**: a turn running, a message queued, a command running, a request or a question
 waiting for an answer, a subscription or a timer pending anywhere in its tree.
+
+**A pinned session is never ended**, whatever its dates (#1957): the user pins a root to keep it
+open, "Stays open: never closed for inactivity" in its menus (the sidebar row's and the page's
+"Session actions", the phone's session page's, #1977), or `agent.pin` (`flottille agent pin`,
+`docs/protocol.md`). A small pin follows its title on its row, the phone's too, and its Agents panel says it once. The pin is the root's own, kept across
+restarts, and only the user sets it; a child is refused, it ends with its root. A pinned session
+still ends by the user's "End session", as any session.
 
 It ends the session as the user's "End session" does (`agent.stop`: the tree under it, the
 commands it ran, what was queued; the workspaces stay), with the reason `inactive for N days`:
@@ -584,7 +595,9 @@ agent wrote is data.
    its notice not seen yet. Or when the user asks (`agent.compact`, `flottille agent compact`, the
    session's menu), at once between turns or once the turn ended, whatever the sizes; one asked
    while the compactor works is refused. The tokens kept word for word (50,000 at most) are never
-   more than a quarter of the size that compacts the agent.
+   more than a quarter of the size that compacts the agent. A bot compacts its own way, at a
+   ceiling of its own in tokens whatever its window, 120,000 by default (`docs/bots.md`, "Its
+   compaction"); a session's threshold and maximum size are not changed by it.
 2. **The summary**: the compactor is given the conversation since the last compaction as Flottille
    recorded it, thinking left out and each tool's input and result cut to its first 500
    characters; the previous summary, to update rather than start over; and what only Flottille
@@ -649,6 +662,17 @@ agent wrote is data.
    (70 % by default, 50 % to 95 %): #405 asked for its own, at 90 %, and was built on this one
    rather than add a second. The triggers around the cache's expiry stay the compactor's, when
    one is chosen: a handoff would read the whole history again at full price.
+8. **A bot** is compacted its own way, invisibly (`docs/bots.md`, "Its compaction"): with
+   **Automatic** on, past the threshold or the maximum size of 1, but only at rest at the end of a
+   turn with nothing waiting for it, never in a turn, and with no compaction model needed: a
+   turn of its own that nobody sees files its memory, updates its notebook and its tasks and
+   writes its checkpoint in fixed sections; its new session starts from its instructions and
+   notebook, the checkpoint, the user's most recent messages word for word within a budget (a
+   share of its window) and its latest messages; its `history` searches the exact earlier text. The conversation shows nothing of it,
+   and a failure changes nothing. Its cache is not let go cold on a whole context: a bot at rest
+   whose context is worth it (a third of the size that compacts it) compacts the same way the
+   margin of 6 before its cache expires, and when the daemon stops, once everything else stopped,
+   90 seconds in all, the bots in parallel, a client waiting for the daemon to go meanwhile.
 
 ### 5.9 A spent quota
 
@@ -1172,6 +1196,11 @@ who asked:
   another session"). The one exception is a session the agent itself started as `led`, which it
   pilots: that one is its own to end, judged as any call in the tree's mode. A session the user
   opened, or a `handed` one, stays the user's.
+  **A bot's scope is its leave** (`docs/bots.md`, "Its scope"): inside the projects it covers, a
+  bot reads, writes to and ends every root session with no leave per pair, each call judged in
+  its mode as a session's own (ending one it did not launch included, never held every time);
+  a call naming a project or a session outside it is refused before anything is asked. The
+  gate's requests stay the user's: a bot answers none.
 - **A child's request is held by its parent**, as a `child-asks` delivery. The parent denies it or
   forwards it with one sentence of why (`approval_answer`); forwarding passes it to the parent's
   own parent, one level at a time, and from the root to the user, with every reason given on the
@@ -1265,8 +1294,10 @@ it and proposes a change of this machine's with `project {action: about | set_ab
 values of all machines with `set_about {all: true}`, which only the user allows, in every mode
 (`tools.md`, "The project"). It comes before
 the rules, in the part every project shares, so that every agent and every child has it, and what
-a lead writes for another agent follows it. **How to work** is the user's: a default text, the user's own for all
-projects, with a project's own added after them (`projects.md`, "Rules"). The global rules sit in
+a lead writes for another agent follows it; but a session a bot launched, which works for the bot
+and does not address the user, is never given it (`bots.md`, "The sessions it launches").
+**How to work** is the user's: a default text, the user's own for all projects, with a project's
+own added after them (`projects.md`, "Rules"). The global rules sit in
 the base, before the boundary, where every project shares them; a project's own sit just after the
 per-session part,
 since they would otherwise make the shared part differ from one project to the next. Alongside, the
@@ -1278,6 +1309,12 @@ user keeps out of the repository).
 After the per-session part, before the project layer, comes the list of the project's **skills** (texts an agent reads
 with the tool `skill_read`: what knowledge skills hold in other tools): a name and one line each,
 never the content (`skills.md`).
+
+**The instructions and the tools are the same at every start of a conversation**, byte for byte,
+until it is compacted or the user changes what they are made of (a role, a rule, a project's
+forge): a process released after its idle minutes and started again resumes on the very system
+prompt its cache holds. What varies from one start to the next is never in it but given in a
+prompt: the digest of the memory (`memory.md`), a bot's notebook (`bots.md`, "Its notebook").
 
 A project's **commands** (`commands.md`) are what slash commands hold in other tools, see
 `reference/multi-repo-case.md`: `/name` sends a command's instructions, after a header that says

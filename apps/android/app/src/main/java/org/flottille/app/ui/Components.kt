@@ -3,6 +3,7 @@ package org.flottille.app.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -401,6 +404,42 @@ fun Sheet(
                 }
                 content()
             }
+        }
+    }
+}
+
+/**
+ * A switch with its label before it, always visible: the whole row is the control. Its track's
+ * and its thumb's colours and its thumb move over [Motion.PANEL] when it turns on or off; the row's fill fades over
+ * [Motion.HOVER] as it is pressed. [tag] names it for the tests.
+ */
+@Composable
+fun SwitchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit, tag: String, modifier: Modifier = Modifier) {
+    val palette = LocalPalette.current
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val fill by animateColorAsState(if (pressed) palette.hover else palette.hover.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "switch row fill")
+    val track by animateColorAsState(if (on) palette.acc else palette.line2, Motion.spec(Motion.PANEL), label = "switch track")
+    val thumb by animateDpAsState(if (on) 18.dp else 2.dp, Motion.spec(Motion.PANEL), label = "switch thumb")
+    val knob by animateColorAsState(if (on) palette.onAcc else palette.text, Motion.spec(Motion.PANEL), label = "switch knob")
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(fill)
+            .toggleable(value = on, interactionSource = source, indication = null, role = Role.Switch, onValueChange = onChange)
+            .testTag(tag)
+            .padding(horizontal = Space.Xl - Space.Xs, vertical = Space.Md),
+        horizontalArrangement = Arrangement.spacedBy(Space.Md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label(text, Modifier.weight(1f))
+        Box(Modifier.size(width = 40.dp, height = 24.dp).background(track, CircleShape)) {
+            Box(
+                Modifier
+                    .offset(x = thumb, y = 2.dp)
+                    .size(20.dp)
+                    .background(knob, CircleShape),
+            )
         }
     }
 }

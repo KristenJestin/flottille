@@ -27,6 +27,16 @@ mod window_any_machine;
 mod window_appearance;
 #[path = "../window_blocked.rs"]
 mod window_blocked;
+#[path = "../window_bot_dialogs.rs"]
+mod window_bot_dialogs;
+#[path = "../window_bot_face.rs"]
+mod window_bot_face;
+#[path = "../window_bot_sessions.rs"]
+mod window_bot_sessions;
+#[path = "../window_bots.rs"]
+mod window_bots;
+#[path = "../window_bots_section.rs"]
+mod window_bots_section;
 #[path = "../window_centre.rs"]
 mod window_centre;
 #[path = "../window_clicks.rs"]

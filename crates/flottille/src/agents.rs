@@ -208,8 +208,39 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
     Ok(json!({"agent": agent.to_json(), "after": after, "delivery": delivery}))
 }
 
+/// The `agent.*` methods a bot's agent record answers: those of its conversation's page. The
+/// others act on a session, which a bot is not (no stop, no resume, no rename): its own are
+/// `bot.*`.
+const A_BOTS: [&str; 10] = [
+    "agent.show",
+    // Its page reads its tree: the bot's record alone, parent of nothing.
+    "agent.tree",
+    "agent.image",
+    "agent.file",
+    "agent.read",
+    "agent.status",
+    "agent.cancel",
+    "agent.unqueue",
+    "agent.send_now",
+    "agent.answer",
+];
+
 /// Answers an `agent.*` request.
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
+    if !A_BOTS.contains(&method)
+        && let Some(id) = params["agent"].as_str()
+        && crate::bots::is_bot(&daemon, id)
+    {
+        return Err(Failure::new(
+            "not-found",
+            format!("there is no agent {id}: it is a bot, driven with bot.*"),
+        ));
+    }
+    serve(daemon, method, params).await
+}
+
+/// Answers an `agent.*` request of a session, or of a bot's agent record when `bots` asks.
+pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     let daemon = &daemon;
     match method {
         // `agent.run` is the name it had before the pilot door; both stay.
@@ -217,6 +248,14 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.upload" => crate::uploads::chunk(daemon, params).await,
         "agent.send" => {
             let mut asked: AgentSend = serde_json::from_value(params)?;
+            if let Some(delivery) = &asked.delivery
+                && !user_delivery(delivery)
+            {
+                return Err(Failure::new(
+                    "invalid-params",
+                    "`delivery` is `user-` and hexadecimal digits",
+                ));
+            }
             let agent = find(daemon, &asked.agent)?;
             // Its launcher talks to a child: the user answers what it asks (`agent.answer`) and
             // has no input (#1537).
@@ -281,7 +320,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 daemon,
                 &agent.id,
                 "user",
-                None,
+                asked.delivery.clone(),
                 &message,
                 approval::BETWEEN_TURNS,
                 images.clone(),
@@ -496,6 +535,40 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             }
             Ok(json!({"agent": agent.to_json()}))
         }
+        "agent.pin" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Pin {
+                agent: String,
+                pinned: bool,
+            }
+            let asked: Pin = serde_json::from_value(params)?;
+            let agent = find(daemon, &asked.agent)?;
+            // A child ends with its root: only a root is kept open.
+            if agent.is_child() {
+                return Err(Failure::refused("only a root session can be pinned"));
+            }
+            if agent.pinned != asked.pinned {
+                // Only the user's door reaches this method: no tool of an agent pins a session.
+                daemon.write(|store| {
+                    let (_, event) = store.change_agent(
+                        &agent.id,
+                        flottille_core::store::AgentChange {
+                            pinned: Some(asked.pinned),
+                            ..Default::default()
+                        },
+                        Some((
+                            "agent.pinned",
+                            json!({"agent": agent.id, "pinned": asked.pinned}),
+                        )),
+                    )?;
+                    Ok(((), event))
+                })?;
+            }
+            let mut agent = find(daemon, &agent.id)?;
+            agent.gate_mode = crate::judge::mode(daemon, &agent.id);
+            Ok(json!({"agent": agent.to_json()}))
+        }
         "agent.options" => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -559,6 +632,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 })?,
             };
             agents.retain(|a| project.as_ref().is_none_or(|p| &a.project == p));
+            // A bot's helpers are no session: no row of the user's.
+            crate::bots::without_helpers(daemon, &mut agents);
             let elsewhere = crate::ghost::browsers_elsewhere(daemon);
             // What each row says, read for all of them at once.
             let known = tree::Known::of_summaries(daemon, &agents)?;
@@ -610,16 +685,28 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         "agent.show" => {
             let asked: AgentShow = serde_json::from_value(params)?;
             let agent = find(daemon, &asked.agent)?;
-            // One more than a page is read, to say whether more remain.
-            let mut events = daemon.read(|store| match asked.before {
-                Some(before) => store.agent_events_before(&agent.id, before, PAGE + 1),
-                None => store.agent_events(&agent.id, asked.after.unwrap_or(0), PAGE + 1),
-            })?;
-            let mut more = events.len() > PAGE;
-            if more && asked.before.is_some() {
-                events.remove(0);
-            }
-            events.truncate(PAGE);
+            // One more than a page is read, to say whether more remain. A bot's compaction is
+            // never shown: a page of it alone is passed over for the next.
+            let (mut before, mut after) = (asked.before, asked.after.unwrap_or(0));
+            let (mut events, mut more) = loop {
+                let mut events = daemon.read(|store| match before {
+                    Some(before) => store.agent_events_before(&agent.id, before, PAGE + 1),
+                    None => store.agent_events(&agent.id, after, PAGE + 1),
+                })?;
+                let more = events.len() > PAGE;
+                if more && before.is_some() {
+                    events.remove(0);
+                }
+                events.truncate(PAGE);
+                match before {
+                    Some(_) => before = events.first().map(|event| event.seq),
+                    None => after = events.last().map_or(after, |event| event.seq),
+                }
+                events.retain(|event| !crate::compaction::is_quiet(event));
+                if !events.is_empty() || !more {
+                    break (events, more);
+                }
+            };
             if asked.before.is_some() {
                 // The newest events that fit, one at least.
                 let (mut from, mut bytes) = (events.len(), 0);
@@ -640,6 +727,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             shown["tools_outdated"] = daemon.mcp.outdated(&agent.id).into();
             shown["tools_reload"] = reloading(daemon, &agent.id).into();
             shown["led_by"] = json!(agent.launched_by.as_ref().filter(|_| agent.led));
+            shown["bot"] = json!(crate::bot_sessions::bot_of(daemon, &agent));
             shown["launched_from"] = crate::launches::launched_from_shown(daemon, &agent.id);
             shown["quota"] = crate::quota::shown(daemon, &agent);
             Ok(json!({"agent": shown, "events": events, "more": more}))
@@ -1224,7 +1312,16 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
     if new.launched.is_some() {
         rules.own.clear();
     }
-    let about = crate::about::effective(daemon);
+    // A session a bot launched works for the bot, which keeps About you: it talks to the user.
+    let for_bot = new
+        .launched_by
+        .as_deref()
+        .filter(|_| new.led)
+        .and_then(|pilot| crate::bot_sessions::bot_named(daemon, pilot));
+    let about = match for_bot {
+        Some(_) => crate::about::About::default(),
+        None => crate::about::effective(daemon),
+    };
     let title_rule = crate::titles::rule_in_force(daemon, project);
     let mut instructions = roles::instructions(
         new.role,
@@ -1239,6 +1336,7 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
             rules: &rules,
             about: &about,
             title_rule: title_rule.as_deref(),
+            for_bot: for_bot.as_deref(),
         },
         &files,
     );
@@ -1297,6 +1395,7 @@ pub fn made(daemon: &Arc<Daemon>, project: &Project, new: New) -> Result<Agent, 
         reopens: false,
         images: None,
         gate_mode: new.gate_mode.unwrap_or_default(),
+        pinned: false,
         launched_by: new.launched_by,
         led: new.led,
         detached_from: None,
@@ -1451,6 +1550,19 @@ pub fn tell(daemon: &Daemon, id: &str, order: Order) {
     }
 }
 
+/// Lets the agent's process go once it is at rest, so that its next one starts on what changed
+/// (a bot's instructions); a turn that runs ends first, and its process goes at its idle release.
+pub fn release(daemon: &Daemon, id: &str) {
+    let working = daemon
+        .read(|store| store.agent(id))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| matches!(agent.state, AgentState::Working | AgentState::Starting));
+    if !working {
+        tell(daemon, id, Order::Stop);
+    }
+}
+
 /// Whether the agent's last process is still going: its task has not let its orders go.
 pub fn stopping(daemon: &Daemon, id: &str) -> bool {
     daemon
@@ -1544,7 +1656,23 @@ pub fn order(daemon: &Arc<Daemon>, id: &str, order: Order) {
 /// has not answered in time (stuck while its agent opens a session, say) is left no process: its
 /// group is killed, so that the daemon goes with nothing of its own running.
 pub async fn stop_all(daemon: &Daemon) {
-    let tasks: Vec<_> = daemon.agents.tasks.lock().unwrap().drain().collect();
+    stop_all_but(daemon, &[]).await;
+}
+
+/// [`stop_all`] but the agents `kept`, which go on: the bots that compact as the daemon stops.
+pub async fn stop_all_but(daemon: &Daemon, kept: &[String]) {
+    let tasks: Vec<_> = {
+        let mut tasks = daemon.agents.tasks.lock().unwrap();
+        let stopped: Vec<String> = tasks
+            .keys()
+            .filter(|id| !kept.contains(id))
+            .cloned()
+            .collect();
+        stopped
+            .into_iter()
+            .filter_map(|id| tasks.remove(&id).map(|task| (id, task)))
+            .collect()
+    };
     let mut stuck = Vec::new();
     for (_, (sender, mut task)) in tasks {
         let _ = sender.send(Order::Stop);
@@ -1558,7 +1686,18 @@ pub async fn stop_all(daemon: &Daemon) {
     if !stuck.is_empty() {
         // The processes of the tasks that finished are gone: those left are the stuck ones',
         // killed while their leader is alive (the task is aborted after, which kills it too).
-        let left: Vec<_> = daemon.agents.processes.lock().unwrap().drain().collect();
+        let left: Vec<_> = {
+            let mut processes = daemon.agents.processes.lock().unwrap();
+            let stopped: Vec<u32> = processes
+                .iter()
+                .filter(|(_, (_, agent))| !kept.contains(agent))
+                .map(|(pid, _)| *pid)
+                .collect();
+            stopped
+                .into_iter()
+                .filter_map(|pid| processes.remove(&pid).map(|process| (pid, process)))
+                .collect()
+        };
         let _ = daemon.read(|store| {
             for (pid, (started, _)) in left {
                 kill_left(store, pid, started);
@@ -1791,6 +1930,28 @@ fn wake_the_signed_out(daemon: &Arc<Daemon>, root: &str) {
     }
 }
 
+/// The prompt that woke a process, as the process takes it. What came meanwhile (what minting its
+/// token queued: the tools a new build changed; a message sent during the start) goes after it,
+/// read before the agent answers, not a turn later. A bot's notebook as it is now goes first, and
+/// only at a start: its instructions stay the same at every start, so that its cache holds
+/// (#2074).
+fn started_with(
+    daemon: &Daemon,
+    agent: &Agent,
+    mut woke: deliveries::Prompt,
+) -> deliveries::Prompt {
+    // Given before what waits is taken: it supersedes one a failed turn left queued, which would
+    // otherwise go with the rest.
+    let notebook = crate::bots::notebook_given(daemon, agent);
+    if let Some(more) = deliveries::pump_joining(daemon, &agent.id, &woke.images, None) {
+        woke = woke.then(more);
+    }
+    match notebook {
+        Some(notebook) => notebook.then(woke),
+        None => woke,
+    }
+}
+
 /// One process of the agent, from its start to its end: whether the agent goes on (released) or
 /// not (stopped, dead).
 async fn process(
@@ -1817,13 +1978,8 @@ async fn process(
     // A token of this process's own, which revokes the last one.
     let grant = mcp::grant_of(daemon, agent)?;
     let token = mcp::mint(daemon, grant, provider)?;
-    // What minting it queued (the tools a new build changed) goes with the prompt that woke the
-    // process: read before it answers, not a turn later.
-    if let Some(woke) = turns.queued.front_mut()
-        && let Some(more) = deliveries::pump(daemon, &agent.id)
-    {
-        woke.text = format!("{}\n\n{}", woke.text, more.text);
-        woke.images.extend(more.images);
+    if let Some(woke) = turns.queued.pop_front() {
+        turns.queued.push_front(started_with(daemon, agent, woke));
     }
     let mut command = Command::new(&launch.program);
     // The daemon's environment, less what the agent has no business with; what Flottille sets
@@ -2028,6 +2184,12 @@ fn died(daemon: &Arc<Daemon>, id: &str, status: ExitStatus, turns: &mut Turns) -
         json!({"code": status.code(), "signal": status.signal(), "during_turn": during_turn}),
         false,
     );
+    // A bot asked for its checkpoint: its compaction failed, and it comes back as it was.
+    crate::compaction::bot::died(daemon, id, &reason);
+    // A session its bot stops, asked for its handoff: it leaves none, and ends (#2077).
+    if crate::bot_handoff::died(daemon, id, &reason) {
+        return false;
+    }
     // Asked for its handoff: the new session starts without it, as a compacted one does.
     if let Some(compacted) = crate::compaction::handoff_failed(
         daemon,
@@ -2143,8 +2305,9 @@ fn cut_message(daemon: &Daemon, id: &str) -> Option<String> {
 /// A new session replaces the agent's (`docs/reference/hemera.md` §5 "Replacement"): its own
 /// could not be loaded, or it was stuck (`reason`). It starts from its first message, a summary
 /// of its conversation when a compactor is set, and its latest messages word for word; its parent
-/// is told when `tell` (a stuck agent's was told already). Past the limit of new starts, when
-/// `counted`, it fails instead. Whether it goes on.
+/// is told when `tell` (a stuck agent's was told already). A bot's starts from its last
+/// checkpoint and the user's most recent messages, unseen, as after its compaction. Past the limit of
+/// new starts, when `counted`, it fails instead. Whether it goes on.
 async fn fresh(
     daemon: &Arc<Daemon>,
     id: &str,
@@ -2157,6 +2320,29 @@ async fn fresh(
     if counted && keeps_failing(daemon, id, &reason) {
         let _ = daemon.write(|store| Ok(((), store.give_back(id)?)));
         return false;
+    }
+    // A bot has its own way back, quiet, from its checkpoint: never a session's compactor.
+    if crate::bots::is_bot(daemon, id) {
+        let kept = crate::compaction::settings(daemon)
+            .map(|settings| crate::compaction::kept_now(daemon, id, &settings))
+            .unwrap_or(crate::compaction::KEPT);
+        let resume = crate::compaction::bot::fresh_body(daemon, id, &reason, kept);
+        // Its digest built again, as of now, as at its compaction: it starts with what it noted
+        // since (`docs/memory.md`, "A bot's memory").
+        let digest = match crate::bots::of_record(daemon, id) {
+            Some(bot) => crate::memory::digest::of_bot(daemon, &bot).await,
+            None => None,
+        };
+        return renew(
+            daemon,
+            id,
+            &reason,
+            counted,
+            None,
+            resume,
+            true,
+            digest.as_deref(),
+        );
     }
     let Some(compacted) = summarised(daemon, id, orders).await else {
         return false;
@@ -2182,6 +2368,7 @@ async fn fresh(
         told.as_deref(),
         resume.clone(),
         false,
+        None,
     );
     if let Some(compacted) = &compacted {
         match goes_on {
@@ -2257,6 +2444,7 @@ fn compacted_session(
         None,
         resume,
         true,
+        compacted.digest.as_deref(),
     );
     if goes_on {
         let mut data = json!({"by": "flottille", "before": compacted.before, "after": after,
@@ -2264,6 +2452,11 @@ fn compacted_session(
             "source": if compacted.by_agent { "agent" } else { "compactor" }});
         if compacted.summary.is_none() {
             data["missing"] = true.into();
+        }
+        // A bot's compaction is never shown (`docs/bots.md`, "Its compaction").
+        if crate::bots::is_bot(daemon, id) {
+            data["source"] = "bot".into();
+            data["quiet"] = true.into();
         }
         crate::compaction::over(daemon, id);
         record(daemon, id, "agent.compacted", data, false);
@@ -2284,6 +2477,7 @@ fn replayed(id: String, compacted: bool) -> String {
 /// A new session replaces the agent's: what its last turn did not take is given back, its first
 /// message is delivered again and `resume` after it, and its parent is told `told`. `replay`
 /// marks what is sent again as no news to the conversation (a compaction's). Whether it goes on.
+#[allow(clippy::too_many_arguments)]
 fn renew(
     daemon: &Arc<Daemon>,
     id: &str,
@@ -2292,6 +2486,7 @@ fn renew(
     told: Option<&str>,
     resume: String,
     replay: bool,
+    digest: Option<&str>,
 ) -> bool {
     let reason = secrets::mask(reason, &std::env::vars_os().collect());
     let _ = daemon.write(|store| Ok(((), store.give_back(id)?)));
@@ -2307,6 +2502,7 @@ fn renew(
                     &format!("{}-{id}-", crate::memory::digest::KIND),
                     &format!("resume-{id}-"),
                     &format!("{}-{id}-", crate::compaction::HANDOFF_KIND),
+                    &format!("{}-{id}-", crate::compaction::bot::KIND),
                 ],
             )?,
         ))
@@ -2321,9 +2517,11 @@ fn renew(
         .ok()
         .flatten()
         .is_some_and(|agent| agent.waiting_on_answer);
-    let agent = match daemon.write(|store| store.replace_agent(id, &reason, counted)) {
+    // A bot's compaction loses nothing that waits: its new session waits on its questions.
+    let keeps = replay && crate::bots::is_bot(daemon, id);
+    let agent = match daemon.write(|store| store.replace_agent(id, &reason, counted, keeps)) {
         Ok(agent) if !agent.state.is_final() => {
-            if waited {
+            if waited && !keeps {
                 crate::tree::answered(daemon, id, "replaced");
             }
             agent
@@ -2342,11 +2540,16 @@ fn renew(
     if let Some((provider, native)) = replaced {
         (provider.forget_session)(&daemon.paths, &native);
     }
-    // The digest it was given at its start, the same: no session is told of later entries.
-    let digest = daemon
-        .read(|store| store.delivery(&crate::memory::digest::id_of(id)))
-        .ok()
-        .flatten();
+    // The digest it was given at its start, the same: no session is told of later entries. A
+    // bot's is built again (`digest`).
+    let digest = match digest {
+        Some(fresh) => Some(fresh.to_owned()),
+        None => daemon
+            .read(|store| store.delivery(&crate::memory::digest::id_of(id)))
+            .ok()
+            .flatten()
+            .map(|digest| digest.body),
+    };
     if let Some(digest) = digest {
         deliveries::deliver(
             daemon,
@@ -2356,7 +2559,7 @@ fn renew(
                 format!("{}-{id}-{}", crate::memory::digest::KIND, agent.epoch),
                 replay,
             )),
-            &digest.body,
+            &digest,
             approval::BETWEEN_TURNS,
         );
     }
@@ -2417,6 +2620,7 @@ pub fn change(
     let result = daemon.write(|store| {
         let event = event.map(|(name, mut data)| {
             data["agent"] = id.into();
+            crate::compaction::hush(daemon, id, &mut data);
             (name, data)
         });
         let (_, event) = store.change_agent(
@@ -2440,6 +2644,7 @@ pub fn change(
 
 pub fn record(daemon: &Daemon, id: &str, name: &str, mut data: Value, activity: bool) {
     data["agent"] = id.into();
+    crate::compaction::hush(daemon, id, &mut data);
     if let Err(error) = daemon.write(|store| {
         let event = store.append_agent_event(id, name, data, activity)?;
         Ok(((), Some(event)))
@@ -2634,8 +2839,11 @@ impl Recorder {
         };
         let session = tree::root_of(&self.daemon, &agent.id);
         // What the agent's turns are for comes from what launched it (`docs/usage.md`).
-        let (purpose, review) = crate::extensions::purpose(&self.daemon, &agent)
-            .unwrap_or((flottille_core::usage::Purpose::Session, None));
+        let (purpose, review) = match agent.role == roles::BOT.name {
+            true => (flottille_core::usage::Purpose::Bot, None),
+            false => crate::extensions::purpose(&self.daemon, &agent)
+                .unwrap_or((flottille_core::usage::Purpose::Session, None)),
+        };
         // What it took, else what was chosen, as `providers::runs_on` says it.
         let effort = agent
             .taken
@@ -3151,7 +3359,17 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
             return;
         }
     };
-    for agent in agents {
+    // A bot's agent record is in no list of sessions, and settles as theirs do.
+    let bots = daemon
+        .read(|store| {
+            let mut records = Vec::new();
+            for bot in store.bots()? {
+                records.extend(store.agent(&bot.id)?);
+            }
+            Ok(records)
+        })
+        .unwrap_or_default();
+    for agent in agents.into_iter().chain(bots) {
         if matches!(agent.state, AgentState::Starting | AgentState::Working) {
             change(
                 daemon,
@@ -3186,9 +3404,178 @@ pub fn settle_at_start(daemon: &Arc<Daemon>) {
     }
 }
 
+/// Whether a client's delivery id is one of a message's: `user-` and 1 to 64 hexadecimal digits,
+/// which no delivery of Flottille's own takes.
+fn user_delivery(id: &str) -> bool {
+    id.strip_prefix("user-").is_some_and(|digits| {
+        (1..=64).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_hexdigit())
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A daemon whose store holds the bot `b1`, its notebook `notebook`.
+    fn a_bot_with_its_notebook(dir: &std::path::Path, notebook: &str) -> (Arc<Daemon>, Agent) {
+        let agent = Agent {
+            role: crate::roles::BOT.name.into(),
+            ..crate::daemon::tests::an_agent("b1")
+        };
+        let daemon = crate::tree::tests::a_daemon_with(dir, &agent);
+        let bot = flottille_core::bot::Bot {
+            id: "b1".into(),
+            name: "Ada".into(),
+            role: String::new(),
+            look: flottille_core::bot::Look::Colour("#3b82f6".into()),
+            mode: GateMode::Auto,
+            models: Default::default(),
+            scope: flottille_core::bot::Scope::All,
+            machine: None,
+            default: false,
+            stale_days: flottille_core::bot::STALE_DAYS,
+            show_work: false,
+            ceiling: flottille_core::bot::CEILING,
+            created_at: 1,
+            updated_at: 1,
+        };
+        daemon
+            .write(|store| {
+                store.add_bot(&bot, None)?;
+                store.set_bot_notebook("b1", notebook)?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            })
+            .unwrap();
+        (daemon, agent)
+    }
+
+    /// A message of the user's to `b1`, queued: `text` typed as `/look`, its picture `image`.
+    fn a_users_message(id: &str, text: &str, image: &str) -> flottille_core::approval::Delivery {
+        flottille_core::approval::Delivery {
+            id: id.into(),
+            agent: "b1".into(),
+            kind: "user".into(),
+            body: text.into(),
+            urgency: flottille_core::approval::BETWEEN_TURNS.into(),
+            state: "queued".into(),
+            created_at: 1,
+            sent_at: None,
+            images: vec![image.into()],
+            typed: Some("/look".into()),
+            commands: vec!["look".into()],
+            quotes: Vec::new(),
+        }
+    }
+
+    /// The prompt that woke `b1`'s process: a message of the user's, taken.
+    fn woken_by(text: &str) -> deliveries::Prompt {
+        let text = format!("[flottille:user]\n{text}");
+        deliveries::Prompt {
+            text,
+            images: Vec::new(),
+            places: Vec::new(),
+            typed: Value::Null,
+            deliveries: vec!["user-woke".into()],
+        }
+    }
+
+    #[test]
+    fn a_message_arriving_during_a_start_keeps_its_deliveries_and_places_after_the_notebook() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, agent) = a_bot_with_its_notebook(dir.path(), "Waiting for #12.");
+        let message = a_users_message("user-during", "see [Image 1: a.png] here", "a.png");
+        daemon
+            .write(|store| Ok(((), store.deliver(&message)?)))
+            .unwrap();
+
+        let started = started_with(&daemon, &agent, woken_by("Hello."));
+
+        assert_eq!(started.deliveries.len(), 3, "{:?}", started.deliveries);
+        assert!(started.deliveries[0].starts_with("notebook-b1-"));
+        assert_eq!(started.deliveries[1..], ["user-woke", "user-during"]);
+        assert_eq!(started.images, ["a.png"]);
+        assert!(
+            started.text[..started.places[0]].ends_with("[Image 1: a.png]"),
+            "{}",
+            started.text
+        );
+        assert_eq!(
+            started.typed,
+            json!([null, null, {"text": "/look", "commands": ["look"]}])
+        );
+        let notebook = started.text.find("</notebook>").unwrap();
+        assert!(notebook < started.text.find("Hello.").unwrap());
+        assert!(notebook < started.text.find("see [Image 1").unwrap());
+    }
+
+    #[test]
+    fn a_leftover_notebook_from_a_failed_turn_and_a_waiting_message_give_the_notebook_once_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, agent) = a_bot_with_its_notebook(dir.path(), "Waiting for #12.");
+        // Given back by a process whose turn failed, before it took it.
+        let leftover = flottille_core::approval::Delivery {
+            id: flottille_core::prompt::replay_id("notebook-b1-old"),
+            kind: crate::bots::NOTEBOOK_KIND.into(),
+            body: "<notebook>\nWaiting for #11.\n</notebook>".into(),
+            images: Vec::new(),
+            typed: None,
+            commands: Vec::new(),
+            ..a_users_message("leftover", "", "")
+        };
+        let message = a_users_message("user-during", "see [Image 1: a.png] here", "a.png");
+        daemon
+            .write(|store| {
+                store.deliver(&leftover)?;
+                Ok(((), store.deliver(&message)?))
+            })
+            .unwrap();
+
+        let started = started_with(&daemon, &agent, woken_by("Hello."));
+
+        let notebooks: Vec<&String> = started
+            .deliveries
+            .iter()
+            .filter(|id| id.starts_with("notebook-b1-"))
+            .collect();
+        assert_eq!(notebooks.len(), 1, "{:?}", started.deliveries);
+        assert!(started.deliveries[0].starts_with("notebook-b1-"));
+        assert_eq!(started.deliveries[1..], ["user-woke", "user-during"]);
+        assert_eq!(
+            started.text.matches("<notebook>").count(),
+            1,
+            "{}",
+            started.text
+        );
+        assert!(
+            started.text.contains("Waiting for #12."),
+            "{}",
+            started.text
+        );
+    }
+
+    #[test]
+    fn a_message_arriving_during_a_start_counts_in_the_images_budget_of_the_prompt_it_joins() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, agent) = a_bot_with_its_notebook(dir.path(), "Waiting for #12.");
+        let message = a_users_message("user-during", "see [Image 1: z.png]", "z.png");
+        daemon
+            .write(|store| Ok(((), store.deliver(&message)?)))
+            .unwrap();
+        let mut woke = woken_by("Look at these.");
+        woke.images = (0..deliveries::MAX_IMAGES)
+            .map(|at| format!("{at}.png"))
+            .collect();
+
+        let started = started_with(&daemon, &agent, woke);
+
+        // Already full, the prompt leaves it for the next one.
+        assert!(!started.deliveries.contains(&"user-during".to_owned()));
+        assert_eq!(started.images.len(), deliveries::MAX_IMAGES);
+        let queued = daemon
+            .read(|store| store.deliveries("b1", "queued"))
+            .unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].id, "user-during");
+    }
 
     #[tokio::test]
     async fn nothing_is_started_for_a_stand_in() {

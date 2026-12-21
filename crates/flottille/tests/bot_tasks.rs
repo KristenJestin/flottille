@@ -1,0 +1,909 @@
+//! A bot's tasks (`docs/bots.md`, "Its tasks"; `docs/tools.md`, "A bot's tasks"): its own
+//! tracking of the work under way, made and moved with `bot_task`, each session it launches
+//! attached to the task it serves, read by the user with `bot.tasks`, never managed by them. Done
+//! only with a proof, dropped only with a reason said in its conversation. Against the real daemon
+//! with the fake ACP agent, throwaway projects and temporary XDG folders.
+
+use crate::common;
+
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Answer, Mcp, server_of};
+use flottille_core::store::Store;
+use serde_json::{Value, json};
+
+const BOUNDARY: &str = "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__";
+
+fn user() -> User {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]},
+        {"when": "Cover the logout.", "do": [{"say": "Covered."}]},
+        // The bot answers the user with `tell` (#2048): no reminder comes after.
+        {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}}]}
+    ]}));
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user
+}
+
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn store(user: &User) -> Store {
+    Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap()
+}
+
+fn turns(user: &User, agent: &str) -> usize {
+    store(user)
+        .last_agent_events(agent, "agent.turn_ended", 200)
+        .unwrap()
+        .len()
+}
+
+/// The bot `name`, in Full, once it answered its first message: its id and its
+/// MCP session.
+fn bot(user: &User, name: &str) -> (String, Mcp) {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": "full"}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(user, opened);
+    eventually("the bot's answer", || turns(user, &id) >= 1);
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+/// The task `title` the bot adds: its id.
+fn add(mcp: &Mcp, title: &str) -> u64 {
+    let added = mcp.call("bot_task", json!({"action": "add", "title": title}));
+    assert!(!added.error, "{}", added.text);
+    tasks_of(&added.text)
+}
+
+/// The id an answer of `bot_task` names first (`Task 3 "…"`).
+fn tasks_of(text: &str) -> u64 {
+    text.strip_prefix("Task ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| panic!("no task id in {text}"))
+}
+
+fn tasks(user: &User, bot: &str) -> Value {
+    user.call("bot.tasks", json!({"bot": bot})).unwrap()
+}
+
+fn open(user: &User, bot: &str) -> Vec<Value> {
+    tasks(user, bot)["open"].as_array().unwrap().clone()
+}
+
+fn history(user: &User, bot: &str) -> Vec<Value> {
+    tasks(user, bot)["history"].as_array().unwrap().clone()
+}
+
+fn task(user: &User, bot: &str, id: u64) -> Value {
+    let listed = tasks(user, bot);
+    listed["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(listed["history"].as_array().unwrap())
+        .find(|task| task["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no task {id} in {listed}"))
+}
+
+/// The session `title` the bot launches and leads for `task`: the answer, and its id once started.
+fn launch(
+    user: &User,
+    mcp: &Mcp,
+    title: &str,
+    brief: &str,
+    task: Option<u64>,
+) -> (Answer, Option<String>) {
+    let mut arguments = json!({"kind": "led", "title": title, "brief": brief});
+    if let Some(task) = task {
+        arguments["task"] = task.into();
+    }
+    let answer = mcp.call("agent_launch", arguments);
+    if answer.error {
+        return (answer, None);
+    }
+    let id = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == title)
+        .map(|agent| agent["id"].as_str().unwrap().to_owned());
+    (answer, id)
+}
+
+/// The events of the bot's conversation named `name`, oldest first.
+fn said(user: &User, bot: &str, name: &str) -> Vec<Value> {
+    user.call("agent.show", json!({"agent": bot})).unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["name"] == name)
+        .map(|event| event["data"].clone())
+        .collect()
+}
+
+#[test]
+fn bot_task_add_makes_a_task_to_do_update_moves_it_and_bot_tasks_gives_it() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+
+    let id = add(&mcp, "Fix the login");
+
+    let listed = open(&user, &bot);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["title"], "Fix the login");
+    assert_eq!(listed[0]["state"], "to_do");
+    assert!(history(&user, &bot).is_empty());
+
+    let moved = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "in_progress"}),
+    );
+    assert!(!moved.error, "{}", moved.text);
+    assert_eq!(task(&user, &bot, id)["state"], "in_progress");
+    // Each change is told to the window.
+    let changed = store(&user).events_named(&["bot_task.changed"], 0).unwrap();
+    assert_eq!(changed.len(), 2, "{changed:?}");
+    assert_eq!(changed[1].data["bot"], bot.as_str());
+    assert_eq!(changed[1].data["task"]["state"], "in_progress");
+}
+
+#[test]
+fn the_task_s_card_is_posted_once_when_work_starts() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+    assert!(said(&user, &bot, "bot.task_card").is_empty());
+
+    for state in ["in_progress", "waiting_for_you", "in_progress"] {
+        let moved = mcp.call(
+            "bot_task",
+            json!({"action": "update", "task": id, "state": state}),
+        );
+        assert!(!moved.error, "{}", moved.text);
+    }
+
+    let cards = said(&user, &bot, "bot.task_card");
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["task"], id);
+}
+
+#[test]
+fn a_launch_with_the_task_attaches_the_session_and_attach_attaches_a_second() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+
+    let (answer, first) = launch(&user, &mcp, "Login", "Fix the login.", Some(id));
+    assert!(!answer.error, "{}", answer.text);
+    let first = first.unwrap();
+    let attached = task(&user, &bot, id);
+    assert_eq!(
+        attached["sessions"].as_array().unwrap().len(),
+        1,
+        "{attached}"
+    );
+    assert_eq!(attached["sessions"][0]["id"], first.as_str());
+    assert_eq!(attached["sessions"][0]["title"], "Login");
+    // Work started: its card is posted.
+    assert_eq!(said(&user, &bot, "bot.task_card").len(), 1);
+
+    // A session of the user's it works with.
+    let other = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Cover the logout."}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let attach = mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": id, "sessions": [other]}),
+    );
+    assert!(!attach.error, "{}", attach.text);
+
+    let sessions: Vec<Value> = task(&user, &bot, id)["sessions"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let ids: Vec<&str> = sessions.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [first.as_str(), other.as_str()]);
+    // An unknown session is refused.
+    let unknown = mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": id, "sessions": ["nope"]}),
+    );
+    assert!(unknown.error, "{}", unknown.text);
+}
+
+#[test]
+fn a_bot_s_launch_without_a_task_is_refused() {
+    let user = user();
+    let (_, mcp) = bot(&user, "Ada");
+
+    let (answer, session) = launch(&user, &mcp, "Login", "Fix the login.", None);
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("task"), "{}", answer.text);
+    assert!(answer.text.contains("bot_task add"), "{}", answer.text);
+    assert!(session.is_none());
+    // Its tool says it takes one.
+    let listed = mcp.tools();
+    let launch = listed
+        .iter()
+        .find(|tool| tool["name"] == "agent_launch")
+        .unwrap();
+    let required = launch["inputSchema"]["required"].as_array().unwrap();
+    assert!(required.contains(&json!("task")), "{launch}");
+}
+
+#[test]
+fn a_launch_for_a_task_done_or_another_bot_s_is_refused() {
+    let user = user();
+    let (_, ada) = bot(&user, "Ada");
+    let (_, bea) = bot(&user, "Bea");
+    let hers = add(&bea, "Add the export");
+    let (answer, _) = launch(&user, &ada, "Export", "Add the export.", Some(hers));
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("another bot's"), "{}", answer.text);
+
+    let id = add(&ada, "Fix the login");
+    let done = ada.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "done",
+            "proof": "https://forge.example/app/pull/7"}),
+    );
+    assert!(!done.error, "{}", done.text);
+    let (answer, _) = launch(&user, &ada, "Login", "Fix the login.", Some(id));
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("reopen"), "{}", answer.text);
+}
+
+#[test]
+fn done_without_proof_is_refused_with_its_sentence_and_with_a_merged_pull_request_s_link_it_passes()
+{
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+
+    let refused = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "done"}),
+    );
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused
+            .text
+            .contains("a task is done only with the link of what proves it"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(task(&user, &bot, id)["state"], "to_do");
+
+    let proof = "https://forge.example/app/pull/7";
+    let done = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "done", "proof": proof}),
+    );
+    assert!(!done.error, "{}", done.text);
+    assert!(open(&user, &bot).is_empty());
+    let kept = history(&user, &bot);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["state"], "done");
+    assert_eq!(kept[0]["proof"], proof);
+}
+
+#[test]
+fn dropped_without_reason_is_refused_and_with_one_it_leaves_the_list_its_reason_kept_and_said() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Add the export");
+
+    let refused = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "dropped"}),
+    );
+    assert!(refused.error, "{}", refused.text);
+    assert!(refused.text.contains("reason"), "{}", refused.text);
+    assert_eq!(open(&user, &bot).len(), 1);
+
+    let reason = "the ticket was closed as a duplicate";
+    let dropped = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "dropped", "reason": reason}),
+    );
+    assert!(!dropped.error, "{}", dropped.text);
+
+    assert!(open(&user, &bot).is_empty());
+    let kept = history(&user, &bot);
+    assert_eq!(kept[0]["state"], "dropped");
+    assert_eq!(kept[0]["reason"], reason);
+    let lines = said(&user, &bot, "bot.task_dropped");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0]["line"],
+        format!("Dropped \"Add the export\": {reason}")
+    );
+}
+
+#[test]
+fn reopen_puts_a_dropped_task_back_in_the_list() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Add the export");
+    let dropped = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "dropped", "reason": "not now"}),
+    );
+    assert!(!dropped.error, "{}", dropped.text);
+    // A task closed is changed only by reopening it.
+    let moved = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "in_progress"}),
+    );
+    assert!(moved.error, "{}", moved.text);
+
+    let reopened = mcp.call("bot_task", json!({"action": "reopen", "task": id}));
+
+    assert!(!reopened.error, "{}", reopened.text);
+    let listed = open(&user, &bot);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["id"], id);
+    assert_eq!(listed[0]["state"], "to_do");
+    assert!(history(&user, &bot).is_empty());
+}
+
+#[test]
+fn a_bot_cannot_update_another_bot_s_task() {
+    let user = user();
+    let (ada, ada_mcp) = bot(&user, "Ada");
+    let (bea, bea_mcp) = bot(&user, "Bea");
+    let id = add(&ada_mcp, "Fix the login");
+
+    for call in [
+        json!({"action": "update", "task": id, "state": "in_progress"}),
+        json!({"action": "attach", "task": id, "sessions": [ada]}),
+        json!({"action": "reopen", "task": id}),
+    ] {
+        let refused = bea_mcp.call("bot_task", call);
+        assert!(refused.error, "{}", refused.text);
+        assert!(refused.text.contains("another bot's"), "{}", refused.text);
+    }
+    assert_eq!(task(&user, &ada, id)["state"], "to_do");
+    // It is shown on its bot's page and nowhere else.
+    assert!(open(&user, &bea).is_empty());
+}
+
+#[test]
+fn the_attached_session_ends_its_line_says_it_and_the_task_s_state_does_not_change() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+    let moved = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "in_progress"}),
+    );
+    assert!(!moved.error, "{}", moved.text);
+    let (answer, session) = launch(&user, &mcp, "Login", "Fix the login.", Some(id));
+    assert!(!answer.error, "{}", answer.text);
+    let session = session.unwrap();
+    eventually("its first turn", || turns(&user, &session) >= 1);
+
+    user.call("agent.stop", json!({"agent": session})).unwrap();
+
+    eventually("its line saying it ended", || {
+        task(&user, &bot, id)["sessions"][0]["state"] == "ended"
+    });
+    assert_eq!(task(&user, &bot, id)["state"], "in_progress");
+}
+
+#[test]
+fn only_a_bot_has_bot_task() {
+    let user = user();
+    let (_, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+    let (_, session) = launch(&user, &mcp, "Login", "Fix the login.", Some(id));
+    let session = session.unwrap();
+    eventually("its first turn", || turns(&user, &session) >= 1);
+
+    let names: Vec<String> = mcp
+        .tools()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect();
+    assert!(names.iter().any(|name| name == "bot_task"), "{names:?}");
+    let agent = store(&user).agent(&session).unwrap().unwrap();
+    assert!(
+        !agent.tools.iter().any(|tool| tool.ends_with("bot_task")),
+        "{:?}",
+        agent.tools
+    );
+}
+
+#[test]
+fn the_role_s_fixed_part_holds_what_a_task_is_and_that_what_waits_long_is_no_task() {
+    let user = user();
+    let (bot, _) = bot(&user, "Ada");
+
+    let record = store(&user).agent(&bot).unwrap().unwrap();
+    let (fixed, _) = record.instructions.split_once(BOUNDARY).unwrap();
+    assert!(fixed.contains("A task is work under way"), "{fixed}");
+    assert!(fixed.contains("blocked a few days at most"), "{fixed}");
+    assert!(fixed.contains("What is meant to wait long"), "{fixed}");
+    assert!(fixed.contains("is no task"), "{fixed}");
+    assert!(
+        fixed.contains("Split what the user asks into tasks"),
+        "{fixed}"
+    );
+    assert!(fixed.contains("only with its proof"), "{fixed}");
+    assert!(fixed.contains("only with its reason"), "{fixed}");
+    assert!(
+        fixed.contains("Tell the user only what finishes or needs them"),
+        "{fixed}"
+    );
+}
+
+/// A user with the fake `gh`, the project `app` of one repository `api` on GitHub `acme/api`, its
+/// issues the tracker, its workspace `login` on `app/login` linked to the issue #5, whose pull
+/// request #12 is open: a round of the items read them.
+fn with_a_pull_request() -> User {
+    let user = User::with_fake_agent().with_fake_gh();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    let folder = user.path("work/app");
+    let dir = folder.join("api");
+    user.git_init(&dir);
+    std::fs::write(dir.join("README.md"), "api\n").unwrap();
+    user.git(&dir, &["add", "."]);
+    user.git(&dir, &["commit", "--quiet", "-m", "start"]);
+    let remote = user.path("remotes/api.git");
+    user.git(
+        &user.path(""),
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    user.git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    user.git(&dir, &["push", "--quiet", "origin", "main"]);
+    user.git(
+        &dir,
+        &["remote", "set-url", "origin", "git@github.com:acme/api.git"],
+    );
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let workspace = user
+        .call(
+            "workspace.create",
+            json!({"project": "app", "name": "login", "offline": true}),
+        )
+        .unwrap();
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+    user.call(
+        "project.set_settings",
+        json!({"name": "app",
+            "repositories": [{"path": "api", "forge": {"kind": "github", "repository": "acme/api"}}],
+            "tracker": {"kind": "github", "repository": "api"}}),
+    )
+    .unwrap();
+    user.gh_script(json!({
+        "issues": {"acme/api": {"5": {
+            "number": 5, "title": "The login fails", "state": "OPEN", "body": "What it is.",
+            "url": "https://github.com/acme/api/issues/5",
+            "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+            "comments": []
+        }}},
+        "pulls": {"acme/api": {"app/login": {
+            "number": 12, "title": "Add the login page", "state": "OPEN", "isDraft": false,
+            "headRefName": "app/login", "headRefOid": "aaaaaaa1", "baseRefName": "main",
+            "url": "https://github.com/acme/api/pull/12", "statusCheckRollup": [],
+            "comments": [], "reviews": [], "updatedAt": "2999-01-01T00:00:01Z"
+        }}}
+    }));
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    user.call(
+        "workspace.link_ticket",
+        json!({"project": "app", "name": "login", "ticket": "#5"}),
+    )
+    .unwrap();
+    user
+}
+
+#[test]
+fn an_attached_session_s_pull_request_is_drawn_from_what_flottille_knows() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": id, "title": "Login", "brief": "Fix the login.",
+            "workspace": "login"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+
+    // What the session is about is said once the items are read with it.
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    eventually("its pull request", || {
+        task(&user, &bot, id)["sessions"][0]["pull_request"]["key"] == "#12"
+    });
+    let session = &task(&user, &bot, id)["sessions"][0];
+    assert_eq!(
+        session["pull_request"]["url"],
+        "https://github.com/acme/api/pull/12"
+    );
+}
+
+#[test]
+fn in_ask_a_bot_s_launch_without_a_task_is_refused_before_the_gate_with_no_request() {
+    let user = user();
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "ask"}),
+        )
+        .unwrap();
+    let bot = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || turns(&user, &bot) >= 1);
+    let mcp = Mcp::initialize(&url, &authorization);
+    // In Ask, a launch with a task is held for the user: the gate sees it.
+    let id = add(&mcp, "Fix the login");
+    let held = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": id, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    let before = user.call("approval.list", json!({})).unwrap()["requests"]
+        .as_array()
+        .unwrap()
+        .len();
+
+    let (answer, session) = launch(&user, &mcp, "Logout", "Cover the logout.", None);
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("bot_task add"), "{}", answer.text);
+    assert!(session.is_none());
+    let after = user.call("approval.list", json!({})).unwrap()["requests"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(after, before, "no request was made for it");
+}
+
+// Tasks that do not move (`docs/bots.md`, "Tasks that do not move").
+
+/// What Flottille's watch of open tasks delivers to the bot.
+const STALE: &str = "task-stale";
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+fn delivered(user: &User, agent: &str, kind: &str) -> Vec<String> {
+    store(user)
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == kind)
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+fn advance(user: &User, ms: u64) {
+    user.call("test.advance", json!({"ms": ms})).unwrap();
+}
+
+fn stale_wakes(user: &User, bot: &str) -> Vec<String> {
+    delivered(user, bot, STALE)
+}
+
+/// The bot's task `title`, moved to `state`: its id.
+fn moved_to(mcp: &Mcp, title: &str, state: &str) -> u64 {
+    let id = add(mcp, title);
+    let moved = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": state}),
+    );
+    assert!(!moved.error, "{}", moved.text);
+    id
+}
+
+const SENTENCE_3: &str = "\"Add the export\" has not moved for 3 days: carry it on with a \
+    concrete next step, or drop it with its reason";
+
+#[test]
+fn a_task_in_progress_with_no_movement_for_3_days_wakes_its_bot_once_with_the_sentence() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+
+    advance(&user, 3 * DAY - 60_000);
+    assert!(stale_wakes(&user, &bot).is_empty());
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+
+    advance(&user, 60_000);
+    let woken = stale_wakes(&user, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(woken[0].contains(SENTENCE_3), "{}", woken[0]);
+    assert_eq!(task(&user, &bot, id)["stuck_days"], 3);
+
+    // Once in the period: the sweeps of the next hours say nothing more.
+    advance(&user, 60 * 60 * 1000);
+    advance(&user, 60 * 60 * 1000);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+}
+
+#[test]
+fn a_turn_of_a_session_attached_to_it_counts_as_movement() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+    let session = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Fix the login."}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first turn", || turns(&user, &session) == 1);
+    let attach = mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": id, "sessions": [session]}),
+    );
+    assert!(!attach.error, "{}", attach.text);
+
+    advance(&user, 2 * DAY);
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Cover the logout."}),
+    )
+    .unwrap();
+    eventually("its second turn", || turns(&user, &session) == 2);
+    advance(&user, DAY + 60_000);
+
+    assert!(stale_wakes(&user, &bot).is_empty());
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+    // Three days after its turn, it has not moved.
+    advance(&user, 2 * DAY);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+}
+
+#[test]
+fn three_more_days_without_movement_wake_it_again_and_it_reads_stuck_for_6_days() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+
+    advance(&user, 3 * DAY);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+    advance(&user, 3 * DAY - 60_000);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+    advance(&user, 60_000);
+
+    let woken = stale_wakes(&user, &bot);
+    assert_eq!(woken.len(), 2, "{woken:?}");
+    // The latest first.
+    assert!(
+        woken[0].contains("\"Add the export\" has not moved for 6 days"),
+        "{}",
+        woken[0]
+    );
+    assert_eq!(task(&user, &bot, id)["stuck_days"], 6);
+}
+
+#[test]
+fn the_bot_updating_the_task_starts_the_count_again() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+    advance(&user, 3 * DAY);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+
+    let moved = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "ticket": "APP-12"}),
+    );
+    assert!(!moved.error, "{}", moved.text);
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+
+    advance(&user, 3 * DAY - 60_000);
+    assert_eq!(stale_wakes(&user, &bot).len(), 1);
+    advance(&user, 60_000);
+    let woken = stale_wakes(&user, &bot);
+    assert_eq!(woken.len(), 2, "{woken:?}");
+    assert!(woken[0].contains(SENTENCE_3), "{}", woken[0]);
+}
+
+#[test]
+fn a_task_waiting_for_you_is_not_woken_by_this_watch() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "waiting_for_you");
+
+    advance(&user, 3 * DAY);
+    advance(&user, 3 * DAY);
+
+    assert!(stale_wakes(&user, &bot).is_empty());
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+}
+
+#[test]
+fn the_setting_at_5_days_wakes_at_5_not_at_3() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    assert_eq!(
+        user.call("bot.show", json!({"bot": bot})).unwrap()["bot"]["stale_days"],
+        3
+    );
+    let set = user
+        .call("bot.set", json!({"bot": bot, "stale_days": 5}))
+        .unwrap();
+    assert_eq!(set["bot"]["stale_days"], 5);
+    let refused = user.call("bot.set", json!({"bot": bot, "stale_days": 0}));
+    assert!(refused.is_err(), "{refused:?}");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+
+    advance(&user, 3 * DAY);
+    assert!(stale_wakes(&user, &bot).is_empty());
+    assert!(task(&user, &bot, id)["stuck_days"].is_null());
+    advance(&user, 2 * DAY);
+
+    let woken = stale_wakes(&user, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(
+        woken[0].contains("\"Add the export\" has not moved for 5 days"),
+        "{}",
+        woken[0]
+    );
+    assert_eq!(task(&user, &bot, id)["stuck_days"], 5);
+}
+
+#[test]
+fn no_task_is_ever_dropped_by_flottille_and_nothing_reaches_the_inbox_for_it() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = moved_to(&mcp, "Add the export", "in_progress");
+    let to_do = add(&mcp, "Cover the logout");
+
+    for _ in 0..4 {
+        advance(&user, 3 * DAY);
+    }
+
+    // A task to do is watched as every open one.
+    assert_eq!(stale_wakes(&user, &bot).len(), 8);
+    for task_id in [id, to_do] {
+        let kept = task(&user, &bot, task_id);
+        assert!(kept["state"] != "dropped", "{kept}");
+        assert_eq!(kept["stuck_days"], 12, "{kept}");
+    }
+    assert_eq!(open(&user, &bot).len(), 2);
+    assert!(said(&user, &bot, "bot.task_dropped").is_empty());
+    let inbox = user.call("inbox.list", json!({})).unwrap();
+    assert!(inbox["entries"].as_array().unwrap().is_empty(), "{inbox}");
+    let notifications = user.call("notifications.list", json!({})).unwrap();
+    // What the bot told the user of its own (#2048) is its message, not a task's.
+    assert!(
+        notifications["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["kind"] == "told"),
+        "{notifications}"
+    );
+}
+
+// Each session whole on its task (#2044).
+
+#[test]
+fn an_attached_session_says_its_project_its_model_and_its_ticket() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Fix the login");
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": id, "title": "Login", "brief": "Fix the login.",
+            "workspace": "login"}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    eventually("its ticket", || {
+        task(&user, &bot, id)["sessions"][0]["ticket"]["key"] == "#5"
+    });
+
+    let session = &task(&user, &bot, id)["sessions"][0];
+    assert_eq!(session["project"], "app");
+    assert_eq!(
+        session["ticket"]["url"],
+        "https://github.com/acme/api/issues/5"
+    );
+    // The model by name, as its line in `agent.list` says it.
+    let listed = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == session["id"])
+        .unwrap()
+        .clone();
+    assert_eq!(session["model"], listed["runs_on"]["model"]);
+    assert!(session["model"].is_string(), "{session}");
+    assert_eq!(session["needs_you"], false);
+}
+
+#[test]
+fn a_session_whose_request_waits_for_the_user_says_it_needs_them() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            {"mcp": {"tool": "run", "arguments": {"line": "touch made.txt"}}}
+        ]}
+    ]}));
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "ask"}),
+        )
+        .unwrap();
+    let bot = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || turns(&user, &bot) >= 1);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let id = add(&mcp, "Fix the login");
+    // In Ask, its launch is held for the user, who allows it.
+    let held = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": id, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    let pending = |user: &User| -> Vec<Value> {
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    eventually("its launch held", || !pending(&user).is_empty());
+    let number = pending(&user)[0]["number"].clone();
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    eventually("the session attached", || {
+        task(&user, &bot, id)["sessions"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty())
+    });
+
+    // Its `run` is held for the user: the task's line says it waits for them.
+    eventually("its line saying it needs the user", || {
+        task(&user, &bot, id)["sessions"][0]["needs_you"] == true
+    });
+}

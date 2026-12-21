@@ -1,0 +1,992 @@
+//! The sessions a bot launches on another machine (`docs/bots.md`, "The sessions it launches";
+//! `docs/remote.md`, "Machines are one"): `agent_launch` with `machine`, a session led by the bot
+//! there, which wakes it through the link as one of its machine does: when it reports, never at a
+//! plain end of a turn. A hub served in the test on 127.0.0.1 and two daemons, each with its own
+//! temporary HOME and XDG folders and fake agents.
+
+use crate::remote_deliveries::script;
+use crate::remote_launch::{
+    Machine, TestHub, a_while, allowing, done, eventually, id_in, launched, pc_and_server,
+    pc_and_server_with, prompted, runner_user, server_user, sign_in,
+};
+
+use crate::common::mcp::{Mcp, server_of};
+use flottille_core::store::Store;
+use serde_json::json;
+
+/// The bot Ada of `pc`, in Full, once it answered its first message: its id and
+/// its MCP session.
+fn bot(pc: &Machine) -> (String, Mcp) {
+    let made = pc
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "full"}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = pc.user.received_requests("session/new").len();
+    pc.user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&pc.user, opened);
+    eventually("the bot's answer", || pc.agent(&id)["state"] == "idle");
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+/// The wakes stored for `agent` on `machine`.
+fn wakes(machine: &Machine, agent: &str) -> Vec<String> {
+    Store::open_read_only(&machine.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == "session-turn-ended")
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+/// The task `title` the bot adds, which a launch serves: its id (`Task 3 "…" added`).
+pub fn task_for(mcp: &Mcp, title: &str) -> u64 {
+    let added = mcp.call("bot_task", json!({"action": "add", "title": title}));
+    assert!(!added.error, "{}", added.text);
+    added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(|| panic!("no task id in {}", added.text))
+}
+
+/// The bot of `pc` launches a session on the server, led by it, started with `brief`: the bot's
+/// id and the session's id there.
+fn launched_by_bot(pc: &Machine, server: &Machine, brief: &str) -> (String, String) {
+    let (bot, session, _) = launched_by_bot_with(pc, server, brief);
+    (bot, session)
+}
+
+/// [`launched_by_bot`], with the bot's MCP session.
+fn launched_by_bot_with(pc: &Machine, server: &Machine, brief: &str) -> (String, String, Mcp) {
+    pc.wait_for_offer("server", 12);
+    let (bot, mcp) = bot(pc);
+    let task = task_for(&mcp, "Finish the export");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": brief}),
+    );
+    let session = id_in(done(&answer));
+    prompted(server, brief);
+    (bot, session, mcp)
+}
+
+#[test]
+fn a_bot_launches_on_another_machine_and_its_session_s_report_wakes_it_through_the_link() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "The export is finished."}}},
+            {"say": "The export is finished, CSV and JSON."}
+        ]}]),
+    );
+
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+
+    eventually("the report's wake", || !wakes(&pc, &bot).is_empty());
+    let woken = wakes(&pc, &bot).remove(0);
+    assert!(woken.contains("it reported"), "{woken}");
+    assert!(woken.contains(&session), "{woken}");
+    // A root of the server's project there, led by the bot.
+    let there = server.agent(&session);
+    assert!(there["parent"].is_null(), "{there}");
+    assert!(there["led_by"].is_string(), "{there}");
+    assert_eq!(there["bot"], bot.as_str(), "{there}");
+}
+
+/// The session `session` of `server`: its workspace there works on the issue #5 of GitHub
+/// `acme/app`, whose pull request #12 on its branch is open, as a round of the items read them:
+/// that branch.
+fn pull_request_there(server: &Machine, session: &str) -> String {
+    eventually("its workspace on server", || {
+        server.agent(session)["workspace"].is_string()
+    });
+    let workspace = server.agent(session)["workspace"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let branch = server
+        .user
+        .call("workspace.list", json!({"project": "app"}))
+        .unwrap()["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == workspace.as_str())
+        .unwrap()["branch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let branch = branch.as_str();
+    let repo = server.user.path("work/app");
+    let bare = server.user.path("remotes/app.git");
+    server.user.git(
+        &server.user.path(""),
+        &["init", "--quiet", "--bare", bare.to_str().unwrap()],
+    );
+    let remotes = server.user.git_output(&repo, &["remote"]);
+    let set = match remotes.lines().any(|remote| remote == "origin") {
+        true => "set-url",
+        false => "add",
+    };
+    server
+        .user
+        .git(&repo, &["remote", set, "origin", bare.to_str().unwrap()]);
+    server
+        .user
+        .git(&repo, &["push", "--quiet", "origin", "--all"]);
+    server.user.git(&repo, &["fetch", "--quiet", "origin"]);
+    server.user.git(
+        &repo,
+        &["remote", "set-url", "origin", "git@github.com:acme/app.git"],
+    );
+    server
+        .user
+        .call(
+            "project.set_settings",
+            json!({"name": "app", "repositories": [{"path": ".",
+                "forge": {"kind": "github", "repository": "acme/app"}}],
+                "tracker": {"kind": "github", "repository": "."}}),
+        )
+        .unwrap();
+    server.user.gh_script(json!({
+        "issues": {"acme/app": {"5": {
+            "number": 5, "title": "The export is slow", "state": "OPEN", "body": "What it is.",
+            "url": "https://github.com/acme/app/issues/5",
+            "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+            "comments": []
+        }}},
+        "pulls": {"acme/app": {branch: {
+            "number": 12, "title": "Export the report", "state": "OPEN", "isDraft": false,
+            "headRefName": branch, "baseRefName": "main",
+            "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+            "url": "https://github.com/acme/app/pull/12", "statusCheckRollup": [],
+            "comments": [], "reviews": [], "updatedAt": "2999-02-01T00:00:02Z"
+        }}}
+    }));
+    server
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    server
+        .user
+        .call(
+            "workspace.link_ticket",
+            json!({"project": "app", "name": workspace, "ticket": "#5"}),
+        )
+        .unwrap();
+    branch.to_owned()
+}
+
+#[test]
+fn a_session_a_bot_launches_on_another_machine_is_attached_to_its_task_with_its_state() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()).with_fake_gh(), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+
+    let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
+    let task = &listed["open"][0];
+    assert_eq!(task["title"], "Finish the export", "{listed}");
+    assert_eq!(task["sessions"][0]["id"], session.as_str(), "{listed}");
+    // Its state is the one its machine says, as a session of this machine's is.
+    eventually("its state from the server", || {
+        let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
+        let state = &listed["open"][0]["sessions"][0]["state"];
+        state != "unknown" && state.is_string()
+    });
+    // Its pull request too, as the ghost of it here says it.
+    let _ = pull_request_there(&server, &session);
+    eventually("its pull request from the server", || {
+        let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
+        listed["open"][0]["sessions"][0]["pull_request"]["key"] == "#12"
+    });
+}
+
+#[test]
+fn a_plain_turn_of_a_bot_s_session_on_another_machine_does_not_wake_it() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+    a_while();
+    assert!(wakes(&pc, &bot).is_empty(), "{:?}", wakes(&pc, &bot));
+}
+
+#[test]
+fn a_bot_removed_its_session_on_another_machine_is_released_there_as_on_its_own() {
+    let (_hub, pc, server) = pc_and_server(
+        server_user(allowing()).with_env("FLOTTILLE_TEST_CLOCK", "1"),
+        Some(""),
+    );
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+    assert_eq!(server.agent(&session)["bot"], bot.as_str());
+
+    pc.user.call("bot.remove", json!({"bot": bot})).unwrap();
+
+    eventually("the server releases it", || {
+        server.agent(&session)["bot"].is_null()
+    });
+    let there = server.agent(&session);
+    assert!(there["led_by"].is_null(), "{there}");
+    assert!(there["launched_by"].is_null(), "{there}");
+    assert_eq!(there["state"], "idle", "{there}");
+    let delivered = |kind: &str| {
+        Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_deliveries(&session, 64)
+            .unwrap()
+            .into_iter()
+            .filter(|delivery| delivery.kind == kind)
+            .count()
+    };
+    assert_eq!(delivered("unfollowed"), 0);
+    // No reminder: no bot leads it any more.
+    server
+        .user
+        .call("test.advance", json!({"ms": 11 * 60 * 1000}))
+        .unwrap();
+    a_while();
+    assert_eq!(delivered("reminder"), 0);
+    // A plain session of the user's: nothing refuses it for a bot.
+    let detached = server.user.call("agent.detach", json!({"agent": session}));
+    if let Err((_, why)) = detached {
+        assert!(!why.contains("bot"), "{why}");
+    }
+}
+
+#[test]
+fn a_bot_of_another_machine_is_named_as_a_bot_in_session_read() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    let (ada, session, ada_mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+    // Bea, a bot of the server, reads the session Ada of pc wrote to.
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Bea", "look": {"colour": "#3b82f6"}, "mode": "full"}),
+        )
+        .unwrap();
+    let bea = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("bot.send", json!({"bot": bea, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&server.user, opened);
+    eventually("Bea's answer", || server.agent(&bea)["state"] == "idle");
+    let bea_mcp = Mcp::initialize(&url, &authorization);
+    // Ada writes to it, from pc, as its pilot.
+    done(&ada_mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Keep the CSV header."}),
+    ));
+
+    eventually("Bea reads Ada's message framed as hers", || {
+        let read = bea_mcp.call("session_read", json!({"session": session}));
+        read.text.contains(&format!(
+            "said by the bot Ada (agent {ada} of pc), with session_send"
+        ))
+    });
+}
+
+#[test]
+fn a_session_a_bot_of_another_machine_launched_works_for_the_bot_and_is_not_told_about_the_user() {
+    // pc never offers its bots by itself here: only what goes with the launch can name Ada.
+    let pc_user = runner_user().with_env("FLOTTILLE_TEST_HOLD_BOTS_OFFER", "1");
+    sign_in(&pc_user);
+    let (_hub, pc, server) =
+        pc_and_server_with("runner", pc_user, server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    server
+        .user
+        .call(
+            "about.set",
+            json!({"name": "Sam", "notes": "Talk to me in French."}),
+        )
+        .unwrap();
+    pc.wait_for_offer("server", 12);
+    let (_, mcp) = bot(&pc);
+    // Launched right after the bot is made: pc's list of bots reaches the server before the
+    // launch, on the same link, whatever its own pace.
+    let task = task_for(&mcp, "Finish the export");
+
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+
+    let session = id_in(done(&answer));
+    prompted(&server, "Finish the export.");
+    let told = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .agent(&session)
+        .unwrap()
+        .unwrap()
+        .instructions;
+    assert!(told.contains("You work for the bot Ada"), "{told}");
+    assert!(!told.contains("# About the user"), "{told}");
+    assert!(!told.contains("Talk to me in French."), "{told}");
+}
+
+#[test]
+fn a_bot_s_launch_sent_again_on_the_link_kept_still_comes_after_its_bots() {
+    // pc offers no bots by itself; its bot's sends wait while `held` exists, as one sent just as
+    // both machines dial again.
+    let pc_user = runner_user().with_env("FLOTTILLE_TEST_HOLD_BOTS_OFFER", "1");
+    let held = pc_user.path("held-bot-send");
+    let pc_user = pc_user.with_env("FLOTTILLE_TEST_HELD_BOT_SEND_FILE", held.to_str().unwrap());
+    sign_in(&pc_user);
+    let (_hub, pc, server) =
+        pc_and_server_with("runner", pc_user, server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (_, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Finish the export");
+    std::fs::write(&held, "").unwrap();
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answer = launched(
+            &mcp,
+            json!({"kind": "led", "machine": "server", "task": task,
+                "title": "Finish the export", "brief": "Finish the export."}),
+        );
+        let _ = answered.send(answer);
+    });
+    eventually("the bot's launch held", || {
+        pc.log().contains("holds a bot's send")
+    });
+
+    // Both dial again: the link the launch was aimed at is let go for the new one, and what is
+    // sent on it is turned away, the list of bots as the launch, which goes again on the link
+    // kept.
+    let links = |machine: &Machine, other: &str| {
+        machine
+            .log()
+            .matches(&format!("linked to {other} (protocol "))
+            .count()
+    };
+    let before = (links(&pc, "server"), links(&server, "pc"));
+    let again = [pc.user.path("dial-again"), server.user.path("dial-again")];
+    for file in &again {
+        std::fs::write(file, "").unwrap();
+    }
+    eventually("a link made again", || {
+        links(&pc, "server") > before.0 && links(&server, "pc") > before.1
+    });
+    for file in &again {
+        let _ = std::fs::remove_file(file);
+    }
+    std::fs::remove_file(&held).unwrap();
+
+    let answer = answer
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the launch was not answered within a minute");
+    let session = id_in(done(&answer));
+    prompted(&server, "Finish the export.");
+    let told = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .agent(&session)
+        .unwrap()
+        .unwrap()
+        .instructions;
+    assert!(told.contains("You work for the bot Ada"), "{told}");
+}
+
+// Tasks that do not move (`docs/bots.md`, "Tasks that do not move"): a session of another machine
+// attached to a task moves it as one of this machine does.
+
+const DAY: u64 = 24 * 60 * 60 * 1000;
+
+/// `pc` and `server`, each on the test clock, which [`advance`] moves on both alike.
+fn clocked() -> (TestHub, Machine, Machine) {
+    let pc_user = runner_user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    sign_in(&pc_user);
+    let server = server_user(allowing()).with_env("FLOTTILLE_TEST_CLOCK", "1");
+    pc_and_server_with("runner", pc_user, server, Some(""))
+}
+
+fn advance(machines: &[&Machine], ms: u64) {
+    for machine in machines {
+        machine
+            .user
+            .call("test.advance", json!({"ms": ms}))
+            .unwrap();
+    }
+}
+
+/// The wakes about a task that has not moved stored for the bot on `pc`.
+fn stale_wakes(pc: &Machine, bot: &str) -> Vec<String> {
+    Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries(bot, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == "task-stale")
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+/// The session `session` of `server` as `pc` last kept its list: its state and its last exchange.
+fn listed(pc: &Machine, session: &str) -> Option<(String, u64)> {
+    Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .machine_sessions()
+        .unwrap()
+        .into_iter()
+        .flat_map(|(_, _, list, _)| list["sessions"].as_array().cloned().unwrap_or_default())
+        .find(|listed| listed["id"] == session)
+        .map(|listed| {
+            (
+                listed["state"].as_str().unwrap_or_default().to_owned(),
+                listed["exchanged_at"].as_u64().unwrap_or_default(),
+            )
+        })
+}
+
+fn turns_there(server: &Machine, session: &str) -> usize {
+    Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_agent_events(session, "agent.turn_ended", 200)
+        .unwrap()
+        .len()
+}
+
+/// The bot of `pc`, its task "Finish the export" in progress, and the session it handed for it on
+/// `server`, its first turn ended: the session's id there and the task's id.
+fn handed_for_a_task(pc: &Machine, server: &Machine, mcp: &Mcp) -> (String, u64) {
+    let task = task_for(mcp, "Finish the export");
+    let moved = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": task, "state": "in_progress"}),
+    );
+    assert!(!moved.error, "{}", moved.text);
+    let answer = launched(
+        mcp,
+        json!({"kind": "handed", "machine": "server", "task": task,
+            "title": "Finish the export", "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(server, "Finish the export.");
+    eventually("its first turn there", || {
+        turns_there(server, &session) == 1
+    });
+    eventually("its turn in pc's list", || {
+        listed(pc, &session).is_some_and(|(state, _)| state == "idle")
+    });
+    (session, task)
+}
+
+/// Another turn of `session` on `server`, which `pc` hears of in its list.
+fn another_turn(pc: &Machine, server: &Machine, session: &str) {
+    let before = listed(pc, session).unwrap().1;
+    let turns = turns_there(server, session);
+    server
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": session, "message": "Cover the logout."}),
+        )
+        .unwrap();
+    eventually("its turn there", || {
+        turns_there(server, session) == turns + 1
+    });
+    eventually("its turn in pc's list", || {
+        listed(pc, session).is_some_and(|(state, at)| state == "idle" && at > before)
+    });
+}
+
+#[test]
+fn a_turn_of_a_session_on_another_machine_attached_to_a_task_counts_as_movement() {
+    let (_hub, pc, server) = clocked();
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "do": [{"say": "On it."}]},
+            {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+        ]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (bot, mcp) = bot(&pc);
+    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+
+    advance(&[&pc, &server], 2 * DAY);
+    another_turn(&pc, &server, &session);
+    advance(&[&pc, &server], DAY + 60_000);
+
+    assert!(stale_wakes(&pc, &bot).is_empty());
+    // Three days after its turn, it has not moved.
+    advance(&[&pc, &server], 2 * DAY);
+    assert_eq!(stale_wakes(&pc, &bot).len(), 1);
+}
+
+#[test]
+fn a_session_on_another_machine_that_ended_keeps_its_last_turn_as_the_task_s_movement() {
+    let (_hub, pc, server) = clocked();
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "do": [{"say": "On it."}]},
+            {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+        ]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (bot, mcp) = bot(&pc);
+    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+    advance(&[&pc, &server], 2 * DAY);
+    another_turn(&pc, &server, &session);
+    // Its turn seen, then it ends there and leaves the list.
+    advance(&[&pc], 60_000);
+    server
+        .user
+        .call("agent.stop", json!({"agent": session}))
+        .unwrap();
+    eventually("it leaves pc's list", || listed(&pc, &session).is_none());
+
+    advance(&[&pc, &server], DAY + 60_000);
+    assert!(stale_wakes(&pc, &bot).is_empty());
+
+    advance(&[&pc, &server], 2 * DAY);
+    let woken = stale_wakes(&pc, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(
+        woken[0].contains("\"Finish the export\" has not moved for 3 days"),
+        "{}",
+        woken[0]
+    );
+}
+
+#[test]
+fn a_session_running_on_a_machine_that_went_off_counts_from_its_last_turn() {
+    let (_hub, pc, server) = clocked();
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "do": [{"say": "On it."}]},
+            {"when": "Cover the logout.", "do": [{"hang": true}]}
+        ]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (bot, mcp) = bot(&pc);
+    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+    server
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": session, "message": "Cover the logout."}),
+        )
+        .unwrap();
+    eventually("it runs in pc's list", || {
+        listed(&pc, &session).is_some_and(|(state, _)| state == "running")
+    });
+
+    // Its machine goes off: pc keeps its last list, which says it runs.
+    let stopped = server.user.run(&["daemon", "stop"]);
+    assert!(stopped.status.success(), "{}", server.log());
+    a_while();
+    assert_eq!(listed(&pc, &session).unwrap().0, "running");
+
+    advance(&[&pc], 3 * DAY + 60_000);
+
+    // The sweep that runs every few seconds finds it once the link knows the machine off.
+    eventually("the wake", || !stale_wakes(&pc, &bot).is_empty());
+    assert_eq!(stale_wakes(&pc, &bot).len(), 1);
+}
+
+// A stopped task's handoff across machines (#2077; `docs/bots.md`, "Its tasks"): the bot's stop
+// reaches the session's machine, which asks it for its handoff by the same code as for a bot of its
+// own, and the handoff is kept on the task on the bot's machine.
+
+/// What the session there reports as its handoff.
+const HANDOFF: &str = "Done: the CSV. Left: the JSON. Pull request #12 open, CI running.";
+
+/// The bot's task of `pc`, as `bot.tasks` gives it there.
+fn the_task(pc: &Machine, bot: &str) -> serde_json::Value {
+    pc.user.call("bot.tasks", json!({"bot": bot})).unwrap()["open"][0].clone()
+}
+
+#[test]
+fn a_session_on_another_machine_its_bot_stops_writes_a_handoff_kept_on_the_task() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}},
+                {"say": "Handed off."}
+            ]},
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}
+        ]),
+    );
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+
+    let stop = mcp.call("agent_stop", json!({"agent_id": session}));
+
+    assert!(done(&stop).contains("handoff"), "{}", stop.text);
+    prompted(&server, "Write your handoff");
+    eventually("the handoff kept here", || {
+        the_task(&pc, &bot)["handoff"]["state"] == "written"
+    });
+    let task = the_task(&pc, &bot);
+    assert_eq!(task["handoff"]["text"], HANDOFF, "{task}");
+    assert_eq!(task["handoff"]["session"], session.as_str(), "{task}");
+    eventually("the session's end there", || {
+        server.agent(&session)["state"] == "ended"
+    });
+}
+
+#[test]
+fn a_ci_ending_there_after_its_bot_stopped_the_session_reaches_the_bot_about_its_task() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()).with_fake_gh(), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}}
+            ]},
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}
+        ]),
+    );
+    let opened = server.user.received_requests("session/new").len();
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    let branch = pull_request_there(&server, &session);
+    let pull = |rollup: serde_json::Value, at: &str| {
+        json!({"pulls": {"acme/app": {branch.as_str(): {
+            "number": 12, "title": "Export the report", "state": "OPEN", "isDraft": false,
+            "headRefName": branch, "baseRefName": "main",
+            "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+            "url": "https://github.com/acme/app/pull/12", "statusCheckRollup": rollup,
+            "comments": [], "reviews": [], "updatedAt": at
+        }}}})
+    };
+    let check = |status: &str, conclusion: &str| {
+        json!([{"__typename": "CheckRun", "name": "test", "status": status,
+            "conclusion": conclusion,
+            "detailsUrl": "https://github.com/acme/app/actions/runs/900/job/456"}])
+    };
+    server
+        .user
+        .gh_script(pull(check("IN_PROGRESS", ""), "2999-02-01T00:00:03Z"));
+    server
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    // The session there waits on its checks, as it was told to.
+    let (url, authorization) = server_of(&server.user, opened);
+    let there = Mcp::initialize(&url, &authorization);
+    let subscribed = there.call(
+        "forge",
+        json!({"action": "subscribe", "events": ["checks"]}),
+    );
+    assert!(!subscribed.error, "{}", subscribed.text);
+    let task = the_task(&pc, &bot)["id"].as_u64().unwrap();
+
+    done(&mcp.call("agent_stop", json!({"agent_id": session})));
+    eventually("the session's end there", || {
+        server.agent(&session)["state"] == "ended"
+    });
+    server
+        .user
+        .gh_script(pull(check("COMPLETED", "FAILURE"), "2999-02-01T00:00:04Z"));
+    server
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+
+    let about = format!("About your task {task} \"Finish the export\"");
+    let news = || {
+        Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_deliveries(&bot, 64)
+            .unwrap()
+            .into_iter()
+            .filter(|delivery| delivery.kind == "subscription")
+            .map(|delivery| delivery.body)
+            .collect::<Vec<_>>()
+    };
+    eventually("the checks' end here, for the bot", || !news().is_empty());
+    let news = news();
+    assert!(news[0].contains(&about), "{news:?}");
+    assert!(news[0].contains("pull request #12"), "{news:?}");
+}
+
+// What a stopped task leaves the bot across machines survives their stops (#2084): what waits for
+// the bot's machine is kept on the session's, through a stop of its daemon, and sent once the link
+// is back; and the task's subscriptions follow its next session wherever it runs.
+
+/// GitHub's pull request #12 of `acme/app` on `branch`, its checks `rollup`, as of `at`.
+fn pull_on(branch: &str, rollup: serde_json::Value, at: &str) -> serde_json::Value {
+    json!({"pulls": {"acme/app": {branch: {
+        "number": 12, "title": "Export the report", "state": "OPEN", "isDraft": false,
+        "headRefName": branch, "baseRefName": "main",
+        "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+        "url": "https://github.com/acme/app/pull/12", "statusCheckRollup": rollup,
+        "comments": [], "reviews": [], "updatedAt": at
+    }}}})
+}
+
+/// The checks of the pull request: one, `status`, ended with `conclusion`.
+fn checks(status: &str, conclusion: &str) -> serde_json::Value {
+    json!([{"__typename": "CheckRun", "name": "test", "status": status,
+        "conclusion": conclusion,
+        "detailsUrl": "https://github.com/acme/app/actions/runs/900/job/456"}])
+}
+
+/// The forge of `machine` reads `pull` in its next round of the items, run now.
+fn forge_says(machine: &Machine, pull: serde_json::Value) {
+    machine.user.gh_script(pull);
+    machine
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+}
+
+/// What the subscriptions delivered to `agent` on `machine`.
+fn subscription_news(machine: &Machine, agent: &str) -> Vec<String> {
+    Store::open_read_only(&machine.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == "subscription")
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+/// The session `session` of `server`, whose agent's MCP session is the one opened after `opened`,
+/// waits on the checks of its pull request, in progress.
+fn waiting_on_checks(server: &Machine, session: &str, opened: usize) -> String {
+    let branch = pull_request_there(server, session);
+    forge_says(
+        server,
+        pull_on(&branch, checks("IN_PROGRESS", ""), "2999-02-01T00:00:03Z"),
+    );
+    let (url, authorization) = server_of(&server.user, opened);
+    let there = Mcp::initialize(&url, &authorization);
+    let subscribed = there.call(
+        "forge",
+        json!({"action": "subscribe", "events": ["checks"]}),
+    );
+    assert!(!subscribed.error, "{}", subscribed.text);
+    branch
+}
+
+#[test]
+fn a_handoff_and_a_ci_ending_waiting_for_the_bot_s_machine_survive_a_stop_of_the_session_s() {
+    use crate::remote_deliveries::{off, on};
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()).with_fake_gh(), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"hold": "release"},
+                {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}}
+            ]},
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}
+        ]),
+    );
+    let opened = server.user.received_requests("session/new").len();
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    let branch = waiting_on_checks(&server, &session, opened);
+    let task = the_task(&pc, &bot)["id"].as_u64().unwrap();
+    done(&mcp.call("agent_stop", json!({"agent_id": session})));
+    prompted(&server, "Write your handoff");
+    eventually("the handoff asked, said here", || {
+        the_task(&pc, &bot)["handoff"]["state"] == "asked"
+    });
+
+    // The bot's machine goes off; the session's daemon stops while the session writes its
+    // handoff, which it is let finish, and starts again.
+    off(&pc);
+    let release = server.user.path("fake/release");
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::fs::write(release, "").unwrap();
+    });
+    crate::remote_launch::restarted(&server);
+    releasing.join().unwrap();
+    eventually("the session's end there", || {
+        server.agent(&session)["state"] == "ended"
+    });
+    // Its checks end while the bot's machine is still off.
+    forge_says(
+        &server,
+        pull_on(
+            &branch,
+            checks("COMPLETED", "FAILURE"),
+            "2999-02-01T00:00:04Z",
+        ),
+    );
+    a_while();
+    on(&pc);
+    pc.wait_for("server");
+
+    eventually("the handoff kept here", || {
+        the_task(&pc, &bot)["handoff"]["state"] == "written"
+    });
+    assert_eq!(the_task(&pc, &bot)["handoff"]["text"], HANDOFF);
+    let about = format!("About your task {task} \"Finish the export\"");
+    eventually("the checks' end here, for the bot", || {
+        !subscription_news(&pc, &bot).is_empty()
+    });
+    let news = subscription_news(&pc, &bot);
+    assert!(news[0].contains(&about), "{news:?}");
+    assert!(news[0].contains("pull request #12"), "{news:?}");
+}
+
+#[test]
+fn a_stopped_task_s_subscriptions_follow_its_next_session_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()).with_fake_gh(), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}}
+            ]},
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}
+        ]),
+    );
+    let opened = server.user.received_requests("session/new").len();
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    let branch = waiting_on_checks(&server, &session, opened);
+    let task = the_task(&pc, &bot)["id"].as_u64().unwrap();
+    done(&mcp.call("agent_stop", json!({"agent_id": session})));
+    eventually("the session's end there", || {
+        server.agent(&session)["state"] == "ended"
+    });
+    eventually("the handoff kept here", || {
+        the_task(&pc, &bot)["handoff"]["state"] == "written"
+    });
+
+    // The bot takes the task up with a new session on its own machine.
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "project": "app", "task": task, "title": "Finish the export",
+            "brief": "Take the export up."}),
+    );
+    let next = id_in(done(&answer));
+    prompted(&pc, "Take the export up.");
+    a_while();
+    forge_says(
+        &server,
+        pull_on(
+            &branch,
+            checks("COMPLETED", "FAILURE"),
+            "2999-02-01T00:00:04Z",
+        ),
+    );
+
+    eventually("the checks' end, for the new session", || {
+        !subscription_news(&pc, &next).is_empty()
+    });
+    let news = subscription_news(&pc, &next);
+    assert!(news[0].contains("pull request #12"), "{news:?}");
+    assert!(!news[0].contains("About your task"), "{news:?}");
+    assert!(subscription_news(&pc, &bot).is_empty());
+}
+
+#[test]
+fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_on_another() {
+    let pc_user = runner_user().with_fake_gh();
+    sign_in(&pc_user);
+    let (_hub, pc, server) =
+        pc_and_server_with("runner", pc_user, server_user(allowing()), Some(""));
+    script(
+        &pc,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}}
+            ]},
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}
+        ]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (bot, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Finish the export");
+    // The task's first session runs on the bot's own machine, waiting on its checks.
+    let opened = pc.user.received_requests("session/new").len();
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "project": "app", "new_workspace": "export", "task": task,
+            "title": "Finish the export", "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&pc, "Finish the export.");
+    let branch = waiting_on_checks(&pc, &session, opened);
+    done(&mcp.call("agent_stop", json!({"agent_id": session})));
+    eventually("the session's end", || {
+        pc.agent(&session)["state"] == "ended"
+    });
+    eventually("the handoff kept", || {
+        the_task(&pc, &bot)["handoff"]["state"] == "written"
+    });
+
+    // The bot takes the task up with a new session on the server.
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": "Take the export up."}),
+    );
+    let next = id_in(done(&answer));
+    prompted(&server, "Take the export up.");
+    a_while();
+    forge_says(
+        &pc,
+        pull_on(
+            &branch,
+            checks("COMPLETED", "FAILURE"),
+            "2999-02-01T00:00:04Z",
+        ),
+    );
+
+    eventually("the checks' end, for the new session there", || {
+        !subscription_news(&server, &next).is_empty()
+    });
+    let news = subscription_news(&server, &next);
+    assert!(news[0].contains("pull request #12"), "{news:?}");
+    assert!(!news[0].contains("About your task"), "{news:?}");
+    assert!(subscription_news(&pc, &bot).is_empty());
+}

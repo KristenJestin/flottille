@@ -61,10 +61,17 @@ impl Client {
     /// is signed with this device's key, which the daemon never holds, and carried by it
     /// (`docs/remote.md`, "Requests from another machine's clients").
     pub fn connect(paths: &Paths) -> Result<Option<Client>> {
+        Client::connect_on(paths, aimed())
+    }
+
+    /// [`Client::connect`], each request carried to the machine `machine` when one is named, as
+    /// `--machine` does: a bot's memory is asked of the bot's machine (`docs/cli.md`, "The
+    /// memory").
+    pub fn connect_on(paths: &Paths, machine: Option<&str>) -> Result<Option<Client>> {
         match UnixStream::connect(paths.socket()) {
             Ok(stream) => {
                 let mut connection = Connection::new(stream);
-                if let Some(machine) = aimed() {
+                if let Some(machine) = machine {
                     let key = crate::remote_command::device_key(paths)?;
                     let machine = machine.to_owned();
                     connection = connection.signing(Box::new(move |request| {
@@ -102,20 +109,22 @@ impl Client {
     /// The running daemon, started when there is none. One that migrates its store first is
     /// waited for as long as it does, said once on the standard error.
     pub fn connect_or_start(paths: &Paths) -> Result<Client> {
-        let mut said = false;
-        Client::connect_or_start_while(paths, || {
-            if !std::mem::replace(&mut said, true) {
-                eprintln!("Updating the store…");
+        let mut said = Vec::new();
+        Client::connect_or_start_while(paths, |waiting| {
+            if !said.contains(&waiting) {
+                said.push(waiting);
+                eprintln!("{}", waiting.said());
             }
             Ok(())
         })
     }
 
     /// [`Client::connect_or_start`], calling `updating` each time it finds the daemon migrating
-    /// its store: its error ends the wait (the window's, which says so and tries again).
+    /// its store or finishing before it goes: its error ends the wait (the window's, which says
+    /// so and tries again).
     pub fn connect_or_start_while(
         paths: &Paths,
-        mut updating: impl FnMut() -> Result<()>,
+        mut updating: impl FnMut(Waiting) -> Result<()>,
     ) -> Result<Client> {
         let began = Instant::now();
         let mut deadline = began + START_TIMEOUT;
@@ -125,9 +134,13 @@ impl Client {
             if let Some(client) = Client::connect(paths)? {
                 return Ok(client);
             }
-            if began.elapsed() < UPDATE_WAIT && store_updating(paths) {
+            if finishing(paths) {
+                // Its bots compact before it goes, for their cap at most: then it is started.
+                updating(Waiting::Finishing)?;
+                deadline = Instant::now() + START_TIMEOUT;
+            } else if began.elapsed() < UPDATE_WAIT && store_updating(paths) {
                 updated = true;
-                updating()?;
+                updating(Waiting::Store)?;
                 // A migration takes as long as the store is large: the wait for the daemon to
                 // listen starts once it is done.
                 deadline = Instant::now() + START_TIMEOUT;
@@ -225,6 +238,35 @@ fn store_updating(paths: &Paths) -> bool {
     };
     let marked = marked.trim();
     !marked.is_empty() && marked == locked_by(paths) && lock_held(paths)
+}
+
+/// Whether the daemon holding the lock is finishing: it stops, and lets its bots compact before it
+/// goes (`Paths::finishing`). A mark a daemon that died left is no daemon's, as for the store.
+fn finishing(paths: &Paths) -> bool {
+    let Ok(marked) = std::fs::read_to_string(paths.finishing()) else {
+        return false;
+    };
+    let marked = marked.trim();
+    !marked.is_empty() && marked == locked_by(paths) && lock_held(paths)
+}
+
+/// Why a client waits for the daemon rather than reach it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    /// It migrates its store before it listens.
+    Store,
+    /// It stops, and lets its bots compact before it goes: a new one starts once it went.
+    Finishing,
+}
+
+impl Waiting {
+    /// What a command says of it, once.
+    pub fn said(self) -> &'static str {
+        match self {
+            Waiting::Store => "Updating the store…",
+            Waiting::Finishing => "Flottille is finishing, starting in a moment…",
+        }
+    }
 }
 
 /// Whether a daemon holds its lock: a shared lock is refused while it does, and let go at once.
@@ -330,7 +372,8 @@ pub enum Stopped {
 }
 
 /// Asks the daemon `client` reaches to stop and waits for it. Its refusal is the error; a daemon
-/// that does not answer within `STOP_WAIT` is ended at once; one that answered stops its agents one after another, up
+/// that does not answer within `STOP_WAIT` is ended at once; one that answered compacts its bots
+/// first when it says so, for their cap at most, then stops its agents one after another, up
 /// to `STOPPING_EACH` each, so it is given that much more for each process it runs. Past it, it
 /// and the processes it ran are ended (`end`), its agents' bridges included, which a stuck daemon
 /// leaves unable to end on their own.
@@ -378,7 +421,15 @@ pub fn stop(paths: &Paths, mut client: Client) -> Result<Stopped> {
         asked => {
             let running = daemon.as_ref().map_or(0, |daemon| daemon.tree().len());
             let running = u32::try_from(running).unwrap_or(u32::MAX);
-            (asked, Instant::now() + wait + STOPPING_EACH * running)
+            // Its bots compact first, together, for the cap at most.
+            let compacting = match &asked {
+                Ok(answer) if answer["compacting"] == true => crate::compaction::bot::stop_cap(),
+                _ => Duration::ZERO,
+            };
+            (
+                asked,
+                Instant::now() + wait + compacting + STOPPING_EACH * running,
+            )
         }
     };
     let why = match wait_until(paths, &pid, deadline) {

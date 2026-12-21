@@ -1,0 +1,396 @@
+package org.flottille.app
+
+import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.flottille.app.face.Expression
+import org.flottille.app.face.Face
+import org.flottille.app.face.FaceSize
+import org.flottille.app.face.Head
+import org.flottille.app.ui.Glyph
+import org.flottille.app.ui.Icons
+import org.flottille.app.ui.Label
+import org.flottille.app.ui.LocalPalette
+import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Palette
+import org.flottille.app.ui.Space
+import org.flottille.app.ui.Type
+import org.flottille.core.Bot
+import org.flottille.core.Entry
+import org.flottille.core.Phone
+import org.flottille.core.PhoneException
+import org.flottille.core.Task
+import org.flottille.core.TaskSession
+
+/** A bot's state as the window's row says it (`docs/bots.md`, "In the window"). */
+internal fun botStateSaid(state: String): String =
+    when (state) {
+        "working" -> "in a turn"
+        "offline" -> "offline"
+        else -> "at rest"
+    }
+
+/** The colour of a look, `#rrggbb`; none for another look. */
+private fun lookColour(colour: String): Color? =
+    colour.removePrefix("#").takeIf { it.length == 6 }?.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
+
+/**
+ * What a bot's face says, as the window's (`docs/bots.md`, "Its face"): awake at rest, thinking
+ * in a turn, asking while a question of its waits for the user, offline; loading while its state
+ * is not read. Its compaction is not seen.
+ */
+internal fun faceExpression(state: String, waiting: Boolean): Expression =
+    when {
+        state == "offline" -> Expression.Offline
+        waiting -> Expression.Asking
+        state == "working" -> Expression.Thinking
+        state == "at_rest" -> Expression.Awake
+        else -> Expression.Loading
+    }
+
+/**
+ * A bot's avatar: its face when its look is one, else its picture or its colour. A face is still
+ * in a list's row (it blinks, glances and changes) and [alive] on its page; a new look
+ * cross-fades in over the one leaving.
+ */
+@Composable
+internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modifier = Modifier, alive: Boolean = false) {
+    Crossfade(bot.faceHead.isNotEmpty(), modifier, animationSpec = Motion.spec(Motion.PANEL), label = "avatar look") { isFace ->
+        if (isFace) {
+            Face(
+                id = "bot-${if (alive) "page" else "row"}-face-${bot.machine}-${bot.bot}",
+                head = Head.of(bot.faceHead),
+                colour = shadeOf(bot.faceColour),
+                expression = faceExpression(bot.state, bot.waiting > 0),
+                modifier = Modifier.testTag("bot-face:${bot.bot}"),
+                size = FaceSize.of(size.value),
+                side = size,
+                alive = alive,
+                mouth = bot.faceMouth,
+                // Its row and its page's header say the state in words: said once.
+                label = false,
+            )
+        } else {
+            PlainAvatar(phone, bot, size)
+        }
+    }
+}
+
+/**
+ * A bot's avatar when its look is no face: its picture, read from its machine, fading in over its
+ * colour once it is in; else its colour (the accent for an icon look) with its initial. An offline
+ * bot's fades back.
+ */
+@Composable
+private fun PlainAvatar(phone: Phone?, bot: Bot, size: Dp, modifier: Modifier = Modifier) {
+    val palette = LocalPalette.current
+    val fill by animateColorAsState(lookColour(bot.colour) ?: palette.acc, Motion.spec(Motion.PANEL), label = "avatar fill")
+    val dim by animateFloatAsState(if (bot.state == "offline") 0.45f else 1f, Motion.spec(Motion.PANEL), label = "avatar dim")
+    val picture by produceState<ImageBitmap?>(null, bot.machine, bot.bot, bot.picture) {
+        value = if (!bot.picture || phone == null) {
+            null
+        } else {
+            try {
+                val bytes = phone.botPicture(bot.machine, bot.bot)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            } catch (refused: PhoneException) {
+                null
+            }
+        }
+    }
+    Box(
+        modifier
+            .size(size)
+            .alpha(dim)
+            .clip(CircleShape)
+            .background(fill)
+            .testTag("bot-avatar:${bot.bot}"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Crossfade(picture, animationSpec = Motion.spec(Motion.ENTER), label = "avatar picture") { shown ->
+            if (shown != null) {
+                Image(shown, null, Modifier.size(size), contentScale = ContentScale.Crop)
+            } else {
+                BasicText(
+                    bot.name.take(1).uppercase(),
+                    style = Type.Small.copy(fontSize = (size.value * 0.5f).sp, fontWeight = FontWeight.SemiBold, color = palette.onAcc),
+                )
+            }
+        }
+    }
+}
+
+/** A press fades the fill in over [Motion.HOVER]. */
+@Composable
+private fun pressed(source: MutableInteractionSource): Color {
+    val palette = LocalPalette.current
+    val down by source.collectIsPressedAsState()
+    val fill by animateColorAsState(if (down) palette.sel else palette.sel.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "press fill")
+    return fill
+}
+
+private fun stateInk(state: String, palette: Palette): Color =
+    when (state) {
+        "waiting_for_you" -> palette.wait
+        "done" -> palette.ok
+        "dropped" -> palette.faint
+        "in_progress" -> palette.acc
+        else -> palette.mute
+    }
+
+/**
+ * The light list of a bot's open tasks, above its messages (`docs/bots.md`, "Its tasks on its
+ * page"): one line each, its sessions folded under it. Nothing at all when there is none: the list
+ * comes with its first task and leaves with its last. A line unfolds and fades in, its title and
+ * its state cross-fade, a task done or dropped folds away.
+ */
+@Composable
+internal fun TaskList(tasks: List<Task>, onOpen: (String, String) -> Unit) {
+    val open = tasks.filter { it.open }
+    AnimatedVisibility(
+        visible = open.isNotEmpty(),
+        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = Space.Lg, vertical = Space.Xs).testTag("bot-tasks"),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Unfolding(open, id = { "${it.id}" }, animateFirst = true) { TaskLine(it, onOpen) }
+        }
+    }
+}
+
+/**
+ * Rows that unfold and fade in as they come, and fold away and fade out as they leave, a row leaving
+ * drawn as it last was until its fold ends. Those there when it is first drawn are simply there,
+ * unless [animateFirst].
+ */
+@Composable
+private fun <T> Unfolding(items: List<T>, id: (T) -> String, animateFirst: Boolean = false, row: @Composable (T) -> Unit) {
+    val ids = items.map(id).toSet()
+    val first = remember { if (animateFirst) emptySet() else ids }
+    // What each row last was and the order the rows came in.
+    val last = remember { mutableMapOf<String, T>() }
+    val order = remember { mutableListOf<String>() }
+    val shown = remember { mutableMapOf<String, MutableTransitionState<Boolean>>() }
+    items.forEach {
+        last[id(it)] = it
+        if (id(it) !in order) order += id(it)
+    }
+    order.toList().forEach { each ->
+        key(each) {
+            val state = shown.getOrPut(each) { MutableTransitionState(each in first) }
+            state.targetState = each in ids
+            AnimatedVisibility(
+                visibleState = state,
+                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+            ) {
+                last[each]?.let { row(it) }
+            }
+        }
+    }
+}
+
+/** One open task: its title and its state; a tap unfolds its sessions under it, folded at first. */
+@Composable
+private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
+    val palette = LocalPalette.current
+    var unfolded by remember(task.id) { mutableStateOf(false) }
+    val source = remember { MutableInteractionSource() }
+    val ink by animateColorAsState(stateInk(task.state, palette), Motion.spec(Motion.PANEL), label = "task state ink")
+    val turn by animateFloatAsState(if (unfolded) 90f else 0f, Motion.spec(Motion.PANEL), label = "task chevron")
+    Column(Modifier.fillMaxWidth().testTag("task:${task.id}")) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(pressed(source), RoundedCornerShape(8.dp))
+                .semantics { stateDescription = if (unfolded) "Unfolded" else "Folded" }
+                .clickable(interactionSource = source, indication = null, role = Role.Button) { unfolded = !unfolded }
+                .padding(horizontal = Space.Sm, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
+            Crossfade(task.title, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "task title") {
+                BasicText(it, style = Type.Label.copy(color = palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Crossfade(task.said, animationSpec = Motion.spec(Motion.HOVER), label = "task state") {
+                Label(it, Modifier.testTag("task-state:${task.id}"), style = Type.Small, color = ink)
+            }
+        }
+        // How long it has not moved, quiet under it: it unfolds and folds away, its words fade as
+        // the count changes, and the last words stay while it folds.
+        var stuck by remember(task.id) { mutableStateOf("") }
+        task.stuckDays?.let { stuck = stuckSaid(it) }
+        AnimatedVisibility(
+            visible = task.stuckDays != null,
+            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+        ) {
+            Crossfade(stuck, Modifier.padding(start = 26.dp, bottom = Space.Xs), animationSpec = Motion.spec(Motion.HOVER), label = "task stuck") {
+                Label(it, Modifier.testTag("task-stuck:${task.id}"), style = Type.Small, color = palette.faint)
+            }
+        }
+        AnimatedVisibility(
+            visible = unfolded,
+            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+        ) {
+            Column(Modifier.padding(start = 26.dp).testTag("task-sessions:${task.id}")) {
+                AnimatedVisibility(
+                    visible = task.sessions.isEmpty(),
+                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+                ) {
+                    Label("No session yet", Modifier.padding(vertical = Space.Xs), style = Type.Small, color = palette.faint)
+                }
+                Unfolding(task.sessions, id = { "${it.machine}:${it.agent}" }) { SessionOfTask(task.id, it, onOpen, tag = "task-session") }
+            }
+        }
+    }
+}
+
+/** A session attached to a task: its title and what it is now; a tap opens its page on its machine. */
+@Composable
+private fun SessionOfTask(task: Long, session: TaskSession, onOpen: (String, String) -> Unit, tag: String) {
+    val palette = LocalPalette.current
+    val source = remember { MutableInteractionSource() }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(pressed(source), RoundedCornerShape(6.dp))
+            .testTag("$tag:$task:${session.agent}")
+            .semantics(mergeDescendants = true) { contentDescription = "${session.title.ifEmpty { session.agent }} · ${session.facts}" }
+            .clickable(interactionSource = source, indication = null, role = Role.Button) { onOpen(session.machine, session.agent) }
+            .padding(horizontal = Space.Xs, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            session.title.ifEmpty { session.agent },
+            Modifier.weight(1f, fill = false),
+            style = Type.Small.copy(color = palette.acc),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Crossfade(session.facts, animationSpec = Motion.spec(Motion.HOVER), label = "session facts") {
+            Label(it, style = Type.Small, color = palette.mute)
+        }
+    }
+}
+
+/**
+ * A task's card in the bot's conversation, drawn from the task as it is now, so that it updates in
+ * place: its title, its state, the count of its sessions and each of them, its proof or its reason.
+ * Until the tasks are read, its state and its count are skeletons. Each line that changes
+ * cross-fades.
+ */
+@Composable
+internal fun TaskCard(entry: Entry, task: Task?, read: Boolean, onOpen: (String, String) -> Unit) {
+    val palette = LocalPalette.current
+    val known = task.takeIf { read }
+    val ink by animateColorAsState(stateInk(known?.state.orEmpty(), palette), Motion.spec(Motion.PANEL), label = "card state ink")
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(palette.card, RoundedCornerShape(12.dp))
+            .testTag("task-card:${entry.task}")
+            .padding(horizontal = Space.Md, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
+            Crossfade(known?.title ?: entry.text, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "card title") {
+                BasicText(it, style = Type.Label.copy(fontWeight = FontWeight.SemiBold, color = palette.text))
+            }
+            Crossfade(known?.said, animationSpec = Motion.spec(Motion.HOVER), label = "card state") { said ->
+                if (said == null) {
+                    Skeleton(Modifier.testTag("task-card-pending:${entry.task}").width(64.dp).height(12.dp))
+                } else {
+                    Label(said, Modifier.testTag("task-card-state:${entry.task}"), style = Type.Small, color = ink)
+                }
+            }
+        }
+        Crossfade(known?.line, animationSpec = Motion.spec(Motion.HOVER), label = "card count") { line ->
+            if (line == null) Skeleton(Modifier.width(180.dp).height(10.dp)) else Label(line, style = Type.Small, color = palette.mute)
+        }
+        Unfolding(known?.sessions.orEmpty(), id = { "${it.machine}:${it.agent}" }) { SessionOfTask(entry.task, it, onOpen, tag = "card-session") }
+        val end = known?.let { done -> done.proof.ifEmpty { done.reason } }.orEmpty()
+        AnimatedVisibility(
+            visible = end.isNotEmpty(),
+            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+        ) {
+            var said by remember { mutableStateOf(end) }
+            if (end.isNotEmpty()) said = end
+            Crossfade(said, animationSpec = Motion.spec(Motion.HOVER), label = "card end") {
+                Label(it, Modifier.testTag("task-card-end:${entry.task}"), style = Type.Small, color = palette.mute)
+            }
+        }
+    }
+}
+
+/** The line that says a task was dropped, and why. */
+@Composable
+internal fun DroppedLine(entry: Entry) {
+    val palette = LocalPalette.current
+    Label(entry.text, Modifier.fillMaxWidth().testTag("dropped:${entry.task}"), style = Type.Small, color = palette.mute)
+}
+
+/** What is not read yet: a quiet bar where its words will be, which fades into them. */
+@Composable
+private fun Skeleton(modifier: Modifier) {
+    val palette = LocalPalette.current
+    Box(modifier.background(palette.line, RoundedCornerShape(4.dp)))
+}

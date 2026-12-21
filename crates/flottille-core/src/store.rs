@@ -57,6 +57,8 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
     }))
 }
 
+mod bots;
+use bots::NOT_A_BOT;
 /// The code of one repository that travelled for a launch (`travels`).
 mod memory;
 mod memory_corrections;
@@ -1722,6 +1724,148 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
 "#,
     ),
+    (
+        "bots",
+        r#"
+    -- The bots (`docs/bots.md`): someone the user talks to, not a session. Its agent process runs
+    -- on a record of `agents` of the same id, which no list of sessions, tree, cap or sweep reads.
+    -- `look` is JSON; `picture` the user's picture, a 128 px square PNG, never sent to an agent.
+    CREATE TABLE bots (
+        id            TEXT PRIMARY KEY,
+        name          TEXT NOT NULL,
+        role          TEXT NOT NULL,
+        look          TEXT NOT NULL,
+        picture       BLOB,
+        mode          TEXT NOT NULL,
+        session_model TEXT,
+        helper_model  TEXT,
+        home          TEXT NOT NULL,
+        machine       TEXT,
+        is_default    INTEGER NOT NULL DEFAULT 0,
+        created_at    INTEGER NOT NULL,
+        updated_at    INTEGER NOT NULL
+    ) STRICT;
+"#,
+    ),
+    (
+        "bot_notebook",
+        r#"
+    -- A bot's notebook (`docs/bots.md`, "Its notebook"): its own free-text working state, written
+    -- by the bot alone with `notebook`, at most 8,000 characters.
+    ALTER TABLE bots ADD COLUMN notebook TEXT NOT NULL DEFAULT '';
+"#,
+    ),
+    (
+        "bot_scope",
+        r#"
+    -- The projects a bot covers, its leave (`docs/bots.md`, "Its scope"): JSON, "all" or a list
+    -- of project names, its home always covered. A bot covers all projects until told otherwise.
+    ALTER TABLE bots ADD COLUMN scope TEXT NOT NULL DEFAULT '"all"';
+"#,
+    ),
+    (
+        "bot_tasks",
+        r#"
+    -- A bot's tasks (`docs/bots.md`, "Its tasks"): its own tracking of the work under way, which
+    -- the user sees and never manages. `sessions` is a JSON list of the attached sessions' ids;
+    -- `carded` once its card was posted in the bot's conversation.
+    CREATE TABLE bot_tasks (
+        id         INTEGER PRIMARY KEY,
+        bot        TEXT NOT NULL,
+        title      TEXT NOT NULL,
+        state      TEXT NOT NULL,
+        sessions   TEXT NOT NULL DEFAULT '[]',
+        pull       TEXT,
+        ticket     TEXT,
+        proof      TEXT,
+        reason     TEXT,
+        carded     INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX bot_tasks_of_bot ON bot_tasks (bot);
+"#,
+    ),
+    (
+        "routine_bot",
+        r#"
+    -- The bot that owns a routine (`docs/bots.md`, "Its routines"): the one that made it with the
+    -- tool `routine`, which each run's result wakes. None for the user's own, and again once the
+    -- bot is removed.
+    ALTER TABLE routines ADD COLUMN bot TEXT;
+"#,
+    ),
+    (
+        "bot_stale_tasks",
+        r#"
+    -- Tasks that do not move (`docs/bots.md`): after `stale_days` days without movement, a task
+    -- wakes its bot, and again at each such period; `woken_at` is when it last did. `seen` is a
+    -- JSON object of the last turn seen of each session attached, by its id: what a session no
+    -- machine lists any more counts from.
+    ALTER TABLE bots ADD COLUMN stale_days INTEGER NOT NULL DEFAULT 3;
+    ALTER TABLE bot_tasks ADD COLUMN woken_at INTEGER;
+    ALTER TABLE bot_tasks ADD COLUMN seen TEXT NOT NULL DEFAULT '{}';
+"#,
+    ),
+    (
+        "memory_bot",
+        r#"
+    -- A bot's own memory (`docs/memory.md`, "A bot's memory"): an entry of no project whose `bot`
+    -- is the bot's id is that bot's alone, read by no other bot and no session, never sent to the
+    -- hub. A global entry has neither.
+    ALTER TABLE memory_entries ADD COLUMN bot TEXT;
+    CREATE INDEX memory_entries_of_bot ON memory_entries (bot, at, n) WHERE bot IS NOT NULL;
+"#,
+    ),
+    (
+        "bot_model",
+        r#"
+    -- The model a bot itself runs on (`docs/bots.md`, "Its settings"), null for its provider's
+    -- default, and the effort of it and of the sessions and helpers it launches, null for the
+    -- model's own.
+    ALTER TABLE bots ADD COLUMN bot_model TEXT;
+    ALTER TABLE bots ADD COLUMN bot_effort TEXT;
+    ALTER TABLE bots ADD COLUMN session_effort TEXT;
+    ALTER TABLE bots ADD COLUMN helper_effort TEXT;
+"#,
+    ),
+    (
+        "bot_show_work",
+        r#"
+    -- A bot speaks to the user through `tell` (`docs/bots.md`, "What the user sees"): its page
+    -- shows the rest of its turns, its work, only when the user turned this on for it.
+    ALTER TABLE bots ADD COLUMN show_work INTEGER NOT NULL DEFAULT 0;
+    -- A message of the user's the bot has not answered yet, and where its reminder stands
+    -- (`owed`, `reminded`, `last`): kept so that a restart of the daemon forgets none.
+    ALTER TABLE bots ADD COLUMN owed TEXT;
+"#,
+    ),
+    (
+        "bot_no_home",
+        r#"
+    -- A bot has no home project (`docs/bots.md`, "Its process"): its scope stays as it was, its
+    -- old home already in it, and its agent record is of no project. The daemon puts that record
+    -- in the bot's own folder at its start, which the store does not know.
+    UPDATE agents SET project = '' WHERE id IN (SELECT id FROM bots);
+    ALTER TABLE bots DROP COLUMN home;
+"#,
+    ),
+    (
+        "bot_ceiling",
+        r#"
+    -- A bot compacts at a ceiling of its own (`docs/bots.md`, "Its compaction"): the size of its
+    -- context, in tokens, past which it compacts at rest, whatever its window.
+    ALTER TABLE bots ADD COLUMN ceiling INTEGER NOT NULL DEFAULT 120000;
+"#,
+    ),
+    (
+        "bot_task_handoff",
+        r#"
+    -- A stopped task's handoff (#2077): a JSON object, what the last session its bot stopped
+    -- before its work was done wrote in its last turn, or why it wrote none.
+    ALTER TABLE bot_tasks ADD COLUMN handoff TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -1777,7 +1921,7 @@ const AGENT_COLUMNS: &str = "id, provider, role, project, workspace, folder, sta
     taken_model, taken_effort, taken_mode, native_id, agent_version, instructions, tools, parent, \
     depth, epoch, title, brief, reported_at, quiet_turns, waiting_on_answer, reopens, images, gate_mode, \
     launched_by, pending_model, pending_effort, exchanged_at, led, detached_from, titled_by, account, \
-    routine";
+    routine, pinned";
 
 /// What a composer of the window holds and did not send, as the store keeps it.
 #[derive(Clone, Debug, PartialEq)]
@@ -1806,6 +1950,8 @@ pub struct AgentChange {
     pub images: Option<bool>,
     /// Only the user changes it (`agent.mode`).
     pub gate_mode: Option<GateMode>,
+    /// Only the user changes it (`agent.pin`).
+    pub pinned: Option<bool>,
     pub taken: Option<Choices>,
     /// The model and the effort a later process opens with (the mode is left as it is).
     pub chosen: Option<Choices>,
@@ -2383,7 +2529,7 @@ impl Store {
                 "INSERT INTO agents ({AGENT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
                  ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, \
                  ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, \
-                 ?41, ?42)"
+                 ?41, ?42, ?43)"
             ),
             params![
                 agent.id,
@@ -2428,6 +2574,7 @@ impl Store {
                 agent.titled_by,
                 agent.account,
                 agent.routine,
+                agent.pinned,
             ],
         )?;
         // A child of a session that may write nothing may write nothing either, whatever becomes
@@ -2462,7 +2609,8 @@ impl Store {
     /// ([`Store::keep_stand_in`]) is none of this machine's: only its id finds it.
     pub fn agents(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' ORDER BY created_at, id"
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE id NOT LIKE '%@%' AND {NOT_A_BOT} \
+             ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2474,7 +2622,7 @@ impl Store {
     pub fn live_agents_and_stand_ins(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
-             ORDER BY created_at, id"
+             AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2485,7 +2633,8 @@ impl Store {
     pub fn running_and_failed(&self) -> Result<(u64, u64)> {
         Ok(self.connection.query_row(
             "SELECT count(*) FILTER (WHERE state IN ('starting', 'working')), \
-             count(*) FILTER (WHERE state = 'failed') FROM agents WHERE id NOT LIKE '%@%'",
+             count(*) FILTER (WHERE state = 'failed') FROM agents WHERE id NOT LIKE '%@%' \
+             AND id NOT IN (SELECT id FROM bots)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
@@ -2494,7 +2643,7 @@ impl Store {
     pub fn live_agents(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
-             AND id NOT LIKE '%@%' ORDER BY created_at, id"
+             AND id NOT LIKE '%@%' AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2504,7 +2653,7 @@ impl Store {
     pub fn agents_of(&self, ids: &[String]) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT value FROM json_each(?1)) \
-             AND id NOT LIKE '%@%' ORDER BY created_at, id"
+             AND id NOT LIKE '%@%' AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map(params![serde_json::to_string(ids)?], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2541,7 +2690,7 @@ impl Store {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
-             AND (?1 IS NULL OR project = ?1) \
+             AND (?1 IS NULL OR project = ?1) AND {NOT_A_BOT} \
              AND ((reopens = 1 AND native_id IS NOT NULL) OR id IN ( \
              SELECT id FROM agents WHERE state IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
@@ -2565,7 +2714,7 @@ impl Store {
         let count: u64 = self.connection.query_row(
             "SELECT count(*) FROM agents WHERE state IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
-             AND (?1 IS NULL OR project = ?1) \
+             AND (?1 IS NULL OR project = ?1) AND id NOT IN (SELECT id FROM bots) \
              AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND id < ?3))",
             params![project, at, id],
             |row| row.get(0),
@@ -2578,7 +2727,7 @@ impl Store {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state NOT IN ('ended', 'failed') \
              AND (parent IS NULL OR parent LIKE '%@%') AND id NOT LIKE '%@%' \
-             AND (?1 IS NULL OR project = ?1) ORDER BY created_at, id"
+             AND (?1 IS NULL OR project = ?1) AND {NOT_A_BOT} ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map(params![project], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2591,7 +2740,8 @@ impl Store {
     pub fn kept_sessions(&self) -> Result<Vec<Agent>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {AGENT_COLUMNS} FROM agents WHERE state IN ('ended', 'failed') \
-             AND parent IS NULL AND reopens = 1 AND native_id IS NOT NULL ORDER BY created_at, id"
+             AND parent IS NULL AND reopens = 1 AND native_id IS NOT NULL AND {NOT_A_BOT} \
+             ORDER BY created_at, id"
         ))?;
         let rows = statement.query_map([], agent_row)?;
         rows.map(|row| row?).collect()
@@ -2672,6 +2822,12 @@ impl Store {
             transaction.execute(
                 "UPDATE agents SET gate_mode = ?2 WHERE id = ?1",
                 params![id, mode.as_str()],
+            )?;
+        }
+        if let Some(pinned) = change.pinned {
+            transaction.execute(
+                "UPDATE agents SET pinned = ?2 WHERE id = ?1",
+                params![id, pinned],
             )?;
         }
         if let Some(reported_at) = change.reported_at {
@@ -2873,6 +3029,18 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// The number of the agent's last event that closed its open questions: an `agent.resumed`,
+    /// or an `agent.replaced` that did not keep them. 0 when none did.
+    pub fn questions_closed_at(&self, agent: &str) -> Result<u64> {
+        Ok(self.connection.query_row(
+            "SELECT coalesce(max(a.seq), 0) FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND (a.name = 'agent.resumed' OR (a.name = 'agent.replaced' \
+             AND coalesce(json_extract(e.data, '$.questions_kept'), 0) = 0))",
+            params![agent],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Whether a turn of the agent ended normally: one that did not end `interrupted`, `failed`
     /// or `cancelled`.
     pub fn has_finished_a_turn(&self, agent: &str) -> Result<bool> {
@@ -2952,7 +3120,8 @@ impl Store {
 
     /// The latest sign of activity of these agents, from what is recorded: their events (but
     /// those the daemon says on its own, `agent.tools_outdated`, `agent.tools_reload`,
-    /// `agent.released`, `agent.requests_said` and `agent.questions_said`), their
+    /// `agent.released`, `agent.requests_said` and `agent.questions_said`, and the user's pin,
+    /// `agent.pinned`), their
     /// deliveries made and sent, their runs started and ended, their requests asked and decided,
     /// and the agents' own `created_at`, `active_at` and `exchanged_at`. `None` for no agent.
     /// Of each agent's events, the last one written is read: a conversation of any length is
@@ -2966,7 +3135,8 @@ impl Store {
                UNION ALL SELECT (SELECT e.at FROM agent_events a JOIN events e ON e.seq = a.seq \
                  WHERE a.agent = tree.id \
                  AND a.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
-                   'agent.released', 'agent.requests_said', 'agent.questions_said') \
+                   'agent.released', 'agent.requests_said', 'agent.questions_said', \
+                   'agent.pinned') \
                  ORDER BY a.seq DESC LIMIT 1) FROM tree \
                UNION ALL SELECT max(created_at, coalesce(sent_at, 0)) FROM deliveries \
                  WHERE agent IN tree \
@@ -4978,6 +5148,28 @@ impl Store {
         Ok(())
     }
 
+    /// The session `id` was launched by a bot that is removed: it records no launcher any more, a
+    /// plain session of the user's (`docs/bots.md`, "The sessions it launches").
+    pub fn release_session(&mut self, id: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE agents SET launched_by = NULL, led = 0 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    /// The bot of another machine that led the session of the launch `launch` was removed: the
+    /// launch no longer leads it nor says a bot, as one the user took is.
+    pub fn release_launch(&mut self, machine: &str, launch: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET kind = 'handed', asked = json_set(json_remove(asked, \
+             '$.asked.bot'), '$.detached', json('true')) WHERE way = 'in' AND machine = ?1 AND \
+             launch = ?2 AND kind = 'led'",
+            params![machine, launch],
+        )?;
+        Ok(())
+    }
+
     /// Whether the pilot of another machine of the led session of the launch `launch` still
     /// follows it here: `on`, `paused` or `ended`, as that pilot's machine said it.
     pub fn follow_launch(&mut self, machine: &str, launch: &str, following: &str) -> Result<()> {
@@ -5251,6 +5443,27 @@ impl Store {
             )
             .optional()?;
         Ok(browsers.flatten().unwrap_or(0).max(0) as usize)
+    }
+
+    /// The line the ghost of `session` of the machine of key `machine` gives its session: its
+    /// `agent` as that machine's `agent.tree` gives it (its subject, its model); `None` when no
+    /// ghost of it is held, or its view has no line of it.
+    pub fn ghost_line(&self, machine: &str, session: &str) -> Result<Option<Value>> {
+        let line: Option<Option<String>> = self
+            .connection
+            .query_row(
+                "SELECT (SELECT json_extract(e.value, '$.agent') \
+                 FROM json_each(g.view, '$.tree') e \
+                 WHERE json_extract(e.value, '$.agent.id') = g.session) \
+                 FROM ghosts g WHERE g.machine = ?1 AND g.session = ?2 AND g.view IS NOT NULL",
+                params![machine, session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(line
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(Value::is_object))
     }
 
     /// The browsers the children this machine's agents launched on other machines have open
@@ -5633,11 +5846,12 @@ impl Store {
         })
     }
 
-    /// The title of each of `agents` that has one, in one query.
+    /// The title of each of `agents` that has one, in one query: a bot's is its name.
     pub fn agent_titles(&self, agents: &[String]) -> Result<HashMap<String, String>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, title FROM agents \
-             WHERE id IN (SELECT value FROM json_each(?1)) AND title IS NOT NULL",
+             WHERE id IN (SELECT value FROM json_each(?1)) AND title IS NOT NULL \
+             UNION ALL SELECT id, name FROM bots WHERE id IN (SELECT value FROM json_each(?1))",
         )?;
         let rows = statement.query_map(params![serde_json::to_string(agents)?], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -6499,20 +6713,23 @@ impl Store {
 
     /// A new session of the agent replaces the one it had, with its `agent.replaced` event: its
     /// epoch grows, its ACP session is forgotten (the next process opens a new one), and it
-    /// starts again. `counted` says the replacement counts against its limit.
+    /// starts again. `counted` says the replacement counts against its limit. Its open questions
+    /// close, unless `keeps_questions` (a bot's compaction): the new session waits on them.
     pub fn replace_agent(
         &mut self,
         id: &str,
         reason: &str,
         counted: bool,
+        keeps_questions: bool,
     ) -> Result<(Agent, Option<Event>)> {
         let transaction = self.connection.transaction()?;
         let now = now_ms();
         let changed = transaction.execute(
             "UPDATE agents SET epoch = epoch + 1, native_id = NULL, state = 'starting', \
-             state_reason = ?2, reported_at = NULL, quiet_turns = 0, waiting_on_answer = 0, \
+             state_reason = ?2, reported_at = NULL, quiet_turns = 0, \
+             waiting_on_answer = CASE WHEN ?4 THEN waiting_on_answer ELSE 0 END, \
              updated_at = ?3 WHERE id = ?1 AND state NOT IN ('ended', 'failed')",
-            params![id, reason, now],
+            params![id, reason, now, keeps_questions],
         )?;
         let event = if changed == 0 {
             None
@@ -6527,11 +6744,16 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, now, epoch, reason, counted],
             )?;
+            let mut data =
+                json!({"agent": id, "epoch": epoch, "reason": reason, "counted": counted});
+            if keeps_questions {
+                data["questions_kept"] = true.into();
+            }
             Some(append_agent_event(
                 &transaction,
                 id,
                 "agent.replaced",
-                json!({"agent": id, "epoch": epoch, "reason": reason, "counted": counted}),
+                data,
             )?)
         };
         transaction.commit()?;
@@ -7447,8 +7669,8 @@ fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
 }
 
 /// The seeds of [`Store::live_tree_agents`]: the agents of this machine not in a final state.
-const LIVE_SEEDS: &str =
-    "SELECT id FROM agents WHERE state NOT IN ('ended', 'failed') AND id NOT LIKE '%@%'";
+const LIVE_SEEDS: &str = "SELECT id FROM agents WHERE state NOT IN ('ended', 'failed') AND id NOT LIKE '%@%' \
+     AND id NOT IN (SELECT id FROM bots)";
 
 /// The query of [`Store::agents_below`]: each step follows the children of what it reached, and
 /// the sessions its agents lead.
@@ -7704,6 +7926,7 @@ fn agent_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Agent>> {
         titled_by: text(39)?,
         account: text(40)?,
         routine: text(41)?,
+        pinned: row.get(42)?,
     }))
 }
 
@@ -9228,6 +9451,7 @@ mod tests {
             reopens: false,
             images: None,
             gate_mode: GateMode::Auto,
+            pinned: false,
             launched_by: None,
             led: false,
             detached_from: None,
@@ -10851,10 +11075,10 @@ mod tests {
             .unwrap();
 
         let (replaced, event) = store
-            .replace_agent(&agent.id, "its agent stopped", true)
+            .replace_agent(&agent.id, "its agent stopped", true, false)
             .unwrap();
         store
-            .replace_agent(&agent.id, "Flottille restarted", false)
+            .replace_agent(&agent.id, "Flottille restarted", false, false)
             .unwrap();
 
         assert_eq!(replaced.epoch, 1);
@@ -10865,6 +11089,39 @@ mod tests {
         assert_eq!(
             store.replacements_since(&agent.id, now_ms() + 1).unwrap(),
             0
+        );
+    }
+
+    #[test]
+    fn a_replacement_that_keeps_questions_leaves_them_open() {
+        let mut store = Store::open_in_memory().unwrap();
+        let agent = an_agent();
+        store
+            .create_agent(&agent, ("agent.created", json!({})))
+            .unwrap();
+        let (_, closing) = store
+            .replace_agent(&agent.id, "its agent stopped", true, false)
+            .unwrap();
+        store
+            .change_agent(
+                &agent.id,
+                AgentChange {
+                    waiting_on_answer: Some(true),
+                    ..AgentChange::default()
+                },
+                None,
+            )
+            .unwrap();
+
+        let (kept, event) = store
+            .replace_agent(&agent.id, "its conversation was compacted", false, true)
+            .unwrap();
+
+        assert!(kept.waiting_on_answer);
+        assert_eq!(event.unwrap().data["questions_kept"], true);
+        assert_eq!(
+            store.questions_closed_at(&agent.id).unwrap(),
+            closing.unwrap().seq
         );
     }
 

@@ -320,7 +320,8 @@ impl Store {
         })?;
         global.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
         let mut statement = self.connection.prepare(&format!(
-            "SELECT {ENTRY} FROM memory_entries e WHERE e.project IS NULL ORDER BY e.n"
+            "SELECT {ENTRY} FROM memory_entries e WHERE e.project IS NULL AND e.bot IS NULL \
+             ORDER BY e.n"
         ))?;
         let entries = statement
             .query_map([], entry_row)?

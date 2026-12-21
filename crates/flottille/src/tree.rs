@@ -107,6 +107,19 @@ pub fn named(agent: &Agent) -> String {
     }
 }
 
+/// How a session hears of an agent that writes to it or started it: a bot by its name, which the
+/// window shows as the sender (`"Ada" (agent 3d6a4748503a)`), any other agent as [`named`].
+pub fn sender_named(daemon: &Daemon, agent: &Agent) -> String {
+    if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
+        return format!("\"{}\" (agent {})", bot.name, agent.id);
+    }
+    if let Some((name, machine)) = crate::link::bot_stood_in(daemon, &agent.id) {
+        let (id, _) = agent.id.split_once('@').unwrap_or((&agent.id, ""));
+        return format!("\"{name}\" (agent {id} of {machine})");
+    }
+    named(agent)
+}
+
 /// One of the caller's children, or the refusal.
 fn child_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome> {
     match daemon.read(|store| store.agent(id)) {
@@ -154,6 +167,9 @@ struct Launch {
     /// Another of the user's machines, a runner, to start it on, in a copy of the caller's place
     /// (`docs/remote.md`, "Starting a session on another machine"); this one when left out.
     machine: Option<String>,
+    /// A bot's: the task the session serves, which it is attached to (`docs/bots.md`, "Its
+    /// tasks").
+    task: Option<u64>,
 }
 
 /// What `agent_launch` starts: a child in the caller's place, a session the caller leads, or a
@@ -382,6 +398,29 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         return Err(refused(crate::actions::CHILD_ROOTS));
     }
     let led = asked.kind() == LaunchKind::Led;
+    let by_bot = crate::bots::is_bot(daemon, &caller.id);
+    if asked.task.is_some() && !by_bot {
+        return Err(refused(
+            "refused: task names a bot's task: a session launches without one",
+        ));
+    }
+    let task = asked.task.filter(|_| by_bot);
+    // A bot's sessions run on the model its settings give them, on its own provider, unless the
+    // launch names one.
+    let mut asked = asked;
+    // A task taken up again: the new session is given what the one stopped left (#2077).
+    if let Some(task) = task {
+        asked.brief = crate::bot_handoff::brief(daemon, task, &asked.brief);
+    }
+    if asked.model.is_none() && asked.provider.is_none() {
+        let models = crate::bots::of_record(daemon, &caller.id).map(|bot| bot.models);
+        if let Some(models) = models {
+            asked.model = models.sessions;
+            if asked.effort.is_none() {
+                asked.effort = models.sessions_effort;
+            }
+        }
+    }
     asked.elsewhere_refusal(&caller.project)?;
     let elsewhere = asked
         .project
@@ -412,6 +451,15 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             asked.role.as_deref().unwrap_or_default()
         ))
     })?;
+    // A bot has no place of its own to copy: on another machine, its session works in a copy of
+    // the main checkout of the project it names (`docs/bots.md`, "The sessions it launches").
+    let copied = match (&asked.machine, crate::bots::is_bot(daemon, &caller.id)) {
+        (Some(_), true) => asked
+            .project
+            .take()
+            .map(|project| project.trim().to_owned()),
+        _ => None,
+    };
     asked.machine_refusal()?;
     if let Some(machine) = &asked.machine {
         let remote = crate::launches::Asked {
@@ -422,8 +470,10 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             model: asked.model.clone(),
             effort: asked.effort.clone(),
             role: role.name.to_owned(),
+            task,
         };
-        return crate::launches::launch(daemon, caller, machine, remote).await;
+        let project = copied.as_deref().unwrap_or(&caller.project);
+        return crate::launches::launch(daemon, caller, project, machine, remote).await;
     }
     let project = match &elsewhere {
         Some(name) => projects::load_project(daemon, name)
@@ -502,9 +552,10 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             // A child's is not read: a tree runs in its root's mode (`judge::mode`). A new root
             // takes the mode of the tree that started it, never a looser one: in Full, the caller
             // could already do all the new session would do.
+            // A bot's scope is its leave: each project of it is as its own.
             gate_mode: Some(match &elsewhere {
-                Some(_) => mode_elsewhere(crate::judge::mode(daemon, &caller.id)),
-                None => crate::judge::mode(daemon, &caller.id),
+                Some(_) if !by_bot => mode_elsewhere(crate::judge::mode(daemon, &caller.id)),
+                _ => crate::judge::mode(daemon, &caller.id),
             }),
             launched_by: session.then(|| caller.id.clone()),
             led,
@@ -515,6 +566,9 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     .map_err(|f| refused(format!("refused: {}", f.message)))?;
     // The child is a live child now: held on, it would count twice while its session opens.
     drop(_slot);
+    if let Some(task) = task {
+        crate::bot_tasks::launched(daemon, &caller.id, task, &child.id, None);
+    }
     // Told by the answer if its session fails as it opens: `fail_tree` does not tell it again.
     let waiting = (!preparing).then(|| Opening::new(daemon, &child.id));
     // Before its first message, so that its first turn wakes its pilot too.
@@ -534,6 +588,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     // A session of another project: its place is that project's, and writing to it asks the user
     // once, though the caller started it.
     let (place, leave) = match &elsewhere {
+        Some(name) if by_bot => (format!("{place} of project {name}"), String::new()),
         Some(name) => (
             format!("{place} of project {name}"),
             format!(
@@ -569,6 +624,17 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             }
         }
     };
+    if led && by_bot {
+        return Ok(Outcome::Done(format!(
+            "Started a session led by you, {}, on {runs}, in {place}. It is a real session of the \
+             user's, not your child: the user sees it in the sidebar and may talk to it, and it \
+             does not end with you. A delivery [flottille:session-turn-ended] wakes you when it \
+             reports, asks you a question, ends or fails, or goes idle without reporting; not at \
+             each end of its turns. Answer with session_send, relay to the user with ask, or do \
+             nothing.",
+            named(&child)
+        )));
+    }
     if led {
         return Ok(Outcome::Done(format!(
             "Started a session led by you, {}, on {runs}, in {place}. It is a real session, not your child: \
@@ -858,21 +924,34 @@ pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
         }
         // Led from there, it is told where its questions go as a session led here is; the off case
         // stays inside that paragraph, which the window cuts whole.
+        // A bot of there is named as that machine lists it.
+        let bot = agent
+            .launched_by
+            .as_deref()
+            .and_then(|pilot| crate::link::bot_stood_in(daemon, pilot))
+            .map(|(name, _)| name);
+        let (who, leads) = match &bot {
+            Some(name) => (
+                format!("\"{name}\" (agent {caller} of {machine})"),
+                format!("the bot {name}"),
+            ),
+            None => (
+                format!("agent {caller} of {machine}"),
+                format!("agent {caller} of {machine}"),
+            ),
+        };
         let guide = match agent.led {
             true => format!(
-                "\n\n{WHERE_QUESTIONS_GO} this session is led by agent {caller} of {machine}: \
-                 what you need answered goes through ask, which reaches it, and its answer comes \
-                 as [flottille:session]; the user may also write to you directly. A question \
-                 left in a report or in your last message is a follow-up, not a wait: nobody is \
-                 told to answer it.\nWhile {machine} is not linked to this machine, ask reaches the \
+                "\n\n{WHERE_QUESTIONS_GO} this session is led by {leads}: what you need answered \
+                 goes through ask, which reaches it, and its answer comes as \
+                 [flottille:session]; the user may also write to you directly. A question left in \
+                 a report or in your last message is a follow-up, not a wait: nobody is told to \
+                 answer it.\nWhile {machine} is not linked to this machine, ask reaches the \
                  user's inbox instead."
             ),
             false => String::new(),
         };
-        return (
-            "launched",
-            format!("agent {caller} of {machine}{LAUNCHED}\n\n{brief}{guide}"),
-        );
+        return ("launched", format!("{who}{LAUNCHED}\n\n{brief}{guide}"));
     }
     let Some(launcher) = agent.launched_by.as_ref().or(agent.detached_from.as_ref()) else {
         // An extension's session was not started with the user's words.
@@ -882,10 +961,11 @@ pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
         return (kind, brief);
     };
     let who = match daemon.read(|store| store.agent(launcher)) {
-        Ok(Some(launcher)) => named(&launcher),
+        Ok(Some(launcher)) => sender_named(daemon, &launcher),
         _ => format!("agent {launcher}"),
     };
-    let guide = where_questions_go(launcher, agent.led);
+    let bot = crate::bot_sessions::bot_named(daemon, launcher).filter(|_| agent.led);
+    let guide = where_questions_go(launcher, bot.as_deref(), agent.led);
     ("launched", format!("{who}{LAUNCHED}\n\n{brief}\n\n{guide}"))
 }
 
@@ -895,12 +975,16 @@ pub const WHERE_QUESTIONS_GO: &str = "Where a question goes:";
 
 /// Where a question of a session an agent started goes (`docs/tools.md`, "Sessions an agent
 /// starts"): nothing reads the text of a message to find one, so the session is told.
-fn where_questions_go(starter: &str, led: bool) -> String {
+fn where_questions_go(starter: &str, bot: Option<&str>, led: bool) -> String {
+    let leads = match bot {
+        Some(name) => format!("the bot {name}"),
+        None => format!("agent {starter}"),
+    };
     let goes = match led {
         true => format!(
-            "this session is led by agent {starter}: what you need answered goes through ask, \
-             which reaches it, and its answer comes as [flottille:session]; the user may also \
-             write to you directly."
+            "this session is led by {leads}: what you need answered goes through ask, which \
+             reaches it, and its answer comes as [flottille:session]; the user may also write to \
+             you directly."
         ),
         false => format!(
             "this session is the user's: what you need answered goes through ask, which reaches \
@@ -1033,6 +1117,8 @@ pub enum Relation {
     StartedYou,
     /// The user let the caller write to it.
     Leave,
+    /// The caller is a bot whose scope covers it: the scope is its leave.
+    Scope,
     /// None of these: the first message asks the user's leave.
     NoLeave,
 }
@@ -1062,6 +1148,11 @@ pub fn session_of(
                 "refused: {id} is your own session: session_send writes to another"
             )));
         }
+        Some(agent) if crate::bots::is_bot(daemon, &agent.id) => {
+            return Err(refused(format!(
+                "refused: {id} is a bot, not a session: only the user writes to a bot"
+            )));
+        }
         Some(agent)
             if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
         {
@@ -1078,7 +1169,10 @@ pub fn session_of(
                  never with session_send"
             )));
         }
-        Some(agent) => agent,
+        Some(agent) => match not_the_users(daemon, &caller.id, &agent) {
+            Some(why) => return Err(refused(why)),
+            None => agent,
+        },
     };
     let leave = || {
         daemon
@@ -1088,7 +1182,9 @@ pub fn session_of(
     // Across projects, even a session the caller started is written to with the user's leave,
     // once per pair (`docs/tools.md`, "Sessions that talk to each other").
     let elsewhere = session.project != caller.project;
-    let relation = if session.launched_by.as_deref() == Some(caller.id.as_str()) {
+    let relation = if crate::bots::covers(daemon, &caller.id, &session.project) {
+        Relation::Scope
+    } else if session.launched_by.as_deref() == Some(caller.id.as_str()) {
         match !elsewhere || leave()? {
             true => Relation::Started,
             false => Relation::NoLeave,
@@ -1230,7 +1326,11 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         &session.id,
         "session",
         Some(format!("session-{}-{id}", caller.id)),
-        &format!("{}{SESSION_WROTE}\n\n{}", named(caller), asked.text),
+        &format!(
+            "{}{SESSION_WROTE}\n\n{}",
+            sender_named(daemon, caller),
+            asked.text
+        ),
         approval::URGENT,
     );
     if let Some((starter, followed)) = following {
@@ -1422,7 +1522,8 @@ pub fn doing(daemon: &Daemon, agent: &Agent) -> String {
     if daemon.waiting_provider.lock().unwrap().contains(&agent.id) {
         return "waiting on the provider".into();
     }
-    if crate::compaction::running(daemon, &agent.id) {
+    // A bot's compaction is nobody's to see.
+    if crate::compaction::running(daemon, &agent.id) && agent.role != crate::roles::BOT.name {
         return "compacting the conversation".into();
     }
     match agent.state {
@@ -1756,6 +1857,9 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
         Some(agent) if agent.id == caller.id => Err(refused(format!(
             "refused: {id} is your own session: agent_stop ends another; end your turn instead"
         ))),
+        Some(agent) if crate::bots::is_bot(daemon, &agent.id) => Err(refused(format!(
+            "refused: {id} is a bot, not a session: a bot has no stop, only the user removes one"
+        ))),
         Some(agent)
             if agent.parent_here().is_some() || crate::across::remote_child(daemon, &agent) =>
         {
@@ -1764,12 +1868,15 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
                  by you"
             )))
         }
-        Some(agent) if agent.state.is_final() => Err(refused(format!(
-            "refused: {} has {} already",
-            named(&agent),
-            agent.state.as_str()
-        ))),
-        Some(agent) => Ok(Stopped::Session(agent)),
+        Some(agent) => match not_the_users(daemon, &caller.id, &agent) {
+            Some(why) => Err(refused(why)),
+            None if agent.state.is_final() => Err(refused(format!(
+                "refused: {} has {} already",
+                named(&agent),
+                agent.state.as_str()
+            ))),
+            None => Ok(Stopped::Session(agent)),
+        },
     }
 }
 
@@ -1846,6 +1953,24 @@ pub async fn stop_says(
 /// it leads: the user is asked, every time, in every mode (`gate::end_session`).
 pub fn ends_session(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
     session_ended(daemon, grant, args).is_some_and(|led| !led)
+        && !ends_in_scope(daemon, grant, args)
+}
+
+/// Whether an `agent_stop` of a bot ends a session of its scope it does not lead: judged in its
+/// mode, as the scope is its leave (`gate::end_in_scope`).
+pub fn ends_in_scope(daemon: &Daemon, grant: &Grant, args: &Value) -> bool {
+    let Some(asked) = serde_json::from_value::<StopChild>(args.clone()).ok() else {
+        return false;
+    };
+    let Ok(caller) = caller_of(daemon, grant) else {
+        return false;
+    };
+    match stopped(daemon, &caller, &asked.agent_id) {
+        Ok(Stopped::Session(session)) => {
+            !leads(&caller, &session) && crate::bots::covers(daemon, &caller.id, &session.project)
+        }
+        _ => false,
+    }
 }
 
 /// Whether an `agent_stop` ends a session the caller leads: judged as any call of its tree
@@ -1871,6 +1996,38 @@ pub fn leads(caller: &Agent, session: &Agent) -> bool {
     session.led && session.launched_by.as_deref() == Some(caller.id.as_str())
 }
 
+/// Whether `agent` is one of the user's sessions, those the sidebar holds (the window's
+/// `Snapshot::launched`): a root of this machine, no child an agent of another machine launched
+/// here, that no agent leads but a bot. One handed to the user or detached is theirs, and one a
+/// bot launched is the user's too (`docs/bots.md`, "The sessions it launches"); a session another
+/// session leads is that session's. A bot works on these only (`docs/bots.md`, "Its scope").
+pub fn users_session(daemon: &Daemon, agent: &Agent) -> bool {
+    agent.parent_here().is_none()
+        && !crate::bots::is_bot(daemon, &agent.id)
+        && !crate::across::remote_child(daemon, agent)
+        && (!agent.led
+            || agent.launched_by.is_none()
+            || crate::bot_sessions::led_by_bot(daemon, agent))
+}
+
+/// The refusal of a bot's call on `session` when it is no session of the user's: a session
+/// another session launched is its launcher's (`users_session`). `None` for any other caller,
+/// and for a child, which its own refusal names.
+pub fn not_the_users(daemon: &Daemon, caller: &str, session: &Agent) -> Option<String> {
+    (crate::bots::acts_as_bot(daemon, caller)
+        && session.parent_here().is_none()
+        && !crate::across::remote_child(daemon, session)
+        && !users_session(daemon, session))
+    .then(|| {
+        format!(
+            "refused: {} is a session another session launched: it is that session's, which \
+             reads, writes to and ends it; a bot works on the user's sessions only, those \
+             sessions lists",
+            session.id
+        )
+    })
+}
+
 /// `agent_stop`: one of the caller's children, or, once the user allowed it, a session of its
 /// project, ended as the window's "End session" ends it.
 fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
@@ -1878,9 +2035,21 @@ fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let child = match stopped(daemon, caller, &asked.agent_id)? {
         Stopped::Child(child) => child,
         Stopped::Session(session) => {
-            let reason = match leads(caller, &session) {
-                true => format!("ended by the session that led it, {}", named(caller)),
-                false => format!(
+            // A session serving an open task of its bot's writes its handoff first (#2077).
+            if let Some(said) = crate::bot_handoff::ask(daemon, caller, &session) {
+                return Ok(Outcome::Done(said));
+            }
+            // A bot of this machine by its name; one of another, as its stand-in is named.
+            let bot = crate::bots::covers(daemon, &caller.id, &session.project).then(|| {
+                crate::bots::of_record(daemon, &caller.id)
+                    .map(|bot| bot.name)
+                    .or_else(|| crate::across::stand_in_name(caller))
+                    .unwrap_or_else(|| named(caller))
+            });
+            let reason = match (leads(caller, &session), bot) {
+                (true, _) => format!("ended by the session that led it, {}", named(caller)),
+                (false, Some(bot)) => format!("ended by the bot {bot}"),
+                (false, None) => format!(
                     "ended at the request of the session {}, allowed by you",
                     named(caller)
                 ),
@@ -1930,6 +2099,10 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
     }
     if asked.text.trim().is_empty() {
         return Err(refused("refused: the report is empty"));
+    }
+    // The handoff its bot asked for as it stops it (#2077): kept on the task, cut to its bound.
+    if let Some(said) = crate::bot_handoff::reported(daemon, caller, &asked.text) {
+        return Ok(Outcome::Done(said));
     }
     let length = asked.text.chars().count();
     if length > REPORT_CHARS {
@@ -2152,6 +2325,14 @@ pub fn detach(daemon: &Arc<Daemon>, id: &str) -> Result<Agent, Failure> {
     let session = daemon
         .read(|store| store.agent(id))?
         .ok_or_else(|| Failure::new("not-found", format!("there is no agent {id}")))?;
+    // A bot's session is the user's already, and the relation is only who hears of its end.
+    if crate::bot_sessions::led_by_bot(daemon, &session) {
+        return Err(Failure::refused(format!(
+            "{} was launched by a bot: there is no detach for a bot's session, which is already \
+             yours to talk to and never ends with the bot",
+            named(&session)
+        )));
+    }
     let Some(starter) = session.launched_by.clone() else {
         let why = match &session.detached_from {
             Some(from) => format!(
@@ -2335,6 +2516,10 @@ pub fn unfollowed(daemon: &Arc<Daemon>, following: &Subscription) {
 /// user kept was detached before and is no one's to end. A pilot that failed ends nothing: it can
 /// be resumed, and its sessions go on led by it.
 fn end_led(daemon: &Arc<Daemon>, pilot: &Agent) {
+    // A bot never stops, and the sessions it launched are the user's: none ends with it.
+    if crate::bots::is_bot(daemon, &pilot.id) {
+        return;
+    }
     for session in led_by_pilot(daemon, &pilot.id) {
         stop_tree(daemon, &session.id, ITS_PILOT_ENDED);
     }
@@ -2622,14 +2807,34 @@ pub fn tell_parent(daemon: &Arc<Daemon>, child: &Agent, kind: &str, text: &str, 
     if crate::extensions::hidden(daemon, parent, &child.id) {
         return;
     }
+    // A bot's child is its helper, and is told of as one.
+    let whose = match crate::bots::is_bot(daemon, parent) {
+        true => "helper",
+        false => "child",
+    };
     deliveries::deliver(
         daemon,
         parent,
         kind,
         None,
-        &format!("Your child {} {text}", named(child)),
+        &format!("Your {whose} {} {text}", named(child)),
         urgency,
     );
+}
+
+/// Why a bot's helper ended with a turn of no report.
+const ENDED_WITHOUT_REPORT: &str = "ended without a report: its turn ended and a helper does not \
+     wait";
+
+/// [`stop_tree`], saying whether the agent was still running, and so ended now.
+fn stop_tree_ended(daemon: &Arc<Daemon>, id: &str, reason: &str) -> bool {
+    let running = daemon
+        .read(|store| store.agent(id))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| !agent.state.is_final());
+    stop_tree(daemon, id, reason);
+    running
 }
 
 /// The agent and its tree end, deepest first: each stops, and what was queued for it is
@@ -2762,6 +2967,7 @@ fn end(daemon: &Arc<Daemon>, id: &str, state: AgentState, reason: &str) -> bool 
     // The browser tabs it opened close with it (#1846).
     crate::extensions::agent_ended(daemon, id);
     crate::subscriptions::ended(daemon, id);
+    crate::bot_handoff::ended(daemon, id, state, reason);
     let why = match state {
         AgentState::Failed => format!("failed: {reason}"),
         _ => format!("ended: {reason}"),
@@ -2957,7 +3163,13 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
         return;
     }
     if agent.parent_here().is_none() && !crate::across::remote_child(daemon, &agent) {
+        // The turn of its handoff, or the one cut for it: it ends, and nothing else follows.
+        if crate::bot_handoff::turn_ended(daemon, &agent, stop_reason) {
+            return;
+        }
         crate::subscriptions::turn_ended(daemon, &agent, stop_reason);
+        crate::bot_sessions::turn_ended(daemon, &agent, stop_reason);
+        crate::bot_tell::turn_ended(daemon, &agent.id, stop_reason);
         remind_integrated(daemon, &agent);
         crate::routines::turn_ended(daemon, &agent, stop_reason);
         return;
@@ -2981,6 +3193,24 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
         .read(|store| store.children(id))
         .is_ok_and(|children| children.iter().any(|child| !child.state.is_final()));
     if !queued.is_empty() || asking || agent.waiting_on_answer || children_run {
+        return;
+    }
+    // A bot's helper is one-shot: its turn over, it ends, reported or not, and its bot, which has
+    // no tool to remind or stop it, is told.
+    if crate::bots::is_helper(daemon, &agent) {
+        let last = last_messages(daemon, id)
+            .pop()
+            .map(|m| format!(" Its last message:\n\n{}", cut(&m, MESSAGE_CHARS)))
+            .unwrap_or_default();
+        if stop_tree_ended(daemon, id, ENDED_WITHOUT_REPORT) {
+            tell_parent(
+                daemon,
+                &agent,
+                "child-ended",
+                &format!("{ENDED_WITHOUT_REPORT}.{last}"),
+                approval::BETWEEN_TURNS,
+            );
+        }
         return;
     }
     let quiet = |turns| {
@@ -3164,13 +3394,15 @@ pub(crate) struct Known {
     requests: HashMap<String, Vec<Request>>,
     usage: HashMap<String, flottille_core::protocol::Event>,
     facts: HashMap<String, Value>,
+    /// The bots of this machine: a child of one is its helper.
+    bots: std::collections::HashSet<String>,
 }
 
 impl Known {
     /// What [`summary_known`] reads of each of `agents`.
     pub(crate) fn of_summaries(daemon: &Daemon, agents: &[Agent]) -> Result<Known, Failure> {
         let ids: Vec<String> = agents.iter().map(|agent| agent.id.clone()).collect();
-        let (subjects, launches, waits) = daemon.read(|store| {
+        let (subjects, launches, waits, bots) = daemon.read(|store| {
             Ok((
                 store.agent_subjects(&ids)?,
                 store.launches(
@@ -3179,6 +3411,7 @@ impl Known {
                     flottille_core::store::LaunchFilter::Agents(&ids),
                 )?,
                 store.quota_waits()?,
+                store.bots()?,
             ))
         })?;
         let mut first = HashMap::new();
@@ -3206,6 +3439,7 @@ impl Known {
                 .into_iter()
                 .map(|wait| (wait.agent.clone(), wait))
                 .collect(),
+            bots: bots.into_iter().map(|bot| bot.id).collect(),
             ..Known::default()
         })
     }
@@ -3266,6 +3500,8 @@ pub(crate) fn summary_known(
         .get(&agent.id)
         .cloned()
         .unwrap_or((Value::Null, Value::Null));
+    let hushed = agent.role == crate::roles::BOT.name
+        && crate::compaction::bot::at_rest_meanwhile(daemon, &agent.id);
     json!({
         "id": agent.id,
         "provider": agent.provider,
@@ -3293,6 +3529,9 @@ pub(crate) fn summary_known(
         // The agent that leads it (`docs/tools.md`, "Sessions an agent starts"); `null` for a
         // session handed to the user.
         "led_by": agent.launched_by.as_ref().filter(|_| agent.led),
+        // The bot that leads it, of this machine or of another: its only mark, its avatar on
+        // its row (`docs/bots.md`, "The sessions it launches").
+        "bot": crate::bot_sessions::bot_of(daemon, agent),
         // The agent the user detached it from, kept for the record (`docs/tools.md`, "Detach").
         "detached_from": agent.detached_from,
         // The routine whose run it is, while the user did not write to it: no row of theirs.
@@ -3301,13 +3540,16 @@ pub(crate) fn summary_known(
         "launched_from": crate::launches::launched_from_of(known.launches.get(&agent.id)),
         "depth": agent.depth,
         "epoch": agent.epoch,
-        "state": agent.state,
+        // A bot's compaction is nobody's to see: it reads at rest meanwhile (`bots::state`).
+        "state": if hushed { AgentState::Idle } else { agent.state },
         "state_reason": agent.state_reason,
         "created_at": agent.created_at,
         "active_at": agent.active_at,
         "exchanged_at": agent.exchanged_at,
         "ended_at": agent.ended_at,
         "waiting_on_answer": agent.waiting_on_answer,
+        // The user keeps it open: the inactivity ending never ends it (`agent.pin`).
+        "pinned": agent.pinned,
         // At rest, it waits on a person through a subscription (`blocked`): who, what for,
         // since when; `null` otherwise.
         "blocked": crate::blocked::of(daemon, agent),
@@ -3321,7 +3563,7 @@ pub(crate) fn summary_known(
         "tools_reload": agents::reloading(daemon, &agent.id),
         // Flottille's compaction of it runs (`docs/design.md` §5.8): the compactor at work, or the
         // agent writing its handoff.
-        "compacting": crate::compaction::running(daemon, &agent.id),
+        "compacting": !hushed && crate::compaction::running(daemon, &agent.id),
         // It waits for its quota's reset (`docs/design.md` §5.9): when, and whether it resumes.
         "quota": crate::quota::shown_of(daemon, agent, known.quota.get(&agent.id)),
         // What it is about, derived from what it took in hand and kept as last said
@@ -3330,6 +3572,12 @@ pub(crate) fn summary_known(
         // The last run its tree followed that ended, a session's root alone keeping one
         // (`forge::followed`): `null` while none ended.
         "run": held["run"],
+        // A bot's helper: the first words of its brief, its line on the bot's page; `null` for
+        // any other agent (`docs/bots.md`, "Its helpers").
+        "helper": agent
+            .parent_here()
+            .filter(|parent| known.bots.contains(*parent))
+            .map(|_| crate::bots::first_words(agent.brief.as_deref().unwrap_or_default())),
         // The browsers open for its session, a root's alone (#1691): its sidebar row's mark. Those
         // its children drive on other machines count as those of a child here (#1716).
         "browsers": match agent.parent_here() {
@@ -3379,7 +3627,7 @@ pub const TREES_PAGE: usize = 20;
 pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
     // The live trees alone, unless the ended ones are asked for: not every agent that ever ran
     // (#1744).
-    let all = match asked.ended {
+    let mut all = match asked.ended {
         true => daemon.read(Store::agents)?,
         false => {
             let mut live = daemon.read(Store::live_tree_agents)?;
@@ -3387,6 +3635,8 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
             live
         }
     };
+    // A bot's helpers are no session: its parent is in no list, they would be roots of their own.
+    crate::bots::without_helpers(daemon, &mut all);
     let by_id: std::collections::HashMap<&str, &Agent> =
         all.iter().map(|agent| (agent.id.as_str(), agent)).collect();
     fn root_in<'a>(
@@ -3528,7 +3778,8 @@ pub fn open_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Fail
 
 /// The questions the root asked the user (`agent.asked`) that nothing answered since: a question
 /// is answered once the root took a message of the user written after it was asked, and none
-/// asked before the root's session was replaced or resumed waits any more. The store alone says
+/// asked before the root's session was replaced or resumed waits any more, but across a bot's
+/// compaction, whose new session waits on them. The store alone says
 /// it, whatever version wrote it: `agent.answered` only tells a client to read again.
 pub fn unanswered(daemon: &Daemon, id: &str) -> Result<Vec<Value>, Failure> {
     unanswered_to(daemon, id, "user")
@@ -3541,15 +3792,7 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
         "pilot" => "session",
         _ => "user",
     };
-    let last = |name: &str| {
-        daemon.read(|store| {
-            Ok(store
-                .last_agent_events(id, name, 1)?
-                .first()
-                .map_or(0, |event| event.seq))
-        })
-    };
-    let limit = last("agent.replaced")?.max(last("agent.resumed")?);
+    let limit = daemon.read(|store| store.questions_closed_at(id))?;
     let mut taken = daemon.read(|store| store.last_deliveries_of(id, answers, 64))?;
     // The user answers a question to the pilot from its card too, that ask alone (#1537).
     if to == "pilot" {
@@ -3568,6 +3811,8 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
             matches!(delivery.state.as_str(), "sending" | "sent")
                 || (to == "pilot" && delivery.state == "queued")
         })
+        // Given again by a compaction, a message is no answer: it was written before.
+        .filter(|delivery| !flottille_core::prompt::is_replay(&delivery.id))
         .collect();
     // When the newest answer the root took was written: a message of the user's, or for a
     // question to its pilot, a `session_send` of that pilot, whose key names it. An answer from

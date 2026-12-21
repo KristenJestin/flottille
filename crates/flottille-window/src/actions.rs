@@ -731,8 +731,13 @@ pub enum Command {
         texts: Vec<Pasted>,
         /// The composer's Compact before sending, while it shows: the agent's cache expired.
         compact: Option<bool>,
+        /// It is a bot's: written with `bot.send` (`docs/bots.md`).
+        to_bot: bool,
         /// The passages it quotes, each with its answer, in the order they were added.
         quotes: Vec<flottille_protocol::Quote>,
+        /// The id its delivery takes: the record is known by it, and one sent twice is stored
+        /// once.
+        delivery: String,
     },
     /// The user's answers from the card of the ask of `seq` the session's root asked, one per
     /// question (`agent.answer`): it answers that ask alone.
@@ -782,6 +787,11 @@ pub enum Command {
     Rename {
         session: String,
         title: String,
+    },
+    /// Pins a session (`pinned`), so that it is never closed for inactivity, or unpins it.
+    Pin {
+        session: String,
+        pinned: bool,
     },
     /// Detaches a session from the agent that started it, named `from`.
     Detach {
@@ -1725,6 +1735,11 @@ pub enum Outcome {
     },
     /// The session was renamed, or the daemon refused with why.
     Renamed {
+        refused: Option<String>,
+    },
+    /// The session was pinned (`pinned`) or unpinned, or the daemon refused with why.
+    Pinned {
+        pinned: bool,
         refused: Option<String>,
     },
     /// The session was detached from `from`, or the daemon refused with why.
@@ -4569,28 +4584,36 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             images,
             texts,
             compact,
+            to_bot,
             quotes,
+            delivery,
         } => {
-            let mut params = json!({"agent": session, "message": message});
+            let (method, named) = match to_bot {
+                true => ("bot.send", "bot"),
+                false => ("agent.send", "agent"),
+            };
+            let mut params = json!({"message": message, "delivery": delivery});
+            params[named] = json!(session);
             if let Some(compact) = compact {
                 params["compact"] = json!(compact);
             }
-            if !quotes.is_empty() {
-                params["quotes"] = json!(quotes);
+            // A bot's method takes no quotes: they go in its words, as an agent reads them.
+            match (to_bot, quotes.is_empty()) {
+                (_, true) => {}
+                (true, false) => {
+                    params["message"] = json!(flottille_core::quote::prompt(&quotes, &message))
+                }
+                (false, false) => params["quotes"] = json!(quotes),
             }
-            let answer = match ask_with_files(
-                connect,
-                "agent.send",
-                params,
-                (&images, &texts),
-                bounds.quick,
-            ) {
-                Ok(Ok(taken)) => Ok(crate::session::Accepted {
-                    delivery: taken["delivery"].as_str().unwrap_or_default().to_owned(),
-                    after: taken["after"].as_u64().unwrap_or_default(),
-                }),
-                Ok(Err(why)) | Err(why) => Err(why),
-            };
+            let answer =
+                match ask_with_files(connect, method, params, (&images, &texts), bounds.quick) {
+                    Ok(Ok(taken)) => Ok(crate::session::Accepted {
+                        delivery: taken["delivery"].as_str().unwrap_or(&delivery).to_owned(),
+                        after: taken["after"].as_u64().unwrap_or_default(),
+                        waits: taken["waits"].as_str().map(str::to_owned),
+                    }),
+                    Ok(Err(why)) | Err(why) => Err(why),
+                };
             Outcome::Replied {
                 session,
                 key,
@@ -4726,6 +4749,18 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::Renamed { refused }
+        }
+        Command::Pin { session, pinned } => {
+            let refused = match ask_alone(
+                connect,
+                "agent.pin",
+                json!({"agent": session, "pinned": pinned}),
+                bounds.quick,
+            ) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::Pinned { pinned, refused }
         }
         Command::Detach { session, from } => {
             let refused = match ask_alone(
@@ -5570,7 +5605,9 @@ mod tests {
             images,
             texts: Vec::new(),
             compact: None,
+            to_bot: false,
             quotes: Vec::new(),
+            delivery: "user-0a".into(),
         }
     }
 
@@ -5581,12 +5618,16 @@ mod tests {
         }
     }
 
-    fn quoted() -> Command {
+    fn quoted(to_bot: bool) -> Command {
         let mut command = reply_with(Vec::new());
         if let Command::Reply {
-            quotes, message, ..
+            to_bot: bot,
+            quotes,
+            message,
+            ..
         } = &mut command
         {
+            *bot = to_bot;
             *message = "and restart it".into();
             *quotes = vec![flottille_protocol::Quote {
                 text: "Which port?".into(),
@@ -5613,11 +5654,22 @@ mod tests {
 
     #[test]
     fn a_message_to_an_agent_carries_its_quotes_as_they_are() {
-        let request = asked_for(quoted());
+        let request = asked_for(quoted(false));
         assert_eq!(request["method"], "agent.send");
         assert_eq!(request["params"]["message"], "and restart it");
         assert_eq!(request["params"]["quotes"][0]["text"], "Which port?");
         assert_eq!(request["params"]["quotes"][0]["from"]["seq"], 4);
+    }
+
+    #[test]
+    fn a_message_to_a_bot_writes_its_quotes_in_its_words() {
+        let request = asked_for(quoted(true));
+        assert_eq!(request["method"], "bot.send");
+        assert_eq!(
+            request["params"]["message"], "> Which port?\n\n8080\n\nand restart it",
+            "the same Markdown an agent reads, as `bot.send` takes no quotes"
+        );
+        assert!(request["params"].get("quotes").is_none(), "{request}");
     }
 
     #[test]

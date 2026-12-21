@@ -2682,7 +2682,19 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
     if root && !is_root(daemon, grant) {
         return Err(Outcome::Refused(CHILD_ROOTS.into()));
     }
-    crate::tree::launch_refusal(&grant.place.project, grant.place.workspace.as_deref(), args)?;
+    // A bot's launch on another machine names the project whose checkout is copied there.
+    let mut checked = args.clone();
+    if !args["machine"].is_null()
+        && crate::bots::is_bot(daemon, &grant.agent)
+        && let Some(checked) = checked.as_object_mut()
+    {
+        checked.remove("project");
+    }
+    crate::tree::launch_refusal(
+        &grant.place.project,
+        grant.place.workspace.as_deref(),
+        &checked,
+    )?;
     // Judged by the machine it starts on, with its own words.
     if !args["machine"].is_null() {
         return Ok(Vec::new());
@@ -2865,6 +2877,7 @@ fn session_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<Stri
         Relation::Started => "which you started",
         Relation::StartedYou => "the agent that started this session",
         Relation::Leave => "which the user let you write to",
+        Relation::Scope => "a session of your scope",
         Relation::NoLeave if session.project != caller.project => {
             let (writer, reached) = crate::tree::sessions_across(daemon, &caller, &session);
             return Ok(vec![

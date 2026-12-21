@@ -26,8 +26,8 @@ documentation read on 2026-12-16, nothing installed or tested).
 - **It is woken by the user's messages and by the sessions it launched** (when one ends its work,
   asks a question or fails). Those sessions are real root sessions, the user's own, with the same
   page as any other, and they never close with the bot. Other sessions of its scope never
-  wake it; it reads them and acts on them when it wants. Sessions know nothing of any bot. No timed
-  wake, no triage.
+  wake it; it reads them and acts on them when it wants. The sessions it launched work for it.
+  No timed wake, no triage.
 - **It is always on**: there is no stop; it can only be removed. When its machine is off or its
   process fails, it comes back by itself, `offline` meanwhile. To make it stop working, the user
   tells it.
@@ -61,8 +61,11 @@ The maintainer's list of decisions, as validated on 2026-12-16:
 11. **The bot has a session's tools**: files, commands.
 12. **No wake at a fixed interval.**
 13. **If there is any sorting, the user must see it.**
-14. **A session knows nothing of a bot above it.** Nothing is coupled, and a bot can be made at any
-    time.
+14. ~~**A session knows nothing of a bot above it.** Nothing is coupled, and a bot can be made at
+    any time.~~ **Replaced on 2026-12-19 (#2049): a session a bot launched works for the bot.** It
+    is told so by the bot's name, reports to it and asks it, is never given About you (the bot
+    keeps it: it talks to the user), writes its turns as a short work log, and answers the user
+    when they write to it. A session the user opened is unchanged.
 15. **A bot is someone the user talks to, who manages, and who can do everything**, as the lead
     does for the user. It uses the existing sessions as a means.
 16. **A bot is not a real session on the back side.**
@@ -89,8 +92,10 @@ The maintainer's list of decisions, as validated on 2026-12-16:
 28. **The bot's page is its conversation.** The mode, the models, the scope and the role are in its
     settings; nothing is displayed permanently.
 29. **The notebook is not shown on the bot's page.**
-30. **The sessions a bot launches are real sessions**, with the same page as the others; only a
-    small mark on their row tells them apart.
+30. **The sessions a bot launches are real sessions**, with the same page as the others: a real
+    session, nothing marks it. Its row has no bot avatar, which said nothing useful and read as if
+    the bot were the one working; who launched it stays in the session itself (maintainer,
+    12-19, #2042).
 31. **Questions use the real ask card**, with its options and a free answer.
 32. **The prototype follows the application's real design**, starting with the sidebar.
 33. **Tasks are not real tasks**: they are the bot's tracking for itself, and for the user a way to
@@ -116,6 +121,38 @@ The maintainer's list of decisions, as validated on 2026-12-16:
     default role tells it so. What is meant to wait a long time, for whatever reason, is no task:
     the bot drops it and keeps it elsewhere (its notebook, the memory, or a routine that comes back
     to it).
+38. **A bot can create a bot, the user's own**, as the user does with New bot. The bot it creates
+    is in the user's list and is the user's to talk to, change or remove; it has no parent and
+    knows nothing of its creator, whose name its page says once ("Created by"). It never gets more
+    leave than its creator: a scope within its creator's, a mode at most its creator's. The
+    creator is not woken by it and has no tool on it. Creating is the only bot action a bot has.
+39. **A bot manages; its sessions do the work** (2026-12-19, #2050). What a bot is for is its
+    role's business (a lead, a reviewer, a watcher of the forge…). Whatever its role, a bot knows
+    what its role needs, delegates the work to sessions and checks it, does little itself, and
+    tells the user only what needs them. A lead, for example, holds the tracker, what runs, what
+    waits, the user's decisions and the project's memory, orders the work, delegates it and checks
+    it. Its powerful tools are over the app (sessions, tickets, merges, routines, bots); its tools
+    of work (`run`, file writes, `workspace`) are for unblocking what went wrong, at the margin,
+    never for the work itself nor as routine housekeeping, and before an action that would lose
+    anything it tells the user and lets them decide. **The sessions are the teams**: each gets one
+    piece of work and has every tool to do it (its own workspace, its sub-agents for the code, the
+    tests and the review, its pull request), reports to the bot, asks it its questions, and cleans
+    up once merged; the user can look into any session or write to it. **The user talks to the
+    bot.** It refines 11 and 15: the bot keeps a session's tools, but it manages, it does not do
+    the work.
+40. **A bot speaks to the user only through `tell`** (2026-12-19, #2048). Each turn it ended
+    with text used to become a message to the user, so every wake (a session's report, a review
+    sent back, a ticket filed) wrote to them, most of it of no use. Its message is now its `tell`,
+    rendered whole (Markdown, tables, code, Mermaid), with its notification; everything else of a
+    turn is its work, hidden on its page unless "Show its work" is on (its ⋯, remembered per bot).
+    It answers every message of the user's with `tell`, a message of theirs read first and, mid
+    turn, answered first; a turn the user started that ends without one is reminded once, then its
+    last text is shown as its answer. When to tell is in its instructions, the role tunes it.
+41. **A bot has no home project** (2026-12-20, #2072). Its scope is free: `all`, or a list of one
+    or more projects, none forced. It runs in a folder of its own under Flottille's data, never a
+    project's checkout; any work in a project goes through the sessions it launches. A call that
+    names no project takes the only one of its scope, or is refused with those it may name. It
+    replaces P2.
 
 **Rejected**: a single bot; one pilot per session, "Give to", detach; the bot following sessions
 (it would miss some); a wake every N minutes; a button to stop a bot; a bot without tools; and, from earlier versions of
@@ -154,7 +191,7 @@ woken by deliveries instead of polling. The pilot door stays as it is.
 
 **Its own object, not a session** (decisions 15 to 17). A bot is kept in a table of its own
 (`bots`, P1): its name, its role text, its scope, its look, its mode, its notebook, its default
-models, its home place and its machine; its tasks beside it. Its conversation is stored as a
+models, its own folder and its machine; its tasks beside it. Its conversation is stored as a
 session's events are, so the window draws it with the conversation the session page already has,
 but it has **no row in any project's tree**: it is not in a project's sidebar list, it counts in no
 children cap, it is nobody's parent and nobody's child, and the inactivity sweep never looks at it.
@@ -164,9 +201,8 @@ Flottille's tools only, every call through the gate, in the mode the user sets o
 Auto or Full, decision 22). Its process is started when it has something to answer, and released
 when it is at rest, as an idle session's is.
 
-**Its place.** Its files and commands need a folder: the bot works in the main checkout of a
-project of its scope, its **home project**, picked in its settings, with no worktree made (P2). A
-place in no project, with no folder, is for later.
+**Its place.** Its files and commands need a folder: the bot works in a folder of its own under
+Flottille's data, in no project (decision 41, which replaced P2's home project).
 
 **Its tools** (decision 11) are a root session's, with these differences (P3):
 
@@ -182,8 +218,8 @@ place in no project, with no folder, is for later.
 refuse a child of another session today, and keep refusing it.
 
 **Its look** (decision 5): a colour, an icon of the kit's set, or a picture of the user's (PNG),
-stored small by Flottille and never sent to an agent (P4). It is the bot's avatar: on its row, its
-messages and the rows of the sessions it launched.
+stored small by Flottille and never sent to an agent (P4). It is the bot's avatar: on its row and
+its messages, not on the rows of the sessions it launched (decision 30).
 
 **Pinning** (decision 3) is an option of any session ("Stays open: never closed for inactivity",
 `agent.pin`, P5). A bot is not a session and needs none.
@@ -239,7 +275,7 @@ in a routine that comes back to it. Its default role says so ("What it may do al
 its state, and its sessions with their states (`Sessions · 2 launched · 2 running`), each a link to
 its page. It **updates in place**: a session that ends, a state the bot changes, a pull request
 linked, "done" with its proof. The bot does not post a new message for what the card already says;
-it writes in the conversation only what finishes or needs the user.
+it tells the user (`tell`, decision 40) only what finishes or needs them.
 
 **The light list at the top of the conversation** shows the open tasks, one line each (title,
 state), each with its sessions folded under it. It **shows nothing when there is none**: no empty
@@ -287,8 +323,10 @@ Decision 20, and nothing else (decisions 12, 14):
 
 **Never**: the turn ends of a session it launched (only its end of work, its questions, its
 failures); any session it did not launch, whatever its scope; a timer at a fixed interval; a gate request (it is the
-user's). Sessions know nothing of any bot (decision 14): nothing in a session's tools or prompt
-names one. There is no sorting of what wakes it, so there is nothing hidden to show (decision 13).
+user's). A session the bot launched works for it (decision 14, replaced on 2026-12-19): its
+instructions name the bot it reports to and asks. There is no sorting of what wakes it (decision
+13): everything that wakes it reaches it. What the user sees of it is what it tells (decision 40);
+what woke it, and the rest of its turns, is its work, shown with "Show its work".
 
 **Using `led`, and what changes in it** (P9). A session the bot launches is `agent_launch` with
 `kind: led`, and the relation that exists today carries most of it: the session is a root of its
@@ -308,8 +346,8 @@ its end. What changes:
   session the bot launched starts one of its own only as base); the fifty-message pause between it
   and the bot without the user.
 
-**A real session** (decision 30): its page is any session's page. Its only marks are the bot's
-avatar on its sidebar row and `launched by <bot>` in its header.
+**A real session** (decision 30): its page is any session's page. Its only mark is the bot's
+avatar on its sidebar row; nothing changes in its header.
 
 **Two bots on one session** (decision 8): no lock. Each writes when it wants, the messages queue as
 any message does, each delivered between the session's turns under a line naming its sender, and
@@ -329,7 +367,8 @@ A free list of projects, or all (decisions 4, 21), set in the bot's settings.
 - **"All"** follows the projects as they are registered.
 - **The home project** is always in the scope; its other tools (`tickets`, `forge`, `workspace`)
   take a `project` of its scope (P12), so that it closes a ticket or removes a workspace anywhere it
-  works without asking a session to.
+  works without asking a session to. (Replaced by decision 41: no home project; a call names its
+  project unless the scope has only one.)
 
 **By project or by role, still open.** Nothing at creation asks the user to choose. The references
 lean one way: the products cited split their agents by role or by job, rarely by project (a single
@@ -361,10 +400,15 @@ the card or the notification without opening the session (decision 10).
 **What Flottille tells every bot** (its default role's fixed part, before the user's role, P13):
 what a task is (work under way, to its end, blocked a few days at most; what is meant to wait long
 is no task, but a note, a memory or a routine, decision 37); split the user's request into tasks and
-keep them; act when a task has not moved (carry it on or drop it with its reason); report in the conversation only what finishes or needs the
-user; call a task done only with its proof; launch a session for anything long (code, a ticket, a
-review), to keep its own context; do small things itself (read a file, run a check, fix a line); use
-a helper for a short read. How it works is Flottille's; what it may do alone is the user's role.
+keep them; act when a task has not moved (carry it on or drop it with its reason); tell the user
+(`tell`, decision 40) only what finishes or needs them; call a task done only with its proof; it
+manages and does little itself (decision 39): one piece of work, one session, launched with its
+own workspace, in order of priority and within the limits its role sets, which organises itself,
+reports, asks and removes its workspace once merged; it answers a session's question itself when
+it can, the user only when the decision is theirs; it checks the result and never redoes it, asks
+the session to fix or clean rather than doing it, and keeps its tools that change files or
+checkouts for unblocking what went wrong, at the margin; use a helper for a short read. How it
+works is Flottille's; what it may do alone is the user's role.
 
 ## Helpers
 
@@ -372,7 +416,8 @@ One-shot helpers of its own (decision 6): a lookup, a summary, reading many file
 agent of the bot's, **not a session** (P14): worker tools, read only by default, a cheap model, in
 the bot's home place, ended by its `report`, which is the bot's next prompt. It has no row in the
 sidebar; a quiet line in the conversation says it runs and folds away when it reports. It counts in
-the home project's children cap, as an extension's agents do.
+the home project's children cap, as an extension's agents do. (Replaced by decision 41: it runs in
+the main checkout of the project it names, counted in that project's cap.)
 
 **The model and effort** of what it launches: a default per kind in the bot's settings (sessions:
 the strong model the user picks; helpers: a small one), passed as `model` and `effort`, which
@@ -398,14 +443,24 @@ the rest.
 
 **Each bot has its own memory** (decision 21), and it must be excellent (decision 18). 0.6's memory
 (`docs/memory.md`) is the base: entries of a project and global ones, notes filed by the memory
-writer, the digest, `recall`. For a bot (P16):
+writer, the digest, `recall`. There are **three kinds of memory, each with one role** (the
+maintainer's decision for #1967, which replaces the wording of P16):
 
-- **its entries are its own**, tagged with the bot and ranged by project, so that it recalls what
-  concerns the project it talks about; the global entries (the user's preferences, how they work)
-  are read by every bot as by any session; no bot reads another bot's entries;
-- **its note cap counts per day**, not per session: today an agent may file at most 20 notes per
-  session, and a bot lives for months;
-- **its digest is built again at each compaction**, not once at its start.
+1. **The project's memory**, shared by everything that works on the project, sessions and bots
+   alike. A bot's note about a project goes into that project's memory, tagged with who wrote it
+   ("noted by Dev"): what a bot learns about a project serves its sessions, and what the sessions
+   learn serves the bot.
+2. **The global memory** (the user's preferences, how they work), read by every session and every
+   bot, as today.
+3. **One memory per bot**: what concerns that bot's role and way of working (how the user wants it
+   to report, what it may do alone, its habits). Only that bot reads and writes it; no other bot and
+   no session reads it.
+
+The memory writer sorts a bot's note into one of the three, by what it is about. The bot recalls
+from the projects of its scope, the global memory and its own; **its note cap counts per day**, not
+per session (an agent may file at most 20 notes per session, and a bot lives for months); **its
+digest is built again at each compaction**, not once at its start. A bot's own memory is shown in
+its settings (⋯ → Memory), with the same list and actions as the Memory tab.
 
 The notebook and the tasks are not memory: memory keeps lasting facts (decisions, preferences, what
 was learned), the notebook and the tasks this bot's work in progress.
@@ -447,7 +502,7 @@ Variant A, in the application's real design (decisions 1, 28, 32):
   a count of its questions waiting, its state (in a turn, at rest, `offline`). "New bot" opens
   the creation dialog: a name, a look, and the role, an empty field with its placeholder; the rest
   has defaults (its scope all projects, its mode the one of new sessions, its home project the first
-  of its scope), changed in its settings. The section folds as the others do.
+  of its scope; the home replaced by decision 41: none), changed in its settings. The section folds as the others do.
 - **The default bot opens at start**; the user marks it from its row's menu. With no bot, the
   window opens as today.
 - **The page is its conversation**: the header says its name, its avatar and its state, nothing
@@ -455,7 +510,8 @@ Variant A, in the application's real design (decisions 1, 28, 32):
   none; the conversation holds its messages, its task cards and its ask cards; the composer at the
   bottom.
 - **Its settings** (the header's ⋯ menu): its role, its scope, its mode, its models (sessions,
-  helpers), its home project, its look, its routines, the days before a task counts as not moving;
+  helpers), its home project (replaced by decision 41: none), its look, its routines, the days
+  before a task counts as not moving;
   a read-only "Notebook" and the task history; and "Remove bot…". There is no Stop and no Start
   (decision 34).
 - **Motion**: a task's line unfolds and fades in, its state and its sessions' states cross-fade, a
@@ -510,7 +566,7 @@ machine. No rule of its own.
 | | Proposal | Section |
 |---|---|---|
 | P1 | A bot is a row of a `bots` table, its conversation stored as a session's events, with no row in any project's tree | "What a bot is" |
-| P2 | Its home is the main checkout of a project of its scope | "What a bot is" |
+| P2 | Its home is the main checkout of a project of its scope (replaced by decision 41: no home project) | "What a bot is" |
 | P3 | Its tools: a root's, reaching every root of its scope, plus `sessions`, `bot_task`, `notebook`, `helper` | "What a bot is" |
 | P4 | Its picture stored small, never sent to an agent | "What a bot is" |
 | P5 | Pinning a session: `agent.pin`, "Stays open: never closed for inactivity" | "What a bot is" |
@@ -537,13 +593,13 @@ Small tickets, in this order, each usable on its own, each with its tests on the
    its agent process with a root's tools in its home project, the sidebar's "Bots" section, its
    page as its conversation with its header, its settings, the default bot at start; always on,
    `offline` and back by itself, "Remove bot…", no Stop. Usable alone: a bot that reads and acts in
-   its home project.
+   its home project. (The home replaced by decision 41: it runs in a folder of its own.)
 3. **Its scope** (P3, P11, P12): the scope in its settings; `sessions`; `session_read`,
    `session_send` and `agent_stop` across the scope with no leave of its own; launches and closes
    judged; refused outside.
 4. **Sessions it launches** (P9, P10): `led` with a bot as pilot, the wakes on report, end, failure
-   and question, the idle reminder, no end with the bot, the avatar on the row and `launched by` in
-   the header; two bots on one session.
+   and question, the idle reminder, no end with the bot, the avatar on the row; two bots on one
+   session.
 5. **Its questions**: the bot's `ask` as the real ask card in its conversation, gathered by the
    bell, notified on the phone.
 6. **Tasks** (decisions 35, 37; P6, P7, P8): `bot_task`, sessions attached, the five states, the task card posted when
@@ -558,7 +614,8 @@ Small tickets, in this order, each usable on its own, each with its tests on the
    restart, read-only in the ⋯ menu.
 10. **Invisible compaction** (P17): at rest, memory first, the checkpoint from the notebook and the
    tasks, the user's messages word for word, `history {search}`.
-11. **Its memory** (P16): its own entries, the cap per day, the digest at each compaction.
+11. **Its memory** (P16, three kinds since #1967): a project's, the global one and its own, the cap
+    per day, the digest at each compaction.
 12. **Its routines**: a routine owned by a bot, its result waking it and becoming a task when there
     is work; its routines in its settings.
 13. **The phone**: the Bots section, the app opening on the default bot, its tasks and cards.

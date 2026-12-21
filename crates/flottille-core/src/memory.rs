@@ -34,8 +34,10 @@ pub struct Entry {
     pub n: i64,
     /// `M-<n>` for a project entry, `G-` and 8 characters for a global one.
     pub id: String,
-    /// `None` for a global entry.
+    /// `None` for a global entry and a bot's own.
     pub project: Option<String>,
+    /// The bot whose own memory it is: read by that bot alone, never sent to the hub.
+    pub bot: Option<String>,
     pub kind: String,
     /// When what it says happened, in milliseconds.
     pub at: u64,
@@ -96,10 +98,16 @@ pub struct Link {
 
 impl Entry {
     pub fn scope(&self) -> &'static str {
-        match self.project {
-            Some(_) => "project",
-            None => "global",
+        match (&self.project, &self.bot) {
+            (Some(_), _) => "project",
+            (None, Some(_)) => "bot",
+            (None, None) => "global",
         }
+    }
+
+    /// Whether it is global: read in every project and by every bot, kept in the hub.
+    pub fn global(&self) -> bool {
+        self.project.is_none() && self.bot.is_none()
     }
 
     pub fn to_json(&self) -> Value {
@@ -107,6 +115,7 @@ impl Entry {
             "id": self.id,
             "scope": self.scope(),
             "project": self.project,
+            "bot": self.bot,
             "type": self.kind,
             "at": self.at,
             "written_at": self.written_at,
@@ -174,6 +183,19 @@ pub struct Note {
     pub batch: Option<u64>,
 }
 
+/// What a note counts against, each up to the cap: its agent and its session; a bot's, which
+/// lives for months, the day it is taken (`bot_day`, `2026-12-18`).
+pub fn note_keys(note: &Note, bot_day: Option<&str>) -> Vec<String> {
+    if let Some(day) = bot_day {
+        return vec![format!("bot:{}:{day}", note.agent)];
+    }
+    let session = note.noted_by["session"].as_str().unwrap_or(&note.agent);
+    vec![
+        format!("agent:{}", note.agent),
+        format!("session:{session}"),
+    ]
+}
+
 impl Note {
     /// How the writer and the user name it: `N-12`.
     pub fn name(&self) -> String {
@@ -224,8 +246,10 @@ pub fn global_id() -> std::io::Result<String> {
 /// An entry the memory writer files from notes.
 #[derive(Clone, Debug, Default)]
 pub struct Written {
-    /// `None` for a global entry.
+    /// `None` for a global entry and a bot's own.
     pub project: Option<String>,
+    /// The bot whose own memory it goes to.
+    pub bot: Option<String>,
     pub kind: String,
     pub at: u64,
     pub title: String,
@@ -246,8 +270,10 @@ pub struct Written {
 /// An entry the user writes (`memory.write`): any type open to them, in any scope.
 #[derive(Clone, Debug, Default)]
 pub struct UserWritten {
-    /// `None` for a global entry.
+    /// `None` for a global entry and a bot's own.
     pub project: Option<String>,
+    /// The bot whose own memory it goes to.
+    pub bot: Option<String>,
     pub kind: String,
     pub at: u64,
     pub title: String,
@@ -317,7 +343,11 @@ pub fn close_enough(shared: usize, of: usize) -> bool {
 pub struct Filter {
     /// The project's entries, and the global ones unless `scope` says; `None`: the global ones.
     pub project: Option<String>,
-    /// `project`, `global` or `both` (the default).
+    /// More projects read as `project` is: those of a bot's scope.
+    pub projects: Vec<String>,
+    /// The bot whose own entries are read too, as a scope of their own (`bot`).
+    pub bot: Option<String>,
+    /// `project`, `global`, `bot` or `both` (the default: every one the filter reads).
     pub scope: Option<String>,
     pub kind: Option<String>,
     pub words: Option<String>,

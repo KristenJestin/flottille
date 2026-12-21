@@ -13,7 +13,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::tree::{
     project_hide_id, project_id, project_open_settings_id, project_options_id, projects_menu_id,
-    session_end_id, session_id, session_menu_id, session_rename_id,
+    session_end_id, session_id, session_menu_id, session_pin_id, session_rename_id,
 };
 use gpui_design_system::Menu;
 use gpui_design_system::omarchy::Environment;
@@ -265,8 +265,12 @@ fn the_menu_holds_the_same_entries_as_before(cx: &mut TestAppContext) {
     );
     assert_eq!(
         ids(&session_menu, cx),
-        [session_rename_id(&id), session_end_id(&id)],
-        "Rename…, then End session"
+        [
+            session_rename_id(&id),
+            session_pin_id(&id),
+            session_end_id(&id)
+        ],
+        "Rename…, Stays open, then End session"
     );
 
     right_click(project_id("app"), point(px(60.), px(12.)), cx);

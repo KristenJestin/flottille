@@ -60,6 +60,9 @@ static RUNS: Mutex<Option<HashMap<String, Run>>> = Mutex::new(None);
 /// What one run has done so far.
 struct Run {
     project: String,
+    /// The bot whose notes it files, and the projects of its scope: its note may go to any of
+    /// them, the global memory or its own.
+    bot: Option<(flottille_core::bot::Bot, Vec<String>)>,
     /// The notes of its batch, by their number.
     notes: HashMap<i64, Note>,
     /// Those filed or dropped.
@@ -73,6 +76,14 @@ struct Run {
 /// Whether the grant is one of the memory writer's runs.
 pub fn is_writer(agent: &str) -> bool {
     agent.starts_with(PREFIX)
+}
+
+/// The bot whose notes the run `agent` files, when they are a bot's: it reads as that bot.
+pub fn bot_of_run(agent: &str) -> Option<String> {
+    if !is_writer(agent) {
+        return None;
+    }
+    with_run(agent, |run| run.bot.as_ref().map(|(bot, _)| bot.id.clone())).flatten()
 }
 
 fn with_run<T>(agent: &str, act: impl FnOnce(&mut Run) -> T) -> Option<T> {
@@ -307,6 +318,7 @@ fn user_messages(daemon: &Daemon, notes: &[Note]) -> Vec<(String, String, String
 /// a block of its own, every `<` escaped.
 fn prompt(
     project: &str,
+    bot: Option<&(flottille_core::bot::Bot, Vec<String>)>,
     notes: &[Note],
     messages: &[(String, String, String)],
     types: &str,
@@ -354,11 +366,16 @@ fn prompt(
             .collect::<Vec<_>>()
             .join("\n"),
     };
+    let whose = match bot {
+        Some((bot, _)) => format!("of the bot {}, filed in its own memory", bot.name),
+        None => format!("of project {project}"),
+    };
     format!(
-        "File the notes of this batch of project {project}, then end your turn.\n\n\
+        "File the notes of this batch {}, then end your turn.\n\n\
          <memory_notes>\n{}</memory_notes>\n\n\
          <users_messages>\n{}\n</users_messages>\n\n\
          <memory_types>\n{}\n</memory_types>",
+        escaped(&whose),
         escaped(&notes_text),
         escaped(&messages_text),
         escaped(types)
@@ -374,9 +391,19 @@ async fn file(
     notes: Vec<Note>,
     writer: &crate::memory::Writer,
 ) -> Result<(), String> {
-    let found =
-        crate::projects::load_project(daemon, project).map_err(|failure| failure.message)?;
     let folder = daemon.paths.state.join("memory writer");
+    // The bots' notes are of no project: their batch is read in the writer's folder alone.
+    let found = match project {
+        "" => flottille_core::project::Project::new(
+            "",
+            folder.clone(),
+            Vec::new(),
+            &daemon.paths.data,
+        ),
+        project => {
+            crate::projects::load_project(daemon, project).map_err(|failure| failure.message)?
+        }
+    };
     std::fs::create_dir_all(&folder).map_err(|error| format!("cannot make its folder: {error}"))?;
     let messages = user_messages(daemon, &notes);
     let types = memory_tool::types_text(daemon)?;
@@ -391,6 +418,14 @@ async fn file(
         .filter(|place| *place != "main")
         .map(str::to_owned);
     let ids: Vec<i64> = notes.iter().map(|note| note.id).collect();
+    // A bot's notes: the batch is one agent's turn, so its first note says whose.
+    let bot = notes
+        .first()
+        .and_then(|note| crate::bots::of_record(daemon, &note.agent))
+        .map(|bot| {
+            let projects = memory_tool::projects_of(daemon, &bot);
+            (bot, projects)
+        });
     RUNS.lock()
         .unwrap()
         .get_or_insert_with(HashMap::new)
@@ -398,6 +433,7 @@ async fn file(
             name.clone(),
             Run {
                 project: project.to_owned(),
+                bot: bot.clone(),
                 notes: notes.iter().map(|note| (note.id, note.clone())).collect(),
                 filed: HashSet::new(),
                 written: 0,
@@ -438,7 +474,7 @@ async fn file(
                 tools: vec![memory_tool::TOOL],
                 limit: Some(run_time()),
             };
-            let text = prompt(project, &notes, &messages, &types);
+            let text = prompt(project, bot.as_ref(), &notes, &messages, &types);
             let turn = crate::judge::one_turn_served(
                 daemon,
                 &model,
@@ -543,6 +579,8 @@ struct Asked {
     action: String,
     // write
     scope: Option<String>,
+    /// The batch's project, which it may name.
+    project: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
     title: Option<String>,
@@ -716,7 +754,8 @@ fn quoted(daemon: &Daemon, notes: &[Note], said: &str) -> Result<String, String>
 }
 
 fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
-    let Some(project) = with_run(&grant.agent, |run| run.project.clone()) else {
+    let Some((home, bot)) = with_run(&grant.agent, |run| (run.project.clone(), run.bot.clone()))
+    else {
         return Outcome::Refused("refused: this run is over".into());
     };
     if with_run(&grant.agent, |run| run.written).unwrap_or(0) >= ENTRIES_PER_BATCH {
@@ -747,12 +786,44 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     if found["retired"] == true {
         return Outcome::Refused(format!("refused: the type {kind} is retired"));
     }
-    let scope = asked.scope.clone().unwrap_or_else(|| "project".to_owned());
-    let global = match scope.as_str() {
-        "project" => false,
-        "global" => true,
-        other => {
+    // A bot's note is its own: how it works for the user, never sorted into a project's memory.
+    let scope = asked.scope.clone().unwrap_or_else(|| {
+        match bot {
+            Some(_) => "bot",
+            None => "project",
+        }
+        .to_owned()
+    });
+    let (global, own) = match (scope.as_str(), &bot) {
+        ("project", Some(_)) => {
+            return Outcome::Refused(
+                "refused: a bot's note goes to its own memory (scope bot, the default), or the \
+                 global one by its rule: nothing is filed into a project's memory from a bot's \
+                 notes"
+                    .into(),
+            );
+        }
+        ("project", None) => (false, false),
+        ("global", _) => (true, false),
+        ("bot", Some(_)) => (false, true),
+        (other, Some(_)) => {
+            return Outcome::Invalid(format!(
+                "write: scope is project, global or bot, not {other}"
+            ));
+        }
+        (other, None) => {
             return Outcome::Invalid(format!("write: scope is project or global, not {other}"));
+        }
+    };
+    // The project it goes to: the batch's.
+    let project = match &asked.project {
+        _ if global || own => home.clone(),
+        None => home.clone(),
+        Some(named) if *named == home => named.clone(),
+        Some(_) => {
+            return Outcome::Invalid(format!(
+                "write: an entry of this batch is of project {home}: leave project out"
+            ));
         }
     };
     let scopes = found["scopes"].as_str().unwrap_or("both");
@@ -810,6 +881,11 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
             return Outcome::Invalid(format!("write: {kind} needs its field {name}"));
         }
     }
+    if own && asked.files.as_ref().is_some_and(|files| !files.is_empty()) {
+        return Outcome::Invalid(
+            "write: an entry of the bot's own has no files: they are a project's".into(),
+        );
+    }
     if global {
         if asked.files.as_ref().is_some_and(|files| !files.is_empty()) {
             return Outcome::Invalid(
@@ -848,7 +924,7 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         // Its sources are inside the project it was learned in, which does not travel either.
         sources.clear();
     }
-    for note in notes.iter().filter(|_| !global) {
+    for note in notes.iter().filter(|_| !global && !own) {
         files.extend(
             note.sources
                 .iter()
@@ -863,7 +939,8 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
     }
     let masked = |text: &str| crate::forge::masked(text);
     let written = Written {
-        project: (!global).then(|| project.clone()),
+        project: (!global && !own).then(|| project.clone()),
+        bot: bot.as_ref().filter(|_| own).map(|(bot, _)| bot.id.clone()),
         kind: kind.clone(),
         at: notes.iter().map(|note| note.at).min().unwrap_or_default(),
         title: masked(&title),
@@ -884,8 +961,13 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
             .iter()
             .map(|note| {
                 if global {
-                    // Its session, place, branch and the note's text are the project's.
-                    return json!({"role": note.noted_by["role"], "at": note.at});
+                    // Its session, place, branch and the note's text are the project's; a bot's
+                    // name is no project's.
+                    let mut by = json!({"role": note.noted_by["role"], "at": note.at});
+                    if let Some(bot) = note.noted_by.get("bot") {
+                        by["bot"] = bot.clone();
+                    }
+                    return by;
                 }
                 let mut by = note.noted_by.clone();
                 by["note"] = json!({"id": note.name(), "text": note.text, "why": note.why});
@@ -903,7 +985,7 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
             .update
             .as_deref()
             .and_then(|id| daemon.read(|store| store.memory_entry(id)).ok().flatten())
-            .filter(|entry| entry.project.is_none());
+            .filter(|entry| entry.global());
         let plain = match updated {
             Some(mut entry) => {
                 entry.title.clone_from(&written.title);
@@ -926,11 +1008,14 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         }
     }
     // An entry links, updates and replaces only entries of its own scope.
-    let own = written.project.clone();
+    let owner = (written.project.clone(), written.bot.clone());
     let in_project = |id: &str| -> Result<flottille_core::memory::Entry, Outcome> {
         match daemon.read(|store| store.memory_entry(id)) {
-            Ok(Some(entry)) if entry.project == own => Ok(entry),
+            Ok(Some(entry)) if (entry.project.clone(), entry.bot.clone()) == owner => Ok(entry),
             Ok(_) if global => Err(Outcome::Invalid(format!("there is no global entry {id}"))),
+            Ok(_) if own => Err(Outcome::Invalid(format!(
+                "there is no entry {id} in the bot's own memory"
+            ))),
             Ok(_) => Err(Outcome::Invalid(format!(
                 "there is no entry {id} in this project"
             ))),
@@ -993,6 +1078,7 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
         let found = daemon.read(|store| {
             store.memory_candidates(
                 written.project.as_deref(),
+                written.bot.as_deref(),
                 &kind,
                 &written.title,
                 &written.sources,
@@ -1024,7 +1110,7 @@ fn write(daemon: &Arc<Daemon>, grant: &Grant, asked: Asked) -> Outcome {
                     memory_tool::author(other)
                 ));
             }
-            return Outcome::Done(memory_tool::framed(&project, &text));
+            return Outcome::Done(memory_tool::framed(&home, &text));
         }
     } else if let Some(distinct) = &asked.distinct_from {
         for id in distinct {
@@ -1257,6 +1343,7 @@ mod tests {
             n: 7,
             id: "M-7".into(),
             project: Some("web".into()),
+            bot: None,
             kind: "decision".into(),
             at: 0,
             written_at: 0,

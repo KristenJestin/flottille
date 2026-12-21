@@ -30,6 +30,8 @@ data class SessionRow(
     val renamed: Boolean = false,
     /** At rest, it waits on someone else, as its machine derives it; none otherwise. */
     val blocked: Blocked? = null,
+    /** The user keeps it open: never closed for inactivity (`agent.pin`); its row has the pin. */
+    val pinned: Boolean = false,
 )
 
 /**
@@ -59,6 +61,10 @@ data class Entry(
     val summary: String = "",
     /** The paths of files an `agent` entry writes that its machine said are of the session's place: links. */
     val files: List<FileLink> = emptyList(),
+    /** The task a bot's `task` entry (its card, drawn from the task as it is now) or `dropped` line is of; 0 for the rest. */
+    val task: Long = 0,
+    /** A bot's work, as the window decides it: its page draws it only with "Show its work" on. */
+    val work: Boolean = false,
 )
 
 /**
@@ -78,6 +84,89 @@ data class TunnelEnd(val tunnel: String, val machine: String, val run: String, v
 
 /** A tunnel opened: [url] is the address as it is read on this phone, through it. */
 data class OpenedTunnel(val tunnel: Tunnel, val url: String)
+
+/**
+ * A bot of the user's (`docs/bots.md`): someone they talk to, its own object and no session, on
+ * [machine]. Its look is one of [colour] (`#rrggbb`), [icon] (a name of the window's set), a
+ * [picture] ([Phone.botPicture]) or a face, [faceHead] in [faceColour] by their names (`dome`,
+ * `teal`; empty for another look), with a mouth when [faceMouth]. [state] is `working`, `at_rest` or `offline`; [default] marks the
+ * bot the app opens on; [waiting] counts its questions to the user; [showWork] is its ⋯'s "Show its work".
+ */
+data class Bot(
+    val machine: String,
+    val bot: String,
+    val name: String,
+    val colour: String = "",
+    val icon: String = "",
+    val picture: Boolean = false,
+    val state: String = "at_rest",
+    val default: Boolean = false,
+    val waiting: Int = 0,
+    val faceHead: String = "",
+    val faceColour: String = "",
+    val faceMouth: Boolean = false,
+    val showWork: Boolean = false,
+)
+
+/**
+ * A task of a bot's, as it is now: [said] its state in words, [open] while it is in the light list,
+ * [line] the card's count of its sessions (`Sessions · 2 launched · 2 running`).
+ */
+data class Task(
+    val id: Long,
+    val title: String,
+    val state: String,
+    val said: String,
+    val open: Boolean,
+    val sessions: List<TaskSession> = emptyList(),
+    val line: String = "",
+    val pull: String = "",
+    val ticket: String = "",
+    val proof: String = "",
+    val reason: String = "",
+    /** How many days it had not moved when its bot was last woken for it, while it still has not; none once it moved. */
+    val stuckDays: Long? = null,
+)
+
+/**
+ * A bot's settings as its machine gives them (`bot.show`): what its Settings sheet reads. Its scope is
+ * every project when [allProjects], else [scope]; a model left to the provider's recommended one is empty.
+ */
+data class BotSettings(
+    val name: String,
+    val role: String,
+    val mode: String,
+    val allProjects: Boolean,
+    val scope: List<String>,
+    val staleDays: Int,
+    val ceiling: Long,
+    val botModel: String = "",
+    val botEffort: String = "",
+    val sessionsModel: String = "",
+    val sessionsEffort: String = "",
+    val helpersModel: String = "",
+    val helpersEffort: String = "",
+    val machine: String = "",
+)
+
+/** What a change of a bot (`bot.set`) says: only what is not null. [allProjects] true covers every project. */
+data class BotChanges(
+    val name: String? = null,
+    val role: String? = null,
+    val mode: String? = null,
+    val allProjects: Boolean? = null,
+    val scope: List<String>? = null,
+    val staleDays: Int? = null,
+    val ceiling: Long? = null,
+    val showWork: Boolean? = null,
+    val default: Boolean? = null,
+)
+
+/** An entry of a bot's own memory: its [kind] (`decision`, `fact`…), [at] when what it records happened. */
+data class MemoryEntry(val id: String, val kind: String, val title: String, val body: String, val at: Long)
+
+/** A session attached to a task: its page opens on [machine]; [facts] says its state, machine and pull request. */
+data class TaskSession(val machine: String, val agent: String, val title: String, val state: String, val facts: String)
 
 /** An agent of the session's tree, read only. */
 data class Child(val agent: String, val title: String, val doing: String, val role: String, val depth: Int)
@@ -100,6 +189,12 @@ data class Conversation(
     val children: List<Child>,
     /** The commands that run and report an address, oldest first. */
     val runs: List<Run> = emptyList(),
+    /** The page is a bot's: its tasks above its messages, no mode, no tree. */
+    val bot: Boolean = false,
+    /** A bot's tasks: the open ones the oldest first, then those done or dropped. */
+    val tasks: List<Task> = emptyList(),
+    /** Whether its tasks were read: until then a card's state and count are skeletons. */
+    val tasksRead: Boolean = false,
 )
 
 /**
@@ -277,6 +372,8 @@ data class PhoneView(
     /** Whether the core dials the hub again: [hub] says why the last session or dial failed. */
     val reconnecting: Boolean = false,
     val machines: List<Machine> = emptyList(),
+    /** The user's bots, of every machine, the oldest first: they head Sessions. */
+    val bots: List<Bot> = emptyList(),
     val projects: List<Project> = emptyList(),
     /** Every project of every machine, where a session can start: the most recent first. */
     val listed: List<ListedProject> = emptyList(),
@@ -339,6 +436,30 @@ interface Phone {
     /** A message of the user, with pictures and the passages it quotes in order, as the window's composer sends it. */
     suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote> = emptyList())
 
+    /** A message of the user to the bot [bot] (`bot.send`), as [send] sends one to a session. */
+    suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote> = emptyList())
+
+    /** The picture of a bot whose look is one: a 128 px square PNG. */
+    suspend fun botPicture(machine: String, bot: String): ByteArray
+
+    /** The bot's settings (`bot.show`), as the window's Settings reads them. */
+    suspend fun botSettings(machine: String, bot: String): BotSettings
+
+    /** Changes what [changes] says of the bot (`bot.set`): its settings, its default, its "Show its work". */
+    suspend fun setBot(machine: String, bot: String, changes: BotChanges)
+
+    /** The bot's notebook, read only (`bot.notebook`). */
+    suspend fun botNotebook(machine: String, bot: String): String
+
+    /** The entries of the bot's own memory (`memory.list`). */
+    suspend fun botMemory(machine: String, bot: String): List<MemoryEntry>
+
+    /** Removes the memory entry [id] (`memory.remove`). */
+    suspend fun removeMemory(machine: String, id: String)
+
+    /** Removes the bot (`bot.remove`): its conversation, its settings and its own memory go. */
+    suspend fun removeBot(machine: String, bot: String)
+
     /** The answers to the ask [asked], one per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)
 
@@ -347,6 +468,9 @@ interface Phone {
 
     /** Puts the session's tree in `ask`, `auto` or `full`. */
     suspend fun setMode(machine: String, agent: String, mode: String)
+
+    /** Pins the root session (`agent.pin`), never closed for inactivity, or unpins it; a child is refused. */
+    suspend fun pin(machine: String, agent: String, pinned: Boolean)
 
     /** What a new session in [project] of [machine] can start on, with the window's defaults. */
     suspend fun startChoices(machine: String, project: String): StartChoices

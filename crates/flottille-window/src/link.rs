@@ -41,6 +41,20 @@ impl std::fmt::Display for StoreUpdating {
 
 impl std::error::Error for StoreUpdating {}
 
+/// Why a [`Connect`] did not connect: the daemon stops and lets its bots compact before it goes,
+/// a minute or so at most; a new one starts after it. The link says it ([`Update::Finishing`]) and
+/// tries again.
+#[derive(Debug)]
+pub struct Finishing;
+
+impl std::fmt::Display for Finishing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Flottille is finishing, starting in a moment")
+    }
+}
+
+impl std::error::Error for Finishing {}
+
 /// Signs a request for the machine named first with this device's key, which the window reads
 /// and the daemon never holds (`docs/remote.md`, "Requests from another machine's clients"): what
 /// the line written is then. The binary gives the command line's own; a test, a key of its own.
@@ -88,6 +102,9 @@ pub enum Update {
     /// No connection, the daemon migrating its store, with the generation of the machine shown
     /// it was asked for; the link tries again.
     StoreUpdating(u64),
+    /// No connection, the daemon finishing before it goes, with the generation of the machine
+    /// shown it was asked for; the link tries again, and a new daemon starts once it went.
+    Finishing(u64),
     /// Flottille has not answered the link for `NOT_ANSWERING`: since when it was asked, in ms
     /// after the epoch; `None` once it answers again.
     NotAnswering(Option<u64>),
@@ -514,14 +531,15 @@ fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
                 }
             }
             Err(error)
-                if error
-                    .get_ref()
-                    .is_some_and(|inner| inner.is::<StoreUpdating>()) =>
+                if error.get_ref().is_some_and(|inner| {
+                    inner.is::<StoreUpdating>() || inner.is::<Finishing>()
+                }) =>
             {
-                if updates
-                    .unbounded_send(Update::StoreUpdating(aimed))
-                    .is_err()
-                {
+                let update = match error.get_ref().is_some_and(|inner| inner.is::<Finishing>()) {
+                    true => Update::Finishing(aimed),
+                    false => Update::StoreUpdating(aimed),
+                };
+                if updates.unbounded_send(update).is_err() {
                     return;
                 }
                 std::thread::sleep(UPDATING_RETRY);
@@ -1010,6 +1028,10 @@ pub(crate) fn matters(event: &Event) -> bool {
     match name.split_once('.').map(|(subject, _)| subject) {
         // A workspace's preparation shows in its place, step by step.
         Some("project" | "approval" | "daemon" | "workspace") => true,
+        // A bot made, changed, removed, or its state.
+        Some("bot") => true,
+        // Another machine linked or left: its bots are `offline` while it is off, and back with it.
+        Some("remote") => matches!(name, "remote.connected" | "remote.disconnected"),
         // A run that starts, ends or whose result is opened: its project's Routines group.
         Some("routine") => true,
         // The notification centre: a notification came, was read or was answered, in any client.
@@ -1044,6 +1066,8 @@ pub(crate) fn matters(event: &Event) -> bool {
                 | "agent.moved"
                 // A session's title, from its agent or the user.
                 | "agent.titled"
+                // A session the user pinned or unpinned: the pin on its row.
+                | "agent.pinned"
                 // What a session is about, which its row and its page say.
                 | "agent.updated"
                 // The session's state says "Compacting" from the first to the last of them.
@@ -1156,6 +1180,10 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
         subscriptions: &subscriptions,
     });
     snapshot.set_notifications(&notifications);
+    // A daemon of before has no bot.
+    if let Ok(bots) = conn.ask("bot.list", json!({}))? {
+        snapshot.set_bots(&bots);
+    }
     // A daemon of before has no routines: no group says any.
     if let Ok(routines) = conn.ask("routine.list", json!({}))? {
         snapshot.set_routines(&routines);
@@ -1664,6 +1692,20 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn another_machine_that_leaves_or_links_reads_its_bots_again() {
+        for name in ["remote.disconnected", "remote.connected"] {
+            assert!(
+                matters(&event(name, json!({"name": "server"}))),
+                "{name}: its bots are offline or back"
+            );
+        }
+        assert!(!matters(&event(
+            "remote.sessions",
+            json!({"name": "server"})
+        )));
     }
 
     #[test]

@@ -16,14 +16,18 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 pub enum MemoryAction {
-    /// The entries, newest first: a project's and the global ones, or the global ones alone
+    /// The entries, newest first: a project's and the global ones, the global ones alone, or a
+    /// bot's own memory
     List {
         /// This project's entries, and the global ones
-        #[arg(long)]
+        #[arg(long, conflicts_with = "bot")]
         project: Option<String>,
         /// The global entries only
-        #[arg(long)]
+        #[arg(long, conflicts_with = "bot")]
         global: bool,
+        /// This bot's own memory alone (its name or its id), asked of the bot's machine
+        #[arg(long)]
+        bot: Option<String>,
         /// Only this type (session, pull, ticket, request, answer…)
         #[arg(long = "type", value_name = "TYPE")]
         kind: Option<String>,
@@ -64,7 +68,7 @@ pub enum MemoryAction {
         json: bool,
     },
     /// Write an entry of your own
-    #[command(group(clap::ArgGroup::new("scope").required(true).args(["project", "global"])))]
+    #[command(group(clap::ArgGroup::new("scope").required(true).args(["project", "global", "bot"])))]
     Write {
         /// This project's entry
         #[arg(long)]
@@ -72,6 +76,9 @@ pub enum MemoryAction {
         /// A global entry, read in every project
         #[arg(long)]
         global: bool,
+        /// An entry of this bot's own memory (its name or its id), on the bot's machine
+        #[arg(long)]
+        bot: Option<String>,
         /// Its type (memo, decision, lesson, preference, or one added)
         #[arg(long = "type", value_name = "TYPE")]
         kind: String,
@@ -110,14 +117,18 @@ pub enum MemoryAction {
         #[arg(long)]
         json: bool,
     },
-    /// Move an entry to another project, or to the global scope
-    #[command(group(clap::ArgGroup::new("to").required(true).args(["project", "global"])))]
+    /// Move an entry to another project, to the global scope, or into a bot's own memory
+    #[command(group(clap::ArgGroup::new("to").required(true).args(["project", "global", "to_bot"])))]
     Move {
         id: String,
         #[arg(long)]
         project: Option<String>,
         #[arg(long)]
         global: bool,
+        /// Into this bot's own memory (its name or its id): the entry is the one of the bot's
+        /// machine
+        #[arg(long)]
+        to_bot: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -324,9 +335,10 @@ fn by(entry: &Value) -> String {
 }
 
 fn shown(entry: &Value) -> String {
-    let scope = match entry["project"].as_str() {
-        Some(project) => format!("project {project}"),
-        None => "global".to_owned(),
+    let scope = match (entry["project"].as_str(), entry["bot"].as_str()) {
+        (Some(project), _) => format!("project {project}"),
+        (None, Some(bot)) => format!("bot {bot}"),
+        (None, None) => "global".to_owned(),
     };
     let mut out = format!(
         "{} · {} · {} · {} · by {}\n{}",
@@ -396,6 +408,7 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
         MemoryAction::List {
             project,
             global,
+            bot,
             kind,
             words,
             since,
@@ -436,7 +449,13 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             if let Some(limit) = limit {
                 params.insert("limit".into(), json!(limit));
             }
-            let listed = client()?.request("memory.list", Value::Object(params))?;
+            let mut client = client()?;
+            if let Some(named) = bot {
+                let (id, machine) = bot_of(&mut client, &named)?;
+                params.insert("bot".into(), json!(id));
+                client = on(paths, client, machine)?;
+            }
+            let listed = client.request("memory.list", Value::Object(params))?;
             say(json, &listed, || {
                 let entries = listed["entries"].as_array().map_or(&[][..], Vec::as_slice);
                 if entries.is_empty() {
@@ -534,6 +553,7 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
         MemoryAction::Write {
             project,
             global,
+            bot,
             kind,
             title,
             body,
@@ -544,7 +564,11 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             json,
         } => {
             let mut params = json!({
-                "scope": if global { "global" } else { "project" },
+                "scope": match (global, &bot) {
+                    (true, _) => "global",
+                    (false, Some(_)) => "bot",
+                    (false, None) => "project",
+                },
                 "type": kind,
                 "title": title,
                 "fields": fields_of(&fields)?,
@@ -569,7 +593,13 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
                         .collect(),
                 );
             }
-            let written = client()?.request("memory.write", params)?;
+            let mut client = client()?;
+            if let Some(named) = bot {
+                let (id, machine) = bot_of(&mut client, &named)?;
+                params["bot"] = json!(id);
+                client = on(paths, client, machine)?;
+            }
+            let written = client.request("memory.write", params)?;
             say(json, &written, || {
                 format!("Written: {}", line(&written["entry"]))
             });
@@ -598,18 +628,26 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
             id,
             project,
             global,
+            to_bot,
             json,
         } => {
-            let params = match global {
-                true => json!({"id": id, "scope": "global"}),
-                false => json!({"id": id, "scope": "project", "project": project}),
+            let mut client = client()?;
+            let params = match (global, to_bot.as_deref()) {
+                (true, _) => json!({"id": id, "scope": "global"}),
+                (false, Some(named)) => {
+                    let (bot, machine) = bot_of(&mut client, named)?;
+                    client = on(paths, client, machine)?;
+                    json!({"id": id, "scope": "bot", "bot": bot})
+                }
+                (false, None) => json!({"id": id, "scope": "project", "project": project}),
             };
-            let moved = client()?.request("memory.move", params)?;
+            let moved = client.request("memory.move", params)?;
             say(json, &moved, || {
                 let entry = &moved["entry"];
-                let place = match entry["project"].as_str() {
-                    Some(project) => format!("project {project}"),
-                    None => "the global entries".to_owned(),
+                let place = match (entry["project"].as_str(), &to_bot) {
+                    (Some(project), _) => format!("project {project}"),
+                    (None, Some(named)) => format!("the memory of {named}"),
+                    (None, None) => "the global entries".to_owned(),
                 };
                 format!(
                     "{id} is {} in {place}.",
@@ -729,6 +767,39 @@ pub fn run(paths: &Paths, action: MemoryAction) -> Result<()> {
 }
 
 /// `name=text` pairs, each split at its first `=`.
+/// The bot `named` (its name or its id) as `bot.list` gives it: its id, and the machine it runs
+/// on when it is another one, which its own memory is asked of (`docs/memory.md`, "A bot's
+/// memory").
+fn bot_of(client: &mut Client, named: &str) -> Result<(String, Option<String>)> {
+    let listed = client.request("bot.list", json!({}))?;
+    let bot = listed["bots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|bot| {
+            bot["id"] == named
+                || bot["name"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(named.trim()))
+        })
+        .ok_or_else(|| format!("there is no bot {named}"))?;
+    Ok((
+        bot["id"].as_str().unwrap_or_default().to_owned(),
+        bot["machine"].as_str().map(str::to_owned),
+    ))
+}
+
+/// `client`, or one carried to `machine` when the bot runs on another one: the same request, run
+/// there through the same code (`docs/remote.md`, "Machines are one").
+fn on(paths: &Paths, client: Client, machine: Option<String>) -> Result<Client> {
+    match machine {
+        None => Ok(client),
+        Some(machine) => {
+            Client::connect_on(paths, Some(&machine))?.ok_or_else(|| "the daemon stopped".into())
+        }
+    }
+}
+
 fn pairs(items: &[String], flag: &str) -> Result<Vec<(String, String)>> {
     items
         .iter()

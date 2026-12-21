@@ -43,10 +43,10 @@ pub use control::{
 pub use ghosts::{GHOST_EVENTS, GhostAsk, GhostNews};
 pub use hello::{Hello, NeedsUpdate, PeerState, choose, choose_hub};
 pub use link::{
-    Accepting, Answers, Call, ConnectionShare, Deliver, Endpoint, FRAME_LIMIT, Git, GitFetch,
-    GitOffer, GitPlace, GitRepository, LaunchAsk, Link, LinkError, MachineMessage, Message,
-    Received, RepositoryIdentity, Secret, Share, SharedEntry, Streamed, Traffic, UNKNOWN_MESSAGE,
-    VaultRenamed,
+    Accepting, Answers, BotScope, BotTaskRef, Call, ConnectionShare, Deliver, Endpoint,
+    FRAME_LIMIT, Git, GitFetch, GitOffer, GitPlace, GitRepository, LaunchAsk, Link, LinkError,
+    MOST_SCOPE_PROJECTS, MachineMessage, Message, Received, RepositoryIdentity, Secret, Share,
+    SharedEntry, Streamed, Traffic, UNKNOWN_MESSAGE, VaultRenamed,
 };
 pub use members::{
     Action, Change, ChangeHash, Colour, Icon, ListError, MANAGING_HEADROOM, MOST_CHANGES, Member,
@@ -59,13 +59,14 @@ pub use memory::{
 pub use offers::{Capabilities, MOST_AGENTS, MOST_PROJECTS, Offered};
 pub use pairing::{PairCode, PairCodeError, PairSecret, Proposed};
 pub use request::{
-    Accepted, CLOSE_LASTS, CLOSES_SERVED_MOST, ClosesServed, NONCES_PER_DEVICE, Nonce,
-    REQUEST_WINDOW, Request, RequestError, Requests, Signed, kept_close, runs_agents,
+    Accepted, CLOSE_LASTS, CLOSES_SERVED_MOST, ClosesServed, KEPT_WRITES, NONCES_PER_DEVICE, Nonce,
+    REQUEST_WINDOW, Request, RequestError, Requests, Signed, kept_close, kept_write, runs_agents,
 };
 pub use serial::hidden;
 pub use sessions::{
-    LightPilot, LightProject, LightRoutines, LightSession, MOST_SESSIONS, PilotList, ProjectList,
-    ProjectWords, RoutineList, STATES, SessionList, TITLE_LIMIT, WordList,
+    BotList, LightBot, LightPilot, LightProject, LightRoutines, LightSession, MOST_BOTS,
+    MOST_SESSIONS, PilotList, ProjectList, ProjectWords, RoutineList, STATES, SessionList,
+    TITLE_LIMIT, WordList,
 };
 pub use shared::{
     Bytes, MOST_VALUES, NAME_LIMIT, SEALED_LIMIT, SHARED_NAMES, SHARED_NAMES_BEFORE, Sealed,

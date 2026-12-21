@@ -248,6 +248,16 @@ pub fn session_rename_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-row-rename-{id}").into())
 }
 
+/// The element id of "Stays open: never closed for inactivity" in a session's row menu.
+pub fn session_pin_id(id: &str) -> ElementId {
+    ElementId::Name(format!("session-row-pin-{id}").into())
+}
+
+/// The element id of the pin after a pinned session's title.
+pub fn session_pinned_id(id: &str) -> ElementId {
+    ElementId::Name(format!("session-pinned-{id}").into())
+}
+
 /// The element id of "Detach from …" in the row menu of a session an agent started.
 pub fn session_detach_id(id: &str) -> ElementId {
     ElementId::Name(format!("session-row-detach-{id}").into())
@@ -1116,6 +1126,10 @@ impl Render for Sidebar {
             Button::danger("sidebar-end-confirm", end_led::end_label(count, &self.led))
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_end(window, cx))),
         );
+        let bots = self
+            .shell
+            .upgrade()
+            .map(|shell| shell.read(cx).bots_section().clone());
         div()
             .id("sidebar")
             .size_full()
@@ -1150,30 +1164,26 @@ impl Render for Sidebar {
                     .pb(space::LG)
                     .flex()
                     .flex_col()
-                    .child(
+                    // The Bots section heads the sidebar, above the projects.
+                    .children(bots)
+                    .child(section_heading(
+                        "projects-heading",
+                        "Projects",
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .pr(space::XS)
-                            .child(section_label("Projects", cx))
+                            .gap(space::XS)
+                            .when_some(arrange, |d, menu| d.child(menu))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::XS)
-                                    .when_some(arrange, |d, menu| d.child(menu))
-                                    .child(
-                                        Button::icon("add-project", Icon::Plus, "Add a project")
-                                            .on_click(move |_, window, cx| {
-                                                adds.update(cx, |shell, cx| {
-                                                    shell.add_project(window, cx)
-                                                })
-                                                .ok();
-                                            }),
-                                    ),
+                                Button::icon("add-project", Icon::Plus, "Add a project").on_click(
+                                    move |_, window, cx| {
+                                        adds.update(cx, |shell, cx| shell.add_project(window, cx))
+                                            .ok();
+                                    },
+                                ),
                             ),
-                    )
+                        cx,
+                    ))
                     .child(presence(
                         "sidebar-loading",
                         self.loading && !self.has_rows(),
@@ -2143,6 +2153,8 @@ pub struct SessionRow {
     actions: Actions,
     /// The agent that started it, while it is not detached: its menu offers "Detach from …".
     detach: Option<SharedString>,
+    /// The user keeps it open: a pin follows its title, and its menu's switch is on.
+    pinned: bool,
     menu: Option<(Entity<Menu>, Subscription)>,
     /// The state of the session itself, which the mark shows.
     own: Option<AgentState>,
@@ -2206,6 +2218,7 @@ impl SessionRow {
             pull_shown: None,
             actions: Actions::None,
             detach: None,
+            pinned: false,
             menu: None,
             own: None,
             elsewhere: None,
@@ -2448,6 +2461,7 @@ impl SessionRow {
         self.actions = actions;
         self.detach = detach.map(|by| SharedString::from(by.to_owned()));
         let detach = self.detach.clone();
+        let pinned = self.pinned;
         // A session another machine lists is renamed there, never from its light row.
         let renamed = self.elsewhere.is_none();
         self.menu = match actions {
@@ -2466,6 +2480,22 @@ impl SessionRow {
                                 let id = id.clone();
                                 shell
                                     .update(cx, |shell, cx| shell.rename_of(&id, window, cx))
+                                    .ok();
+                            },
+                        );
+                    }
+                    // Any machine's session: the pin is sent to its own machine.
+                    {
+                        let (shell, id) = (shell.clone(), id.clone());
+                        menu = menu.switch(
+                            session_pin_id(&id),
+                            crate::session::PIN_ENTRY,
+                            Some(glyphs::PIN),
+                            pinned,
+                            move |window, cx| {
+                                let id = id.clone();
+                                shell
+                                    .update(cx, |shell, cx| shell.pin_of(&id, window, cx))
                                     .ok();
                             },
                         );
@@ -2510,6 +2540,25 @@ impl SessionRow {
                 Some((menu, watch))
             }
         };
+        cx.notify();
+    }
+
+    /// Whether the user keeps it open.
+    pub fn pinned(&self) -> bool {
+        self.pinned
+    }
+
+    /// The user pinned it or unpinned it: its pin unfolds or folds away, and its menu's switch,
+    /// open or not, slides there.
+    pub fn set_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
+        if self.pinned == pinned {
+            return;
+        }
+        self.pinned = pinned;
+        if let Some((menu, _)) = &self.menu {
+            let id = session_pin_id(&self.id);
+            menu.update(cx, |menu, cx| menu.set_switch(&id, pinned, cx));
+        }
         cx.notify();
     }
 
@@ -2803,10 +2852,74 @@ impl Render for SessionRow {
             window,
             cx,
         );
-        div()
-            .relative()
-            .opacity(1.0 - GREYED * greyed)
-            .child(row.trailing(trailing(id, self.commands, last, cx)))
+        let pin = self.pin(window, cx);
+        div().relative().opacity(1.0 - GREYED * greyed).child(
+            row.trailing(div().flex().items_center().children(pin).child(trailing(
+                id,
+                self.commands,
+                last,
+                cx,
+            ))),
+        )
+    }
+}
+
+/// A heading of the sidebar (Bots, Projects): its label as the kit draws it, what it offers on its
+/// right (its "+").
+pub fn section_heading(
+    id: impl Into<ElementId>,
+    label: &str,
+    actions: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .justify_between()
+        .pr(space::XS)
+        .aria_label(SharedString::from(label.to_uppercase()))
+        .child(section_label(label, cx))
+        .child(actions)
+        .test_support()
+}
+
+/// How wide the pin after a pinned session's title is.
+const PIN_WIDTH: f32 = 12.;
+
+impl SessionRow {
+    /// The pin after a pinned session's title: it unfolds and fades in as the session is pinned,
+    /// folds away and fades out as it is unpinned, over `PANEL`, its gap with it, the title
+    /// sliding as it does.
+    fn pin(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let t = fade(
+            ElementId::Name(format!("session-pinned-fade-{}", self.id).into()),
+            self.pinned,
+            PANEL,
+            window,
+            cx,
+        );
+        if t <= 0.0 {
+            return None;
+        }
+        let p = palette(cx);
+        Some(
+            div()
+                .id(session_pinned_id(&self.id))
+                .flex_none()
+                .overflow_hidden()
+                .w(px(PIN_WIDTH * t))
+                .mr(space::SM * t)
+                .opacity(t)
+                .aria_label(crate::session::PINNED)
+                .child(
+                    gpui_design_system::icon(glyphs::PIN)
+                        .size(px(PIN_WIDTH))
+                        .text_color(p.faint),
+                )
+                .test_support()
+                .into_any_element(),
+        )
     }
 }
 

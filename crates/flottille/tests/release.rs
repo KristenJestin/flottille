@@ -1482,6 +1482,39 @@ fn the_sum_of_a_file_does_not_hold_it_in_memory() {
 }
 
 #[test]
+fn the_release_attaches_the_face_fixture_the_window_checks_as_face_fixture_of_its_version() {
+    let out = tempfile::tempdir().unwrap();
+    let programs = tempfile::tempdir().unwrap();
+    let binary = standing_for(programs.path(), "0.7.0-beta.1");
+
+    let output = package("0.7.0-beta.1", &binary, out.path());
+
+    assert!(output.status.success(), "{output:?}");
+    // The file `phone.rs` holds the window to, by the name it gives it.
+    let checked = std::fs::read_to_string(tool("crates/flottille-window/src/face/phone.rs"))
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("const FIXTURE: &str = \""))
+        .and_then(|rest| rest.strip_suffix("\";"))
+        .map(|path| format!("crates/flottille-window/{path}"))
+        .expect("phone.rs names its fixture");
+    let script = std::fs::read_to_string(tool("tools/package.sh")).unwrap();
+    assert!(
+        script.contains(&format!("\"$root/{checked}\"")),
+        "package.sh takes {checked}: {script}"
+    );
+    assert_eq!(
+        std::fs::read(out.path().join("face-fixture-0.7.0-beta.1.txt")).unwrap(),
+        std::fs::read(tool(&checked)).unwrap(),
+        "the asset is the fixture, byte for byte"
+    );
+    // ci.yml packages into the folder it publishes whole.
+    let ci = std::fs::read_to_string(tool(".github/workflows/ci.yml")).unwrap();
+    assert!(ci.contains("tools/package.sh \"$VERSION\" target/release/flottille \"$out/assets\""));
+    assert!(ci.contains("gh release create \"$TAG\" release/assets/*"));
+}
+
+#[test]
 fn the_archive_holds_the_binary_both_licences_and_the_desktop_files_with_its_sum_beside_it() {
     let out = tempfile::tempdir().unwrap();
     let programs = tempfile::tempdir().unwrap();
@@ -5463,6 +5496,47 @@ fn the_rust_suite_runs_when_anything_else_changed_too() {
             "{paths:?}"
         );
     }
+}
+
+#[test]
+fn a_change_of_either_face_runs_the_tie_of_the_other() {
+    // The window's face and the fixture both faces are held to (#2027): the Android job runs,
+    // whose `FaceFixtureTest` reads them.
+    for paths in [
+        &["crates/flottille-window/src/face/model.rs"][..],
+        &["crates/flottille-window/src/face/life.rs"],
+        &["crates/flottille-window/src/face/phone.txt"],
+    ] {
+        assert_eq!(
+            decision("android", "pull_request", paths),
+            "android=true",
+            "{paths:?}"
+        );
+    }
+    assert_eq!(
+        decision(
+            "android",
+            "pull_request",
+            &["crates/flottille-window/src/shell.rs"]
+        ),
+        "android=false"
+    );
+    // The phone's face: the Rust suite runs, and the window's unit tests, whose `face::phone`
+    // holds the window to the same fixture the phone's face must follow.
+    let face = "apps/android/app/src/main/java/org/flottille/app/face/Life.kt";
+    assert_eq!(suite_needed("pull_request", &[face]), "rust=true");
+    assert_eq!(
+        suite_needed(
+            "pull_request",
+            &["apps/android/app/src/main/java/org/flottille/app/Bots.kt"]
+        ),
+        "rust=false",
+        "the rest of the app runs no Rust"
+    );
+    assert_eq!(
+        selected_tests(&["crates/flottille-window/src/lib.rs"], &[face], &[], ""),
+        "-p flottille-window --lib"
+    );
 }
 
 #[test]

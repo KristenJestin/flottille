@@ -369,10 +369,17 @@ fn click(cx: &mut VisualTestContext, id: &str) {
 struct Start {
     selection: Selection,
     tab: Option<String>,
+    /// The page a dialog's page (Settings) was opened over when its tabs were found: the tabs of
+    /// that page are under it, and are only there when it is opened over the same page.
+    under: Option<Selection>,
 }
 
 /// The window on `start`: its page opened, its tab chosen, its content read.
 fn go_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, start: &Start) {
+    if let Some(under) = &start.under {
+        shell.update_in(cx, |s, window, cx| s.open(under.clone(), window, cx));
+        quiet(cx);
+    }
     shell.update_in(cx, |s, window, cx| {
         s.open(start.selection.clone(), window, cx)
     });
@@ -446,9 +453,16 @@ fn every_navigable_element_of_every_page_can_be_clicked(cx: &mut TestAppContext)
     // Each page, and each of its tabs as a page of its own.
     let mut starts = Vec::new();
     for selection in selections {
+        let under = matches!(
+            selection,
+            Selection::Settings | Selection::ProjectSettings(_)
+        )
+        .then(|| shell.read_with(cx, |s, _| s.selected().cloned()))
+        .flatten();
         let page = Start {
             selection,
             tab: None,
+            under,
         };
         go_to(&shell, cx, &page);
         let tabs: Vec<String> = navigable(cx)

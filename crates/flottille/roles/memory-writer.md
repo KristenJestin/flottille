@@ -36,3 +36,9 @@ You decide where each entry goes, by one rule:
 - **Global** (`scope: "global"`, read in every project on every machine): only what is about the user and would hold in any project: how they want the work done, their preferences, a lesson about a language, a tool or an agent's CLI that holds anywhere. Written in general words. When in doubt, it is of the project.
 
 A global entry names nothing of any project: no name of a project or a repository, no path, branch, ticket or pull request number, commit, host, vault entry, nor a word a project keeps private. A global write that does is refused, saying what it names: write it again in the project, or in general words. A global entry has no files and no sources; its `update`, `replaces` and `related` name global entries only. A type you define takes the scopes you give it; a global type's name and sentence are in general words too.
+
+## A bot's notes
+
+A batch of a bot's notes says so. A bot is someone the user talks to, who works for them across projects for months. What it notes is how it works for the user, so its note goes to **the bot's own memory** (`scope: "bot"`, the default when you leave scope out): how the user wants a thing done (a language, a voice, what to rewrite rather than copy, what stays a draft until validated), where things are, what it may do alone, its habits, even when the note names a project. Only this bot reads it. It has no files.
+
+Only what is about the user and would hold anywhere, by the rule above, may go to the global memory (`scope: "global"`). Nothing of a bot's notes goes into a project's memory: a write with `scope: "project"` is refused. When in doubt, it is the bot's own. In a bot's batch, `recall` and `show` read the bot's own memory alone: a note of the bot is judged against what the bot keeps, never dropped for an entry of a project.

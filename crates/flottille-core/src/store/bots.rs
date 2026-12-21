@@ -1,0 +1,694 @@
+//! The bots in the store (`docs/bots.md`): their settings, and the removal of what each one had.
+//! A bot's agent record is an agent's row of the same id, written with the agents'.
+
+use rusqlite::{OptionalExtension, params};
+
+use super::{Store, now_ms};
+use crate::Result;
+use crate::agent::GateMode;
+use crate::bot::{Bot, BotTask, Look, Models, Scope, TaskHandoff, TaskState};
+
+const TASK: &str = "id, bot, title, state, sessions, pull, ticket, proof, reason, carded, \
+    created_at, updated_at, woken_at, seen, handoff";
+
+fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
+    let state: String = row.get(3)?;
+    let sessions: String = row.get(4)?;
+    Ok(BotTask {
+        id: row.get(0)?,
+        bot: row.get(1)?,
+        title: row.get(2)?,
+        state: TaskState::parse(&state).unwrap_or(TaskState::ToDo),
+        sessions: serde_json::from_str(&sessions).unwrap_or_default(),
+        pull: row.get(5)?,
+        ticket: row.get(6)?,
+        proof: row.get(7)?,
+        reason: row.get(8)?,
+        carded: row.get(9)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
+        woken_at: row.get(12)?,
+        seen: serde_json::from_str(&row.get::<_, String>(13)?).unwrap_or_default(),
+        handoff: row
+            .get::<_, Option<String>>(14)?
+            .and_then(|handoff| serde_json::from_str(&handoff).ok()),
+    })
+}
+
+const BOT: &str = "id, name, role, look, mode, session_model, helper_model, machine, is_default, \
+    created_at, updated_at, scope, stale_days, bot_model, bot_effort, session_effort, helper_effort, \
+    show_work, ceiling";
+
+/// The condition that leaves the bots' agent records out of what lists, counts or sweeps the
+/// sessions: a bot is in no project's tree.
+pub(super) const NOT_A_BOT: &str = "id NOT IN (SELECT id FROM bots)";
+
+fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
+    let look: String = row.get(3)?;
+    let mode: String = row.get(4)?;
+    Ok(Bot {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        role: row.get(2)?,
+        look: serde_json::from_str(&look).unwrap_or(Look::Colour("#808080".to_owned())),
+        mode: GateMode::parse(&mode).unwrap_or_default(),
+        models: Models {
+            bot: row.get(13)?,
+            bot_effort: row.get(14)?,
+            sessions_effort: row.get(15)?,
+            helpers_effort: row.get(16)?,
+            sessions: row.get(5)?,
+            helpers: row.get(6)?,
+        },
+        machine: row.get(7)?,
+        default: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+        scope: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or(Scope::All),
+        stale_days: row.get(12)?,
+        show_work: row.get(17)?,
+        ceiling: row.get(18)?,
+    })
+}
+
+impl Store {
+    /// Keeps a new bot, its picture with it when its look is one; a bot marked default unmarks
+    /// the one that was.
+    pub fn add_bot(&mut self, bot: &Bot, picture: Option<&[u8]>) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        if bot.default {
+            transaction.execute("UPDATE bots SET is_default = 0", [])?;
+        }
+        transaction.execute(
+            &format!(
+                "INSERT INTO bots ({BOT}, picture) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
+                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+            ),
+            params![
+                bot.id,
+                bot.name,
+                bot.role,
+                serde_json::to_string(&bot.look)?,
+                bot.mode.as_str(),
+                bot.models.sessions,
+                bot.models.helpers,
+                bot.machine,
+                bot.default,
+                bot.created_at,
+                bot.updated_at,
+                serde_json::to_string(&bot.scope)?,
+                bot.stale_days,
+                bot.models.bot,
+                bot.models.bot_effort,
+                bot.models.sessions_effort,
+                bot.models.helpers_effort,
+                bot.show_work,
+                bot.ceiling,
+                picture,
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Writes the bot's settings as they are now, its picture too when `picture` is given (`None`
+    /// inside clears it); a bot marked default unmarks the one that was.
+    pub fn update_bot(&mut self, bot: &Bot, picture: Option<Option<&[u8]>>) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        if bot.default {
+            transaction.execute(
+                "UPDATE bots SET is_default = 0 WHERE id != ?1",
+                params![bot.id],
+            )?;
+        }
+        transaction.execute(
+            "UPDATE bots SET name = ?2, role = ?3, look = ?4, mode = ?5, session_model = ?6, \
+             helper_model = ?7, machine = ?8, is_default = ?9, updated_at = ?10, scope = ?11, \
+             stale_days = ?12, bot_model = ?13, bot_effort = ?14, session_effort = ?15, \
+             helper_effort = ?16, show_work = ?17, ceiling = ?18 WHERE id = ?1",
+            params![
+                bot.id,
+                bot.name,
+                bot.role,
+                serde_json::to_string(&bot.look)?,
+                bot.mode.as_str(),
+                bot.models.sessions,
+                bot.models.helpers,
+                bot.machine,
+                bot.default,
+                now_ms(),
+                serde_json::to_string(&bot.scope)?,
+                bot.stale_days,
+                bot.models.bot,
+                bot.models.bot_effort,
+                bot.models.sessions_effort,
+                bot.models.helpers_effort,
+                bot.show_work,
+                bot.ceiling,
+            ],
+        )?;
+        if let Some(picture) = picture {
+            transaction.execute(
+                "UPDATE bots SET picture = ?2 WHERE id = ?1",
+                params![bot.id, picture],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Puts the bot's agent record in the main checkout of `project`, with these instructions:
+    /// what its next process starts on.
+    pub fn place_bot_record(
+        &mut self,
+        id: &str,
+        project: &str,
+        folder: &std::path::Path,
+        instructions: &str,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE agents SET project = ?2, workspace = NULL, folder = ?3, instructions = ?4, \
+             updated_at = ?5 WHERE id = ?1 AND id IN (SELECT id FROM bots)",
+            params![
+                id,
+                project,
+                super::path_text(folder)?,
+                instructions,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The bots' agent records, the oldest first: what counts a bot where a session would be
+    /// counted (an account in use, a question waiting, the tools of a project), since no list of
+    /// sessions holds them.
+    pub fn bot_records(&self) -> Result<Vec<crate::agent::Agent>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {} FROM agents WHERE id IN (SELECT id FROM bots) ORDER BY created_at, id",
+            super::AGENT_COLUMNS
+        ))?;
+        let rows = statement.query_map([], super::agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    pub fn bot(&self, id: &str) -> Result<Option<Bot>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(&format!("SELECT {BOT} FROM bots WHERE id = ?1"))?;
+        Ok(statement.query_row(params![id], bot_row).optional()?)
+    }
+
+    /// Every bot, the oldest first.
+    pub fn bots(&self) -> Result<Vec<Bot>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(&format!("SELECT {BOT} FROM bots ORDER BY created_at, id"))?;
+        let rows = statement.query_map([], bot_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The bot's picture, when it has one.
+    pub fn bot_picture(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT picture FROM bots WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, Option<Vec<u8>>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// The bot's notebook: its text, empty when it wrote none; `None` when there is no such bot.
+    pub fn bot_notebook(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT notebook FROM bots WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Replaces the bot's notebook with `text`. Whether there was such a bot.
+    pub fn set_bot_notebook(&mut self, id: &str, text: &str) -> Result<bool> {
+        let changed = self.connection.execute(
+            "UPDATE bots SET notebook = ?2 WHERE id = ?1",
+            params![id, text],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Where the bot stands with a message of the user's it has not answered (`bot_tell`): `None`
+    /// when it owes nothing, or there is no such bot.
+    pub fn bot_owed(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row("SELECT owed FROM bots WHERE id = ?1", params![id], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
+    /// Sets where the bot stands with a message of the user's it has not answered; `None` once
+    /// it is answered.
+    pub fn set_bot_owed(&mut self, id: &str, owed: Option<&str>) -> Result<()> {
+        self.connection
+            .execute("UPDATE bots SET owed = ?2 WHERE id = ?1", params![id, owed])?;
+        Ok(())
+    }
+
+    /// Keeps a new task of the bot `bot`, `to do` unless `state` says otherwise: the task as kept,
+    /// its id given.
+    pub fn add_bot_task(&mut self, bot: &str, title: &str, state: TaskState) -> Result<BotTask> {
+        let now = now_ms();
+        self.connection.execute(
+            "INSERT INTO bot_tasks (bot, title, state, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![bot, title, state.as_str(), now],
+        )?;
+        let id = self.connection.last_insert_rowid() as u64;
+        Ok(self.bot_task(id)?.expect("the task was just kept"))
+    }
+
+    /// The task `id`, whichever bot's it is.
+    pub fn bot_task(&self, id: u64) -> Result<Option<BotTask>> {
+        Ok(self
+            .connection
+            .query_row(
+                &format!("SELECT {TASK} FROM bot_tasks WHERE id = ?1"),
+                params![id],
+                task_row,
+            )
+            .optional()?)
+    }
+
+    /// The tasks of the bot `bot`, the oldest first.
+    pub fn bot_tasks(&self, bot: &str) -> Result<Vec<BotTask>> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {TASK} FROM bot_tasks WHERE bot = ?1 ORDER BY id"
+        ))?;
+        let rows = statement.query_map(params![bot], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Writes the task as it is now, its time of change with it.
+    pub fn put_bot_task(&mut self, task: &BotTask) -> Result<()> {
+        self.connection.execute(
+            "UPDATE bot_tasks SET title = ?2, state = ?3, sessions = ?4, pull = ?5, ticket = ?6, \
+             proof = ?7, reason = ?8, carded = ?9, updated_at = ?10 WHERE id = ?1",
+            params![
+                task.id,
+                task.title,
+                task.state.as_str(),
+                serde_json::to_string(&task.sessions)?,
+                task.pull,
+                task.ticket,
+                task.proof,
+                task.reason,
+                task.carded,
+                task.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The open tasks of every bot, the oldest first: what the watch of tasks that do not move
+    /// reads.
+    pub fn open_bot_tasks(&self) -> Result<Vec<BotTask>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {TASK} FROM bot_tasks WHERE state NOT IN ('done', 'dropped') ORDER BY id"
+        ))?;
+        let rows = statement.query_map([], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Notes that the bot was woken at `at` for its task `id`, which did not move: nothing else of
+    /// the task changes, its time of change included.
+    pub fn bot_task_woken(&mut self, id: u64, at: u64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE bot_tasks SET woken_at = ?2 WHERE id = ?1",
+            params![id, at],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the last turn seen of each session attached to the task `id`: nothing else of the
+    /// task changes, its time of change included.
+    pub fn bot_task_seen(
+        &mut self,
+        id: u64,
+        seen: &std::collections::BTreeMap<String, u64>,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE bot_tasks SET seen = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(seen)?],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the handoff of the task `id` (#2077): nothing else of the task changes, its time of
+    /// change included.
+    pub fn bot_task_handoff(&mut self, id: u64, handoff: Option<&TaskHandoff>) -> Result<()> {
+        let handoff = handoff.map(serde_json::to_string).transpose()?;
+        self.connection.execute(
+            "UPDATE bot_tasks SET handoff = ?2 WHERE id = ?1",
+            params![id, handoff],
+        )?;
+        Ok(())
+    }
+
+    /// Removes the bot, its settings, its agent record and everything kept of it, its
+    /// conversation included, in one transaction. Whether there was one.
+    pub fn remove_bot(&mut self, id: &str) -> Result<bool> {
+        let transaction = self.connection.transaction()?;
+        let removed = transaction.execute("DELETE FROM bots WHERE id = ?1", params![id])?;
+        transaction.execute("DELETE FROM bot_tasks WHERE bot = ?1", params![id])?;
+        // Its own memory, which nobody else reads; what it noted in a project's stays there.
+        transaction.execute("DELETE FROM memory_entries WHERE bot = ?1", params![id])?;
+        // Its helpers, its agent record's children, go with it, before it.
+        let seqs: Vec<i64> = {
+            let mut statement = transaction.prepare(
+                "SELECT seq FROM agent_events WHERE agent = ?1 \
+                 OR agent IN (SELECT id FROM agents WHERE parent = ?1)",
+            )?;
+            let rows = statement.query_map(params![id], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        // The sessions it launched stay, the user's alone: nothing records the bot any more.
+        transaction.execute(
+            "UPDATE agents SET launched_by = NULL, led = 0 WHERE launched_by = ?1",
+            params![id],
+        )?;
+        transaction.execute(
+            "UPDATE agents SET detached_from = NULL WHERE detached_from = ?1",
+            params![id],
+        )?;
+        // Its routines stay, the user's: owned by nobody, made and edited by no agent any more.
+        transaction.execute("UPDATE routines SET bot = NULL WHERE bot = ?1", params![id])?;
+        transaction.execute(
+            "UPDATE routines SET made_by = NULL WHERE made_by = ?1",
+            params![id],
+        )?;
+        transaction.execute(
+            "UPDATE routines SET edited_by = NULL WHERE edited_by = ?1",
+            params![id],
+        )?;
+        // What its agent record holds goes with it: every table of an agent's cascades.
+        transaction.execute("DELETE FROM agents WHERE parent = ?1", params![id])?;
+        transaction.execute("DELETE FROM agents WHERE id = ?1", params![id])?;
+        {
+            // A call of its that was refused or failed is counted beside its event, which the
+            // count references: it goes first.
+            let mut unserved = transaction.prepare("DELETE FROM unserved_calls WHERE seq = ?1")?;
+            let mut statement = transaction.prepare("DELETE FROM events WHERE seq = ?1")?;
+            for seq in seqs {
+                unserved.execute(params![seq])?;
+                statement.execute(params![seq])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(removed > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{Agent, AgentState, Choices};
+
+    fn bot(id: &str, default: bool) -> Bot {
+        Bot {
+            id: id.to_owned(),
+            name: format!("bot {id}"),
+            role: String::new(),
+            look: Look::Colour("#3b82f6".to_owned()),
+            mode: GateMode::Ask,
+            models: Models::default(),
+            scope: Scope::Projects(vec!["app".to_owned(), "site".to_owned()]),
+            machine: None,
+            default,
+            stale_days: crate::bot::STALE_DAYS,
+            show_work: false,
+            ceiling: crate::bot::CEILING,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    /// The agent record of the bot `id`: a root of `app` in its main checkout.
+    fn record(id: &str) -> Agent {
+        Agent {
+            id: id.to_owned(),
+            provider: "claude".to_owned(),
+            role: "bot".to_owned(),
+            parent: None,
+            depth: 0,
+            epoch: 0,
+            title: None,
+            titled_by: None,
+            brief: None,
+            reported_at: None,
+            quiet_turns: 0,
+            waiting_on_answer: false,
+            project: "app".to_owned(),
+            workspace: None,
+            folder: "/work/app".into(),
+            state: AgentState::Idle,
+            state_reason: None,
+            created_at: 1,
+            updated_at: 1,
+            active_at: None,
+            exchanged_at: None,
+            ended_at: None,
+            chosen: Choices::default(),
+            taken: Choices::default(),
+            pending: Choices::default(),
+            native_id: None,
+            agent_version: None,
+            reopens: false,
+            images: None,
+            gate_mode: GateMode::Ask,
+            launched_by: None,
+            led: false,
+            detached_from: None,
+            account: None,
+            routine: None,
+            pinned: false,
+            instructions: String::new(),
+            tools: Vec::new(),
+        }
+    }
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("store.db")).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn a_bot_reads_back_as_it_was_kept() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        assert_eq!(store.bot("b1").unwrap(), Some(bot("b1", false)));
+        assert_eq!(store.bots().unwrap(), vec![bot("b1", false)]);
+    }
+
+    #[test]
+    fn a_bots_scope_is_kept_as_it_is_set() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        let all = Bot {
+            scope: Scope::All,
+            ..bot("b1", false)
+        };
+        store.update_bot(&all, None).unwrap();
+        assert_eq!(store.bot("b1").unwrap().unwrap().scope, Scope::All);
+    }
+
+    #[test]
+    fn a_bots_notebook_starts_empty_and_a_change_of_its_settings_keeps_it() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        assert_eq!(store.bot_notebook("b1").unwrap().as_deref(), Some(""));
+
+        assert!(store.set_bot_notebook("b1", "Next: the export.").unwrap());
+        store.update_bot(&bot("b1", true), None).unwrap();
+
+        assert_eq!(
+            store.bot_notebook("b1").unwrap().as_deref(),
+            Some("Next: the export.")
+        );
+        assert_eq!(store.bot_notebook("b2").unwrap(), None);
+        assert!(!store.set_bot_notebook("b2", "x").unwrap());
+    }
+
+    #[test]
+    fn a_bots_tasks_are_its_own_and_go_with_it() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        store.add_bot(&bot("b2", false), None).unwrap();
+        let mut task = store
+            .add_bot_task("b1", "Fix the login", TaskState::ToDo)
+            .unwrap();
+        let other = store
+            .add_bot_task("b2", "Add the export", TaskState::InProgress)
+            .unwrap();
+        assert_ne!(task.id, other.id);
+        assert_eq!(task.state, TaskState::ToDo);
+        assert!(task.sessions.is_empty() && !task.carded);
+
+        task.state = TaskState::Done;
+        task.sessions = vec!["s1".into(), "s2".into()];
+        task.proof = Some("https://forge.example/app/pull/7".into());
+        task.carded = true;
+        store.put_bot_task(&task).unwrap();
+        assert_eq!(store.bot_task(task.id).unwrap().as_ref(), Some(&task));
+        assert_eq!(store.bot_tasks("b1").unwrap(), vec![task.clone()]);
+
+        assert!(store.remove_bot("b1").unwrap());
+        assert_eq!(store.bot_task(task.id).unwrap(), None);
+        assert_eq!(store.bot_tasks("b2").unwrap(), vec![other]);
+    }
+
+    #[test]
+    fn one_bot_at_most_is_the_default() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", true), None).unwrap();
+        store.add_bot(&bot("b2", true), None).unwrap();
+        assert!(!store.bot("b1").unwrap().unwrap().default);
+        store.update_bot(&bot("b1", true), None).unwrap();
+        assert!(store.bot("b1").unwrap().unwrap().default);
+        assert!(!store.bot("b2").unwrap().unwrap().default);
+    }
+
+    #[test]
+    fn a_bots_agent_record_is_in_no_list_of_sessions() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        store
+            .create_agent(&record("b1"), ("bot.created", serde_json::json!({})))
+            .unwrap();
+        store
+            .create_agent(&record("s1"), ("agent.created", serde_json::json!({})))
+            .unwrap();
+        let ids = |agents: Vec<Agent>| agents.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.agents().unwrap()), ["s1"]);
+        assert_eq!(ids(store.live_agents().unwrap()), ["s1"]);
+        assert_eq!(ids(store.live_tree_agents().unwrap()), ["s1"]);
+        assert_eq!(ids(store.live_roots(None).unwrap()), ["s1"]);
+        assert_eq!(ids(store.live_agents_and_stand_ins().unwrap()), ["s1"]);
+        assert_eq!(store.running_and_failed().unwrap(), (0, 0));
+        assert_eq!(store.agent("b1").unwrap().unwrap().id, "b1");
+    }
+
+    /// Every query that lists, counts or walks the agents, run against a live bot, a failed one
+    /// kept to be resumed, a root and its child: each leaves the bots out on purpose (they are no
+    /// sessions), but the bot's own tree, read for its page, and `bot_records`, which counts them
+    /// where a session would be.
+    #[test]
+    fn every_list_count_and_tree_query_is_checked_against_a_bot() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        store.add_bot(&bot("b2", false), None).unwrap();
+        store
+            .create_agent(&record("b1"), ("bot.created", serde_json::json!({})))
+            .unwrap();
+        let failed = Agent {
+            state: AgentState::Failed,
+            reopens: true,
+            native_id: Some("n2".into()),
+            ended_at: Some(2),
+            ..record("b2")
+        };
+        store
+            .create_agent(&failed, ("bot.created", serde_json::json!({})))
+            .unwrap();
+        store
+            .create_agent(&record("s1"), ("agent.created", serde_json::json!({})))
+            .unwrap();
+        let child = Agent {
+            parent: Some("s1".into()),
+            depth: 1,
+            ..record("c1")
+        };
+        store
+            .create_agent(&child, ("agent.created", serde_json::json!({})))
+            .unwrap();
+        let ended = Agent {
+            state: AgentState::Ended,
+            reopens: true,
+            native_id: Some("n3".into()),
+            ended_at: Some(3),
+            ..record("s2")
+        };
+        store
+            .create_agent(&ended, ("agent.created", serde_json::json!({})))
+            .unwrap();
+        let ids = |agents: Vec<Agent>| {
+            let mut ids: Vec<String> = agents.into_iter().map(|a| a.id).collect();
+            ids.sort();
+            ids
+        };
+        let all: Vec<String> = ["b1", "b2", "s1", "c1", "s2"].map(str::to_owned).to_vec();
+
+        // Out on purpose: a bot is no session.
+        assert_eq!(ids(store.agents().unwrap()), ["c1", "s1", "s2"]);
+        assert_eq!(ids(store.live_agents().unwrap()), ["c1", "s1"]);
+        assert_eq!(
+            ids(store.live_agents_and_stand_ins().unwrap()),
+            ["c1", "s1"]
+        );
+        assert_eq!(ids(store.agents_of(&all).unwrap()), ["c1", "s1", "s2"]);
+        assert_eq!(ids(store.live_tree_agents().unwrap()), ["c1", "s1"]);
+        assert_eq!(ids(store.live_roots(None).unwrap()), ["s1"]);
+        assert_eq!(ids(store.ended_roots(None, 10).unwrap()), ["s2"]);
+        assert_eq!(store.count_ended_roots(None, None).unwrap(), 1);
+        assert_eq!(ids(store.kept_sessions().unwrap()), ["s2"]);
+        assert_eq!(store.running_and_failed().unwrap(), (0, 0));
+        assert_eq!(store.live_children("app").unwrap(), 1);
+        assert_eq!(ids(store.tree_agents("s1").unwrap()), ["c1", "s1"]);
+        // Its own tree, for its page, and where it counts as a session would.
+        assert_eq!(ids(store.tree_agents("b1").unwrap()), ["b1"]);
+        assert_eq!(ids(store.bot_records().unwrap()), ["b1", "b2"]);
+        assert_eq!(store.agent("b1").unwrap().unwrap().id, "b1");
+    }
+
+    #[test]
+    fn a_removed_bot_leaves_nothing_of_it() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), Some(&[1, 2, 3])).unwrap();
+        store
+            .create_agent(&record("b1"), ("bot.created", serde_json::json!({})))
+            .unwrap();
+        store
+            .append_agent_event(
+                "b1",
+                "agent.message",
+                serde_json::json!({"text": "hi"}),
+                true,
+            )
+            .unwrap();
+        assert_eq!(store.bot_picture("b1").unwrap(), Some(vec![1, 2, 3]));
+
+        assert!(store.remove_bot("b1").unwrap());
+
+        assert_eq!(store.bot("b1").unwrap(), None);
+        assert_eq!(store.agent("b1").unwrap(), None);
+        assert!(store.agent_events("b1", 0, 10).unwrap().is_empty());
+        let left: i64 = store
+            .connection
+            .query_row(
+                "SELECT count(*) FROM events WHERE name IN ('bot.created', 'agent.message')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        assert!(!store.remove_bot("b1").unwrap());
+    }
+}

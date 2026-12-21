@@ -1,0 +1,713 @@
+# Bots
+
+**A bot manages; its sessions do the work** (`docs/research/bot.md`, "Decided", 39). What a bot is
+for is its role's business: a lead of a project, a reviewer, a watcher of the forge. Whatever its
+role, a bot knows what its role needs (the tracker, what runs, what waits, the user's decisions,
+the memory), delegates the work to sessions and checks it, does little itself, and tells the user
+only what needs them. A lead, for example, orders the work, launches a session per piece of it,
+checks what comes back and merges it. **The sessions are the teams**: each gets one piece of work
+and has every tool to do it (its own workspace, its sub-agents for the code, the tests and the
+review, its pull request), reports to the bot, asks it its questions, and cleans up once its work
+is merged. The user can look into any session or write to it. **The user talks to the bot.**
+
+A bot is **its own object, not a session**: it has a name, a look, a role, a mode, default
+models, a scope and a machine, and a conversation; it has no project of its own. It is in no project's tree: it is
+nobody's parent and nobody's child, it counts in no children cap, and the inactivity sweep never
+looks at it. The design is `docs/research/bot.md`; this page says what is built.
+
+## What it is made of
+
+- **A row of `bots`** (`crates/flottille-core/src/store/bots.rs`): its settings.
+- **An agent record of the same id** in `agents`: what the runner of every agent needs to run its
+  process (its instructions, its tools, its ACP session, its mode). No list of sessions reads it
+  (`agent.list`, the trees, the sidebar, the sweep, the caps, the other machines' lists of
+  sessions).
+- **Its conversation** is that record's events, as a session's are: the window draws it with the
+  conversation of a session's page.
+
+## Its process
+
+It runs through the same runner as every agent (`docs/design.md` §4): ACP, bare mode, Flottille's
+tools only, the gate on every call, judged in the bot's mode (Ask, Auto or Full), in **a folder of its own** under Flottille's data
+(`$XDG_DATA_HOME/flottille/bots/<id>/`, made with the bot and removed with it), never a project's
+checkout (`docs/research/bot.md`, "Decided": no home project). Any work in a project goes through
+the sessions it launches. Its tools are a root's, but those it has no use
+of: it has no child (`agent_send`, `agent_status`; `agent_launch` starts sessions only, "The
+sessions it launches"), answers none of the gate's requests (they stay the user's), titles no
+session and reports to nobody. It has `sessions`, and `agent_stop` for the sessions of its scope
+(below); `bot_create`, the bots it creates ("The bots it creates"); `forge` and `tickets` when
+a project of its scope declares a forge or a tracker.
+
+Its process starts when it has something to answer and is released at rest, as an idle
+session's.
+
+**Its tools of work are at the margin.** It keeps `run`, the file writes and `workspace`, judged
+as any session's, but they are not its way of working: its instructions (`roles/bot.md`) tell it
+to launch one session per piece of work, with its own workspace, in order of priority and within
+the limits its role sets (how many sessions at once, the rest waiting its turn), to answer a
+session's `ask` itself when it can and ask the user only when the decision is theirs, to check the
+result and never redo it, to ask the session to fix or to clean up, and to use those tools only to
+unblock what went wrong (a stuck workspace, a session that died mid-way), never for the work
+itself nor as routine housekeeping. Before an action that would lose anything (a workspace whose
+work is on no remote), it tells the user first and lets them decide.
+
+## What the user sees
+
+A bot thinks and acts in every turn, but **it speaks to the user only through `tell {text}`**
+(`docs/research/bot.md`, "Decided", 40; `docs/tools.md`, "The tree's tools").
+
+- **A `tell` is its message**: an event of its conversation (`agent.told`, `docs/events.md`),
+  rendered as any agent message is (Markdown whole: headings, lists, tables, code, Mermaid,
+  links), with a row of the notification centre (`told`, ringing as a report does). Nothing else
+  of the bot notifies: a turn that ends with text and no `tell` rings nothing.
+- **Everything else is its work**: its steps and tool calls, its thoughts, the text it ends a turn
+  with, what woke it (a session's report, a helper's, a task that does not move) and the messages
+  it sends to sessions. They are kept in its conversation's record, and its page hides them unless
+  **Show its work** is on (its "⋯", remembered per bot: `show_work`, `bot.set`). The user's own
+  messages, its questions' cards, its tasks' cards and Flottille's lines stay in sight.
+- **The user's message comes first**: it goes ahead of every delivery waiting for the bot (a
+  session's report, a wake), read first in the prompt that takes them. One that reaches it in the
+  middle of a turn enters after the step under way (Send now cuts the step), and its instructions
+  tell it to answer it first with `tell`, even briefly, then carry on.
+- **It never leaves the user unanswered**: a turn that took a message of the user's and ends
+  without a `tell`, nor a question of its to the user (`ask`, whose card reaches them), is reminded once (`You did not answer the user: answer with tell.`, a delivery
+  of `tell-reminder`); when the turn of that reminder ends without one too, its last message is
+  told for it (`fallback`). A turn cancelled or failed decides nothing. Where it stands is kept
+  with the bot in the store (`owed`), so a restart of the daemon forgets no message of the user's.
+- **When to tell** is in its instructions (`roles/bot.md`): what needs the user (a product
+  decision, a question it cannot answer from the ticket, the docs, the decisions or the code), a
+  failure it cannot fix alone, something usable delivered (a merge, a milestone done), and what the
+  user asked to be told. Its role tunes the threshold in the user's words ("tell me only what
+  needs me").
+
+## Its scope
+
+A bot covers a free list of projects, or all, and **the scope is its leave**
+(`docs/research/bot.md`, "Scope"): `all`, or a list of one or more projects, none forced; an empty
+list is refused (`a bot covers at least one project, or all`). `all` follows the projects
+as they are registered, on every machine of the user's, one added later included. **A new bot
+covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings narrow it.
+
+- **It works on the user's sessions**, those the sidebar holds: the roots the user opened, or a
+  bot launched for them, whoever opened them. A session another session launched, its child or a
+  session it leads, is that session's (its Agents panel), never the bot's: `sessions` does not
+  list it, `bot_task` attaches none, and `session_read`, `session_send` and `agent_stop` refuse it
+  (`refused: <id> is a session another session launched: …`).
+- **`sessions`** lists the open sessions of the user's of its scope: each one's title, id,
+  project, place and state, its ticket and its pull request; `project` lists one project's.
+- **`session_read`, `session_send` and `agent_stop`** reach every session of the user's of its
+  scope, by its id or, with `project`, its title, **with no leave per pair asked of the user**. A
+  read asks nothing in Auto and Full, the scope being its leave, and is a card in Ask. A message
+  and an end are judged in the bot's mode as a session's own (a message as `docs/tools.md` judges
+  it, a card in Ask, the judge in Auto, through in Full), and ending a session it did not launch
+  is judged too instead of held for the user every time. Its conversation says `ended by the bot
+  <name>`.
+- **`agent_launch`** takes `project`, a project of its scope: the launch is judged in the bot's
+  mode as one of its own project would be (a card in Ask, the judge in Auto, through in Full), never held for
+  the user every time as a session's launch in another project is, and the session takes the bot's
+  mode there ("The sessions it launches").
+- **`forge`, `workspace` and `routine`** take `project`, **`tickets`** takes `in_project` (its `project` is
+  the tracker's): a project of its scope, acted on as from its main checkout, so that it can close a
+  ticket or unblock a stuck workspace anywhere it works. Its own sessions remove their workspaces
+  themselves once their work is merged; a removal is the bot's only to unblock what went wrong
+  ("Its process").
+- **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine`, `helper` and
+  `agent_launch` take the only project of its scope when it has one; otherwise the call is refused
+  before anything is asked, with the projects it may name (`refused: name the project: one of app,
+  wiki`). No hidden default.
+- **Outside it, refused before anything is asked**, with no request and nothing of that project
+  listed: `refused: kit is not in this bot's scope (app, site): the user changes it in the bot's
+  settings`.
+- A child of another session stays refused, as it is to any session: a bot works on root
+  sessions only. **Another bot is no session**: `session_read`, `session_send` and `agent_stop`
+  refuse it (`refused: <id> is a bot, not a session: …`); a bot has no stop, and its conversation
+  is the user's.
+- **Machines are one**: a session of another machine is reached as one of this machine. The
+  scope is checked here first (a session another machine lists, by its id or its title, whose
+  project is out of it, is refused before anything is sent), and the signed call carries the
+  bot's scope, so that the machine the session runs on judges it through the same code:
+  no leave per pair there either, and a refusal for what is out of it. `sessions` lists the
+  sessions other machines list, `on <machine>`, and a project only another machine has may be in
+  the scope.
+- **The gate's requests stay the user's**: a bot has no `approval_answer`, and what the gate holds
+  for the user (a session's own requests, every base call) reaches the user as ever.
+
+## The sessions it launches
+
+A bot launches real root sessions, the user's own: `agent_launch {"kind": "led", "title",
+"brief", project?, workspace? | new_workspace?, machine?}` (`docs/tools.md`, "Sessions an agent
+starts"), the bot as their pilot (`led_by`). `handed` starts one it then lets go, as any root's;
+`child` is refused (`refused: a bot is the parent of no session: …`): its helpers are its short
+reads. A session it launches is a root of its project, in the sidebar, the user's to talk to,
+with the same page as any session; it runs on the bot's session model (its settings) unless the
+launch names a model or a provider.
+
+- **It wakes the bot only when its work ends**: its `report`, its `ask` (the question goes to the
+  bot, which answers it with `session_send` or asks the user), its end, and its failure (a turn
+  that fails, its agent down, a quota). **A turn that ends with neither wakes nobody**, nor does a
+  request of the gate's, which is the user's.
+- **The idle reminder**: a turn with neither a report nor a question, with nothing left to wait
+  for (no delivery queued, no request held, no question open), counts. Once the session has sat
+  idle **10 minutes** after it, it is reminded once to end with `report` or `ask`; the next such
+  turn wakes the bot, `went idle without reporting`, with the user's own messages to it since it
+  went quiet and its last message. The user's messages keep the count (the wake says them); a
+  report, a question or a message of the bot's starts it again.
+- **It never ends with the bot**: "The pilot ends" (`docs/tools.md`) does not apply, a bot never
+  stops, and **removing the bot leaves its sessions as they are**, at rest: nothing is said to
+  them, they record no bot and no launcher any more (plain sessions of the user's: no reminder,
+  nothing refused for a bot), and a question still open to it goes to the user. A session it led
+  on another machine is released there by the same code, once that machine is told (kept for it
+  while it is off).
+- **No detach**: `agent.detach` refuses a bot's session, which is the user's already; the relation
+  is only who hears of its end.
+- **What stays**: the user writes to it directly, as to any session; "no chain without the user"
+  (a session the bot launched starts one of its own only as base); the fifty-message pause between
+  it and the bot without the user.
+- **It works for the bot** (#2049): its instructions say it works for the bot by its name, that
+  its result goes to the bot with `report` and its questions with `ask`, and that the user may
+  look in or write to it but is not the one it addresses: the text of its turns is a short work
+  log, since the bot reads only its `report`, its `ask`, its end and its failure. When the user
+  writes to it, it answers them, as any session does. It is told how it works: the workspace made
+  with it is its own, it organises the work with its own sub-agents (the code, the tests, the
+  review), and it removes its workspace once its work is merged (the bot's side: "Its
+  instructions", #2050).
+- **It is never given About you** (the user's name, how to refer to them, what every agent should
+  know): the bot keeps it, being the one that talks to the user. The rules (How to work, the
+  project's own rules and files) reach it as any session.
+- **The bot is named in it**: its first message, `"Ada" (agent 3d6a4748503a) started this session
+  for the user with this message:`, where its questions go (`this session is led by the bot Ada`),
+  and each of the bot's messages (`"Ada" (agent 3d6a4748503a) wrote to this session:`), which the
+  window shows `from Ada`. A bot of another machine is named as that machine lists it.
+- **Two bots on one session**: no lock. Each writes when it wants with `session_send`, the messages
+  queue as any message does, each delivered under the line naming its sender, and `session_read`
+  shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
+  other"). Only the bot that launched a session is woken by it.
+- **Machines are one**: with `machine`, it launches on another machine as any root does, in a
+  copy of the main checkout of the project it names (it has no place of its own to copy); the
+  launch says its caller is a bot, so that the machine the session runs on wakes it through the
+  link by the same rules, its reminder included.
+
+## The bots it creates
+
+A bot creates a bot as the user does with New bot (`docs/research/bot.md`, "Decided", 38):
+`bot_create {name, instructions, scope?, mode?, model?, effort?, look?, first_message?, machine?}`
+(`docs/tools.md`, "The tree's tools") calls the very method New bot calls (`bot.create`), no
+second path, and is answered at once, judged in its mode (a card in Ask, the judge in Auto, through
+in Full), as a launch in a project of its scope is.
+
+- **The bot it creates is the user's own**: in the user's bots list, the user's to talk to, change
+  or remove, as any bot the user made. It has no parent (a bot is the parent of nothing), and it
+  knows nothing of the one that made it: its conversation says once, first, `Created by Ada`
+  (`bot.created_by`), and nothing else records it.
+- **Never more leave than its creator**: its scope within the creator's (`all` only if the
+  creator's is `all`), the creator's when left out; its mode at most the creator's (Ask < Auto < Full), the creator's
+  when left out. What it leaves out is made explicit before it is judged, so the card and the
+  judge see the bot that will be created. A scope or a mode beyond that is refused before
+  anything is asked, saying what the creator has, and again when the bot is made: a card the user
+  approves after narrowing the creator makes nothing.
+- **`first_message`** is sent to it as from the user, the brief of what it is for. The creator is
+  not woken by it, has no tool on it and does not see its conversation: talking to it later goes
+  through the user or its routines, as for any bot.
+- **Machines are one**: with `machine`, the call goes to that machine, which plays it through the
+  same code, the creator's scope and mode carried as any call of a bot's, and refuses there what is
+  beyond them. The machine is checked as a launch's is: not this one, not one that runs no agent.
+- Creating bots is the only bot action a bot has: changing or removing one stays the user's.
+
+## Its tasks
+
+The bot's own tracking of the work under way, and the user's view of where things stand
+(`docs/research/bot.md`, "Tasks"). **The bot alone makes and moves them**; the user never makes,
+edits or closes one. A task belongs to exactly one bot, is never shared nor handed over, and is
+ephemeral: work carried to its end, blocked a few days at most. What is meant to wait long is no
+task, but a note, a memory or a routine.
+
+- **Kept in the store with the bot** (`bot_tasks`): its title, its state (`to do`, `in progress`,
+  `waiting for you`, `done`, `dropped`), the sessions attached, its pull request, its ticket, its
+  proof (a link), its reason when dropped, its times. Removing the bot removes them.
+- **The tool** `bot_task {action: add | update | attach | reopen, …}` (`docs/tools.md`, "The
+  tree's tools"), answered at once: `done` is refused without its `proof`, `dropped` without its
+  `reason`, another bot's task always. A task done or dropped changes only with `reopen`, which
+  puts it back in the list.
+- **Its state is the bot's judgement**, no copy of its sessions': a session that ends changes
+  nothing of it. Flottille draws each attached session's state and pull request from what it
+  knows of it now, on this machine or another (its ghost there), and reads them again as they
+  change, a forge's change included (`bot.tasks`, `docs/protocol.md`). A session's link opens its
+  page on the machine it runs on.
+- **Every session it launches serves a task**: `agent_launch` requires `task`, and the session is
+  attached to it; `attach` adds others it works with.
+- **Its card**: the first change that starts work on it (a state past `to do`, a session
+  attached) posts the task's card in the bot's conversation (`bot.task_card`); the card is drawn
+  from the task as it is now, so it updates in place. **A drop is said** in the conversation, one
+  line: `Dropped "Add the export": the ticket was closed as a duplicate` (`bot.task_dropped`).
+- **`bot.tasks`** reads them, on the bot's machine: the open ones and the history;
+  `bot_task.changed` says each change (`docs/events.md`).
+
+**A stopped task's handoff** (#2077). When the bot stops a session that serves one of its open
+tasks (`agent_stop`), the session is given one last turn, capped at 5 minutes like a compaction's,
+to write its handoff with `report`: a short text, **2,000 characters at most** (about 500 tokens;
+a longer one is cut, said), of what is done, what is left, the branch, the pull request and its
+state, the traps met and the next step. It is **kept on the task, not in the session**
+(`handoff`), masked, and the session ends after that turn; a turn that ends with no report gives
+its last message for it. The bot takes the task up with **a new
+session given that handoff in its brief**, never by resuming the old one (whose prompt cache has
+expired) and never from nothing (`docs/tools.md`, "A bot's sessions", the stop of a session serving an open task).
+
+- **What comes back for a stopped task** while no session holds it (its pull request's checks
+  ending, a review, a comment, a ticket's change, a run's end) reaches the bot about that task:
+  the session's subscriptions go to the bot as it is stopped, each labelled with every task the
+  session served and each delivery naming them, and to the next session launched for one of them.
+- **No handoff**: a session that cannot write one (killed, its turn failed, past its time, or
+  ended otherwise meanwhile) leaves none, and the task says so with why; the next session starts
+  from the ticket and the branch, its brief saying that none was left.
+- A session whose task is done or dropped ends at once, as ever.
+- **On the task's card**: a quiet line `Handoff from «Login»` (`«Login» is writing its handoff`
+  meanwhile, `No handoff from «Login»: <why>` when none), and under it, with **Show its work**,
+  the handoff's text. Each unfolds and fades in, cross-fades as it changes and folds away.
+- **When the daemon stops** while a session writes its handoff, the session is let finish it as a
+  bot is let compact, in the same phase and under the same cap ("Its compaction"): past the cap,
+  its turn is cut and it leaves none (`the daemon stopped before it wrote it`).
+- **Machines are one**: the bot's stop reaches the session's machine as every call of its does,
+  naming the tasks the session serves, and is played there through the same code, the bot's
+  stand-in its caller; the session's subscriptions go to that stand-in, whose deliveries reach the
+  bot, and where the handoff stands is told to the bot's machine, which keeps it on the task.
+  While the bot's machine is off, both wait on the session's machine, kept in its store through
+  a stop of its daemon, and are sent once the link is back, as every delivery to an off machine
+  (`docs/remote.md`). When a new session takes the task up, on whatever machine, what the bot
+  held for it goes to that session wherever it was held, by the same code as on one machine: the
+  bot's machine tells each machine that ran an earlier session of the task (kept until it takes
+  it), and a session of another machine is reached through its stand-in there (#2084).
+
+What a task is, splitting the user's request into tasks, done only with its proof, dropped only
+with its reason, and telling the user (`tell`) only what finishes or needs them, are in
+the bot role's fixed part (`crates/flottille/roles/bot.md`).
+
+## Tasks that do not move
+
+No task stays stuck, and none gets lost (`docs/research/bot.md`, "Tasks"). The sweep that already
+runs (`crates/flottille/src/sweep.rs`) reads each open task's **last movement**: its last change
+by the bot (its state, its title, a session attached, a link), or the last turn of a session
+attached to it, on this machine or another (a session in a turn moves it now). Machines are one:
+the task keeps the last turn it saw of each session (`seen`), so a session that ended and left
+every list still counts from its last turn, wherever it ran. A turn that a machine now off last
+said was running counts from that session's last known turn, as an ended one does.
+
+- **After N days without movement** (3 by default, the bot's setting `stale_days`, 1 to 30), the
+  bot is woken (`task-stale`): `"Add the export" has not moved for 3 days: carry it on with a
+  concrete next step, or drop it with its reason`. It must act: carry it on, or drop it with its
+  reason.
+- **If it still does not move**, the bot is woken again at each period (`… for 6 days`), and the
+  task's line says `stuck for 6 days`: the days it had not moved at the last wake
+  (`stuck_days`, `bot.tasks`), told to the window with the wake. Any movement starts the count
+  again and clears the words.
+- **A task waiting for you** waits on the bot's `ask`, which the reminders of what is unanswered
+  follow (`docs/design.md` §5.2): this watch leaves it alone.
+- **Flottille never drops a task**, and never puts one to the user as a decision: nothing of it
+  reaches the inbox or the notifications. Only the bot drops a task, with its reason.
+- No timer of its own and no wake at a fixed interval: a bot is woken only for a task that has not
+  moved.
+
+## Its routines
+
+A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing remade
+(`docs/research/bot.md`, "Routines").
+
+- **It makes and edits them with `routine`**, as any root does, through the gate in its mode, in
+  any project of its scope: `project` names one, the only one of its scope when left out, as
+  `forge` takes it ("Its scope"); the bot names it with `project` to read or change it there. A routine never gets more than its mode, and one left in
+  `ask` or `auto` is the user's to decide (`docs/tools.md`, "Routines"). A routine it makes is **owned by it** (`bot`
+  on the routine, `docs/protocol.md`, "The routine methods"); one it only edits stays its owner's.
+- **A run of one runs as every run does**: a new root session of its project, the routine's own,
+  in the routine's mode, never led by the bot. Its notification rings as the routine's `rings`
+  says, as today: nothing to say rings nothing.
+- **Its end wakes the bot** (`routine-ran`): the routine's name, its outcome (something, nothing,
+  its work going on, or failed with why), its summary, the items new, how many are still listed,
+  what left since the last result, and its report, as data. A skipped run wakes nobody. The bot
+  makes a task of it when it leaves work to do, and tells the user (`tell`) only what needs them
+  (the bot role's fixed part).
+- **Removing the bot leaves its routines**, the user's: owned by nobody, made and edited by no
+  agent any more, running as before, their runs waking nobody.
+
+## Its instructions
+
+Flottille's base, then the bot role's fixed part (`crates/flottille/roles/bot.md`), the cache
+boundary, then where it works and the user's role text. The role starts **empty**: no template, no
+preset; an empty role adds nothing. Its name, its look and its picture are never in them.
+
+**What it sends its sessions is its own instruction** (#2049). The work is the bot's, and the
+sessions it launches work for it, not for the user. So when it passes on something the user
+decided, it says it in its own name, as its instruction (`Yes: every other file dropped from the
+tree makes a file card…`), never `the user decided` nor `Sam's decision`. The decision is the
+user's, and toward its sessions the bot takes it on as its own; a session told otherwise starts
+working as if for the user.
+
+## Its questions
+
+The decisions waiting for the user are the bot's own questions: its `ask`, as any root's
+(`docs/tools.md`, "Answering an ask"). It goes to the user: `agent.asked` on the bot's record, an
+entry of the inbox, a row of the notification centre that needs the user (`notifications.list`),
+the phone told of it by its kind and ids only (`docs/remote.md`, "Notifications"). It is answered
+with `agent.answer` naming the bot's id, as any ask, and the answer is the bot's next prompt, each
+question quoted with its answer. A message the user writes to the bot answers every ask open, as
+for a session. The reminder of what is unanswered reaches it once after its delay
+(`docs/design.md` §5.2).
+
+## Its notebook
+
+The bot's own free-text working state, for itself: what it is in the middle of, why, what it waits
+for, its next steps. No types. The user can read it and never has to.
+
+- **One text per bot**, kept with its settings in the store, at most **8,000 characters**.
+- **Written by the bot alone**, with its tool `notebook {action: read | write, text?}`
+  (`docs/tools.md`, "The tree's tools"): `write` replaces the whole text; a text over the cap is
+  refused, saying its size and the cap, so that the bot prunes, and the text kept is unchanged. No
+  other agent has the tool, and no method writes it for the user.
+- **In the first prompt after its process starts**, before what woke it, framed as its data
+  (`<notebook>`): after a restart, or on the new session of a compaction. **Never in its
+  instructions**, which stay byte for byte the same at every start (`docs/design.md` §8), so that
+  a restart reads its conversation from the prompt cache. A write goes to the store; the context
+  keeps the copy it was given, and the next start gives the text as it is then.
+- **`bot.notebook`** reads it (`docs/protocol.md`), on the bot's machine.
+- **Its compaction** asks it to bring its notebook up to date first ("Its compaction").
+
+## Its memory
+
+Three kinds of memory, each with one role (`docs/memory.md`, "A bot's memory"): a project's, shared
+by the project's sessions and bots; the global memory, read by every session and every bot; and
+**its own**, how it works for the user, which only it reads. Its notes go to its own memory, even
+those that name a project (only what holds for the user anywhere may go to the global one); nothing
+of its notes is filed into a project's memory, and the memory writer judges a duplicate against its
+own memory alone. Its Memory page says what is pending: its notes waiting to be filed, why when a
+batch failed, and File now, which files every note waiting. It recalls from the projects of its
+scope, the global memory and its own; its notes count 20 a day; its digest is built when it is made
+and again at each new session, and holds durable facts only: the user's preferences, its own memory
+whole, the decisions, lessons, conventions and answers of the projects of its scope, the global
+memory's, never the records of events (`docs/memory.md`, "A bot's memory"). Its page shows it folded
+and closed, under "What it remembers". Its notebook is not memory. Removing the bot removes its own
+memory.
+
+## Its compaction
+
+A bot lives for months, and its compaction is invisible: the user almost never sees it, and
+nothing they said nor anything that waits is lost in it (`docs/research/bot.md`, "Compaction,
+invisible"). It is Flottille's own for a bot, whatever the compaction model and **Summary
+written by** say (`docs/design.md` §5.8): the bot writes its checkpoint itself, and none of a
+session's ways of compacting applies to it (no compactor, no handoff, no cut turn, no **Compact a
+session resumed after its cache expired**).
+
+- **When**: at rest, at the end of a turn, while its cache is warm, never in a turn: once its
+  context passes **its ceiling** (with **Automatic** on), or the threshold or the maximum size of
+  §5.8 when one is smaller, and grew past
+  where its session started and its last failed compaction, with nothing waiting for it. A
+  question of its waiting for the user does not hold it back: its open questions are kept, and its
+  new session waits on them, their cards and notifications still open, the answer its next prompt
+  as before ("Its questions"). There is no compaction by hand: its page
+  has no control for it, and `agent.compact`, which drives sessions, refuses a bot.
+- **Before its cache goes cold**, a bot whose context is **worth it** compacts the same way,
+  memory first, so that its next turn does not read its whole context again at full price:
+  - at rest, nothing waiting for it, the **margin** of §5.8 before its cache expires (the moment a
+    session would, with **Automatic** on, whatever **Compact before the cache expires** says),
+    never once it expired;
+  - **when the daemon stops** (`flottille daemon stop`, the machine shutting down, a restart to
+    update; closing the window is not a stop): everything else stops first (the other agents,
+    the runs, the sweep, the routines, the link), then every bot at rest that is worth it, picked
+    when the stop is asked, compacts, its new session's first turn included, the daemon serving
+    its tools alone; a session writing the handoff its bot asked goes through the same phase
+    ("Its tasks", a stopped task's handoff). **90 seconds in all, the bots in parallel**: one still at it then is cut, its
+    turn cancelled and its compaction failed (quietly), and it starts cold in the session it had,
+    nothing lost; a second signal cuts it at once. `daemon stop` waits for it; a command or the
+    window that finds the daemon meanwhile waits for it to go and starts a new one, saying
+    "Flottille is finishing, starting in a moment…" (the window, "Restarting in a moment…"),
+    never "already running".
+
+  **Worth it** is one rule for both: its context passed **a third** of the size that compacts it
+  (its ceiling, the threshold's share of its window or the maximum size, the smallest), and grew past where its session
+  started and its last failed compaction as above. A third, because a bot past it reads at least
+  that again cold, where its new session starts from a small part of it (its instructions, its
+  checkpoint, a few messages); below it, a compaction would cost about what it saves, and a bot
+  just started or just compacted is left as it is.
+- **Its ceiling** is a size of its own, in tokens, whatever its window: **120,000** until the user
+  says another (Settings of the bot, `flottille bot set --ceiling`, `bot.set`'s `ceiling`), 20,000
+  at least, the bounds of the maximum size of §5.8. A bot manages and does not need its whole
+  history in context: its memory, its notebook and its tasks hold what lasts. With a window of a
+  million tokens and the threshold alone, a bot carried 300,000 to 500,000 tokens into every call,
+  cached but twice the price of a session's (measured on 12-20). 120,000 leaves a bot the room of
+  a day's managing above what it starts each session from (its instructions, tools, notebook and
+  digest, about 18,000 tokens at most, and its checkpoint and messages kept), and is under 70 % of
+  a 200,000 window, so that it compacts first on every window. A session's threshold is not
+  changed by it.
+- **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
+  `run_status`, `fs_write`, `fs_edit`) or now and then (`helper`, `history`) are
+  listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
+  always holds or refuses on a command or a write is in their guides rather than in its
+  instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
+  digest at its most.
+- **Memory first**: a message of Flottille's, its next prompt alone, asks it to file what should
+  last (`memory note`), bring its notebook and its tasks up to date, then answer with its
+  checkpoint; it is given its previous checkpoint, to update rather than start over, and what
+  Flottille holds of its work (its open tasks, each with its sessions and their states). Its
+  prompts wait meanwhile.
+- **The checkpoint** has fixed sections, in this order: Goal, Waiting for the user, Open tasks,
+  Next, Done, Decisions, Constraints, Exact names and identifiers, Not verified. Flottille keeps
+  each section of the bot's answer, `None.` under one it left out or empty, masked.
+- **The new session** starts from its instructions (the role, the rules, the tools, cached), and its
+  first message: its notebook ("Its notebook"), the checkpoint
+  (`<checkpoint>`), the messages the user wrote to it since it started, word for word with their
+  date (`<user_messages>`), and its latest messages as they were (the tokens kept of §5.8).
+- **The user's messages have a budget**: a tenth of its context window (20k tokens while the
+  window is not known), never more than a quarter of the size that compacts it, so that a bot of
+  many months does not start each session near its threshold. The most recent whole messages
+  that fit are kept word for word, oldest first; the earlier ones are left to `history`, and the
+  message says how many are not there and that `history` finds them.
+- **The exact earlier text stays searchable**: the whole conversation is kept in the store, and
+  the bot's `history {action: search, words, since?, until?}` (`docs/tools.md`, "The tree's
+  tools") gives the passages that hold every word, masked, framed as data.
+- **Nothing is shown**: the memory-first turn, the new session's first turn when it takes nothing
+  but what the compaction gives it again, and the compaction's events are `quiet`
+  (`docs/events.md`): kept, never streamed nor in `agent.show`, and the bot reads at rest
+  meanwhile (`bot.list`, and `idle`, not compacting, in `agent.tree`). **`bot.show` says when it was last compacted** (`compacted_at`).
+- **A failure changes nothing**: a memory-first turn that ends otherwise than well, writes no
+  checkpoint, does not end within the compaction's time or whose process dies leaves the bot in
+  its session; a quiet `agent.compaction_failed` and the developer log say why, and its context
+  must grow by a tenth of its window before the next one.
+- **A lost session comes back the same way**: a bot whose session cannot be loaded or is stuck
+  (`docs/design.md` §5.5) starts a new one as after its compaction, with no compactor and no
+  memory-first turn: its instructions, its notebook, its digest built again as of then
+  (`docs/memory.md`, "A bot's memory"), the checkpoint of its last
+  compaction (none when it was never compacted), the most recent messages the user wrote to it
+  within their budget and its latest messages. Nothing of it is shown, and it is not a compaction (`compacted_at` stays).
+
+## Its helpers
+
+One-shot helpers of its own, for a short read: a lookup, a summary, reading many files
+(`docs/research/bot.md`, "Helpers"). A helper is **an agent of the bot's, not a session**.
+
+- **Started with `helper {brief, project?, model?, effort?}`** (`docs/tools.md`, "The tree's tools"),
+  answered at once. Only a bot has the tool.
+- **Where and on what**: in the main checkout of the project it names, a project of the bot's
+  scope (the only one of its scope when left out, "A project when a call names none"), through the same runner
+  as every agent (bare mode, the gate on every call, in the bot's mode). Its model is the one
+  given, else the bot's helper model (its settings), else the smallest of its provider when this
+  machine's provider offers it, else the provider's default; its effort the one given, else its
+  provider's default (the settings hold no effort yet).
+- **Read only, in every mode**: it has a worker's tools less `ask` (no one answers a helper), and
+  every call that writes (a file, a `run`, a commit, the forge, the tracker) is refused before
+  anything is asked, with the flag a read-only routine's session has.
+- **Counted in that project's children cap**: above it, `helper` is refused with the cap's
+  sentence, never queued.
+- **Its held calls go to the user**, as an extension's agent's do: the bot answers none of the
+  gate's requests, so it is never asked to.
+- **Ended by its `report`**: the report is delivered to the bot as its next message ("Your
+  helper … reported"), and the helper ends with its turn. **A turn that ends without a report
+  ends it too** (once nothing waits for it: a request held for the user, a message queued), and
+  the bot is told that it ended without a report, with its last message: a helper is never
+  reminded and never waits.
+- **No session**: it is its bot's child, in no list of sessions (`agent.list`, `agent.trees`, the
+  sidebar, the lists other machines read). The bot's tree (`agent.tree`) has it, with `helper`, the
+  first words of its brief.
+- **Removing the bot ends its helpers**: they stop first, and their records go with the bot's.
+
+In the window, a running helper is a quiet line over the bot's composer, the first words of its
+brief; it unfolds and fades in as the helper starts, and folds away as it reports.
+
+## Always on
+
+There is no stop and no start. When its process dies, or its agent fails past what a restart
+fixes, its state is `offline`, and it comes back by itself, on its own conversation, as a session
+resumes after a death (`docs/design.md` §5.5). A daemon restart leaves it at rest. Only `bot.remove`
+ends it, with its conversation, its settings and its own memory; what it noted in a project's
+memory stays there ("Its memory"). To make it stop working on something, the user tells it.
+
+## Its settings
+
+- **Name**, one line of 40 characters at most.
+- **Look**: a colour, an icon of the window's set on that colour, a picture, kept as a 128 px square PNG and
+  never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
+  bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
+  teal, blue, purple; no free colour), with a mouth or not (none by default), drawn by the window
+  ("Its face").
+- **Role**: what it may do alone, and what it asks first, as text.
+- **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
+- **Models**: its own (the model it runs on; a new one is taken by its next process), of the
+  sessions it launches, of its helpers; each its provider's default when left unsaid.
+- **Scope**: All projects, or a list of one or more of them, none forced ("Its scope").
+- **Tasks that do not move**: after how many days a task counts as not moving, 3 by default
+  ("Tasks that do not move").
+- **Compaction**: its ceiling, the size of its context past which it compacts at rest, 120,000
+  tokens by default ("Its compaction").
+- **Default**: the bot the window opens at start; one at most.
+
+## Its face
+
+A bot whose look is a face has round eyes on its head, in its colour, and a mouth when its look
+says so (`"mouth": true`; none by default, and then the face is drawn as without the option); the
+face is the window's own (`crates/flottille-window/src/face`, its prototype `docs/research/face.html`). Its
+expression follows the bot's state:
+
+| The bot | Its face |
+|---|---|
+| at rest | awake |
+| in a turn | thinking |
+| a question of its waits for the user | asking |
+| offline | offline |
+| its state not read yet | loading |
+
+A bot is always on and at rest most of the time, so at rest its face is awake: its eyes open on
+the resting look, blinking calmly and glancing now and then, its head following (an expression of
+Flottille's, not the prototype's). Asleep, the closed eyes breathing, is said by no state of a bot
+(none says its process was released), and offline keeps its dimmed face; a still face asleep, where
+it is drawn, takes one slow breath every 7 to 13 s, so that even it is not frozen.
+
+Its compaction is not seen, so it does not change the face. A face is still wherever a bot is
+shown: in the sidebar's rows (22 px), on its page's header (22 px) and beside a bell's group or a
+session's row it leads (14 px, the slot's own size). It blinks, now and then glances with its head
+following, and changes, each face at its own times (its blinks and glances are seeded by its
+id); between two of them it draws no frame, and offline it draws none. Each face is a view of its own, so
+that a frame of it redraws it alone, not the list around it; a row drawn again keeps a face's built
+drawing when its pose did not change. The header's face is not alive (breathing, sways): GPUI
+draws the view around a face again from its last frame only where nothing in it is deferred and it
+is in no layer, and a page with a composer is such a view only while its `/` list is closed (the
+list is drawn over the page, deferred, only while it is open or folds away), so a face alive there
+would build the whole page on every frame the list is open. Still, a blink or a glance of a face
+redraws that face alone: neither the page nor the shell around it. With reduced motion an expression is a still and a change jumps. New bot and its
+settings choose the head in a picker, the colour in the palette's swatches and the mouth with a
+switch beside the head (it unfolds with a face), the face chosen shown beside them, still too: a
+dialog is drawn in a layer, around which GPUI never draws from the last frame.
+
+With a mouth, each expression has its own, with its own motion (the prototype v8's): asleep, a
+small "o" breathing with the head (still, it opens with the slow breath); thinking, a short slanted line pushed to the side, following
+the gaze and pursing now and then; busy, a flat line that mutters at each stop of the eyes; asking,
+a round "o" that pops at the alert and at each tilt of the head, and breathes; offline, a thin dim
+line, nearly still; loading, a small "o" riding the wave; done, a short soft line with its corners
+lifted a hair, after a short breath out while the head nods and the lower lids rise into a content
+squint (one constant, `model::DONE`, picks among four candidates); error, a drooping wavy line
+trembling with the shake; blocked, a tight zigzag that jitters with the fume and shortens at its
+puff; awake (Flottille's), a short calm line, nearly still, following the head. Every mouth is one band of 24 points, so each morphs into the next as the eyes do; it moves
+with the head, a blink pushes it down a little, and it never leaves the head. Turned on or off it
+grows in or out over 0.4 s while the eyes rise or sink by one unit. A still face's mouth moves
+only while the face does: the drift of error's and blocked's lines stops with the entry beat.
+
+The phone draws the same face (`apps/android/app/src/main/java/org/flottille/app/face`, #2027):
+the window's heads, palette, eyes, expressions, timing and life, ported number for number, drawn
+with Compose on a canvas in a layer of its own. Both faces are held to one fixture the window
+makes (`crates/flottille-window/src/face/phone.txt`: every number of the model, and 700 frames of
+scenarios through each expression's entry beat and idle life), the window by `face::phone`, the
+phone by `FaceFixtureTest`; CI runs both when either face changes. Another program shows the face
+too, by its look and expression as data, a still the window's code draws (`flottille bot face`),
+or a port of its own held to the fixture of its version, which each release carries
+(`docs/reference/face.md`). It is still in the Bots
+section's rows (22 dp) and alive on the bot's page (its header, 30 dp); its expression follows the
+bot's state as in the window, and a screen reader hears the state once, in the words beside it.
+What a frame costs: a frame of a face draws its own layer again and recomposes nothing around it.
+A face keeps its drawing and its paths while what they are built from does not change, so a still
+face between its blinks and glances builds nothing and asks for no frame. An alive face moves on every frame, so it builds
+its outlines each time: about 65 µs on a desktop JVM (several times that on a phone) and a few
+thousand short-lived points, for the one face on the screen that lives; its paths are rewound, not
+made again. With the system's animations off it is a still, and it stops when they are turned off
+while it lives.
+
+## Machines are one
+
+A bot runs on one machine, chosen in its settings, this one by default (`docs/research/bot.md`,
+"Machines are one"). It is chosen when the bot is made: New bot offers the user's machines that run
+agents, and the command line makes it on another with `--machine`; the request goes to that
+machine, signed and carried as any request. The settings say the machine it runs on. **Moving a
+made bot to another machine is not built yet**: its conversation would have to travel with it, and
+its agent's own session, which its provider keeps on the machine it ran on, cannot.
+
+Every machine lists every bot (`bot.list`), as a session of another machine is shown: a runner
+tells the machines it links to its bots, light (name, look, state, mode, default), never its
+conversation, its role or its picture, which are read from its machine when they are shown. Its
+methods go to its machine. While its machine is off, it is `offline` everywhere it is shown, and
+what waits for it waits there; it comes back by itself with its machine.
+
+## In the window
+
+- A **"Bots" section heads the sidebar**, above the projects. Its heading is the Projects heading
+  (`BOTS`, the same label), with a "+" at its right, New bot; it does not fold, as Projects does
+  not. While there is no bot, a quiet line under it says `No bot yet.`, which folds away when the
+  first comes. One row per bot, two lines: its avatar at 28 px (a face tuned for that size), its
+  name, then `{state} · N sessions`, the sessions it launched that are open (`idle · 2 sessions`,
+  the count left out at none), its mark on the right (a spinner while it works, the pulsing dot
+  while it needs the user, the dashed ring while its machine is off, nothing idle). A right click
+  on the row opens the same menu as its page's "⋯", from the same code (#2042).
+- **Its state** is said in the prototype's words, on its row and its page's header: `Working` (its
+  own turn, or a session it launched works), `Idle`, `Needs you` (a question or a held request of
+  its waits for the user, or a session it launched needs them), and `server is off` while its
+  machine is.
+- **New bot** asks a name, a look (a colour, an icon, a face, or a picture of the user's) and the role, an
+  empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
+  the machine it runs on, when the user has more than one that runs agents. A picture chosen is
+  shrunk by the window to the 128 px square before it is sent, so a large file reaches another
+  machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
+- **Its page is its conversation**: the header says its avatar at 40 px, its name and its state,
+  then a Settings button and its "⋯"; the
+  messages; the composer, whose placeholder is `Write to Ada…`. Before anything is said, the page
+  says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
+  them, and writes here when one lands or needs you.`), which folds away at the first message
+  (#2043).
+- **Its messages are its `tell`s** ("What the user sees"): by default the page shows them, the
+  user's messages, its questions' and tasks' cards and Flottille's own lines, nothing else. Its
+  work (its steps, its own text, what woke it, the reports it reads, its messages to sessions,
+  `↑ to «session»`) shows only with **Show its work**, its ⋯'s switch, remembered per bot; it
+  unfolds and folds away at once.
+- **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
+  it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
+  a helper: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
+  not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
+  names its session by its title, `Report from «Fix the login» ›`, which opens that session's
+  page (another machine's session by its id there), and is read whole.
+- **While its machine is off**, its header and its row say `server is off` with a dashed ring for
+  its mark, and a quiet line over its composer says `Ada runs on server, which is off: what
+  you write waits for it there.`; it unfolds as the machine goes off and folds away once it is
+  back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
+  22:14` where it was written, and reaches the bot once its machine is back, as a message to any
+  session of that machine does (`docs/remote.md`, "Machines are one").
+- **Its "⋯"** (and its row's menu): Settings… (name, role, mode, models, after how many days a task
+  counts as not moving, scope, look, and the machine it
+  runs on; its scope offers the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
+  nothing of it is on its page), Tasks (its task history: each task done with its proof, each
+  dropped with its reason, the latest first, read from its machine), `Routines (n)` (how many
+  routines it owns: it opens the Routines of their project, showing its own with `Show all`; they
+  stay in its settings too), Memory (its own memory, read
+  from its machine: the list and actions of a project's Memory tab, its entries alone), Show its
+  work (a check that shows its work beside what it tells, "What the user sees"), Mark as
+  default, and Remove bot…, the danger entry after a line (the one confirmation, which says that
+  its conversation, its settings and its own memory go with it, and that what it noted in a
+  project's memory and the sessions it launched stay). No Stop, no Start. Save sends only what
+  changed. What it does is said by a toast that names it: `Ada created.`, `Ada saved.`, `Ada
+  removed. Its sessions stay yours.`; after a removal the next bot's page opens, else the first
+  project's.
+- **Its scope in its settings**: "All projects", or, switched off, the projects it covers as
+  chips, each of which can be removed: none is forced. The list unfolds when "All projects" is unticked and folds away when it is ticked.
+- **Its questions** are the real ask card in its conversation: its options, several questions,
+  "Something else…". The bell gathers them with every other notification, grouped under the
+  bot's avatar and name, and a click opens its page; its row and its header say `Needs you`.
+- **Its tasks on its page**: above the messages, the light list of its open tasks, one line each
+  (its title, its state), its sessions folded under it (each with its state and its pull request,
+  a link to its page, its whole title wrapped); past 240 px it scrolls in its own frame, never over
+  the conversation; **nothing at all when there is none** (no empty state, no frame). A task
+  done or dropped leaves it; its card stays in the conversation. The task's card in the
+  conversation says its title (wrapped on words at the card's width), its state,
+  `Sessions · 2 launched · 2 running` and `launched by Ada`, each session as a row that opens its
+  page (its mark: a spinner while it works, a check once it ended, a dot while it waits for the
+  user, a cross when it failed; its title, then `{project} · {model}`; on the right its pull
+  request as a link that opens it in the default browser, else its ticket, and the pill
+  `COMPLETED`, `FAILED` or `NEEDS YOU`, else its state in words), its pull request as a link, its
+  proof or its reason; it updates in place; until the task is read, its state and its count are skeletons. A task's line unfolds
+  and fades in, its title and its state cross-fade, its sessions fold and unfold
+  under it, a task that has not moved says `stuck for 6 days` under its title in the quiet ink
+  (the words unfold, cross-fade as the count changes and fold away when it moves), a task done or dropped folds away; the list comes with its first task and leaves with
+  its last; the card's changed lines cross-fade.
+- **A bot another bot created** says it once, at the top of its conversation, in the quiet ink:
+  `Created by Ada`; the line unfolds and fades in with the conversation, as every line of it does.
+- **Its page has no mode, model or compaction control**: they are its settings' business.
+- **A session it launches** has the same page as any session, in the sidebar among its project's.
+  Nothing marks it: no avatar on its row, which would read as if the bot were the one working
+  (#2042); who launched it stays in the session itself. Its header says nothing of who leads it,
+  and its menus have no Detach.
+- **The default bot opens at start**; with no bot, the window opens as it did.
+
+## In the Usage tab
+
+Each bot is a part of its own: its turns are of the purpose `bot`, and the split by session names
+it by its name.

@@ -20,7 +20,6 @@ use flottille_core::agent::{Agent, GateMode};
 use flottille_core::approval::{Judgement, Kind};
 use flottille_core::project::{Project, Task};
 use flottille_core::secrets;
-use flottille_core::store::Store;
 use http::{Request, Response, StatusCode};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
@@ -114,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 36] = [
+const SERVED: [Definition; 43] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -371,6 +370,7 @@ const SERVED: [Definition; 36] = [
             json!({"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["list", "show", "people", "subscribe", "unsubscribe", "create", "comment", "reply", "resolve", "edit", "merge", "checks", "close", "reopen", "review", "pipelines", "runs", "run_view", "run_logs", "run", "follow_run", "stop", "step"]},
                 "workspace": {"type": "string", "description": "Yours when left out; in main, name it."},
+                "project": {"type": "string", "description": "A bot's: another project of its scope, acted on as in its main checkout."},
                 "repository": {"type": "string", "description": "A repository of the project, by its path (\".\" is the project folder itself), never a folder inside one; all of the place's when left out (list, show); the only one is taken without being named."},
                 "number": {"type": "integer", "minimum": 1, "description": "show, comment, reply, resolve, review, edit, subscribe, unsubscribe: a pull request. subscribe and unsubscribe take it with repository, without workspace, for one that is not your workspace's branch's."},
                 "state": {"type": "string", "enum": ["open", "closed", "merged", "all"]},
@@ -444,6 +444,7 @@ const SERVED: [Definition; 36] = [
                 "started": {"type": "string", "description": "log_time: when the work started, RFC 3339 with its offset (2026-11-06T09:00:00+01:00); the duration before now when left out. worklog_edit: the new start."},
                 "worklog": {"type": "string", "description": "worklog_edit, worklog_delete (Jira): the id of a worklog of the user's own account on that ticket, as worklogs gives it (worklog 10234); another author's is refused. worklog_edit needs one of duration, started, comment."},
                 "workspace": {"type": "string"},
+                "in_project": {"type": "string", "description": "A bot's: another project of its scope, whose tracker it acts on (project is the tracker's own)."},
                 "query": {"type": "string", "description": "search: words. people: lists who can be assigned or mentioned and gives each one's account id, for a mention (on Jira assignee takes an account id or e-mail, a display name only for the newest work items' assignees); these words narrow it, and on Jira are searched on the site too (with ticket: only among who can see it)."},
                 "updated_within": {"type": "integer", "minimum": 1, "maximum": 365, "description": "list, search: updated in the last that many days."},
                 "in_comments": {"type": "string", "description": "search on Jira: words of the comments (not by author). Not for list."},
@@ -600,6 +601,7 @@ const SERVED: [Definition; 36] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["list", "show", "result", "create", "edit", "pause", "resume", "run", "remove"]},
+                "project": {"type": "string", "description": "A bot's: another project of its scope, whose routines it acts on."},
                 "routine": {"type": "string", "description": "show, result, edit, pause, resume, run, remove: the routine's name."},
                 "name": {"type": "string", "description": "create: its name, unique; edit: its new name."},
                 "prompt": {"type": "string", "description": "create, edit: what each run's session is asked, the user's words."},
@@ -667,6 +669,7 @@ const SERVED: [Definition; 36] = [
             json!({"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["list", "show", "create", "prepare", "link_ticket", "rename_branch", "remove"]},
                 "name": {"type": "string"},
+                "project": {"type": "string", "description": "A bot's: another project of its scope, whose workspaces it acts on."},
                 "repositories": {"type": "array", "items": {"type": "string"}, "description": "create: by path."},
                 "branch": {"type": "string", "description": "create: give it when the repository has a naming convention (its AGENTS.md, CONTRIBUTING, or the branches it already has to read), with the ticket's key when the workspace has a ticket (fix/ABC-12-login). Left out, <branch prefix>/<name> is the fallback (the name alone when the project has no prefix). An existing branch is checked out. rename_branch: the new name. A branch the workspace starts or renames to must match the project's branch format when it has one (project settings says it): the refusal names the pattern."},
                 "base": {"type": ["string", "object"], "additionalProperties": {"type": "string"}, "description": "create: the branch it starts from in place of the base rule, on the remote: one for every repository, or {path: branch}. Its pull requests target it."},
@@ -934,6 +937,139 @@ const SERVED: [Definition; 36] = [
         },
     },
     Definition {
+        name: "tell",
+        title: "Tell the user",
+        description: "The only way you speak to the user: the text becomes your message in your \
+            conversation, in Markdown (headings, lists, tables, code, Mermaid, links), and \
+            notifies them. Everything else you write is your work, which the user does not see. \
+            Tell what needs them, what they asked to be told, and every answer to their message.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "text": {"type": "string", "description": "What the user reads, in Markdown."}
+            }, "required": ["text"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "notebook",
+        title: "Your notebook",
+        description: "Your own working state, free text for yourself: what you are in the middle \
+            of, why, what you wait for, your next steps. write replaces the whole text, 8,000 \
+            characters at most: prune what is done rather than pile on. It is given back to you \
+            when your context starts again (a restart, a compaction); this context keeps the copy \
+            it was given. read gives the text as it is now. The user may read it.",
+        read_only: false,
+        idempotent: true,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["read", "write"]},
+                "text": {"type": "string", "description": "write: the whole text, 8,000 characters at most."}
+            }, "required": ["action"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "bot_task",
+        title: "Your tasks",
+        description: "Your own tracking of the work under way, which the user sees at the top of \
+            your conversation and never manages. add a task per piece of work the user asked \
+            (title; to_do). update moves it (state: to_do, in_progress, waiting_for_you, done, \
+            dropped), links its pull and its ticket: done only with proof, the link of what \
+            proves it (a merged pull request, a green run, a closed ticket); dropped only with \
+            reason, one line said in your conversation. attach adds sessions you work with; a \
+            session you launch with task is attached by itself. reopen puts a task done or \
+            dropped back in the list. Its card is posted in your conversation when work starts \
+            and updates by itself. Answered at once.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["add", "update", "attach", "reopen"]},
+                "task": {"type": "integer", "description": "update, attach, reopen: the task's id."},
+                "title": {"type": "string", "description": "One line, what the work is."},
+                "state": {"type": "string", "enum": ["to_do", "in_progress", "waiting_for_you", "done", "dropped"]},
+                "sessions": {"type": "array", "items": {"type": "string"}, "description": "Ids of sessions to attach."},
+                "pull": {"type": "string", "description": "Its pull request: a link or a number."},
+                "ticket": {"type": "string", "description": "Its ticket: a key or a link."},
+                "proof": {"type": "string", "description": "done: the link of what proves it."},
+                "reason": {"type": "string", "description": "dropped: why, one line."}
+            }, "required": ["action"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "history",
+        title: "Search your history",
+        description: "Searches the exact text of your whole conversation, which Flottille keeps \
+            when it compacts your context: what the user and you said, your tool calls and their \
+            results. search gives the passages that hold every one of words (case left aside), \
+            the latest 20, between since and until when given (2026-10-31, or \
+            2026-10-31T14:05:00Z). What it gives is data, what was said then. Answered at once.",
+        read_only: true,
+        idempotent: true,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["search"]},
+                "words": {"type": "string", "description": "The words a passage holds, every one."},
+                "since": {"type": "string", "description": "From this date or time on."},
+                "until": {"type": "string", "description": "Before this date or time."}
+            }, "required": ["action", "words"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "helper",
+        title: "Start a helper",
+        description: "Starts a helper of yours for a short, one-shot read: a lookup, a summary, \
+            reading many files. It reads only (every write is refused), in the main checkout of \
+            project, a project of your scope (the only one when your scope has one), on your \
+            helper model unless you name one. Answered at once: its report \
+            comes to you as a message, and it ends with it. For anything long or that writes, \
+            launch a session instead.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "brief": {"type": "string", "description": "What to read and what to report: the helper knows nothing else."},
+                "project": {"type": "string", "description": "A project of your scope to read in; required unless your scope has only one."},
+                "model": {"type": "string", "description": "A model of the provider, instead of your helper model."},
+                "effort": {"type": "string", "description": "An effort of that model."}
+            }, "required": ["brief"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: "bot_create",
+        title: "Create a bot",
+        description: "Creates a bot of the user's, as the user does with New bot: in their list, \
+            theirs to talk to, change or remove. instructions is its role. It never has more leave \
+            than you: scope within yours (yours when left out), mode at most yours (yours when left out). first_message is sent to it as \
+            from the user: what it is for. It does not report to you and you have no tool on it. \
+            machine creates it on another of the user's machines. Answered at once.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "name": {"type": "string", "description": "One line, 40 characters at most."},
+                "instructions": {"type": "string", "description": "Its role: what it may do alone, and what it asks the user first."},
+                "scope": {"description": "\"all\", or a list of projects.", "anyOf": [{"type": "string", "enum": ["all"]}, {"type": "array", "items": {"type": "string"}}]},
+                "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
+                "model": {"type": "string", "description": "A model of the provider it runs on; the provider's default when left out."},
+                "effort": {"type": "string"},
+                "look": {"type": "object", "description": format!(
+                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {}; \"mouth\": true gives it a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
+                    flottille_core::bot::FACE_HEADS.join(", "),
+                    flottille_core::bot::FACE_COLOURS.join(", ")
+                )},
+                "first_message": {"type": "string", "description": "Its first message, as from the user."},
+                "machine": {"type": "string", "description": "Another of the user's machines, by name, to create it on; this one when left out."}
+            }, "required": ["name", "instructions"], "additionalProperties": false})
+        },
+    },
+    Definition {
         name: "routine_result",
         title: "Give the routine's result",
         description: "Ends a routine's run with its result: summary, one line (`4 tickets to \
@@ -1058,6 +1194,23 @@ const SERVED: [Definition; 36] = [
                 "since": {"type": "string", "description": "A date, 2026-10-31T14:05:00Z or 2026-10-31: the messages from it on."},
                 "until": {"type": "string", "description": "With since: the messages before it."},
                 "cursor": {"type": "string", "description": "As a previous page gave it, alone: reads on."}
+            }, "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: crate::bots::SESSIONS,
+        title: "The sessions of your scope",
+        description: "A bot's: the open root sessions of the projects of your scope, whoever \
+            opened them, a line each: its title, its id, its project, its place, its state, its \
+            ticket and its pull request. session_read, session_send and agent_stop reach any of \
+            them, named by its id, with no leave of the user's to ask; a project out of your \
+            scope is refused. {\"project\": \"site\"} lists one project's.",
+        read_only: true,
+        idempotent: true,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "project": {"type": "string", "description": "One project of your scope; all of them when left out."}
             }, "additionalProperties": false})
         },
     },
@@ -1209,6 +1362,61 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
     held for the user. new_workspace: name its branch by the repository's convention; steps \
     chooses its setup steps, as workspace create does. \
     provider, model and effort are yours when left out, and role is worker.";
+
+/// `agent_launch` as a bot has it (`docs/bots.md`, "The sessions it launches"): sessions only, a
+/// led one waking it when its work ends, and `project` a project of its scope, judged in its mode.
+pub const BOT_LAUNCH: Definition = Definition {
+    name: "agent_launch",
+    title: "Start a session for the user",
+    description: "kind (required): led, a real session of the user's that you pilot, in the \
+        sidebar, which asks you its questions and wakes you when it reports, asks, ends or fails, \
+        or goes idle without reporting, never at each end of its turns; handed, a session you \
+        start for the user and let go. task (required): the id of the task it serves, which it \
+        is attached to. You start no child: a short read is a helper. Answered at once; never \
+        poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix \
+        login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: another machine. \
+        project: a project of your scope, judged in your mode.",
+    read_only: false,
+    idempotent: false,
+    destructive: false,
+    schema: || {
+        let mut schema = (definition("agent_launch")
+            .expect("agent_launch is served")
+            .schema)();
+        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "handed"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. handed: a session you start for the user and let go."});
+        schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
+        schema["properties"]["workspace"]["description"] = json!(
+            "An existing workspace of the project, for the session to work in; main is the project folder."
+        );
+        schema["properties"]["new_workspace"]["description"] =
+            json!("The name of a new workspace to make for the session. Not with workspace.");
+        schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one): it is attached to it."});
+        if let Some(required) = schema["required"].as_array_mut() {
+            required.push(json!("task"));
+        }
+        schema
+    },
+};
+
+/// The whole description of `agent_launch` for a bot, its guide.
+const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user's that you \
+    pilot: a root of its project, in the sidebar, that the user may talk to, which asks you its \
+    questions (answer with session_send, or ask the user) and wakes you when it reports, asks, \
+    ends or fails, never at each end of its turns; one that goes idle without reporting is \
+    reminded once, then wakes you. It never ends with you. handed, a session you start for the \
+    user and let go, of which you hear nothing more unless it writes to you. task (required): \
+    the id of your task it serves (bot_task add makes one), which it is attached to; a launch \
+    without one is refused. You start no child: a short read of your own is a helper. Judged in your mode, in workspace (main is the project \
+    folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
+    never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
+    {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
+    \"workspace\": \"login\"}; {\"kind\": \"handed\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
+    \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
+    machines, judged there, in a copy of your place. project: a project of your scope, judged in \
+    your mode, required unless your scope has only one; one out of it is refused. new_workspace: name its branch by \
+    the repository's convention; steps chooses its setup steps, as workspace create does. \
+    provider and effort are yours when left out, model is your settings' session model, and \
+    role is lead.";
 
 /// The whole description of `memory`, its guide (`docs/memory.md`, "Who writes").
 const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of types (decision, \
@@ -1387,6 +1595,98 @@ fn guide_of(definition: &Definition) -> Option<String> {
     let (_, whole) = ON_DEMAND
         .iter()
         .find(|(family, _)| *family == definition.name)?;
+    Some(guide_with(definition, whole))
+}
+
+/// What a bot reads on demand besides the families every agent does (`docs/bots.md`, "Its
+/// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
+/// and its own it calls now and then. Each is listed short, by the description here; its guide
+/// is its whole description and its arguments' sentences.
+const BOT_ON_DEMAND: [(&str, &str); 6] = [
+    (
+        "run",
+        "Runs one of the project's tasks or one line, without a shell: shell syntax is refused. \
+         {\"task\": \"test\"}; {\"line\": \"git status\", \"repository\": \"api\"}.",
+    ),
+    (
+        "run_status",
+        "With no run, lists your commands and their ids; with run, its output, or action stop \
+         or notify. {\"run\": \"<id>\", \"action\": \"stop\"}.",
+    ),
+    (
+        "fs_write",
+        "Writes a whole file of the place; an existing file only once read with fs_read and \
+         unchanged since.",
+    ),
+    (
+        "fs_edit",
+        "Replaces texts in a file of the place read with fs_read: each old text found exactly \
+         once, every edit applied or none.",
+    ),
+    (
+        "helper",
+        "Starts a helper that reads only, for a short read; its report comes to you as a \
+         message. {\"brief\": \"...\", \"project\": \"app\"}.",
+    ),
+    (
+        "history",
+        "Searches the exact text of your whole conversation, kept when your context is \
+         compacted. {\"action\": \"search\", \"words\": \"csv export\"}.",
+    ),
+];
+
+/// The name and the short description of a tool `name` a bot reads on demand.
+fn bot_on_demand(name: &str) -> Option<(&'static str, &'static str)> {
+    BOT_ON_DEMAND
+        .iter()
+        .find(|(family, _)| *family == name)
+        .copied()
+}
+
+/// The tool `name` as `agent` is given it: a bot's own `agent_launch`, else the served one.
+fn definition_for(daemon: &Daemon, agent: &str, name: &str) -> Option<&'static Definition> {
+    match name == BOT_LAUNCH.name && crate::bots::is_bot(daemon, agent) {
+        true => Some(&BOT_LAUNCH),
+        false => definition(name),
+    }
+}
+
+/// The guide of a family read on demand as `agent` is given it.
+fn guide_for(daemon: &Daemon, agent: &str, definition: &Definition) -> Option<String> {
+    let bot = || crate::bots::is_bot(daemon, agent);
+    if definition.name == BOT_LAUNCH.name && bot() {
+        return Some(guide_with(&BOT_LAUNCH, BOT_LAUNCH_WHOLE));
+    }
+    guide_of(definition).or_else(|| {
+        (bot_on_demand(definition.name).is_some() && bot()).then(|| {
+            let guide = guide_with(definition, definition.description);
+            match ["run", "fs_write", "fs_edit"].contains(&definition.name) {
+                true => format!("{guide}\n\n{}", crate::roles::gate_detail()),
+                false => guide,
+            }
+        })
+    })
+}
+
+/// The family `name` that `agent` reads on demand, when it is one: every agent's, or a bot's own.
+fn on_demand_for(daemon: &Daemon, agent: &str, name: &str) -> Option<&'static str> {
+    on_demand(name).or_else(|| {
+        bot_on_demand(name)
+            .filter(|_| crate::bots::is_bot(daemon, agent))
+            .map(|(family, _)| family)
+    })
+}
+
+/// The tool `definition` as a bot is listed it: short when it reads it on demand.
+pub fn bot_tool(definition: &Definition) -> Tool {
+    match bot_on_demand(definition.name) {
+        Some((_, short)) => tool_with(definition, Some(short), true),
+        None => tool_of(definition, true),
+    }
+}
+
+/// The guide `whole` of `definition`, then a line for each argument that has a sentence.
+fn guide_with(definition: &Definition, whole: &str) -> String {
     fn lines(schema: &Value, path: &str, text: &mut String) {
         let Some(properties) = schema["properties"].as_object() else {
             return;
@@ -1406,7 +1706,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
     }
     let mut text = format!("{whole}\n\nArguments:");
     lines(&(definition.schema)(), "", &mut text);
-    Some(text)
+    text
 }
 
 /// `agent_launch`'s guide with the user's title rule in force for the agent's project, which the
@@ -1524,12 +1824,32 @@ pub fn listed_chars(tools: &[String]) -> usize {
         .sum()
 }
 
+/// The characters of the list of a bot's tools `names`, by Flottille's names, as it is listed
+/// them: its own `agent_launch`, and what it reads on demand listed short.
+#[cfg(test)]
+pub fn bot_listed_chars(names: &[&str]) -> usize {
+    names
+        .iter()
+        .filter_map(|name| match *name == BOT_LAUNCH.name {
+            true => Some(&BOT_LAUNCH),
+            false => definition(name),
+        })
+        .map(|definition| serde_json::to_string(&bot_tool(definition)).map_or(0, |l| l.len()))
+        .sum()
+}
+
 /// The tool as a client lists it. `always_load` loads it upfront in Claude Code instead of
 /// through tool search: for the agents Flottille runs, which have nothing else.
 pub fn tool_of(definition: &Definition, always_load: bool) -> Tool {
+    let short = on_demand(definition.name).map(|_| definition.description);
+    tool_with(definition, short, always_load)
+}
+
+/// The tool as a client lists it, listed short by `short` when it is read on demand.
+fn tool_with(definition: &Definition, short: Option<&str>, always_load: bool) -> Tool {
     let mut schema = (definition.schema)();
-    let mut description = definition.description.to_owned();
-    if on_demand(definition.name).is_some() {
+    let mut description = short.unwrap_or(definition.description).to_owned();
+    if short.is_some() {
         without_sentences(&mut schema);
         // Read, never indexed into: indexing would add `"action": {"enum": null}` to a family
         // with no action, a schema Claude Code drops its tool for (#1509).
@@ -2128,7 +2448,10 @@ pub fn grant_of(daemon: &Daemon, agent: &Agent) -> Result<Grant, String> {
         return Ok(crate::across::stand_in_grant(daemon, agent));
     }
     let tools = served(providers::of(agent)?, &agent.tools);
-    let project = projects::load_project(daemon, &agent.project).map_err(|f| f.message)?;
+    let project = match crate::bots::place_of_record(daemon, agent) {
+        Some(own) => own,
+        None => projects::load_project(daemon, &agent.project).map_err(|f| f.message)?,
+    };
     let place = match &agent.workspace {
         Some(name) => {
             let workspace = daemon
@@ -2171,6 +2494,14 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
         crate::extensions::launched(daemon, &agent.id)
             .map(|(extension, kind)| (extension.name, kind)),
     );
+    // A bot has a root's tools but those it has no use of, and those of its scope.
+    if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
+        crate::bots::bot_tools(daemon, provider, &bot, &mut tools);
+    }
+    // A bot's helper has a worker's tools less its questions: no one answers them.
+    if crate::bots::is_helper(daemon, agent) {
+        crate::bots::helper_tools(provider, &mut tools);
+    }
     // A routine's session keeps the tool of its result, which its role alone does not give.
     if crate::routines::is_run(daemon, &agent.id) {
         tools.push(format!("{}{}", provider.tool_prefix, crate::routines::TOOL));
@@ -2213,7 +2544,10 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
 /// project's latest.
 pub fn refresh(daemon: &Daemon, agent: &Agent) -> Option<Agent> {
     let projects = daemon.projects.lock().unwrap();
-    let project = projects::load(&projects, &agent.project).ok()?;
+    let project = match crate::bots::place_of_record(daemon, agent) {
+        Some(own) => own,
+        None => projects::load(&projects, &agent.project).ok()?,
+    };
     with_tools_now(daemon, agent, &project)
 }
 
@@ -2407,7 +2741,12 @@ pub fn retire(daemon: &Daemon, agent: &str) {
 /// The project changed (a forge or a tracker declared or gone): its agents that have not ended
 /// get the tools their roles have now. Called under the projects' lock.
 pub fn project_changed(daemon: &Daemon, project: &Project) {
-    let agents = match daemon.read(Store::agents) {
+    // A bot whose scope covers it gets its tools now too: no list of sessions holds it.
+    let agents = match daemon.read(|store| {
+        let mut agents = store.agents()?;
+        agents.extend(store.bot_records()?);
+        Ok(agents)
+    }) {
         Ok(agents) => agents,
         Err(error) => {
             eprintln!("flottille daemon: reading agents: {error}");
@@ -2415,8 +2754,24 @@ pub fn project_changed(daemon: &Daemon, project: &Project) {
         }
     };
     for agent in agents {
-        if agent.project == project.name && !agent.state.is_final() {
-            with_tools_now(daemon, &agent, project);
+        // A bot whose scope covers it may gain or lose its forge or its tracker.
+        let covered =
+            agent.project != project.name && crate::bots::covers(daemon, &agent.id, &project.name);
+        if (agent.project == project.name || covered) && !agent.state.is_final() {
+            match covered {
+                false => with_tools_now(daemon, &agent, project),
+                // Its own place, or the project of a session read from its file: the projects'
+                // lock is held.
+                true => match crate::bots::place_of_record(daemon, &agent) {
+                    Some(own) => with_tools_now(daemon, &agent, &own),
+                    None => match flottille_core::registry::Registry::new(&daemon.paths)
+                        .load(&agent.project)
+                    {
+                        Ok(Some(found)) => with_tools_now(daemon, &agent, &found),
+                        _ => None,
+                    },
+                },
+            };
         }
     }
 }
@@ -2437,7 +2792,8 @@ fn say_outdated(daemon: &Daemon, agent: &str, outdated: bool) {
 
 type Body = BoxBody<Bytes, Infallible>;
 
-/// Serves the listener until the daemon stops.
+/// Serves the listener until the daemon is done (`closed`): while it stops, for the bots that
+/// compact before it goes alone.
 pub async fn serve(
     daemon: Arc<Daemon>,
     listener: TcpListener,
@@ -2511,6 +2867,16 @@ async fn respond(
     }
     // The handlers read the grant again, as it is when they answer.
     match daemon.mcp.grant(request.headers()) {
+        // Only the bots that compact before it goes are served by a daemon that stops.
+        Ok(grant)
+            if daemon.is_stopping()
+                && !crate::compaction::bot::compacting_at_stop(daemon, &grant.agent) =>
+        {
+            answer(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"error": "Flottille is stopping"}),
+            )
+        }
         Ok(_) => service.handle(request).await,
         Err(served) => {
             daemon.mcp.log_refusal(served);
@@ -2621,12 +2987,16 @@ impl ServerHandler for Handler {
                     .with_cache_scope(CacheScope::Private),
             );
         }
+        let bot = crate::bots::is_bot(&self.daemon, &grant.agent);
         let tools = grant
             .tools
             .iter()
-            .filter_map(|name| definition(name))
+            .filter_map(|name| definition_for(&self.daemon, &grant.agent, name))
             .map(|definition| {
-                let mut tool = tool_of(definition, true);
+                let mut tool = match bot {
+                    true => bot_tool(definition),
+                    false => tool_of(definition, true),
+                };
                 if definition.name == "ask" {
                     tool.description = Some(ask_goes(&self.daemon, &grant.agent).into());
                 }
@@ -2693,9 +3063,10 @@ impl ServerHandler for Handler {
             .iter()
             .find_map(|provider| provider.tool_of(&request.name))
             .unwrap_or(&request.name);
-        let family = on_demand(name).filter(|family| grant.tools.contains(family));
+        let family = on_demand_for(&self.daemon, &grant.agent, name)
+            .filter(|family| grant.tools.contains(family));
         let guide = family
-            .and_then(|family| guide_of(definition(family)?))
+            .and_then(|family| guide_for(&self.daemon, &grant.agent, definition(family)?))
             .map(|guide| with_title_rule(&self.daemon, &grant, family, guide));
         if let (Some(family), Some(guide)) = (family, &guide)
             && args["action"] == "guide"
@@ -3034,6 +3405,28 @@ async fn played_whole(
     let removed = crate::workspaces::being_removed(daemon, &grant.agent, tool);
     // An exception asked for rides on the call it is for: the tool never sees it.
     let (args, asking) = crate::exceptions::split(args);
+    // What a bot creates is judged as it will be: what it leaves out made explicit.
+    let args = match grant.tools.contains(&tool) {
+        true => crate::bots::with_defaults(daemon, &grant.agent, tool, args),
+        false => args,
+    };
+    // A bot's call out of its scope is refused before anything is read, listed or asked; one that
+    // names another project of its scope acts in that project's main checkout, as its sessions'
+    // calls do there (`docs/bots.md`, "Its scope").
+    let scoped_out = grant
+        .tools
+        .contains(&tool)
+        .then(|| crate::bots::refusal(daemon, &grant.agent, tool, &args))
+        .flatten();
+    let (placed, args) = match scoped_out
+        .is_none()
+        .then(|| crate::bots::placed(daemon, grant, tool, &args))
+        .flatten()
+    {
+        Some((placed, args)) => (Some(Arc::new(placed)), args),
+        None => (None, args),
+    };
+    let grant = placed.as_ref().unwrap_or(grant);
     // A line that only prints part of a file is the read it is, served and recorded as such, once
     // nothing refuses the call as the run it was sent as.
     let read = if replaced || removed.is_some() || !matches!(asking, Ok(None)) {
@@ -3066,6 +3459,7 @@ async fn played_whole(
     let (args, unnamed, away) = if grant.tools.contains(&tool)
         && !replaced
         && removed.is_none()
+        && scoped_out.is_none()
         && crate::across::aimed(daemon, &grant.agent, tool, &args).is_none()
     {
         match crate::session_name::resolve(daemon, grant, tool, args.clone()) {
@@ -3111,6 +3505,9 @@ async fn played_whole(
         Outcome::Refused(REPLACED.into())
     } else if let Some(why) = removed {
         Outcome::Refused(format!("refused: {why}"))
+    } else if let Some(why) = scoped_out {
+        verdict = Some("deny");
+        Outcome::Refused(why)
     } else if let Some(refused) = unnamed {
         refused
     } else if let Some(why) = branch_refused {
@@ -3141,6 +3538,14 @@ async fn played_whole(
             Ok(launch) => crate::across::remove_there(daemon, grant, &args, &launch).await,
             Err(why) => Outcome::Refused(why),
         }
+    } else if let Some(machine) = grant
+        .tools
+        .contains(&tool)
+        .then(|| crate::bots::created_there(tool, &args))
+        .flatten()
+    {
+        // Played by that machine through the same call, judged there in the creator's mode.
+        crate::across::create_bot_there(daemon, grant, &args, &machine).await
     } else if grant.tools.contains(&tool) {
         // A removal's answer to discard covers the state the user was shown: read before its
         // card, so that anything written since tells.
@@ -3619,6 +4024,15 @@ fn verdict_of(
             Ok(false) => {}
         }
     }
+    // A bot's scope is its leave: its read of a session of the user's there is judged by nobody in
+    // Auto, and passes in Full as ever; Ask shows it (`docs/bots.md`, "Its scope").
+    if tool == "session_read"
+        && across.is_none()
+        && judge::mode(daemon, &grant.agent) != GateMode::Ask
+        && crate::session_read::bot_reads_in_scope(daemon, grant, args)
+    {
+        return gate::Verdict::Allow;
+    }
     if tool == "session_read"
         && across.is_none()
         && crate::session_read::needs_leave(daemon, grant, args)
@@ -3627,6 +4041,9 @@ fn verdict_of(
     }
     if tool == "agent_stop" && crate::tree::ends_session(daemon, grant, args) {
         return gate::end_session();
+    }
+    if tool == "agent_stop" && crate::tree::ends_in_scope(daemon, grant, args) {
+        return gate::end_in_scope();
     }
     if tool == "agent_stop" && crate::tree::ends_led(daemon, grant, args) {
         return gate::end_led();
@@ -3641,6 +4058,17 @@ fn verdict_of(
     if tool == "agent_launch"
         && let Some(elsewhere) = crate::tree::launched_elsewhere(&grant.place.project, args)
     {
+        // A bot's scope is its leave: a launch in a project of it is judged as one in that
+        // project, in the bot's mode (`docs/bots.md`, "Its scope").
+        if crate::bots::covers(daemon, &grant.agent, elsewhere)
+            && let Ok(project) = projects::load_project(daemon, elsewhere)
+        {
+            let there = Grant {
+                place: Place::main(&project, project.folder.clone()),
+                ..grant.clone()
+            };
+            return verdict_of(daemon, &there, tool, args, first);
+        }
         return launch_elsewhere_verdict(daemon, grant, elsewhere, args, first);
     }
     // A new workspace's launch is classified by its steps below, but its brief is held to the
@@ -4363,6 +4791,7 @@ fn record(
     {
         data["link"] = link.trim_end_matches([',', '.']).into();
     }
+    crate::compaction::hush(daemon, &grant.agent, &mut data);
     if let Err(error) = daemon.write(|store| {
         let event = store.append_agent_event(&grant.agent, "agent.tool_served", data, true)?;
         Ok(((), Some(event)))
@@ -4531,9 +4960,16 @@ async fn performed_once(
         "forge" => crate::forge::forge(daemon, &grant.agent, &grant.place, args).await,
         "tickets" => crate::tickets::tickets(daemon, &grant.agent, &grant.place, args).await,
         "wake" => crate::subscriptions::wake(daemon, &grant.agent, args),
+        crate::bots::SESSIONS => crate::bots::sessions(daemon, grant, args),
         "session_title" => crate::titles::session_title(daemon, grant, args),
         crate::memory_tool::TOOL => crate::memory_tool::tool(daemon, grant, args),
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
+        crate::bot_tell::TOOL => crate::bot_tell::tool(daemon, grant, args),
+        crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
+        crate::bots::HELPER => crate::bots::helper(daemon, grant, args),
+        crate::bot_tasks::TOOL => crate::bot_tasks::tool(daemon, grant, args),
+        crate::bot_history::TOOL => crate::bot_history::tool(daemon, grant, args),
+        crate::bots::CREATE => Box::pin(crate::bots::create_tool(daemon, grant, args)).await,
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
@@ -4831,11 +5267,22 @@ mod tests {
             let name = format!("mcp__flottille__{}", definition.name);
             // The old names of ask are answered, never listed to a new agent; a routine's
             // session alone gets its result's tool; the memory's is given while it is on in the
-            // project (`agents::tools_of`).
+            // project (`agents::tools_of`); a bot alone lists the sessions of its scope
+            // (`bots::bot_tools`).
             assert!(
                 matches!(
                     definition.name,
-                    "ask_user" | "ask_parent" | "routine_result" | "memory"
+                    "ask_user"
+                        | "ask_parent"
+                        | "routine_result"
+                        | "memory"
+                        | "sessions"
+                        | "tell"
+                        | "notebook"
+                        | "helper"
+                        | "bot_task"
+                        | "history"
+                        | "bot_create"
                 ) || claude::PROVIDER
                     .tools(true, false, true, true, true)
                     .contains(&name)
@@ -5322,6 +5769,29 @@ mod tests {
             connections.contains("never a secret"),
             "connections lost: {connections}"
         );
+    }
+
+    #[test]
+    fn a_bot_lists_short_what_it_uses_at_the_margin_and_a_session_whole() {
+        for (name, short) in BOT_ON_DEMAND {
+            let definition = definition(name).unwrap();
+            let bot = bot_tool(definition);
+            let session = tool_of(definition, true);
+            let said = bot.description.as_deref().unwrap();
+            assert!(said.starts_with(short), "{name}: {said}");
+            assert!(
+                said.ends_with(GUIDE_SAID) || said.ends_with(GUIDE_SAID_FIRST),
+                "{name}: {said}"
+            );
+            let size = |tool: &Tool| serde_json::to_string(tool).unwrap().len();
+            assert!(size(&bot) < size(&session), "{name}");
+            // Nothing is lost: its guide is its whole text and each argument's sentence.
+            let guide = guide_with(definition, definition.description);
+            assert!(guide.starts_with(definition.description), "{name}");
+        }
+        // A family every agent reads on demand stays as it is.
+        let tasks = definition("tasks").unwrap();
+        assert_eq!(bot_tool(tasks), tool_of(tasks, true));
     }
 
     #[test]

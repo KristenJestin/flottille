@@ -145,6 +145,13 @@ jobs:
               # The client metadata document is read by a test of the daemon (it must agree
               # with the client): a change of it runs the suite.
               site/oauth/*) rust=true; break ;;
+              # The phone's face is held to the window's by the window's unit tests
+              # (`face::phone`, #2027): a change of it runs them.
+              apps/android/app/src/main/java/org/flottille/app/face/*)
+                echo "::notice::$path: the Rust suite runs (the window's face holds it)."
+                rust=true
+                break
+                ;;
               apps/android/* | site/*) ;;
               *)
                 echo "::notice::${path:-no file}: the Rust suite runs."
@@ -157,8 +164,9 @@ jobs:
           if [ -z "$files" ]; then rust=true; fi
           if [ "$rust" = false ]; then echo "::notice::Only apps/android/ and site/ changed: the Rust suite does not run."; fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
-      # The Android job (`android`) runs for a pull request that changes the app, the mobile core
-      # or what the core is built from; every push runs it. A failure here says nothing
+      # The Android job (`android`) runs for a pull request that changes the app, the mobile core,
+      # what the core is built from, or the window's face, which the phone's face is held to
+      # (`FaceFixtureTest`, #2027); every push runs it. A failure here says nothing
       # (`android` stays empty): it then runs.
       - name: Does the Android job have to run
         id: android
@@ -171,7 +179,7 @@ jobs:
           android=false
           while IFS= read -r path; do
             case "$path" in
-              apps/android/* | crates/flottille-mobile/* | crates/flottille-link/* | Cargo.lock | .github/workflows/ci.yml)
+              apps/android/* | crates/flottille-mobile/* | crates/flottille-link/* | crates/flottille-window/src/face/* | Cargo.lock | .github/workflows/ci.yml)
                 android=true
                 break
                 ;;

@@ -266,6 +266,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("agent.ending", Read),
     ("agent.detach", Drive),
     ("agent.mode", Drive),
+    ("agent.pin", Drive),
     ("agent.options", Drive),
     ("agent.list", Read),
     ("agent.show", Read),
@@ -273,6 +274,17 @@ pub const METHODS: &[(&str, Class)] = &[
     ("agent.status", Read),
     ("agent.tree", Read),
     ("agent.trees", Read),
+    // A bot is always on: there is no `bot.stop` and no `bot.start` (`docs/bots.md`).
+    ("bot.create", Drive),
+    ("bot.list", Read),
+    ("bot.show", Read),
+    // Read only: the bot writes its notebook, the user never does.
+    ("bot.notebook", Read),
+    // Read only: the tasks are the bot's own tracking, which the user sees and never manages.
+    ("bot.tasks", Read),
+    ("bot.set", Drive),
+    ("bot.send", Drive),
+    ("bot.remove", Drive),
     ("approval.list", Read),
     ("approval.approve", Drive),
     ("approval.deny", Drive),
@@ -339,6 +351,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("test.hold", Drive),
     ("test.wait", Drive),
     ("test.advance", Drive),
+    ("test.restart", Drive),
     ("test.travel", Drive),
     ("test.travel_back", Drive),
 ];
@@ -383,6 +396,18 @@ mod tests {
                 "{name} is catalogued twice"
             );
         }
+    }
+
+    #[test]
+    fn a_bot_is_read_and_driven_but_never_stopped_nor_started() {
+        for method in ["bot.list", "bot.show", "bot.notebook", "bot.tasks"] {
+            assert_eq!(class(method), Some(Read), "{method}");
+        }
+        for method in ["bot.create", "bot.set", "bot.send", "bot.remove"] {
+            assert_eq!(class(method), Some(Drive), "{method}");
+        }
+        assert_eq!(class("bot.stop"), None);
+        assert_eq!(class("bot.start"), None);
     }
 
     #[test]

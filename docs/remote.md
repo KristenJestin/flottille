@@ -838,6 +838,13 @@ speak two.
 A new kind of message that a machine of before refuses alone, as the projects of a runner (#1181),
 leaves the number: that machine says it so in its log, and nothing else of the link is lost.
 
+A field a build of before requires and this one no longer has is still said for it, and read by
+none here, rather than raising the number: a bot's home (#2072), gone since a bot has none, is said
+in a bot's scope carried by a call and in the light list of bots as the first project of its scope
+(that build takes it as covered, so it covers no more than the scope does), and a bot list or a
+scope of that build, which says one, is read here with it ignored. Bots exist only on 0.7 builds:
+raising the number would cut every 0.7 machine from every 0.6 one for a field 0.6 never had.
+
 Pair mode (#1146) raised it from 1 to 2: its frames and its changes (`hub`, `pair`, `role`,
 `look`) are ones a build of before cannot read, so that a device and a hub of different builds say
 to update rather than refuse each other's frames without saying why.
@@ -855,11 +862,18 @@ to update rather than refuse each other's frames without saying why.
   the client's connection is open: when the client leaves, the stream closes and the receiving
   machine ends its subscription and its forge watch, with or without a new event; its log says
   `the watch asked by <device> ended`.
-- **What the user sends to a machine that is off is refused**, never kept: a message, an answer to a
-  request, a new session. The client says so, with since when (`server is offline since 22:14`). A
-  message kept would arrive hours later, after the user forgot it. **One written exception: the
-  close of a session** ("One list of every machine"). A close cannot surprise anyone hours later:
-  it is kept, and sent when that machine links again.
+- **What the user writes to a machine that is off waits on the machine that sends it** (#2043,
+  the rule "Machines are one"; it said "refused, never kept" before): a message to a session or a
+  bot (`agent.send`, `bot.send`), signed by the user's device, is kept in the sending machine's
+  outbox and sent once the other links again, in order, 30 days at most, as a close is
+  (`MachineMessage::Write`). It is answered at once `{"waits": "server is offline since 22:14"}`,
+  and the window draws the message where it was written, marked `Queued · server is offline since
+  22:14`, until its record comes. The client names its delivery (`agent.send {delivery}`,
+  `user-<hex>`): the record is known by it, and a message sent twice is stored once; the receiver
+  also serves each kept message once. A message whose pictures travel before it (an upload) cannot
+  wait and is refused, as anything else the user sends there is (an answer to a request, a new
+  session), with since when. **The close of a session** ("One list of every machine") is kept the
+  same way.
 - **Paths are picked, not typed**, from the lists the machine gives, except where the user types one
   on purpose (`flottille --machine server project add ~/code/app`, which is that machine's path).
 - **Pictures** travel as bytes (`agent.send {images}`), in chunks when the message would not fit
@@ -1107,8 +1121,8 @@ messages, signed with its machine key, each naming the agent of its own that it 
 |---|---|
 | `launch` | Starts a session or a child for an agent of the sender (`agent_launch` with `machine`), judged by the receiving machine's gate ("A tree across machines"). |
 | `git` | Sends a bundle of a place's commits and its uncommitted work, or of a session's new commits on its way back ("What travels"). |
-| `deliver` | A delivery for the agent of the receiver that started that launch, of any kind its tree makes on one machine (a report, a question, an answer, a request forwarded, `session-turn-ended`, a child's news, an extension's result, as `design.md` §5.2–5.3 make them), its kind a short word. Or, its `launch` `stand-in`, what the sender's daemon delivered to the full stand-in there of an agent of the receiver, after a call that agent made there (its run's end or readiness, a service its run needs, its subscription, its vault ask's answer, #1605; the reminder that a request of it is still unanswered, #1739): delivered to that agent as a delivery of the receiver's own, the answer of a request excepted, which comes by its `request-<n>`. Taken from a runner only (only a runner runs agents, so only its stand-ins run, subscribe or ask the vault), and for an agent of the receiver's own, never a stand-in there. Refused: what the user or a parent here says (`user`, `parent`), and, as no child sends its parent one on one machine, what only the receiver's daemon makes for its own agent (`instructions`, `brief`, `launched`, `resume`, `handoff`, `mode`, `tools`, `reminder`, `children-status`, `quota-reset`, `workspace-base`, `unfollowed`). A reminder of what is unanswered (`unanswered`) is taken under `stand-in` only: the machine that holds a request reminds the agent that asked there. Under `stand-in` from the agent's own machine, `user-wrote` says the user wrote to that agent: the receiver's stand-in of it forgets what it waited on (an outside service's incident, `docs/tools.md`), nothing is delivered, and one with no such stand-in does nothing; the sender keeps one per machine and agent at most, sent to each runner, and drops it unsaid when it is refused or too old (#1786). |
-| `call` | Any call of an agent of the sender, aimed at the machine it runs on: `agent` the agent it addresses there, `launch` the launch that started it from the sender (empty for one it did not start), with the caller's `project`, `title`, `tree`, `mode` and `tools`. Played there through the very path of that machine's agents' calls, the caller its full stand-in ("Sessions of another machine"): no list of the tools that may cross. Beside them, the sender's daemon's own: `following` (whether a pilot still follows the session it leads there), the close of what its agent started when that agent ends (`agent_stop` saying why), and `session_losses`, which reads what a led session's workspace holds that is not saved for its pilot's End confirmation. A call of a machine of before names no project, mode nor tree for what its agent started there: those of the launch are taken. |
+| `deliver` | A delivery for the agent of the receiver that started that launch, of any kind its tree makes on one machine (a report, a question, an answer, a request forwarded, `session-turn-ended`, a child's news, an extension's result, as `design.md` §5.2–5.3 make them), its kind a short word. Or, its `launch` `stand-in`, what the sender's daemon delivered to the full stand-in there of an agent of the receiver, after a call that agent made there (its run's end or readiness, a service its run needs, its subscription, its vault ask's answer, #1605; the reminder that a request of it is still unanswered, #1739): delivered to that agent as a delivery of the receiver's own, the answer of a request excepted, which comes by its `request-<n>`. Taken from a runner only (only a runner runs agents, so only its stand-ins run, subscribe or ask the vault), and for an agent of the receiver's own, never a stand-in there. Refused: what the user or a parent here says (`user`, `parent`), and, as no child sends its parent one on one machine, what only the receiver's daemon makes for its own agent (`instructions`, `brief`, `launched`, `resume`, `handoff`, `remember`, `mode`, `tools`, `reminder`, `children-status`, `quota-reset`, `workspace-base`, `unfollowed`, `task-stale`). A reminder of what is unanswered (`unanswered`) is taken under `stand-in` only: the machine that holds a request reminds the agent that asked there. Under `stand-in` from the agent's own machine, `user-wrote` says the user wrote to that agent: the receiver's stand-in of it forgets what it waited on (an outside service's incident, `docs/tools.md`), nothing is delivered, and one with no such stand-in does nothing; the sender keeps one per machine and agent at most, sent to each runner, and drops it unsaid when it is refused or too old (#1786). |
+| `call` | Any call of an agent of the sender, aimed at the machine it runs on: `agent` the agent it addresses there, `launch` the launch that started it from the sender (empty for one it did not start), with the caller's `project`, `title`, `tree`, `mode` and `tools`, and, for a bot, `bot` (its `home`, `all` and `projects`): its scope, its leave there as here (`docs/bots.md`, "Its scope"), kept for its stand-in so that the scope's code judges its calls there. Played there through the very path of that machine's agents' calls, the caller its full stand-in ("Sessions of another machine"): no list of the tools that may cross. Beside them, the sender's daemon's own: `following` (whether a pilot still follows the session it leads there), the close of what its agent started when that agent ends (`agent_stop` saying why), and `session_losses`, which reads what a led session's workspace holds that is not saved for its pilot's End confirmation. A call of a machine of before names no project, mode nor tree for what its agent started there: those of the launch are taken. |
 | `capabilities` | What a runner offers: its projects, its agents signed in, its free slots ("Roles"). |
 | `share` | A vault entry or a connection the user shared, signed by their device ("Sharing"): `{"request", "entry", "secret"}`, the device's signed `vault.share` as the client wrote it, the entry's metadata, its secret; for a connection (`share_connection`), `{"request", "connection", "entries": [{"entry", "secret"}]}`, the signed `connection.share`, the declaration, and each entry the request names with its secret. |
 | `addresses` | Sent by a machine of before 2026-11-21, whose direct link was removed then: answered `{}` and ignored, so that it still links while the other machine is updated. No machine sends it since. |
@@ -1168,8 +1182,10 @@ local child's work; nothing moves your branch.*
   take back or send now), `agent.cancel`, `agent.rename`, `agent.quota_resume`,
   `agent.reload_tools`, `agent.resume` (its session is not kept for the user), and `agent.mode`
   (its mode is its session's, set on the machine of its parent's session: no switch here sets it
-  apart from its tree). The inactivity sweep never ends it (it ends with its parent), a review is
-  not asked for it, `session_title` is refused to it, and its report and failure are no
+  apart from its tree). `agent.pin` is refused for it in the same words as a child here (`only a
+  root session can be pinned`): it ends with its root. The inactivity sweep never ends it (it
+  ends with its parent), a review is not asked for it, `session_title` is refused to it, and its
+  report and failure are no
   notification or inbox entry of the user: they go to its parent. Its question to the user while
   its parent's machine is off stays the user's. It is subscribed to nothing automatically, and
   gets its brief again after a compaction, as a child does. A `led` or `handed` launch asked for by a
@@ -1889,12 +1905,17 @@ recreated.
   send (`agent.cancel`: the agent stays); a line above says the session works and what waits for
   the user. **A child's page has no composer**, no mode and no
   Stop; an ended session says it has ended in place of the composer.
+- **A root session's menu** (#1977): **Session actions** in the page's top bar opens a panel with
+  the switch "Stays open: never closed for inactivity" (`agent.pin`, `design.md` §5.7), whose
+  result is a toast; a child's page, and a viewer's, have no menu. A pinned session's row has the
+  pin after its words.
 - **A `viewer` reads only**: the page draws no composer, no pictures buttons, no answer (the
   ask card is read, its options are text), no Allow or Deny, no mode, no Stop, and says `View only`.
   That is the app's half: **the machine refuses a viewer's write too** (`Roles`, `read` and
   `drive`), which `remote_requests` and the catalogue's tests pin for each write this page makes.
 - **The core gained**, for the page: `follow` reads a page and the tree, `unfollow`, `older`, `send`
-  (checks the pictures' limits), `answer_ask`, `set_mode`, `image`; the conversation of the view
+  (checks the pictures' limits), `answer_ask`, `set_mode`, `pin`, `image`; a session carries
+  `pinned`; the conversation of the view
   state carries the title, the mode, `working`, `child`, `ended`, `more`, each entry's number and
   picture names, and the tree; a request carries the call line, its kind and class (`base`), what it
   says, the judge's sentence, every reason and forward, who asked and the warning; an ask carries each question with its options.
@@ -1910,7 +1931,9 @@ recreated.
   the side of the move, the dots and the option rows move their fill and ring (`PANEL`), the field
   of "Something else…" and the note unfold and fold; a refusal comes in on its card; the mode's
   fill and ink move (`PANEL`) and Full's turns to the alarm colour; Send and Stop cross-fade; the
-  attached pictures unfold in the composer and fold away; a picture fades in once read; the page
+  attached pictures unfold in the composer and fold away; the menu's icon fades and scales in, its
+  panel rises, the switch's track and thumb move (`PANEL`) and its row's fill fades when pressed,
+  a row's pin unfolds and fades in, folds away and fades out (`PANEL`); a picture fades in once read; the page
   and the banner for a shared picture come in and out as Settings does.
 
 **Needs you, as built (#1443).** The bottom bar has its three destinations, each an icon and a
@@ -1951,6 +1974,71 @@ top bar, a gear icon with its description; its page's Back is an arrow icon).
   pressed (`PRESS`); the line of an empty screen fades in once the last card has folded and out as
   one comes (`ENTER`, `HOVER`); the tab change cross-fades (`ENTER`, `HOVER`), and the selected
   tab's fill and ink, the icon's with them, move over `PANEL`.
+
+**The bots on the phone, as built (#1969).** The same bots as the window's (`docs/bots.md`), on
+the machine each runs on; "Machines are one": the phone asks that machine, as for a session.
+
+- **The core**: each runner's `bot.list` at its load, its own bots kept by their machine, those
+  it lists of another machine kept until that machine's own list says them; `bot.created` (the
+  list read again), `bot.updated`, `bot.state` and `bot.removed` keep them. The view state's
+  `bots` gives each its machine, id, name, look (a colour, an icon, a picture `bot_picture` reads
+  with `bot.show`, or a face: `face_head` and `face_colour`, #2027), state (`working`, `at_rest`, `offline`, and `offline` while its machine is not
+  linked), `default`, the questions it waits on (`waiting`) and `show_work`. Following a bot reads its page
+  (`agent.show`, `agent.tree`) and its tasks (`bot.tasks`), which `bot_task.changed` keeps: the
+  conversation carries `bot`, `tasks` (the open ones the oldest first, then the history; each
+  with its state said, its sessions and what each line says, `Sessions · 2 launched · 2 running`,
+  and `stuck_days` while it has not moved)
+  and `tasks_read`; its entries gain `task` (`bot.task_card`, drawn from the task as it is now) and
+  `dropped` (`bot.task_dropped`'s line), what it told (`agent.told`, an `agent` entry of its own)
+  and `work` (#2087): whether the entry is the bot's work, by the window's own rule
+  (`flottille_protocol::work`, which `Conversation::is_work` follows), never on a session's page. `send_bot` is `bot.send`, with the limits of `send`; an
+  ask of a bot's is answered with `answer_ask`, its id the agent. Its ⋯ (#2068) calls the
+  window's methods on the bot's machine: `bot_settings` (`bot.show`), `set_bot` (`bot.set`, only
+  what changed), `bot_notebook` (`bot.notebook`), `bot_memory` (`memory.list` of its entries) and
+  `remove_memory` (`memory.remove`), `remove_bot` (`bot.remove`).
+- **Sessions** starts with the **Bots** section, folded as a project is: a row per bot, its
+  avatar, its name and its state (`in a turn`, `at rest`, `offline`, and `· 1 waiting`); a tap
+  opens its page, an offline bot's too.
+- **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
+  "Its face"), still in its row and alive in its page's header, its expression following its
+  state (awake, thinking, asking, offline, loading). The phone's face and the window's are held
+  to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
+- **The app opens on the default bot's page** once its machine listed it, unless the user went
+  elsewhere first; with no default bot it opens on Needs you as before.
+- **The bot's page** is the session page with the bot's header (its avatar, its name, its state;
+  no mode, no tree), the light list of its open tasks above the messages (nothing when
+  there is none; a tap on a task unfolds its sessions, each opening its page on its machine; a task
+  that has not moved says `stuck for 4 days` under its line, as the window's does), its
+  task cards and drop lines in the conversation (a card's state and count are skeletons until the
+  tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send`.
+  Its work (#2087) is drawn only while its **Show its work** is on, as on the window: what it told,
+  the user's messages, its cards and Flottille's lines stay; a request stays where it came.
+- **Its ⋯** (#2068), the window's bot menu, for a controller: **Settings…** (its name, role, scope,
+  mode, tasks' days and compaction changed, its look, models and machine read), **Notebook** (read
+  only), **Tasks** (its history: done with the proof, dropped with why, from the tasks its page
+  read), **Memory** (its own entries, each removed after a confirmation), **Show its work** (a
+  switch, `bot.set`; its work unfolds and fades in, folds away and fades out, the lines around it
+  sliding), **Mark as default** and **Remove bot…** (the one confirmation, then the page
+  gives way). A viewer has no ⋯.
+- **Notifications**: a bot's question is a `question` notice naming the bot's id as its session,
+  by its kind and ids only, as the gate's requests are; a tap opens the bot's page.
+- **Motion**: a bot's row comes and goes with `animateItem`, its state's words and its mark
+  cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the task list unfolds with
+  its first task and folds away with its last, a task's line unfolds and fades in, folds away when
+  done or dropped, its title and state cross-fade, its chevron turns and its sessions unfold
+  (`PANEL`, `ENTER`); a session attached to a task unfolds and fades in under its line and on its
+  card, and folds away when it leaves; a card's changed lines cross-fade, its skeleton fades into
+  its words and its proof or reason unfolds; a picture fades in over the avatar's colour; another
+  page in the page's place (another bot, a session of a task) cross-fades in over the one leaving,
+  which stays drawn as it was and follows nothing (`PANEL`). A face blinks, glances and changes on the window's
+  curves (anticipation, overshoot); a new head morphs and a new colour eases in (`COVER`); a new
+  look cross-fades in over the one leaving (`PANEL`); with the system's animations off, an
+  expression is a still and a change jumps. The ⋯ fades and grows in from its corner and goes the
+  same way (`PANEL`), its entries' fill and ink fade as they are pressed (`HOVER`), its switch moves
+  (`PANEL`); its sheets rise and fall (`PANEL`), their read words cross-fade in over the loading
+  line (`HOVER`), a removed memory entry folds away, a refusal unfolds; a task's `stuck for` line
+  unfolds and folds away, its count cross-fading. The task words are
+  `flottille_protocol::words`, the window's own.
 
 ## Notifications
 
@@ -2997,8 +3085,10 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   most, masked and cut here as any answer of another machine; `unknown (on server)` when it is
   off, does not answer in time or cannot (a machine of before). A `following`, a
   `pilot-ended`, a `parent-stopped` or a `parent-failed` stop is taken only from the machine of the launch's
-  caller, never for a handed launch; a `following` only for a led one, its state `on`, `paused`
-  or `ended`. The light list does not name a pilot of another machine (its
+  caller, never for a handed launch; a `following` only for a led one, its state `on`, `paused`,
+  `ended`, or `removed` for a session a bot leads whose bot was removed: that machine releases it
+  as the bot's own machine releases one of its own (`docs/bots.md`, "The sessions it launches"),
+  saying nothing to it. The light list does not name a pilot of another machine (its
   `pilot` is a session of the same list): the message `pilots` says it beside the list, and
   every window draws it under its pilot ("One list of every machine", "Led from another
   machine").
@@ -3493,7 +3583,10 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   in the mode the launch took, its role the caller's choice (`worker` for a child, `lead` for a
   session by default). A child's first message is its brief; a session's says `agent <id> of
   <machine> started this session for the user with this message:` above the brief, never the
-  user's words.
+  user's words; a bot's, `"Ada" (agent <id> of <machine>) started …`. A bot's machine sends its
+  list of bots on the link, answered, before it forwards a launch or a call of a bot (#2049), so
+  the other machine always knows the bot by its name first: the session it starts works for that
+  bot, as on one machine.
 - Across machines (`crates/flottille/src/across.rs`), the session's machine sends the agent that
   started it a `deliver` (its id, the launch, that agent, the kind, the body, the urgency, whether
   the session ended with it), and that agent's machine sends a `call` (its id, the launch, the

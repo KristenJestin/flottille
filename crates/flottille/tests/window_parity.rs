@@ -190,6 +190,9 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("agent compact", Window(&["agent.compact"])),
     ("agent resume", Window(&["agent.resume"])),
     ("agent rename", Window(&["agent.rename"])),
+    // "Stays open: never closed for inactivity" in the session's menus.
+    ("agent pin", Window(&["agent.pin"])),
+    ("agent unpin", Window(&["agent.pin"])),
     ("agent detach", Window(&["agent.detach"])),
     ("agent options", Window(&["agent.options"])),
     ("agent mode", Window(&["agent.mode"])),
@@ -197,6 +200,17 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("agent tree", Window(&["agent.tree"])),
     // ── What reaches you ─────────────────────────────────────────────────────────────────────
     // The bell and the sessions that need an answer say what `inbox` lists.
+    // ── Bots: the sidebar's Bots section, New bot, a bot's page and its ⋯ settings ───────────
+    ("bot list", Window(&["bot.list"])),
+    ("bot show", Window(&["bot.show"])),
+    ("bot create", Window(&["bot.create"])),
+    ("bot send", Window(&["bot.send"])),
+    ("bot set", Window(&["bot.set"])),
+    ("bot remove", Window(&["bot.remove"])),
+    (
+        "bot face",
+        Script("draws a bot's face as an image for another program: the window draws it live"),
+    ),
     // ── Routines: the Routines tab of a project ──────────────────────────────────────────────
     ("routine add", Window(&["routine.add"])),
     ("routine list", Window(&["routine.list"])),
@@ -208,7 +222,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("routine remove", Window(&["routine.remove"])),
     // ── The memory ───────────────────────────────────────────────────────────────────────────
     // A project's Memory tab: its list, an entry's row unfolded, New entry, and the row's Edit,
-    // Move, Remove… and Pin.
+    // Move, Remove… and Pin. A bot's own memory (`--bot`) is its page's ⋯ → Memory: the same list
+    // and actions, through the same methods, asked of the bot's machine.
     ("memory list", Window(&["memory.list"])),
     ("memory show", Window(&["memory.show"])),
     ("memory write", Window(&["memory.write"])),
@@ -374,7 +389,7 @@ fn every_cli_command_has_its_place_in_the_window() {
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        scripts <= 12,
+        scripts <= 13,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }

@@ -145,6 +145,8 @@ struct JustStarted {
 pub enum Selection {
     Project(String),
     Session(String),
+    /// A bot's page, its conversation (`docs/bots.md`).
+    Bot(String),
     Settings,
     /// A project's own settings.
     ProjectSettings(String),
@@ -240,7 +242,17 @@ const QUOTE_KEYS: Modifiers = Modifiers {
     function: false,
 };
 
+/// A bot's status as its marks show it: the state they follow, the icon of its row and the one
+/// of its page's header.
+struct BotMarks {
+    status: Entity<Status>,
+    row: Entity<crate::state::StateIcon>,
+    page: Entity<crate::state::StateIcon>,
+}
+
 pub struct Shell {
+    /// How many times it was rendered: a scenario counts what a face that lives costs.
+    renders: usize,
     /// What the window tells the daemon of itself: focused or not, and the session it shows.
     presence: crate::presence::Presence,
     seen: Arc<Seen>,
@@ -423,6 +435,35 @@ pub struct Shell {
     run_params: Entity<crate::run_params::RunParams>,
     /// The dialog that makes a group of projects.
     group_form: Entity<GroupName>,
+    /// The sidebar's Bots section, the dialog that makes a bot, a bot's settings and its notebook.
+    bots_section: Entity<crate::bots::BotsSection>,
+    new_bot: Entity<crate::bots::NewBot>,
+    bot_settings: Entity<crate::bots::BotSettings>,
+    bot_notebook: Entity<crate::bots::BotNotebook>,
+    bot_memory: Entity<crate::bots::BotMemory>,
+    /// A bot's task history, from its page's "⋯".
+    bot_task_history: Entity<crate::bot_tasks::TaskHistory>,
+    /// Each bot's state, as its page reads it, and its picture once read.
+    bot_statuses: HashMap<String, Entity<Status>>,
+    bot_pictures: HashMap<String, Arc<gpui_kit::Image>>,
+    /// The ⋯ menu of each bot's page, and the menu of its row, each with the count of routines
+    /// it says: a new count builds it again.
+    bot_menus: HashMap<String, (usize, Entity<gpui_design_system::Menu>)>,
+    bot_row_menus: HashMap<String, (usize, Entity<gpui_design_system::Menu>)>,
+    /// The projects of each bot's routines, as its machine listed them: their count is its
+    /// menus' (#2042).
+    bot_routines: HashMap<String, Vec<String>>,
+    /// Each bot's status as its row and its page's header mark it, and their two icons.
+    bot_marks: HashMap<String, BotMarks>,
+    /// Each removal asked, by the bot's id: its name and what opens after it, taken as it was
+    /// asked, so that a read of the bots in between changes neither.
+    bot_removals: HashMap<String, (String, Option<Selection>)>,
+    /// Whether the default bot was opened, as the window opens: once.
+    default_bot_opened: bool,
+    /// The bots whose picture was asked for.
+    bot_pictures_asked: HashSet<String>,
+    /// The bot just made, opened once the list has it.
+    bot_to_open: Option<String>,
     /// The user's order and groups of projects.
     arrangement: Arrangement,
     /// The quick switcher (Ctrl K): sessions, projects and actions found by what is typed.
@@ -1074,6 +1115,15 @@ impl Shell {
             let this = this.clone();
             cx.new(|cx| GroupName::new(this, window, cx))
         };
+        let bots_section = cx.new(|_| crate::bots::BotsSection::new(this.clone()));
+        let new_bot = {
+            let this = this.clone();
+            cx.new(|cx| crate::bots::NewBot::new(this, window, cx))
+        };
+        let bot_settings = {
+            let this = this.clone();
+            cx.new(|cx| crate::bots::BotSettings::new(this, window, cx))
+        };
         let focus = cx.focus_handle();
         modals.update(cx, |modals, _| modals.fallback(focus.clone()));
         // A dialog opened or closed draws the shell again: the overlays open are said as it is
@@ -1118,6 +1168,7 @@ impl Shell {
             session: None,
         });
         let mut shell = Self {
+            renders: 0,
             presence,
             seen,
             restart: Arc::new(|| {
@@ -1209,6 +1260,22 @@ impl Shell {
             rename,
             run_params,
             group_form,
+            bots_section,
+            new_bot,
+            bot_settings,
+            bot_notebook: cx.new(|_| crate::bots::BotNotebook::new()),
+            bot_memory: cx.new(|_| crate::bots::BotMemory::new()),
+            bot_task_history: cx.new(|_| crate::bot_tasks::TaskHistory::new()),
+            bot_statuses: HashMap::new(),
+            bot_pictures: HashMap::new(),
+            bot_menus: HashMap::new(),
+            bot_row_menus: HashMap::new(),
+            bot_routines: HashMap::new(),
+            bot_marks: HashMap::new(),
+            bot_removals: HashMap::new(),
+            default_bot_opened: false,
+            bot_pictures_asked: HashSet::new(),
+            bot_to_open: None,
             arrangement: Arrangement::default(),
             switcher,
             extensions,
@@ -2097,6 +2164,7 @@ impl Shell {
     /// the page they were opened from, and Settings the machine chosen in it.
     fn machine_of(&self, selection: &Selection, cx: &App) -> Option<String> {
         match selection {
+            Selection::Bot(id) => self.snapshot.bot(id).and_then(|bot| bot.machine.clone()),
             Selection::Session(id) => self
                 .snapshot
                 .elsewhere(id)
@@ -2797,7 +2865,7 @@ impl Shell {
     }
 
     /// The names of the projects the window holds, in the order the daemon lists them.
-    fn project_names(&self) -> Vec<String> {
+    pub(crate) fn project_names(&self) -> Vec<String> {
         self.snapshot
             .projects
             .iter()
@@ -3352,6 +3420,9 @@ impl Shell {
             self.session_page = Some(kept.clone());
             return Some(kept);
         }
+        if let Some(bot) = self.snapshot.bot(id).cloned() {
+            return Some(self.bot_page(bot, status.clone(), window, cx));
+        }
         let (project, started_by, led_by, child_of, folder) = match self.snapshot.session(id) {
             Some(session) => {
                 let project = session.project.clone();
@@ -3669,6 +3740,26 @@ impl Shell {
         cx.notify();
     }
 
+    /// "Stays open: never closed for inactivity" in a session's row: pins it, or unpins a pinned
+    /// one, on the row's machine under its id there, as `rename_of` renames it; the result is a
+    /// toast.
+    pub fn pin_of(&mut self, row: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.snapshot.session(row).or(self.snapshot.elsewhere(row));
+        let Some(pinned) = found.map(|found| found.pinned) else {
+            return;
+        };
+        let machine = self.machine_of(&Selection::Session(row.to_owned()), cx);
+        self.ensure_pages(machine.as_deref(), window, cx);
+        self.perform_on(
+            machine.as_deref(),
+            Command::Pin {
+                session: self.agent_of(row),
+                pinned: !pinned,
+            },
+        );
+        cx.notify();
+    }
+
     /// "Resume" in an ended session's row.
     pub fn resume_of(&mut self, session: &str, cx: &mut Context<Self>) {
         self.sidebar
@@ -3811,6 +3902,11 @@ impl Shell {
     ) -> Option<&Entity<ProjectNode>> {
         self.gone
             .get(&(name.to_owned(), machine.map(str::to_owned)))
+    }
+
+    /// The name of this machine among the user's, once its daemon said it.
+    pub fn this_machine(&self, cx: &App) -> Option<String> {
+        self.machines.read(cx).machines()?.this.clone()
     }
 
     pub fn session(&self, id: &str) -> Option<&Entity<SessionRow>> {
@@ -4288,6 +4384,7 @@ impl Shell {
             &update,
             Update::Disconnected(..)
                 | Update::StoreUpdating(_)
+                | Update::Finishing(_)
                 | Update::NotAnswering(_)
                 | Update::Session {
                     update: crate::session_link::SessionUpdate::Ghost(_),
@@ -4335,12 +4432,21 @@ impl Shell {
             Update::Disconnected(..) => {
                 self.set_online(false, cx);
                 self.set_updating(false, cx);
+                self.set_finishing(false, cx);
                 self.waiting_for_the_daemon(false, cx);
                 self.texts_due = true;
             }
             Update::StoreUpdating(_) => {
                 self.set_online(false, cx);
                 self.set_updating(true, cx);
+                self.set_finishing(false, cx);
+                self.waiting_for_the_daemon(false, cx);
+                self.texts_due = true;
+            }
+            Update::Finishing(_) => {
+                self.set_online(false, cx);
+                self.set_updating(false, cx);
+                self.set_finishing(true, cx);
                 self.waiting_for_the_daemon(false, cx);
                 self.texts_due = true;
             }
@@ -4352,11 +4458,13 @@ impl Shell {
             Update::Snapshot(snapshot, _) => {
                 self.set_online(true, cx);
                 self.set_updating(false, cx);
+                self.set_finishing(false, cx);
                 self.waiting_for_the_daemon(false, cx);
                 self.main.update(cx, |main, cx| main.set_read(cx));
                 self.read = Some(snapshot.clone());
                 let snapshot = self.with_elsewhere(snapshot, cx);
                 self.show(snapshot, window, cx);
+                self.sync_bots(window, cx);
                 if let Some((page, tab)) = self.reopen.take()
                     && (page == Selection::WhatsNew || self.page_of(&page, cx) != Page::Empty)
                 {
@@ -4487,6 +4595,17 @@ impl Shell {
             Update::Routines { project } => {
                 if let Some(routines) = self.project_routines_of(&project, cx) {
                     routines.update(cx, |routines, cx| routines.changed(cx));
+                }
+                // A bot's settings open list its routines as they are now.
+                if let Some(id) = self.bot_settings.read(cx).bot_id().map(str::to_owned) {
+                    let machine = self.snapshot.bot(&id).and_then(|bot| bot.machine.clone());
+                    self.ask_bot(
+                        "routine.list",
+                        serde_json::json!({}),
+                        crate::bots::Then::Routines(id),
+                        machine,
+                        cx,
+                    );
                 }
             }
             Update::Memory {
@@ -4871,6 +4990,19 @@ impl Shell {
                     None => gpui_design_system::Toast::success("Session renamed"),
                     Some(why) => {
                         gpui_design_system::Toast::failure("Session not renamed").detail(why)
+                    }
+                },
+                cx,
+            ),
+            Outcome::Pinned { pinned, refused } => gpui_design_system::toast(
+                match (pinned, refused) {
+                    (true, None) => gpui_design_system::Toast::success(crate::session::PINNED),
+                    (false, None) => gpui_design_system::Toast::success(crate::session::UNPINNED),
+                    (true, Some(why)) => {
+                        gpui_design_system::Toast::failure("Session not pinned").detail(why)
+                    }
+                    (false, Some(why)) => {
+                        gpui_design_system::Toast::failure("Session not unpinned").detail(why)
                     }
                 },
                 cx,
@@ -5465,6 +5597,10 @@ impl Shell {
             } => self
                 .services
                 .update(cx, |page, cx| page.tunnels_answered(then, answer, cx)),
+            Outcome::Asked {
+                then: crate::extensions::Then::Bot(then),
+                answer,
+            } => self.bot_answered(then, answer, window, cx),
             Outcome::Asked { then, answer } => {
                 let page = match &then {
                     crate::extensions::Then::Specs(specs) => specs.for_page(),
@@ -5979,6 +6115,12 @@ impl Shell {
                     memory.update(cx, |memory, cx| memory.answered(then, answer, cx));
                 }
             }
+            crate::memory::Then::Bot(bot, then) => {
+                if let Some(tab) = self.bot_memory.read(cx).tab_of(&bot) {
+                    tab.update(cx, |tab, cx| tab.answered(then, answer, window, cx));
+                }
+                return;
+            }
             crate::memory::Then::Session(session, then) => {
                 if let Some(page) = self.main.read(cx).session_page().cloned()
                     && page.read(cx).id() == session
@@ -6041,6 +6183,14 @@ impl Shell {
             if name == "memory.settings_changed" && project.is_none_or(|project| project == shown) {
                 let memory = page.read(cx).memory().clone();
                 memory.update(cx, |memory, cx| memory.read(cx));
+            }
+        }
+        // A bot's own memory open reads its entries again when one of them changes, and its notes
+        // waiting when a note is taken, filed or held back.
+        if let Some(tab) = self.bot_memory.read(cx).tab() {
+            tab.update(cx, |tab, cx| tab.notes_changed(name, cx));
+            if tab.read(cx).owner().bot() == data["bot"].as_str() {
+                tab.update(cx, |tab, cx| tab.changed(name, data, cx));
             }
         }
         self.memory_of_sessions(name, data, cx);
@@ -6506,6 +6656,27 @@ impl Shell {
         }
     }
 
+    /// Shows a session of the machine `machine` (`None`: this one): one of another machine than
+    /// this one is its row there, `<id>@<machine>`, as the sidebar opens it.
+    pub fn show_session_on(
+        &mut self,
+        id: &str,
+        machine: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = self
+            .machines
+            .read(cx)
+            .machines()
+            .and_then(|read| read.this.clone());
+        let row = match machine.filter(|machine| Some(*machine) != this.as_deref()) {
+            Some(machine) => crate::model::elsewhere_id(machine, id),
+            None => id.to_owned(),
+        };
+        self.show_session(&row, window, cx);
+    }
+
     /// The page shown, named for [`Shell::reopen`]: `session:<id>`, `project:<name>`,
     /// `settings:<tab>`, `project-settings:<name>`, `spec:<n>:<project>`, `services`. What's new
     /// is a dialog over the page, never the page shown: `whats-new` is a name `reopen` takes (it
@@ -6513,6 +6684,7 @@ impl Shell {
     pub fn page_name(&self, cx: &gpui_kit::App) -> Option<String> {
         Some(match self.selected.as_ref()? {
             Selection::Session(id) => format!("session:{id}"),
+            Selection::Bot(id) => format!("bot:{id}"),
             Selection::Project(name) => format!("project:{name}"),
             Selection::Settings => format!("settings:{}", self.settings.read(cx).tab()),
             Selection::ProjectSettings(name) => format!("project-settings:{name}"),
@@ -6641,6 +6813,13 @@ impl Shell {
         if self.top.read(cx).updating != updating {
             self.top
                 .update(cx, |top, cx| top.set_updating(updating, cx));
+        }
+    }
+
+    fn set_finishing(&mut self, finishing: bool, cx: &mut Context<Self>) {
+        if self.top.read(cx).finishing != finishing {
+            self.top
+                .update(cx, |top, cx| top.set_finishing(finishing, cx));
         }
     }
 
@@ -6787,6 +6966,7 @@ impl Shell {
                     session.started_by.as_deref().filter(|_| there.is_none()),
                     cx,
                 );
+                row.set_pinned(session.pinned, cx);
             });
             marks.extend(session.mark);
             shown.push(row.clone());
@@ -7173,9 +7353,17 @@ impl Shell {
             self.forms
                 .retain(|name, _| snapshot.projects.iter().any(|p| &p.name == name));
         }
+        // A bot's page is a conversation too: its composer and its dock are kept as a session's.
         let in_list = |id: &String| {
             snapshot.sessions.iter().any(|s| &s.id == id)
                 || snapshot.elsewhere.iter().any(|s| &s.id == id)
+                || snapshot.bots.iter().any(|bot| {
+                    // Another machine's bot's composer is kept under its id there.
+                    &bot.id == id
+                        || bot.machine.as_ref().is_some_and(|machine| {
+                            crate::model::elsewhere_id(machine, &bot.id) == *id
+                        })
+                })
         };
         // Listed, a session just started is a session as any other.
         if self.just_started.as_ref().is_some_and(|s| in_list(&s.row)) {
@@ -7395,8 +7583,10 @@ impl Shell {
 
     /// Tells the daemon whether this window is focused and which session it shows.
     fn tell_window_presence(&self, window: &Window) {
+        // A bot's page is its conversation in sight: its requests ring no toast over its rail.
         let session = match &self.selected {
             Some(Selection::Session(id)) => Some(id.clone()),
+            Some(Selection::Bot(id)) => self.bot_session(id),
             _ => None,
         };
         self.presence.tell(crate::presence::State {
@@ -7506,22 +7696,50 @@ impl Shell {
                     None => snapshot.session(id),
                     Some(_) => snapshot.elsewhere(id),
                 });
+                // A bot's question is grouped under the bot: its avatar and its name.
+                let bot = item
+                    .session
+                    .as_deref()
+                    .and_then(|id| snapshot.bot_of_session(machine, id))
+                    .cloned();
                 let mut title = found
                     .map(|s| match &s.started_by {
                         Some(by) => format!("{} · started by {by}", s.title),
                         None => s.title.clone(),
                     })
+                    .or_else(|| bot.as_ref().map(|bot| bot.name.clone()))
                     .unwrap_or_else(|| "Flottille".to_owned());
-                if let Some(machine) = machine {
+                if let Some(machine) = machine
+                    && bot.is_none()
+                {
                     title = format!("{title} · on {machine}");
                 }
                 BellRow {
                     project: found.map(|s| s.project.clone()).unwrap_or_default(),
                     item,
                     title,
+                    bot,
                 }
             })
             .collect();
+        // Each bot needs the user while one of its questions or held requests waits for them,
+        // every machine's bell read: its row and its header say it, its face asks.
+        let mut questions: std::collections::HashMap<String, usize> = Default::default();
+        for row in rows.iter().filter(|row| {
+            flottille_core::notification::NEEDS_YOU.contains(&row.item.kind.as_str())
+                && !row.item.resolved
+                && row.bot.is_some()
+        }) {
+            if let Some(bot) = &row.bot {
+                *questions.entry(bot.id.clone()).or_default() += 1;
+            }
+        }
+        if let Some(page) = self.session_page.clone() {
+            let waiting = questions.get(page.read(cx).id()).is_some_and(|n| *n > 0);
+            page.update(cx, |page, cx| page.set_bot_waiting(waiting, cx));
+        }
+        self.bots_section
+            .update(cx, |section, cx| section.set_questions(questions, cx));
         let counts = self
             .bells
             .values()
@@ -7532,13 +7750,34 @@ impl Shell {
         if self.top.read(cx).counts() != counts {
             self.top.update(cx, |top, cx| top.set_counts(counts, cx));
         }
-        if self.bell.read(cx).rows != rows {
-            self.bell.update(cx, |bell, cx| bell.set(rows, counts, cx));
+        // A bot's picture read or changed redraws the avatar its group heads with.
+        let pictures = self.bot_pictures.clone();
+        let drawn = &self.bell.read(cx).pictures;
+        let pictured = drawn.len() != pictures.len()
+            || pictures.iter().any(|(id, picture)| {
+                drawn
+                    .get(id)
+                    .is_none_or(|drawn| !Arc::ptr_eq(drawn, picture))
+            });
+        if self.bell.read(cx).rows != rows || pictured {
+            self.bell
+                .update(cx, |bell, cx| bell.set(rows, counts, pictures, cx));
         } else if self.bell.read(cx).counts != counts {
             self.bell.update(cx, |bell, cx| bell.set_counts(counts, cx));
         }
         // What arrives in the session that is open stays unread: the window may be open with
         // nobody looking. Opening the session, its row or "Mark all read" reads it.
+        // What waits for the user changes the bots' status.
+        self.mark_bots(cx);
+    }
+
+    /// The session a bot's conversation is told by, on whichever machine it runs.
+    fn bot_session(&self, id: &str) -> Option<String> {
+        let bot = self.snapshot.bot(id)?;
+        Some(match &bot.machine {
+            None => id.to_owned(),
+            Some(machine) => crate::model::elsewhere_id(machine, id),
+        })
     }
 
     /// Asks the daemon to mark a session's unread notifications read, once for each.
@@ -8108,6 +8347,23 @@ impl Shell {
         self.history.show_tab(project, Some(PageTab::Routines));
     }
 
+    /// Opens the page of the routine `id` of `project`: a row of a bot's routines asks it.
+    pub fn open_routine(
+        &mut self,
+        project: &str,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(Selection::Project(project.to_owned()), window, cx);
+        if let Some(page) = self.main.read(cx).project_page().cloned()
+            && page.read(cx).name() == project
+        {
+            page.update(cx, |page, cx| page.show_routine(id, cx));
+        }
+        self.history.show_tab(project, Some(PageTab::Routines));
+    }
+
     /// Opens a project's page on its Routines tab: its group in the sidebar asks it (#1893).
     pub fn open_routines(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open(Selection::Project(project.to_owned()), window, cx);
@@ -8440,6 +8696,13 @@ impl Shell {
                 row.update(cx, |row, cx| row.set_selected(selected, cx));
             }
         }
+        // A bot's row as soon as its page opens, not at the next read of the bots.
+        let bot = match &self.selected {
+            Some(Selection::Bot(id)) => Some(id.clone()),
+            _ => None,
+        };
+        self.bots_section
+            .update(cx, |section, cx| section.set_selected(bot, cx));
     }
 
     fn show_selection(
@@ -8477,6 +8740,12 @@ impl Shell {
             if self.news.remove(id).is_some() {
                 self.ring(cx);
             }
+        }
+        // So are a bot's, whose page is its conversation, on whichever machine it runs.
+        if let Selection::Bot(id) = &selection
+            && let Some(session) = self.bot_session(id)
+        {
+            self.read_session(&session);
         }
         // Opened, the page reads the providers again: the file is the user's to edit by hand.
         let tab = self.selected_on.as_ref().map(|(_, tab)| *tab);
@@ -8604,6 +8873,17 @@ impl Shell {
     /// The page of what is selected, as the daemon last gave it.
     fn page_of(&self, selection: &Selection, cx: &App) -> Page {
         match selection {
+            // A bot's page is its conversation, drawn by a session's page with the bot's header.
+            Selection::Bot(id) => match (self.snapshot.bot(id), self.bot_statuses.get(id)) {
+                (Some(bot), Some(status)) => Page::Session {
+                    id: id.clone(),
+                    title: bot.name.clone(),
+                    header: bot.name.clone(),
+                    place: None,
+                    status: status.clone(),
+                },
+                _ => Page::Empty,
+            },
             Selection::Settings => Page::Settings,
             Selection::Services => Page::Services,
             // A dialog over the page, never a page.
@@ -8858,6 +9138,8 @@ impl Shell {
         let project = match &self.selected {
             Some(Selection::Project(name)) => Some(name.clone()),
             Some(Selection::Session(id)) => self.snapshot.session(id).map(|s| s.project.clone()),
+            // A bot has no project: the first shown is the composer's.
+            Some(Selection::Bot(_)) => None,
             Some(Selection::ProjectSettings(name)) => Some(name.clone()),
             Some(Selection::Spec { project, .. }) => Some(project.clone()),
             Some(Selection::Settings | Selection::Services | Selection::WhatsNew) | None => None,
@@ -8947,6 +9229,16 @@ impl Shell {
         if let Some(link) = &item.link {
             self.open_link(link);
         }
+        // A bot's question opens the bot's page, its conversation, where its card is.
+        if let Some(bot) = item
+            .session
+            .as_deref()
+            .and_then(|session| self.snapshot.bot_of_session(machine.as_deref(), session))
+        {
+            let id = bot.id.clone();
+            self.open(Selection::Bot(id), window, cx);
+            return;
+        }
         // Another machine's: its session opens on that machine's page, which reads it there.
         if let Some(machine) = machine {
             match item.session {
@@ -9009,6 +9301,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
         let _frame = crate::timings::frame("shell", cx);
         // A hold whose connection was lost while its dialog stays open is taken again; one whose
         // dialog went with its page (a project removed, a machine gone) is let go.
@@ -9176,6 +9469,11 @@ impl Render for Shell {
             .child(self.add_project.clone())
             .child(self.rename.clone())
             .child(self.group_form.clone())
+            .child(self.new_bot.clone())
+            .child(self.bot_settings.clone())
+            .child(self.bot_notebook.clone())
+            .child(self.bot_memory.clone())
+            .child(self.bot_task_history.clone())
             .child(self.switcher.clone())
             .when(bell_drawn, |d| {
                 let scrim = div()
@@ -9211,6 +9509,9 @@ pub struct TopBar {
     online: bool,
     /// While offline: the daemon migrates its store, and the bar says so.
     updating: bool,
+    /// While offline: the daemon finishes before it goes and a new one starts after it, and the
+    /// bar says so.
+    finishing: bool,
     menu: bool,
     /// The update's button, left of Search, and its panel.
     update: Entity<UpdateBar>,
@@ -9224,6 +9525,7 @@ impl TopBar {
             counts: (0, 0),
             online: true,
             updating: false,
+            finishing: false,
             menu: false,
         }
     }
@@ -9247,6 +9549,11 @@ impl TopBar {
         self.updating
     }
 
+    /// Whether the bar says the daemon finishes before a new one starts.
+    pub fn finishing(&self) -> bool {
+        self.finishing
+    }
+
     fn set_counts(&mut self, counts: (usize, usize), cx: &mut Context<Self>) {
         if self.counts != counts {
             self.counts = counts;
@@ -9264,6 +9571,13 @@ impl TopBar {
     fn set_updating(&mut self, updating: bool, cx: &mut Context<Self>) {
         if self.updating != updating {
             self.updating = updating;
+            cx.notify();
+        }
+    }
+
+    fn set_finishing(&mut self, finishing: bool, cx: &mut Context<Self>) {
+        if self.finishing != finishing {
+            self.finishing = finishing;
             cx.notify();
         }
     }
@@ -9356,6 +9670,8 @@ impl Render for TopBar {
                 (!self.online).then(|| {
                     SharedString::from(if self.updating {
                         "Updating the store…"
+                    } else if self.finishing {
+                        "Restarting in a moment…"
                     } else {
                         "reconnecting…"
                     })
@@ -9430,6 +9746,8 @@ pub struct BellRow {
     /// session's.
     pub title: String,
     pub project: String,
+    /// The bot whose question it is: its group heads with the bot's avatar.
+    pub bot: Option<crate::model::Bot>,
 }
 
 /// The unread counts said apart: `2 need you · 5 new`; the fallback when nothing is unread.
@@ -9450,6 +9768,7 @@ enum Entry {
         title: String,
         project: String,
         unread: usize,
+        bot: Option<crate::model::Bot>,
     },
     Row(BellRow),
 }
@@ -9489,6 +9808,7 @@ fn grouped(rows: &[BellRow]) -> Vec<(String, Entry)> {
                 title: first.title.clone(),
                 project: first.project.clone(),
                 unread: rows.iter().filter(|row| !row.item.read).count(),
+                bot: first.bot.clone(),
             },
         ));
         for row in rows {
@@ -9519,6 +9839,8 @@ pub struct BellList {
     shell: WeakEntity<Shell>,
     rows: Vec<BellRow>,
     counts: (usize, usize),
+    /// The bots' pictures, for the avatar that heads a bot's group.
+    pictures: std::collections::HashMap<String, Arc<gpui_kit::Image>>,
     list: Listing<Entry>,
     open: bool,
     /// What the daemon says of what rings, for the panel's Do not disturb.
@@ -9533,6 +9855,7 @@ impl BellList {
             shell,
             rows: Vec::new(),
             counts: (0, 0),
+            pictures: Default::default(),
             list: Listing::default(),
             open: false,
             settings: None,
@@ -9559,9 +9882,16 @@ impl BellList {
         self.settings.as_ref().map(|settings| settings.dnd_on)
     }
 
-    fn set(&mut self, rows: Vec<BellRow>, counts: (usize, usize), cx: &mut Context<Self>) {
+    fn set(
+        &mut self,
+        rows: Vec<BellRow>,
+        counts: (usize, usize),
+        pictures: std::collections::HashMap<String, Arc<gpui_kit::Image>>,
+        cx: &mut Context<Self>,
+    ) {
         self.rows = rows;
         self.counts = counts;
+        self.pictures = pictures;
         cx.notify();
     }
 
@@ -9686,81 +10016,96 @@ impl Render for BellList {
                         header_shell.update(cx, |shell, _| shell.read_all()).ok();
                     }),
             );
-        let rows: Vec<AnyElement> =
-            self.list
-                .rows()
-                .map(|row| {
-                    let content = match row.value {
-                        Entry::Group {
-                            session,
-                            title,
-                            project,
-                            unread,
-                        } => {
-                            let key = session.as_deref().unwrap_or("flottille");
-                            let faded = fade(
-                                ElementId::Name(format!("bell-group-{key}-unread").into()),
-                                *unread > 0,
-                                HOVER,
-                                window,
-                                cx,
-                            );
-                            div()
-                                .id(bell_group_id(key))
-                                .px(space::SM)
-                                .pt(space::MD)
-                                .pb(space::XS)
-                                .flex()
-                                .items_baseline()
-                                .gap(space::SM)
-                                .min_w_0()
-                                .child(
+        let rows: Vec<AnyElement> = self
+            .list
+            .rows()
+            .map(|row| {
+                let content = match row.value {
+                    Entry::Group {
+                        session,
+                        title,
+                        project,
+                        unread,
+                        bot,
+                    } => {
+                        let key = session.as_deref().unwrap_or("flottille");
+                        let faded = fade(
+                            ElementId::Name(format!("bell-group-{key}-unread").into()),
+                            *unread > 0,
+                            HOVER,
+                            window,
+                            cx,
+                        );
+                        div()
+                            .id(bell_group_id(key))
+                            .px(space::SM)
+                            .pt(space::MD)
+                            .pb(space::XS)
+                            .flex()
+                            .items_baseline()
+                            .gap(space::SM)
+                            .min_w_0()
+                            .when_some(bot.as_ref(), |d, bot| {
+                                let picture = self.pictures.get(&bot.id).cloned();
+                                d.child(
                                     div()
-                                        .id(bell_group_title_id(key))
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(px(12.5))
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .text_color(mix(p.mute, p.text, faded))
-                                        .aria_label(SharedString::from(title.clone()))
-                                        .child(SharedString::from(title.clone()))
+                                        .id(ElementId::Name(
+                                            format!("bell-group-{key}-avatar").into(),
+                                        ))
+                                        .flex_none()
+                                        .self_center()
+                                        .child(crate::bots::avatar(bot, 14., picture, window, cx))
                                         .test_support(),
                                 )
-                                .when(!project.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(px(11.))
-                                            .text_color(p.faint)
-                                            .child(SharedString::from(project.clone())),
-                                    )
-                                })
-                                .test_support()
-                                .into_any_element()
-                        }
-                        Entry::Row(BellRow { item, .. }) => {
-                            let shell = self.shell.clone();
-                            let key = item.key.clone();
-                            // Read or unread moves: the ink and the fill fade over `HOVER`.
-                            let unread = fade(
-                                ElementId::Name(format!("bell-{}-unread", item.key).into()),
-                                !item.read,
-                                HOVER,
-                                window,
-                                cx,
-                            );
-                            // Answered, its glyph gives way to a check: the two cross-fade.
-                            let done = fade(
-                                ElementId::Name(format!("bell-{}-resolved", item.key).into()),
-                                item.resolved,
-                                HOVER,
-                                window,
-                                cx,
-                            );
-                            let ink = mix(p.faint, p.acc, unread);
-                            let leading = div()
+                            })
+                            .child(
+                                div()
+                                    .id(bell_group_title_id(key))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(mix(p.mute, p.text, faded))
+                                    .aria_label(SharedString::from(title.clone()))
+                                    .child(SharedString::from(title.clone()))
+                                    .test_support(),
+                            )
+                            .when(!project.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.))
+                                        .text_color(p.faint)
+                                        .child(SharedString::from(project.clone())),
+                                )
+                            })
+                            .test_support()
+                            .into_any_element()
+                    }
+                    Entry::Row(BellRow { item, .. }) => {
+                        let shell = self.shell.clone();
+                        let key = item.key.clone();
+                        // Read or unread moves: the ink and the fill fade over `HOVER`.
+                        let unread = fade(
+                            ElementId::Name(format!("bell-{}-unread", item.key).into()),
+                            !item.read,
+                            HOVER,
+                            window,
+                            cx,
+                        );
+                        // Answered, its glyph gives way to a check: the two cross-fade.
+                        let done = fade(
+                            ElementId::Name(format!("bell-{}-resolved", item.key).into()),
+                            item.resolved,
+                            HOVER,
+                            window,
+                            cx,
+                        );
+                        let ink = mix(p.faint, p.acc, unread);
+                        let leading =
+                            div()
                                 .relative()
                                 .size(px(14.))
                                 .child(div().absolute().inset_0().opacity(1. - done).child(
@@ -9774,59 +10119,59 @@ impl Render for BellList {
                                         .child(icon(Icon::Check).size(px(14.)).text_color(ink)),
                                 )
                                 .into_any_element();
-                            let line = |id: ElementId, text: &str, ink| {
-                                div()
-                                    .id(id)
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.))
-                                    .text_color(ink)
-                                    .aria_label(SharedString::from(text.to_owned()))
-                                    .child(SharedString::from(text.to_owned()))
-                                    .test_support()
-                            };
-                            let below = div()
+                        let line = |id: ElementId, text: &str, ink| {
+                            div()
+                                .id(id)
                                 .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .when(!item.detail.is_empty(), |d| {
-                                    d.child(line(bell_line_id(&item.key), &item.detail, p.mute))
-                                });
-                            let when = crate::model::ago(now, item.at);
-                            ListRow::new(
-                                ElementId::Name(format!("bell-{}", item.key).into()),
-                                SharedString::from(label_of(item)),
-                            )
-                            .leading(leading)
-                            .below(below)
-                            .trailing(
-                                div()
-                                    .id(ElementId::Name(format!("bell-{}-time", item.key).into()))
-                                    .text_size(px(11.))
-                                    .text_color(p.faint)
-                                    .aria_label(SharedString::from(when.clone()))
-                                    .child(SharedString::from(when))
-                                    .test_support(),
-                            )
-                            .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
-                            .on_click(move |_, window, cx| {
-                                shell
-                                    .update(cx, |shell, cx| shell.choose(&key, window, cx))
-                                    .ok();
-                            })
-                            .into_any_element()
-                        }
-                    };
-                    Item::new(
-                        ElementId::Name(format!("bell-item-{}", row.key).into()),
-                        row.placement,
-                        content,
-                    )
-                    .into_any_element()
-                })
-                .collect();
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(12.))
+                                .text_color(ink)
+                                .aria_label(SharedString::from(text.to_owned()))
+                                .child(SharedString::from(text.to_owned()))
+                                .test_support()
+                        };
+                        let below = div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .when(!item.detail.is_empty(), |d| {
+                                d.child(line(bell_line_id(&item.key), &item.detail, p.mute))
+                            });
+                        let when = crate::model::ago(now, item.at);
+                        ListRow::new(
+                            ElementId::Name(format!("bell-{}", item.key).into()),
+                            SharedString::from(label_of(item)),
+                        )
+                        .leading(leading)
+                        .below(below)
+                        .trailing(
+                            div()
+                                .id(ElementId::Name(format!("bell-{}-time", item.key).into()))
+                                .text_size(px(11.))
+                                .text_color(p.faint)
+                                .aria_label(SharedString::from(when.clone()))
+                                .child(SharedString::from(when))
+                                .test_support(),
+                        )
+                        .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
+                        .on_click(move |_, window, cx| {
+                            shell
+                                .update(cx, |shell, cx| shell.choose(&key, window, cx))
+                                .ok();
+                        })
+                        .into_any_element()
+                    }
+                };
+                Item::new(
+                    ElementId::Name(format!("bell-item-{}", row.key).into()),
+                    row.placement,
+                    content,
+                )
+                .into_any_element()
+            })
+            .collect();
         let (on_shell, how_shell) = (self.shell.clone(), cx.entity().downgrade());
         let how = self.how_long;
         let dnd = crate::notification_settings::DoNotDisturb::block(
@@ -10074,5 +10419,711 @@ mod share_refused_tests {
             silent.contains("sent again at the next session"),
             "{silent}"
         );
+    }
+}
+
+/// The bots (`docs/bots.md`): the sidebar's section, their pages, their dialogs.
+impl Shell {
+    pub fn bots_section(&self) -> &Entity<crate::bots::BotsSection> {
+        &self.bots_section
+    }
+
+    /// How many times the shell was rendered.
+    pub fn renders(&self) -> usize {
+        self.renders
+    }
+
+    pub fn new_bot_dialog(&self) -> &Entity<crate::bots::NewBot> {
+        &self.new_bot
+    }
+
+    pub fn bot_settings_dialog(&self) -> &Entity<crate::bots::BotSettings> {
+        &self.bot_settings
+    }
+
+    pub fn bot_notebook_dialog(&self) -> &Entity<crate::bots::BotNotebook> {
+        &self.bot_notebook
+    }
+
+    pub fn bot_memory_dialog(&self) -> &Entity<crate::bots::BotMemory> {
+        &self.bot_memory
+    }
+
+    pub fn bot_task_history_dialog(&self) -> &Entity<crate::bot_tasks::TaskHistory> {
+        &self.bot_task_history
+    }
+
+    /// The bots as the last read says them: their rows, their states, their pictures, the open
+    /// page's header, and the default bot, opened as the window opens.
+    fn sync_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bots = self.snapshot.bots.clone();
+        self.bot_statuses
+            .retain(|id, _| bots.iter().any(|bot| &bot.id == id));
+        for bot in &bots {
+            let state = match bot.state.as_str() {
+                "working" => AgentState::Running,
+                "offline" => AgentState::Failed,
+                _ => AgentState::Idle,
+            };
+            match self.bot_statuses.get(&bot.id) {
+                Some(status) => status.update(cx, |status, cx| status.set(state, cx)),
+                None => {
+                    let status = cx.new(|_| Status::new(state));
+                    self.bot_statuses.insert(bot.id.clone(), status);
+                }
+            }
+            // How many routines it owns, which its menus say: read once as it is first listed,
+            // and again as its page opens.
+            if !self.bot_routines.contains_key(&bot.id) {
+                self.bot_routines.insert(bot.id.clone(), Vec::new());
+                self.ask_bot(
+                    "routine.list",
+                    serde_json::json!({}),
+                    crate::bots::Then::Owned(bot.id.clone()),
+                    bot.machine.clone(),
+                    cx,
+                );
+            }
+            if bot.look == crate::model::BotLook::Picture
+                && self.bot_pictures_asked.insert(bot.id.clone())
+            {
+                self.ask_bot(
+                    "bot.show",
+                    serde_json::json!({"bot": bot.id}),
+                    crate::bots::Then::Shown(bot.id.clone()),
+                    bot.machine.clone(),
+                    cx,
+                );
+            }
+        }
+        let selected = match &self.selected {
+            Some(Selection::Bot(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let pictures = self.bot_pictures.clone();
+        let listed = bots.clone();
+        self.bots_section.update(cx, |section, cx| {
+            section.set(listed, selected, pictures, cx)
+        });
+        self.mark_bots(cx);
+        if let Some(page) = self.session_page.clone() {
+            let id = page.read(cx).id().to_owned();
+            if let Some(bot) = bots.iter().find(|bot| bot.id == id) {
+                let head = self.bot_head(bot, window, cx);
+                page.update(cx, |page, cx| page.set_bot(Some(head), cx));
+            }
+        }
+        // The default bot opens at start; with no bot, the window opens as it did.
+        if !std::mem::replace(&mut self.default_bot_opened, true)
+            && let Some(bot) = bots.iter().find(|bot| bot.default)
+        {
+            self.reopen = None;
+            self.open(Selection::Bot(bot.id.clone()), window, cx);
+        }
+        if let Some(made) = self.bot_to_open.clone()
+            && bots.iter().any(|bot| bot.id == made)
+        {
+            self.bot_to_open = None;
+            self.open(Selection::Bot(made), window, cx);
+        }
+    }
+
+    fn bot_head(
+        &mut self,
+        bot: &crate::model::Bot,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crate::session::BotHead {
+        let menu = self.bot_menu(&bot.id, false, cx);
+        let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
+        let status = bot.status(waiting, self.snapshot.launched_by_bot(&bot.id));
+        let icon = self.bot_marks_of(&bot.id, &status, cx).page.clone();
+        crate::session::BotHead {
+            bot: bot.clone(),
+            picture: self.bot_pictures.get(&bot.id).cloned(),
+            menu,
+            waiting,
+            status,
+            icon,
+        }
+    }
+
+    /// The menu of the bot `id`, its page's ⋯ or its row's, built again when the count of its
+    /// routines changed.
+    fn bot_menu(
+        &mut self,
+        id: &str,
+        row: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<gpui_design_system::Menu> {
+        let routines = self.bot_routines.get(id).map_or(0, Vec::len);
+        let show_work = self.snapshot.bot(id).is_some_and(|bot| bot.show_work);
+        let menus = match row {
+            true => &self.bot_row_menus,
+            false => &self.bot_menus,
+        };
+        // A menu open on screen is kept until it closes: a new count rebuilds it then.
+        if let Some((count, menu)) = menus.get(id)
+            && (*count == routines || menu.read(cx).is_open())
+        {
+            // Another client may have changed it: the switch follows the bot.
+            let switch = match row {
+                true => crate::bots::bot_row_work_entry_id(id),
+                false => crate::bots::bot_work_entry_id(),
+            };
+            let menu = menu.clone();
+            menu.update(cx, |menu, cx| menu.set_switch(&switch, show_work, cx));
+            return menu;
+        }
+        let shell = cx.entity().downgrade();
+        let menu = crate::bots::menu(shell, id, routines, show_work, row, cx);
+        let menus = match row {
+            true => &mut self.bot_row_menus,
+            false => &mut self.bot_menus,
+        };
+        menus.insert(id.to_owned(), (routines, menu.clone()));
+        menu
+    }
+
+    /// The marks of the bot `id`, following `status`: its state as an agent's (working runs,
+    /// needing the user waits for them, off failed), made the first time.
+    fn bot_marks_of(
+        &mut self,
+        id: &str,
+        status: &crate::model::BotStatus,
+        cx: &mut Context<Self>,
+    ) -> &BotMarks {
+        use crate::model::BotStatus;
+        let state = match status {
+            BotStatus::Working => AgentState::Running,
+            BotStatus::NeedsYou => AgentState::NeedsYou,
+            BotStatus::Off(_) => AgentState::Failed,
+            BotStatus::Idle => AgentState::Idle,
+        };
+        if let Some(marks) = self.bot_marks.get(id) {
+            marks.status.update(cx, |status, cx| status.set(state, cx));
+        } else {
+            let status = cx.new(|_| Status::new(state));
+            let row = cx.new(|cx| crate::state::StateIcon::new(status.clone(), cx));
+            let page = cx.new(|cx| crate::state::StateIcon::new(status.clone(), cx));
+            self.bot_marks
+                .insert(id.to_owned(), BotMarks { status, row, page });
+        }
+        &self.bot_marks[id]
+    }
+
+    /// Each bot's status, from what waits for the user and the sessions it launched, on its row
+    /// and on its page's header when it is open.
+    fn mark_bots(&mut self, cx: &mut Context<Self>) {
+        let bots = self.snapshot.bots.clone();
+        self.bot_marks
+            .retain(|id, _| bots.iter().any(|bot| &bot.id == id));
+        let mut shown = HashMap::new();
+        for bot in &bots {
+            let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
+            let launched = self.snapshot.launched_by_bot(&bot.id);
+            let status = bot.status(waiting, launched);
+            let icon = self.bot_marks_of(&bot.id, &status, cx).row.clone();
+            let menu = self.bot_menu(&bot.id, true, cx);
+            shown.insert(
+                bot.id.clone(),
+                crate::bots::Shown {
+                    status,
+                    launched,
+                    icon,
+                    menu,
+                },
+            );
+        }
+        self.bots_section
+            .update(cx, |section, cx| section.set_shown(shown, cx));
+        if let Some(page) = self.session_page.clone() {
+            let id = page.read(cx).id().to_owned();
+            if let Some(bot) = bots.iter().find(|bot| bot.id == id) {
+                let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
+                let status = bot.status(waiting, self.snapshot.launched_by_bot(&bot.id));
+                let menu = self.bot_menu(&bot.id, false, cx);
+                page.update(cx, |page, cx| page.set_bot_status(status, menu, cx));
+            }
+        }
+    }
+
+    /// The page of `bot`: a session's page of its conversation, its composer writing to the bot,
+    /// its header the bot's.
+    fn bot_page(
+        &mut self,
+        bot: crate::model::Bot,
+        status: Entity<Status>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SessionPage> {
+        // A bot has no project: its page names none, and holds no folder.
+        let opened = Opened {
+            id: bot.id.clone(),
+            title: bot.name.clone(),
+            header: bot.name.clone(),
+            project: String::new(),
+            place: None,
+            folder: None,
+            started_by: None,
+            led_by: None,
+            child_of: None,
+        };
+        let this = cx.entity().downgrade();
+        // Its machine's actions, taken now, as a session's page of another machine takes them:
+        // what the page reads and answers goes to the machine the bot runs on.
+        let machine = self.machine_of(&Selection::Bot(bot.id.clone()), cx);
+        let asks = self
+            .actions_of(machine.as_deref())
+            .unwrap_or_else(|| self.actions.clone());
+        // Kept under the row its answers name, as a session's of that machine is: another
+        // machine's by its id there.
+        let row = match &machine {
+            Some(machine) => crate::model::elsewhere_id(machine, &bot.id),
+            None => bot.id.clone(),
+        };
+        let reply = self.reply_for(&row, &bot.id, "", machine.clone(), window, cx);
+        reply.update(cx, |reply, cx| reply.to_bot(&bot.name, window, cx));
+        let dock = self
+            .docks
+            .entry(bot.id.clone())
+            .or_insert_with(|| cx.new(|_| crate::ask_dock::AskDock::new()))
+            .clone();
+        let (follow, layout) = (self.follow.clone(), self.layout);
+        let page = cx.new(|cx| {
+            SessionPage::new(
+                this,
+                opened,
+                status,
+                reply,
+                dock,
+                follow,
+                (machine, asks),
+                layout,
+                cx,
+            )
+        });
+        // How many routines it owns, read again as its page opens: its ⋯ says it.
+        self.ask_bot(
+            "routine.list",
+            serde_json::json!({}),
+            crate::bots::Then::Owned(bot.id.clone()),
+            bot.machine.clone(),
+            cx,
+        );
+        let head = self.bot_head(&bot, window, cx);
+        let providers = self.providers.clone();
+        page.update(cx, |page, cx| {
+            page.set_providers(&providers, cx);
+            page.set_bot(Some(head), cx);
+        });
+        self.chose_on(&page, &bot.id, cx);
+        self.session_page = Some(page.clone());
+        page
+    }
+
+    pub fn open_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(Selection::Bot(id.to_owned()), window, cx);
+    }
+
+    pub fn new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_bot
+            .update(cx, |dialog, cx| dialog.open(window, cx));
+    }
+
+    /// Asks the machine of a bot (`None`: the one in front) a `bot.*` method: another machine's
+    /// is signed by this device and carried there, as any request for it is.
+    pub fn ask_bot(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+        then: crate::bots::Then,
+        machine: Option<String>,
+        _: &mut Context<Self>,
+    ) {
+        let then = crate::extensions::Then::Bot(then);
+        let method = method.to_owned();
+        match machine.filter(|machine| Some(machine) != self.front.as_ref()) {
+            None => self.actions.send(Command::Ask {
+                method,
+                params,
+                then,
+            }),
+            Some(machine) => self.actions.send(Command::Signed {
+                machine: Some(machine),
+                method,
+                params,
+                then,
+            }),
+        }
+    }
+
+    /// Reads the bot `id` on its machine, then opens its settings with what it has there: a list
+    /// of another machine holds neither its role nor its models.
+    pub fn open_bot_settings(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        self.ask_bot(
+            "bot.show",
+            serde_json::json!({"bot": id}),
+            crate::bots::Then::Settings(id.to_owned()),
+            bot.machine,
+            cx,
+        );
+    }
+
+    /// Reads the notebook of the bot `id` on its machine, then shows it, read only.
+    pub fn open_bot_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        self.ask_bot(
+            "bot.notebook",
+            serde_json::json!({"bot": id}),
+            crate::bots::Then::Notebook(id.to_owned()),
+            bot.machine,
+            cx,
+        );
+    }
+
+    /// Opens the bot `id`'s own memory, its list asked of the machine it runs on.
+    pub fn open_bot_memory(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        // Asked as its other dialogs are: through the machine in front, signed for another.
+        let machine = bot
+            .machine
+            .clone()
+            .filter(|machine| Some(machine) != self.front.as_ref());
+        let asks = crate::commands::ShellOf::on(cx.entity().downgrade(), self.front.clone());
+        let tab = cx.new(|cx| crate::memory::MemoryTab::for_bot(asks, bot.id.clone(), machine, cx));
+        self.bot_memory
+            .update(cx, |dialog, cx| dialog.show(&bot.id, &bot.name, tab, cx));
+    }
+
+    /// Reads the tasks of the bot `id` on its machine, then shows its history, read only.
+    pub fn open_bot_tasks(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        self.ask_bot(
+            "bot.tasks",
+            serde_json::json!({"bot": id}),
+            crate::bots::Then::Tasks(id.to_owned()),
+            bot.machine,
+            cx,
+        );
+    }
+
+    /// How many routines the bot `id` owns, as its menus say.
+    pub fn bot_routines_count(&self, id: &str) -> usize {
+        self.bot_routines.get(id).map_or(0, Vec::len)
+    }
+
+    /// Opens the Routines showing the bot `id`'s own: those of the project of its first routine,
+    /// else of the first project of its scope, else of the first project.
+    pub fn open_bot_routines(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        let Some(project) = self
+            .bot_routines
+            .get(id)
+            .and_then(|projects| projects.first().cloned())
+            .or_else(|| bot.scope.as_ref().and_then(|scope| scope.first().cloned()))
+            .or_else(|| self.project_names().into_iter().next())
+        else {
+            return;
+        };
+        self.open_routines(&project, window, cx);
+        if let Some(page) = self.main.read(cx).project_page().cloned()
+            && page.read(cx).name() == project
+        {
+            page.update(cx, |page, cx| page.show_routines_of(&bot.id, &bot.name, cx));
+        }
+    }
+
+    pub fn mark_default_bot(&mut self, id: &str, cx: &mut Context<Self>) {
+        let machine = self.snapshot.bot(id).and_then(|bot| bot.machine.clone());
+        self.ask_bot(
+            "bot.set",
+            serde_json::json!({"bot": id, "default": true}),
+            crate::bots::Then::Set(id.to_owned()),
+            machine,
+            cx,
+        );
+    }
+
+    /// Asks its machine to remove `bot`: its name and what opens after it (the next bot's page,
+    /// the one before it for the last) are taken now; with no other bot, the first project's opens.
+    pub fn remove_bot(&mut self, bot: &crate::model::Bot, cx: &mut Context<Self>) {
+        let bots = &self.snapshot.bots;
+        let at = bots.iter().position(|listed| listed.id == bot.id);
+        let next = at.and_then(|at| {
+            bots.get(at + 1)
+                .or_else(|| at.checked_sub(1).and_then(|before| bots.get(before)))
+        });
+        let then = next.map(|next| Selection::Bot(next.id.clone()));
+        self.bot_removals
+            .insert(bot.id.clone(), (bot.name.clone(), then));
+        self.ask_bot(
+            "bot.remove",
+            serde_json::json!({"bot": bot.id}),
+            crate::bots::Then::Removed(bot.id.clone()),
+            bot.machine.clone(),
+            cx,
+        );
+    }
+
+    /// "Show its work" of a bot's ⋯: its page shows or folds its work at once, and the bot keeps
+    /// the choice (`bot.set`), on its machine.
+    pub fn toggle_bot_work(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        let shown = !bot.show_work;
+        self.show_bot_work(id, shown, cx);
+        self.ask_bot(
+            "bot.set",
+            serde_json::json!({"bot": id, "show_work": shown}),
+            crate::bots::Then::ShowWork(id.to_owned()),
+            bot.machine.clone(),
+            cx,
+        );
+    }
+
+    /// The bot's page and its menu say whether its work is shown.
+    fn show_bot_work(&mut self, id: &str, shown: bool, cx: &mut Context<Self>) {
+        if let Some(bot) = self.snapshot.bots.iter_mut().find(|bot| bot.id == id) {
+            bot.show_work = shown;
+        }
+        if let Some((_, menu)) = self.bot_menus.get(id) {
+            menu.update(cx, |menu, cx| {
+                menu.set_switch(&crate::bots::bot_work_entry_id(), shown, cx)
+            });
+        }
+        if let Some((_, menu)) = self.bot_row_menus.get(id) {
+            menu.update(cx, |menu, cx| {
+                menu.set_switch(&crate::bots::bot_row_work_entry_id(id), shown, cx)
+            });
+        }
+        if let Some(page) = self.session_page.clone()
+            && page.read(cx).id() == id
+        {
+            page.update(cx, |page, cx| page.show_bot_work(shown, cx));
+        }
+    }
+
+    pub fn open_bot_removal(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        self.bot_settings
+            .update(cx, |settings, cx| settings.open_removal(bot, cx));
+    }
+
+    fn bot_answered(
+        &mut self,
+        then: crate::bots::Then,
+        answer: Result<serde_json::Value, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_design_system::{Toast, toast};
+        let refused = answer.as_ref().err().cloned();
+        match then {
+            crate::bots::Then::Created => {
+                self.new_bot
+                    .update(cx, |dialog, cx| dialog.answered(refused.clone(), cx));
+                if let Ok(made) = &answer
+                    && let Some(id) = made["bot"]["id"].as_str()
+                {
+                    self.bot_to_open = Some(id.to_owned());
+                    let name = made["bot"]["name"].as_str().unwrap_or("The bot");
+                    toast(Toast::success(format!("{name} created.")), cx);
+                    self.sync_bots(window, cx);
+                }
+            }
+            // Refused: its page and its menu go back to what the bot keeps.
+            crate::bots::Then::ShowWork(id) => {
+                if let Some(why) = refused {
+                    let kept = self.snapshot.bot(&id).is_some_and(|bot| !bot.show_work);
+                    self.show_bot_work(&id, kept, cx);
+                    toast(
+                        Toast::failure("Its work could not be shown").detail(why),
+                        cx,
+                    );
+                }
+            }
+            crate::bots::Then::Set(id) => {
+                let open = self.bot_settings.read(cx).is_open();
+                // Its name as it was saved: a rename says the new one.
+                let name = answer
+                    .as_ref()
+                    .ok()
+                    .and_then(|set| set["bot"]["name"].as_str().map(str::to_owned))
+                    .or_else(|| self.snapshot.bot(&id).map(|bot| bot.name.clone()))
+                    .unwrap_or_else(|| "The bot".to_owned());
+                self.bot_settings
+                    .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+                match refused {
+                    Some(why) if !open => {
+                        toast(Toast::failure("The bot was not changed").detail(why), cx)
+                    }
+                    Some(_) => {}
+                    None => toast(Toast::success(format!("{name} saved.")), cx),
+                }
+            }
+            crate::bots::Then::Removed(id) => {
+                self.bot_settings
+                    .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+                let asked = self.bot_removals.remove(&id);
+                if refused.is_none() {
+                    let (name, then) = asked.unwrap_or_else(|| ("The bot".to_owned(), None));
+                    toast(
+                        Toast::success(format!("{name} removed. Its sessions stay yours.")),
+                        cx,
+                    );
+                    // Its page gives way to the next bot's, else to the first project's.
+                    if self.selected == Some(Selection::Bot(id.clone())) {
+                        match then {
+                            Some(then) => self.open(then, window, cx),
+                            None => {
+                                let next = self.first_shown();
+                                self.show_next(next, window, cx);
+                            }
+                        }
+                    }
+                    self.bot_menus.remove(&id);
+                    self.bot_row_menus.remove(&id);
+                    self.bot_routines.remove(&id);
+                }
+            }
+            crate::bots::Then::Settings(id) => {
+                let listed = self.snapshot.bot(&id).cloned();
+                match (answer, listed) {
+                    (Ok(shown), Some(listed)) => {
+                        if let Some(mut bot) = crate::model::Bot::of(&shown["bot"]) {
+                            // Its machine as this window knows it: the bot says none of its own.
+                            bot.machine = listed.machine;
+                            // Its scope offers the projects of its machine, read there.
+                            let machine = bot.machine.clone();
+                            self.ask_bot(
+                                "project.list",
+                                serde_json::json!({}),
+                                crate::bots::Then::Projects(Box::new(bot)),
+                                machine,
+                                cx,
+                            );
+                        }
+                    }
+                    (Err(why), _) => toast(
+                        Toast::failure("The bot's settings could not be read").detail(why),
+                        cx,
+                    ),
+                    (Ok(_), None) => {}
+                }
+            }
+            crate::bots::Then::Projects(bot) => match answer {
+                Ok(listed) => {
+                    let projects: Vec<String> = listed["projects"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|project| project["name"].as_str())
+                        .filter(|name| !self.is_hidden(name))
+                        .map(str::to_owned)
+                        .collect();
+                    // Its scope may name a project of any machine of the user's.
+                    let everywhere = self.project_names();
+                    // The routines it owns are its machine's.
+                    self.ask_bot(
+                        "routine.list",
+                        serde_json::json!({}),
+                        crate::bots::Then::Routines(bot.id.clone()),
+                        bot.machine.clone(),
+                        cx,
+                    );
+                    let picture = self.bot_pictures.get(&bot.id).cloned();
+                    self.bot_settings.update(cx, |settings, cx| {
+                        settings.open(*bot, projects, window, cx);
+                        settings.offer_in_scope(everywhere);
+                        settings.show_picture(picture, cx);
+                    });
+                }
+                Err(why) => toast(
+                    Toast::failure("The bot's settings could not be read").detail(why),
+                    cx,
+                ),
+            },
+            crate::bots::Then::Notebook(id) => match answer {
+                Ok(read) => {
+                    let name = self
+                        .snapshot
+                        .bot(&id)
+                        .map(|bot| bot.name.clone())
+                        .unwrap_or_default();
+                    let text = read["text"].as_str().unwrap_or_default().to_owned();
+                    self.bot_notebook
+                        .update(cx, |notebook, cx| notebook.show(&name, &text, cx));
+                }
+                Err(why) => toast(
+                    Toast::failure("The bot's notebook could not be read").detail(why),
+                    cx,
+                ),
+            },
+            crate::bots::Then::Tasks(id) => match answer {
+                Ok(read) => {
+                    let name = self
+                        .snapshot
+                        .bot(&id)
+                        .map(|bot| bot.name.clone())
+                        .unwrap_or_default();
+                    let history = crate::bot_tasks::Tasks::of(&read).history;
+                    self.bot_task_history
+                        .update(cx, |dialog, cx| dialog.show(&name, history, cx));
+                }
+                Err(why) => toast(
+                    Toast::failure("The bot's tasks could not be read").detail(why),
+                    cx,
+                ),
+            },
+            crate::bots::Then::Routines(id) => {
+                // Read for the settings of that bot: they may have closed or moved on meanwhile.
+                if let Ok(listed) = answer
+                    && self.bot_settings.read(cx).bot_id() == Some(id.as_str())
+                {
+                    self.bot_settings
+                        .update(cx, |settings, cx| settings.set_routines(&listed, cx));
+                }
+            }
+            crate::bots::Then::Owned(id) => {
+                // The projects of the routines it owns, in the order listed: its menus count them.
+                if let Ok(listed) = answer
+                    && self.snapshot.bot(&id).is_some()
+                {
+                    let projects: Vec<String> = listed["routines"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|routine| routine["bot"]["id"].as_str() == Some(id.as_str()))
+                        .filter_map(|routine| routine["project"].as_str().map(str::to_owned))
+                        .collect();
+                    if self.bot_routines.get(&id) != Some(&projects) {
+                        self.bot_routines.insert(id, projects);
+                        self.mark_bots(cx);
+                    }
+                }
+            }
+            crate::bots::Then::Shown(id) => {
+                if let Some(picture) = answer.ok().as_ref().and_then(crate::bots::picture_of) {
+                    self.bot_pictures.insert(id, picture);
+                    self.sync_bots(window, cx);
+                    self.ring(cx);
+                }
+            }
+        }
     }
 }
