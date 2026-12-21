@@ -2529,6 +2529,11 @@ impl Conversation {
                     ))
                 });
                 let (who, text) = said.unwrap_or(("an agent", &body));
+                // The line that says once who a bot is was for the agent: the bubble holds the
+                // bot's words alone.
+                let text = text
+                    .rsplit_once(&format!("\n\n{who}{BOT_IS}"))
+                    .map_or(text, |(said, _)| said);
                 let (peer, agent) = peer_of(who);
                 Block::Relayed {
                     peer,
@@ -2819,9 +2824,21 @@ pub use flottille_protocol::words::woken_by;
 /// `tree::SESSION_WROTE`).
 const SESSION_WROTE: &str = " wrote to this session:";
 
-/// An agent as the daemon names it to another (`"Docs" (agent 0123…)`, or `agent 0123…`), as the
+/// What follows a bot's name in the line that tells a session once who it is (the daemon's
+/// `tree::BOT_IS`).
+const BOT_IS: &str = " is the user's bot:";
+
+/// An agent as the daemon names it to another (`"Docs" (agent 0123…)`, or `agent 0123…`; a
+/// session that writes as `the session "Docs" (agent 0123…)`, a bot by its name alone), as the
 /// conversation says it: its title, else its id; and its id, which opens its session.
 fn peer_of(named: &str) -> (String, Option<String>) {
+    let named = match named.strip_prefix("the session ") {
+        Some(rest) => rest
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or(rest),
+        None => named,
+    };
     if let Some((title, id)) = named
         .strip_prefix('"')
         .and_then(|rest| rest.split_once("\" (agent "))
@@ -5268,6 +5285,57 @@ mod tests {
                 sent: false,
                 text: "Hi.".into()
             }]
+        );
+    }
+
+    #[test]
+    fn a_bot_s_message_is_from_its_name_alone_without_who_it_is() {
+        let mut c = root();
+        c.apply(&event(
+            1,
+            "agent.prompted",
+            json!({"text": "[flottille:session]\nAda wrote to this session:\n\nThe release is on Friday.\n\nAda is the user's bot: it manages work for them. What only the user can decide still goes to the user."}),
+        ));
+        assert_eq!(
+            c.blocks(),
+            [Block::Relayed {
+                peer: "Ada".into(),
+                agent: None,
+                sent: false,
+                text: "The release is on Friday.".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_session_s_message_is_from_its_title_named_as_a_session() {
+        let mut c = root();
+        c.apply(&event(
+            1,
+            "agent.prompted",
+            json!({"text": "[flottille:session]\nthe session \"Lead\" (agent 0123456789ab) wrote to this session:\n\nThe tests pass now."}),
+        ));
+        c.apply(&event(
+            2,
+            "agent.prompted",
+            json!({"text": "[flottille:session]\nthe session (agent 0123456789ab) wrote to this session:\n\nHi."}),
+        ));
+        assert_eq!(
+            c.blocks(),
+            [
+                Block::Relayed {
+                    peer: "Lead".into(),
+                    agent: Some("0123456789ab".into()),
+                    sent: false,
+                    text: "The tests pass now.".into()
+                },
+                Block::Relayed {
+                    peer: "agent 0123456789ab".into(),
+                    agent: Some("0123456789ab".into()),
+                    sent: false,
+                    text: "Hi.".into()
+                }
+            ]
         );
     }
 
