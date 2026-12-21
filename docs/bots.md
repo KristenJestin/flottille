@@ -629,6 +629,22 @@ what waits for it waits there; it comes back by itself with its machine.
   name, then how many of the sessions it launched are open (`2 sessions`; the line folds away at
   none), its mark on the right. A right click on the row opens the same menu as its page's "⋯",
   from the same code (#2042).
+- **Its machine** (#2101): a bot of another machine says so on its row as a project's row of
+  another machine does, the machine's mark (its icon in its colour, its badge, its name and state
+  in its tooltip) after the bot's own mark, and after its name in its page's header; a bot of this
+  machine has no mark. With **Group by machine** (the Projects heading's menu), the bots are
+  grouped as the projects are: a heading per machine with its mark, this machine first, each bot
+  under its own, the rows sliding there and the row's mark folding away (the heading says it); a
+  heading of a machine that is off is greyed. The headings do not fold, as the section does not.
+- **Hide on this machine** (#2101), in its row's menu and its page's "⋯", as for a project
+  (`docs/design.md`, "A project can be hidden on one machine"): the row folds away with its gap and
+  unfolds again when it is shown. It is this machine's view alone, kept by this machine's daemon
+  (`bot.hide`, `bot.hidden`, `docs/protocol.md`): it hides nothing on another machine's window,
+  sends nothing to the bot's machine, and leaves the bot as it is, whichever machine it runs on. If
+  its page is in front, the next shown bot's page opens, else the first project's; a hidden default
+  bot does not open at start. Its questions and requests are still in the notification centre and
+  ring as they would. Settings, General, **Hidden** lists it with the hidden projects, its **Show**
+  bringing it back; `flottille bot hide|unhide <bot>` and `bot list --hidden` are the same methods.
 - **Its state is said once** (#2112, the window's rule): working (its own turn, or a session it
   launched works), at rest, needing the user (a question or a held request of its waits for the
   user, or a session it launched needs them), its machine off. A bot whose look is a face says it
@@ -680,7 +696,7 @@ what waits for it waits there; it comes back by itself with its machine.
   stay in its settings too), Memory (its own memory, read
   from its machine: the list and actions of a project's Memory tab, its entries alone), Show its
   work (a check that shows its work beside what it tells, "What the user sees"), Mark as
-  default, and Remove bot…, the danger entry after a line (the one confirmation, which says that
+  default, Hide on this machine, and Remove bot…, the danger entry after a line (the one confirmation, which says that
   its conversation, its settings and its own memory go with it, and that what it noted in a
   project's memory and the sessions it launched stay). No Stop, no Start. Save sends only what
   changed. What it does is said by a toast that names it: `Ada created.`, `Ada saved.`, `Ada
