@@ -310,7 +310,9 @@ The file: ~/.local/state/flottille/timings.jsonl
 Replaces Flottille with the latest build of a channel (`docs/releases.md`): the one published
 last, not the highest version (the beta channel's is the highest version of its latest beta and
 the latest stable release, which it takes while staying on the beta channel; the next channel's
-is the latest build of the highest next line, `X.Y.0-next.N`). `--channel stable`, `beta`, `alpha` or `next` moves to that channel, and with
+is the latest build of the highest next line still open, `X.Y.0-next.N`; a line is closed once
+dev's beta or a stable of its version is out, and with none open it says `there is no next version
+right now (its line is in beta X)`). `--channel stable`, `beta`, `alpha` or `next` moves to that channel, and with
 `--channel alpha`, `--branch <name>` names the branch (by default the one last chosen, else the
 one this build came from); the channel last chosen is remembered, so a plain `flottille update`
 stays on it (by default the channel this build is on; a local build takes stable). `--channel`

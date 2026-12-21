@@ -20,8 +20,15 @@ line's (a release candidate), `-next.N` the next version's. The beta channel (`i
 --channel beta`, `flottille update --channel beta`) reads `-beta.` releases and the latest stable
 release, nothing else (below), so a line's build never takes it over; and two lines never publish the same version.
 **The next channel** (`install.sh --channel next`, `flottille update --channel next`, **Next** in
-the window) reads `-next.` releases only: the one published last of the highest next line
-(`0.7.0-next.N` over `0.6.0-next.N` when both exist). There is no channel for `-rc.`: an rc is
+the window) reads `-next.` releases only: the one published last of the highest next line still
+open (`0.8.0-next.N` over `0.7.0-next.N` when both are). **A next line is closed** once dev's beta
+or a stable of its version or above is published (the line was merged into dev, as `is_older`
+trusts): its last next would be a step back from that beta, which sorts below it. With no line
+open, `--channel next` says `there is no next version right now (its line is in beta
+0.7.0-beta.1)`, and so do `install.sh` and the window's Update row; a build of the closed line, or
+of the betas after it, that chose next follows dev's betas, as a next build that chose nothing
+does, until the next line opens. The releases are read page by page (100 a page, ten at most)
+until the page that holds a next build, so alphas and betas cannot push it off the first. There is no channel for `-rc.`: an rc is
 installed by its version (`--version 0.3.2-rc.1`). Their binaries say their own channel, `rc` or
 `next`, and `flottille update` with no flag stays on the line (see "Updating").
 
@@ -557,7 +564,8 @@ one each release's notes name, of its own commit.
 function called on its last line, so a download cut short runs nothing. It reads the channel's
 release from GitHub's API (stable: the latest release; beta: the `-beta.` pre-release published
 last, not the highest version (below), or the latest release when its version is above that beta's;
-next: the `-next.` pre-release published last of the highest next line;
+next: the `-next.` pre-release published last of the highest next line still open (above), the
+pages read until one holds a next build;
 alpha: the **highest version** among the branch's alphas,
 `*-alpha.<slug>.<n>` of the 100 newest releases, the slug whole so that `feat-a` never takes
 `feat-a-b`'s), downloads
@@ -622,7 +630,7 @@ entry and the icons: to remove Flottille by hand, delete `flottille` and `flot` 
 [--force]` replaces the binary it runs from with the channel's latest build (the most recently
 published, see "Installing"; an alpha's, the highest version of its branch; **the beta channel's
 is the highest version of its latest beta and the latest stable**; the next channel's, the
-latest of the highest next line): by default the channel last chosen with `--channel` (and, for alpha,
+latest of the highest next line still open): by default the channel last chosen with `--channel` (and, for alpha,
 its branch), else the one it was built on (a `local` build takes stable) and the branch it was
 built from. A build of a line stays on it: an `rc` build takes the next rc of its line, then that
 line's stable release, and later its next fix's rc; a `next` build takes the next `-next.N` of
@@ -630,7 +638,7 @@ its line, then dev's betas from that version on once the line is merged into dev
 the line is not "older" than its last next, though it sorts below it); a build of a line reads the releases page by
 page, 100 at a time, until the page of its own version (at most ten pages), as dev's betas fill the first ones. `--channel` (stable, beta,
 alpha or next) leaves the line, and is remembered as ever (a next build that chose next follows
-the highest next line, and no longer dev's betas once its line is merged); `--branch` goes with `--channel alpha` only. It reads the releases as `install.sh` does, with the user's own `curl`
+the highest next line still open, and dev's betas once its line is merged and none is open); `--branch` goes with `--channel alpha` only. It reads the releases as `install.sh` does, with the user's own `curl`
 spawned without a shell, checks the archive's SHA-256 sum (a wrong one replaces nothing), unpacks
 it with `tar` in a folder beside the binary and renames the new binary over the old one: the file
 is the old one or the new one, never half of one.

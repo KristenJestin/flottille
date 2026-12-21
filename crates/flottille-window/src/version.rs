@@ -74,6 +74,8 @@ pub struct Shown {
     /// The channel's latest build, when this build is newer than it (a beta kept above the
     /// latest stable): it stays until a newer one is out.
     pub ahead_of: Option<String>,
+    /// Why the next channel has no build now: its line was merged into dev, and no other is open.
+    pub no_next: Option<String>,
     /// Why the last check failed.
     pub failed: Option<String>,
     pub checking: bool,
@@ -105,6 +107,7 @@ impl Shown {
             install: value["check"] == "install",
             latest: text("latest"),
             ahead_of: text("ahead_of"),
+            no_next: text("no_next"),
             failed: text("failed"),
             checking: value["checking"] == true,
             staged: text("staged").or_else(|| text("installed")),
@@ -165,6 +168,13 @@ impl Shown {
                  store is not migrated down",
                 self.channel
             );
+        }
+        if let Some(none) = &self.no_next {
+            let mut said = none.chars();
+            return said
+                .next()
+                .map(|first| first.to_uppercase().chain(said).collect())
+                .unwrap_or_default();
         }
         "Up to date".to_owned()
     }

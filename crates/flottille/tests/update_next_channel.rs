@@ -5,11 +5,13 @@
 
 use crate::common;
 use crate::release::{Releases, betas, install, installed, installed_version, sha256, stable_at};
+use crate::update_staged::{checking, shown_until};
 
 use std::path::Path;
 use std::process::Command;
 
 use common::User;
+use serde_json::{Value, json};
 
 /// Two next lines and dev's betas: the highest line's builds were not published last, and its
 /// highest number was published before its latest build (the latest published is taken, as for
@@ -162,5 +164,107 @@ fn channel_next_without_a_next_release_says_so() {
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("there is no next release"),
         "{output:?}"
+    );
+}
+
+/// Today's state (#2096's review): next/0.7 merged into dev and deleted, its last next build
+/// published before dev's first beta of 0.7.0.
+const MERGED_LINE: [(&str, &str); 2] = [
+    ("0.7.0-beta.1", "2026-12-21T09:30:00Z"),
+    ("0.7.0-next.71", "2026-12-21T08:16:00Z"),
+];
+
+const NO_NEXT: &str = "there is no next version right now (its line is in beta 0.7.0-beta.1)";
+
+#[test]
+fn channel_next_refuses_a_next_line_merged_into_dev() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    betas(&releases, programs.path(), &MERGED_LINE);
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let binary = installed();
+    let before = sha256(&binary);
+
+    let output = user
+        .command_through(&binary, &["update", "--channel", "next"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(NO_NEXT),
+        "{output:?}"
+    );
+    assert_eq!(sha256(&binary), before);
+
+    let home = tempfile::tempdir().unwrap();
+    let output = install(home.path(), &releases, &["--channel", "next"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(NO_NEXT),
+        "{output:?}"
+    );
+    assert!(!home.path().join(".local/bin/flottille").exists());
+}
+
+#[test]
+fn the_check_of_next_says_there_is_no_next_version_right_now() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    betas(&releases, programs.path(), &MERGED_LINE);
+    let user = checking(&releases);
+
+    user.call("update.set", json!({"channel": "next"})).unwrap();
+
+    let shown = shown_until(&user, "the check of next ends", |shown| {
+        shown["checking"] == false && !shown["no_next"].is_null()
+    });
+    assert_eq!(shown["no_next"], NO_NEXT, "{shown}");
+    // It is the channel's state, not a failure of the check.
+    assert_eq!(shown["failed"], Value::Null, "{shown}");
+    assert_eq!(shown["latest"], Value::Null, "{shown}");
+}
+
+#[test]
+fn install_sh_reads_the_pages_until_the_next_builds() {
+    let releases = Releases::serve();
+    let programs = tempfile::tempdir().unwrap();
+    let next = releases.release(
+        "v0.8.0-next.3",
+        "0.8.0-next.3",
+        &crate::release::standing_for(programs.path(), "0.8.0-next.3"),
+        None,
+    );
+    // A first page full of alphas, the next build on the second.
+    let alphas: Vec<Value> = (0..100)
+        .map(|n| {
+            json!({"tag_name": format!("v0.4.0-alpha.feat-x.{n}"), "prerelease": true,
+                   "published_at": "2026-11-04T10:00:00Z", "assets": []})
+        })
+        .collect();
+    releases.list(&alphas.iter().collect::<Vec<_>>());
+    releases.put(
+        "/repos/o/r/releases?per_page=100&page=2",
+        Value::Array(vec![next]).to_string().into_bytes(),
+    );
+    let home = tempfile::tempdir().unwrap();
+
+    let output = install(home.path(), &releases, &["--channel", "next"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        installed_version(home.path()),
+        "flottille 0.8.0-next.3 (test, 000000000000)"
+    );
+    let user = User::new().with_env("FLOTTILLE_RELEASES", &releases.api());
+    let binary = installed();
+    let output = user
+        .command_through(&binary, &["update", "--channel", "next"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        version_of(&binary),
+        "flottille 0.8.0-next.3 (test, 000000000000)"
     );
 }

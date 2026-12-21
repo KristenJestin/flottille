@@ -463,11 +463,29 @@ fn highest_of(beta: Option<String>, stable: Option<String>) -> Option<String> {
     }
 }
 
-/// The archive the next channel takes: the build published last of the highest next line
-/// (`0.7.0-next.N` over `0.6.0-next.N`), as the beta channel takes its latest, not its highest
-/// number. A draft has no date and is not published: it is not offered.
-fn latest_next(releases: &[Value]) -> Option<String> {
-    releases
+/// Why the next channel has nothing to give: its line was merged (a beta or a stable of its version
+/// is out) and no other is open. Not a failure of the check: the window says it as the channel's
+/// state.
+#[derive(Debug)]
+pub struct NoNext(pub String);
+
+impl std::fmt::Display for NoNext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoNext {}
+
+/// The archive the next channel takes for a build of `this`: the build published last of the
+/// highest next line still open (`0.8.0-next.N` over `0.7.0-next.N`). A line is closed once dev's
+/// beta or a stable of its version or above is published, the merge `is_older` trusts: its last
+/// next would be a step back from that beta, which sorts below it. With no line open, a build of
+/// the closed line or of the betas after it follows them, as a next build that chose nothing does;
+/// any other is told why there is none. None when no next was ever published. A draft has no date
+/// and is not published: it is not offered.
+fn next_of(releases: &[Value], this: &Version) -> std::result::Result<Option<String>, NoNext> {
+    let published: Vec<(&str, Version, String)> = releases
         .iter()
         .filter_map(|release| Some((release["published_at"].as_str()?, release)))
         .flat_map(|(at, release)| {
@@ -475,11 +493,69 @@ fn latest_next(releases: &[Value]) -> Option<String> {
                 .into_iter()
                 .filter_map(move |url| Some((at, version_of(url.rsplit('/').next()?)?, url)))
         })
-        .filter(|(_, version, _)| version.pre.as_str().starts_with("next."))
+        .collect();
+    let core = |version: &Version| (version.major, version.minor, version.patch);
+    // What closed the line of `line`, the one published last.
+    let closing = |line| {
+        published
+            .iter()
+            .filter(|(_, version, _)| {
+                (version.pre.is_empty() || version.pre.as_str().starts_with("beta."))
+                    && core(version) >= line
+            })
+            .max_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)))
+    };
+    let nexts = published
+        .iter()
+        .filter(|(_, version, _)| version.pre.as_str().starts_with("next."));
+    let open = nexts
+        .clone()
+        .filter(|(_, version, _)| closing(core(version)).is_none())
         .max_by(|a, b| {
             ((a.1.major, a.1.minor), a.0, &a.1).cmp(&((b.1.major, b.1.minor), b.0, &b.1))
-        })
-        .map(|(_, _, url)| url)
+        });
+    if let Some((_, _, url)) = open {
+        return Ok(Some(url.clone()));
+    }
+    let Some((_, closed, _)) = nexts.max_by(|a, b| a.1.cmp(&b.1)) else {
+        return Ok(None);
+    };
+    let pre = this.pre.as_str();
+    if (pre.starts_with("next.") || pre.starts_with("beta.")) && core(this) >= core(closed) {
+        return Ok(along_line(releases, this));
+    }
+    let Some((_, by, _)) = closing(core(closed)) else {
+        return Ok(None);
+    };
+    Err(NoNext(if by.pre.is_empty() {
+        format!("there is no next version right now (its line is released as {by})")
+    } else {
+        format!("there is no next version right now (its line is in beta {by})")
+    }))
+}
+
+/// The releases the next channel reads, newest first, a page at a time through `page` (1 is the
+/// first): up to the page that holds a next build, as alphas and betas can fill the first ones
+/// (what closes that line is newer, so above it), at an empty page, or after `MAX_PAGES`.
+fn next_paged(mut page: impl FnMut(u32) -> Result<Vec<Value>>) -> Result<Vec<Value>> {
+    let mut releases = Vec::new();
+    for n in 1..=MAX_PAGES {
+        let read = page(n)?;
+        if read.is_empty() {
+            break;
+        }
+        let next = read.iter().flat_map(archives).any(|url| {
+            url.rsplit('/')
+                .next()
+                .and_then(version_of)
+                .is_some_and(|version| version.pre.as_str().starts_with("next."))
+        });
+        releases.extend(read);
+        if next {
+            break;
+        }
+    }
+    Ok(releases)
 }
 
 /// The address of the channel's latest archive for this machine. `line` says that nothing was
@@ -534,12 +610,19 @@ fn archive_url(channel: &str, branch: Option<&str>, line: bool) -> Result<String
             };
             Some(url)
         }
-        "next" if !line => latest_next(
-            json(&format!("{}/releases?per_page=100", api()))?
-                .unwrap_or_default()
-                .as_array()
-                .map_or(&[], Vec::as_slice),
-        ),
+        "next" if !line => {
+            let releases = next_paged(|n| {
+                // The first page at the address the other channels read.
+                let url = match n {
+                    1 => format!("{}/releases?per_page=100", api()),
+                    n => format!("{}/releases?per_page=100&page={n}", api()),
+                };
+                Ok(json(&url)?
+                    .and_then(|releases| releases.as_array().cloned())
+                    .unwrap_or_default())
+            })?;
+            next_of(&releases, &Version::parse(VERSION)?)?
+        }
         // The build's own line: it says its channel, rc or next, and no choice took it elsewhere.
         "rc" | "next" => {
             let this = Version::parse(VERSION)?;
@@ -761,13 +844,24 @@ pub struct Checked {
     /// The channel's latest build, when this one is newer than it (a beta installed above the
     /// latest stable): it stays until a newer one is out.
     pub ahead_of: Option<Version>,
+    /// Why the next channel has no build to give now (`NoNext`).
+    pub no_next: Option<String>,
 }
 
 /// The channel's latest build against this one: what the daemon checks.
 pub fn checked(paths: &Paths) -> Result<Checked> {
     let kept = remembered(paths);
     let (channel, branch) = followed(&kept, None, None);
-    let url = archive_url(&channel, branch.as_deref(), kept.channel.is_none())?;
+    let url = match archive_url(&channel, branch.as_deref(), kept.channel.is_none()) {
+        Err(why) if why.is::<NoNext>() => {
+            return Ok(Checked {
+                latest: None,
+                ahead_of: None,
+                no_next: Some(why.to_string()),
+            });
+        }
+        url => url?,
+    };
     let new = version_of(url.rsplit('/').next().unwrap_or_default())
         .ok_or("the latest release holds no archive of Flottille")?;
     let this = Version::parse(VERSION)?;
@@ -775,6 +869,7 @@ pub fn checked(paths: &Paths) -> Result<Checked> {
     Ok(Checked {
         latest: (new != this && !older).then(|| new.clone()),
         ahead_of: older.then_some(new),
+        no_next: None,
     })
 }
 
@@ -1249,6 +1344,96 @@ mod tests {
         assert_eq!(
             taken(&releases, "0.3.1-rc.3").as_deref(),
             Some("0.3.2-rc.1")
+        );
+    }
+
+    /// What the next channel takes for a build of `this`: its version, or the sentence of why none.
+    fn next_taken(releases: &[Value], this: &str) -> std::result::Result<Option<String>, String> {
+        match next_of(releases, &Version::parse(this).unwrap()) {
+            Ok(url) => {
+                Ok(url.and_then(|url| Some(version_of(url.rsplit('/').next()?)?.to_string())))
+            }
+            Err(NoNext(why)) => Err(why),
+        }
+    }
+
+    /// Today's state: next/0.7 merged into dev and deleted, its last next before dev's first beta.
+    fn merged_line() -> Vec<Value> {
+        vec![
+            release("0.6.2", "2026-12-01T10:00:00Z"),
+            release("0.7.0-next.70", "2026-12-21T07:00:00Z"),
+            release("0.7.0-next.71", "2026-12-21T08:16:00Z"),
+            release("0.7.0-beta.1", "2026-12-21T09:30:00Z"),
+        ]
+    }
+
+    #[test]
+    fn a_next_line_merged_into_dev_is_not_taken() {
+        let said = next_taken(&merged_line(), "0.6.2").unwrap_err();
+        assert_eq!(
+            said,
+            "there is no next version right now (its line is in beta 0.7.0-beta.1)"
+        );
+        // A stable of the line closes it too.
+        let mut releases = vec![
+            release("0.5.0-next.9", "2026-11-01T10:00:00Z"),
+            release("0.5.0", "2026-11-02T10:00:00Z"),
+        ];
+        assert!(next_taken(&releases, "0.4.0").is_err());
+        // A beta below the line leaves it open: dev before the merge.
+        releases.push(release("0.6.0-next.1", "2026-11-03T10:00:00Z"));
+        releases.push(release("0.5.1-beta.4", "2026-11-04T10:00:00Z"));
+        assert_eq!(
+            next_taken(&releases, "0.4.0").unwrap().as_deref(),
+            Some("0.6.0-next.1")
+        );
+    }
+
+    #[test]
+    fn a_build_that_chose_next_follows_into_the_betas_once_its_line_is_merged() {
+        let mut releases = merged_line();
+        assert_eq!(
+            next_taken(&releases, "0.7.0-next.71").unwrap().as_deref(),
+            Some("0.7.0-beta.1")
+        );
+        releases.push(release("0.7.0-beta.2", "2026-12-21T11:00:00Z"));
+        assert_eq!(
+            next_taken(&releases, "0.7.0-beta.1").unwrap().as_deref(),
+            Some("0.7.0-beta.2")
+        );
+    }
+
+    #[test]
+    fn a_live_next_line_is_taken_once_the_next_one_opens() {
+        let mut releases = merged_line();
+        releases.push(release("0.8.0-next.1", "2026-12-22T10:00:00Z"));
+        releases.push(release("0.7.0-beta.2", "2026-12-22T11:00:00Z"));
+        for this in ["0.6.2", "0.7.0-next.71", "0.7.0-beta.1"] {
+            assert_eq!(
+                next_taken(&releases, this).unwrap().as_deref(),
+                Some("0.8.0-next.1"),
+                "{this}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_next_channel_reads_the_pages_until_its_builds() {
+        let pages = [
+            betas(200, 100),
+            vec![release("0.8.0-next.3", "2026-11-04T09:00:00Z")],
+            vec![release("0.8.0-next.2", "2026-11-03T09:00:00Z")],
+        ];
+        let mut read = Vec::new();
+        let releases = next_paged(|n| {
+            read.push(n);
+            Ok(pages.get(n as usize - 1).cloned().unwrap_or_default())
+        })
+        .unwrap();
+        assert_eq!(read, [1, 2], "it stops at the page that holds a next build");
+        assert_eq!(
+            next_taken(&releases, "0.1.0").unwrap().as_deref(),
+            Some("0.8.0-next.3")
         );
     }
 

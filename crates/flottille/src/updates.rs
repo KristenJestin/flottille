@@ -82,6 +82,8 @@ struct State {
     latest: Option<String>,
     /// The channel's latest build, when this build is newer than it.
     ahead_of: Option<String>,
+    /// Why the next channel has no build now: its line was merged, and no other is open.
+    no_next: Option<String>,
     /// Why the last check failed, said once in the update's place.
     failed: Option<String>,
     checking: bool,
@@ -222,6 +224,7 @@ fn shown(daemon: &Daemon) -> Value {
         "check": check.as_ref().map_or("never", |check| check.name()),
         "latest": state.latest,
         "ahead_of": state.ahead_of,
+        "no_next": state.no_next,
         "failed": check.err().or_else(|| state.failed.clone()),
         "checking": state.checking,
         "staged": staged,
@@ -338,6 +341,7 @@ async fn check(daemon: &Arc<Daemon>) {
                 Ok(found) => {
                     state.latest = found.latest.map(|version| version.to_string());
                     state.ahead_of = found.ahead_of.map(|version| version.to_string());
+                    state.no_next = found.no_next;
                     state.failed = None;
                 }
                 Err(why) => {
@@ -561,6 +565,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                 let mut state = daemon.updates.state.lock().unwrap();
                 state.latest = None;
                 state.ahead_of = None;
+                state.no_next = None;
                 state.failed = None;
             }
             // A channel chosen is checked at once, the check's setting aside.

@@ -937,6 +937,27 @@ fn leaving_next_for_an_older_stable_says_the_store_is_not_migrated_down(cx: &mut
 }
 
 #[gpui_kit::test]
+fn next_with_its_line_merged_says_there_is_no_next_version_right_now(cx: &mut TestAppContext) {
+    let user = remembering(r#"{"channel":"next"}"#);
+    let (shell, cx) = version_open(&user, cx);
+
+    let none = "there is no next version right now (its line is in beta 0.7.0-beta.1)";
+    say(
+        &shell,
+        flottille_window::version::Shown::of(&json!({"channel": "next", "no_next": none})),
+        cx,
+    );
+    advance(cx, Duration::from_millis(400));
+
+    // The channel's state, said as such: no failure, nothing to download.
+    assert_eq!(
+        label(cx, "version-state-text").as_deref(),
+        Some("There is no next version right now (its line is in beta 0.7.0-beta.1)")
+    );
+    assert!(!visible(cx, "version-download"));
+}
+
+#[gpui_kit::test]
 fn back_to_stable_keeps_a_newer_beta_until_a_stable_passes_it(cx: &mut TestAppContext) {
     let user = User::new();
     let (shell, cx) = version_open(&user, cx);
