@@ -65,6 +65,8 @@ fn script(memory: Value) -> Value {
         {"when": "SMALL", "do": [told(), {"say": "A small piece of work."},
             {"usage": {"used": 30_000, "size": 200_000}}]},
         {"when": "again", "do": [told(), {"say": "Here again."}]},
+        // The brief of the session the bot launches for a task.
+        {"when": "Fix the login.", "do": [{"say": "On the login."}]},
         // Any other message of the user's.
         {"when": "[flottille:user]", "do": [told(), {"say": "ok"}]}
     ]})
@@ -1365,4 +1367,71 @@ fn a_second_signal_during_the_bots_compaction_ends_the_stop_at_once() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(stored_compactions(&user, &id), 0);
+}
+
+/// What the daemon's log holds.
+fn log_of(user: &User) -> String {
+    std::fs::read_to_string(user.path("state/flottille/daemon.log")).unwrap_or_default()
+}
+
+/// The line the daemon's named locks write when a thread takes a lock it holds (#2102).
+const WAITS_FOR_ITSELF: &str = "it waits for itself";
+
+#[test]
+fn a_bot_due_for_compaction_with_a_session_on_a_task_goes_into_remember_without_waiting_for_itself()
+{
+    let user = user();
+    // In Full, so that its launch is not held for the user.
+    let id = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": "", "mode": "full"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mcp = talked_to(&user, &id);
+    // An open task with a session of its own: the memory-first message says where it stands,
+    // which reads whether that session compacts.
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let task: u64 = added
+        .text
+        .strip_prefix("Task ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|task| task.parse().ok())
+        .unwrap_or_else(|| panic!("no task in {}", added.text));
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "title": "Login fix", "brief": "Fix the login.", "task": task}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    eventually("the session attached to its task", || {
+        user.call("bot.tasks", json!({"bot": id})).unwrap()["open"][0]["sessions"]
+            .as_array()
+            .is_some_and(|sessions| !sessions.is_empty())
+    });
+
+    send(&user, &id, "FULL");
+    eventually(
+        "the memory-first turn, or the daemon waiting for itself",
+        || {
+            log_of(&user).contains(WAITS_FOR_ITSELF)
+                || prompts(&user).iter().any(|p| p.contains(MEMORY_FIRST))
+        },
+    );
+    let log = log_of(&user);
+    assert!(!log.contains(WAITS_FOR_ITSELF), "{log}");
+    compacted(&user, &id);
+    let asked = prompts(&user)
+        .into_iter()
+        .find(|p| p.contains(MEMORY_FIRST))
+        .unwrap();
+    assert!(asked.contains("session"), "{asked}");
+    assert!(asked.contains("Login fix"), "{asked}");
+    assert!(!log_of(&user).contains(WAITS_FOR_ITSELF));
 }
