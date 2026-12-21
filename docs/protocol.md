@@ -3628,14 +3628,17 @@ the kinds that wait for the user's answer (`request`, `question`, `vault`), `fal
 that tell: the daemon says it, so no client keeps a list of kinds. `request` is the number of the
 request a `request` row is about, absent on every other row: what a client answers from the row (the
 phone's Allow), never another request of the same session. `link` is an `incident` row's incident page, absent
-on every other row: what a client opens with the system's handler.
+on every other row: what a client opens with the system's handler. `event` is the number of the
+event a `told` row is (a bot's message), absent on every other row: where a client shows it in the
+bot's conversation.
 
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
 | `question` | `Asks you a question` | the first question | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
-| `report` | `Reported` | the first line of its report | never: it tells |
+| `report` | `Reported` | the start of its report, as plain text | never: it tells |
+| `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window | never: it tells |
 | `failure` | `Failed` | its reason | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
@@ -3646,7 +3649,8 @@ on every other row: what a client opens with the system's handler.
 
 The reports, questions and failures of a child go to its parent and are not here, as in the inbox.
 Every kind of the inbox and every one the window's bell rang before is a notification. A row is
-kept 30 days, or the newest 1,000, whichever is less, and is made once for what it is about: the
+kept 30 days, or the newest 1,000, whichever is less, a row read leaving once it is a day old (what
+it told stays where it was told), and is made once for what it is about: the
 events read twice change nothing. The centre starts with the events that come after it: what was
 told before the daemon kept it is in the inbox, not in rows, but what still waited for the user at
 the upgrade (a request held for them, a vault entry asked for, a root's unanswered question) is a
