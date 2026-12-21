@@ -288,6 +288,20 @@ fn bot_face_svg_draws_the_windows_head_and_eyes_for_that_frame() {
 }
 
 #[test]
+fn bot_face_draws_a_free_colour_in_the_rules_shade() {
+    let user = user();
+    project(&user);
+    bot(&user, "Ada", &["--look", "face:egg:#1a1a2e"]);
+
+    let svg =
+        String::from_utf8(ran(&user, &["bot", "face", "Ada", "--svg", "--size", "40"])).unwrap();
+
+    // #1a1a2e is too dark for the eyes: the rule lifts it, its hue kept.
+    assert!(!svg.contains("fill=\"#1a1a2e\""), "{svg}");
+    assert!(svg.contains("fill=\"#535393\""), "{svg}");
+}
+
+#[test]
 fn bot_face_draws_at_22_and_at_128_each_with_its_own_detail() {
     let user = user();
     project(&user);
