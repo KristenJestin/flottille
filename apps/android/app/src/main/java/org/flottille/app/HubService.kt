@@ -133,9 +133,7 @@ class HubService : Service() {
                     setShowBadge(false)
                 },
             )
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_NEEDS_YOU, "What your agents tell you", NotificationManager.IMPORTANCE_HIGH),
-            )
+            ChannelSounds(context).ready()
         }
     }
 }
@@ -195,7 +193,8 @@ class Notices(private val context: Context) {
                 else -> "Failed"
             }
         }
-        val builder = NotificationCompat.Builder(context, HubService.CHANNEL_NEEDS_YOU)
+        val channel = ChannelSounds(context).chosen.channel
+        val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(title)
             .setContentText(said ?: listOf(notice.machine, notice.excerpt).filter { it.isNotEmpty() }.joinToString(" · "))
@@ -203,7 +202,7 @@ class Notices(private val context: Context) {
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(
-                NotificationCompat.Builder(context, HubService.CHANNEL_NEEDS_YOU)
+                NotificationCompat.Builder(context, channel)
                     .setSmallIcon(android.R.drawable.stat_notify_sync)
                     .setContentTitle(title)
                     .setContentText(notice.machine)

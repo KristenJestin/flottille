@@ -120,6 +120,21 @@ class NotificationsOnThePhoneTest {
     }
 
     @Test
+    fun a_notification_rings_on_the_channel_of_the_sound_chosen() {
+        val sounds = ChannelSounds(context) {}
+        try {
+            sounds.choose(NotifySound.Bell)
+            assertEquals("needs-you-bell", told(request).channelId)
+            val sound = manager.getNotificationChannel("needs-you-bell").sound
+            assertEquals("android.resource://${context.packageName}/raw/bell", sound.toString())
+            // Android finds a sound there.
+            context.contentResolver.openAssetFileDescriptor(sound, "r")!!.use { assertTrue(it.length > 0) }
+        } finally {
+            sounds.choose(NotifySound.Phone)
+        }
+    }
+
+    @Test
     fun allow_from_the_notification_answers_the_request_with_the_app_killed() {
         val drawn = told(request)
         // Nothing of the app runs any more: no screen, no service, no connection held.
