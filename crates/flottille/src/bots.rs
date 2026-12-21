@@ -241,11 +241,26 @@ fn list(daemon: &Daemon) -> Result<Vec<Value>, Failure> {
     Ok(bots.iter().map(|bot| shown(daemon, bot)).collect())
 }
 
-/// The bot as the protocol shows it: its settings and its state.
+/// The bot as the protocol shows it: its settings, its state, its look as a client draws it, and
+/// the expression the window draws its face with.
 pub fn shown(daemon: &Daemon, bot: &Bot) -> Value {
     let mut shown = bot.to_json();
-    shown["state"] = state(daemon, &bot.id).as_str().into();
+    let state = state(daemon, &bot.id);
+    shown["state"] = state.as_str().into();
+    shown["expression"] = expression(daemon, &bot.id, state).into();
+    shown["appearance"] = bot.look.appearance();
     shown
+}
+
+/// What the bot's face shows in its `state`: the window's mapping, its question waiting as the
+/// bell says it (`tree::asks_the_user`).
+fn expression(daemon: &Daemon, id: &str, state: BotState) -> &'static str {
+    let waiting = daemon
+        .read(|store| store.agent(id))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| crate::tree::asks_the_user(daemon, &agent));
+    flottille_core::bot::face_expression(state.as_str(), waiting)
 }
 
 /// What the bot is doing, read from its agent record: `offline` while its process is dead and not
@@ -1370,8 +1385,8 @@ fn updated(daemon: &Daemon, bot: Option<&Bot>) {
 pub struct Bots {
     /// The bots whose process died and has not started again, with when.
     dead: std::sync::Mutex<HashMap<String, u64>>,
-    /// The state each bot was last said to be in.
-    said: std::sync::Mutex<HashMap<String, BotState>>,
+    /// The state and the expression each bot was last said to be in.
+    said: std::sync::Mutex<HashMap<String, (BotState, &'static str)>>,
     /// The stand-ins of the bots of other machines that called here, with the scope their last
     /// call carried (`stood_in`).
     stand_ins: std::sync::Mutex<HashMap<String, Scope>>,
@@ -1424,11 +1439,17 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
     }
 }
 
+/// Says the bot's state when it or its face's expression changed: a question that comes or is
+/// answered changes the face alone.
 fn say_state(daemon: &Daemon, id: &str) {
-    let now = state(daemon, id);
+    let state = state(daemon, id);
+    let now = (state, expression(daemon, id, state));
     let was = daemon.bots.said.lock().unwrap().insert(id.to_owned(), now);
     if was != Some(now) {
-        let _ = daemon.emit("bot.state", json!({"bot": id, "state": now.as_str()}));
+        let _ = daemon.emit(
+            "bot.state",
+            json!({"bot": id, "state": state.as_str(), "expression": now.1}),
+        );
     }
 }
 

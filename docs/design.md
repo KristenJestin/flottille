@@ -14,8 +14,9 @@ agents that it must build in is in [`reference/orchestration.md`](reference/orch
 what the MCP protocol and its main client do today, and the rules Flottille's two MCP doors follow
 because of it, are in [`reference/mcp.md`](reference/mcp.md), how the daemon waits for and ends
 its children is in [`reference/processes.md`](reference/processes.md), what the daemon says and
-does when it stops answering is in [`reference/daemon.md`](reference/daemon.md), and what is known
-about the window toolkit is in [`reference/gpui.md`](reference/gpui.md).
+does when it stops answering is in [`reference/daemon.md`](reference/daemon.md), what is known
+about the window toolkit is in [`reference/gpui.md`](reference/gpui.md), and how another program
+shows a bot's face is in [`reference/face.md`](reference/face.md).
 
 ## 1. What Flottille is, and what it is not
 
