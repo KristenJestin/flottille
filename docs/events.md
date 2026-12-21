@@ -1728,6 +1728,7 @@ its id.
 | `agent`, `run` | |
 | `name` | The task, `null` for a line of the agent's. |
 | `line` | The line run, masked of secrets like a call's arguments. |
+| `by_user` | `true` for a command of the conversation the user ran (`run.start`): the `agent`'s run, started by the user. |
 | `folder` | Where it runs. |
 | `ready` | `starting` for a task that says when it is ready, else `null`. |
 | `url`, `url_error` | Its address, or why it has none (`docs/projects.md`, "Tasks"). |

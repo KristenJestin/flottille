@@ -323,6 +323,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `items.refresh` | drive |
 | `run.list` | read |
 | `run.output` | read |
+| `run.start` | drive |
 | `run.stop` | drive |
 | `run.restart` | drive |
 | `run.dismiss` | drive |
@@ -3151,6 +3152,7 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
   "workspace": "login",
   "name": "server",
   "line": "npm run dev",
+  "by_user": false,
   "folder": "/home/me/.local/share/flottille/workspaces/app/login",
   "state": "running",
   "exit_code": null,
@@ -3165,7 +3167,8 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
 }
 ```
 
-`name` is the task it runs, `null` for a line of the agent's. `agent` and `root` are `null` for a
+`name` is the task it runs, `null` for a line of the agent's. `by_user` is `true` for a command of
+the conversation the user ran (`run.start`): a run of its `agent`. `agent` and `root` are `null` for a
 task the user ran; `project` is always the project's; `workspace` is its agent's, or for a task the
 user ran, the one it runs in (`null` in the project folder). `state` is `running`,
 `exited`, `stopped` or `interrupted` (`docs/events.md`, "The events of a run"), and `stopped_by`
@@ -3199,6 +3202,16 @@ their session, and the daemon forgets them when the session is over for good (`d
 `tail` lines (200 by default, 1 to 1000) of what it wrote, standard output and error together, masked
 and as the program wrote it, and `earlier`, whether lines before them were left out. Of a
 command running, what it wrote so far. `not-found` when there is no such run.
+
+#### `run.start`
+
+`{"agent", "line"}`. `{"run": {...}}`, answered as it starts: the user runs a command of the
+conversation of `agent` (**Run** on a shell block, #2140). It is the user's word, so the gate is not
+asked, and the run is the agent's, with `by_user`: it is in its runs, `run_status` reads it, and its
+end is delivered to it (`command-ended`), as `docs/tools.md` says ("Tasks and runs"). It runs in the
+agent's place, in the user's home for an agent with no project (a bot), with the user's own
+environment. `refused` for a line with shell syntax (several lines included), one that shows a masked
+secret, a program that cannot be started, a session that ended, or an unknown agent. Emits `run.started`, then `run.ended` (`docs/events.md`).
 
 #### `run.stop`
 

@@ -59,11 +59,26 @@ struct Name {
     run: String,
 }
 
+/// A line of the conversation of `agent` the user runs.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    agent: String,
+    line: String,
+}
+
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     let params = if params.is_null() { json!({}) } else { params };
     match method {
         "run.list" => list(&daemon, serde_json::from_value(params)?),
         "run.output" => output(&daemon, serde_json::from_value(params)?),
+        "run.start" => {
+            let Line { agent, line } = serde_json::from_value(params)?;
+            let run = runs::run_line_for_user(&daemon, &agent, &line)
+                .await
+                .map_err(|why| Failure::refused(why.strip_prefix("refused: ").unwrap_or(&why)))?;
+            Ok(json!({"run": run_json(&daemon, &run)}))
+        }
         "run.stop" => {
             let Name { run } = serde_json::from_value(params)?;
             stop(&daemon, &run).await
@@ -366,6 +381,7 @@ fn run_json_by(run: &Run, stopped_by: Option<&'static str>) -> Value {
         "project": run.project,
         "name": run.name,
         "line": run.line,
+        "by_user": run.by_user,
         "folder": run.folder,
         "state": run.state.as_str(),
         "exit_code": run.exit_code,

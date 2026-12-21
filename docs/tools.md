@@ -721,6 +721,20 @@ pending requests.
   (`docs/vault.md`, "The gaps"). The tools
   `forge` and `tickets` stay for what only they do: following checks and reviews, which wakes the
   agent, the window's view of pull requests and tickets, and every write to Jira.
+- **A command of a message the user runs** (#2140). A shell block of an agent's message has **Run**
+  in the window; confirmed, the command (`run.start`, `docs/protocol.md`) is a run of that
+  conversation's agent, started by the user. Their confirmation is the go: no gate, no card,
+  whatever the mode. It is the user's own, as a run in Full is (above): the daemon's environment
+  and the place's variables, no namespace and no Landlock, so `xdg-open` and graphical programs show
+  on the screen of the machine of the session. It runs at the top of the agent's place, or in the
+  user's home for an agent with no project (a bot). **There is no shell here either**: the line is
+  split as any run's, and shell syntax, a second line or a line `sh -c` could not have split are
+  refused, in words for the user. The agent sees it: `run_status` lists and reads it (`run by the
+  user`), and its end wakes it as that of a run that outlived its call (`command-ended`: ``The user
+  ran `<line>` (run <id>) from your message: it exited with code 0 after 0.2 s.`` and its last
+  lines). **What the command leaves open stays** once it ends by itself (the browser `xdg-open`
+  started), where every other run ends what it left in the background; a stop ends it whole. A
+  restart keeps all of this.
 - **A run may open windows on the user's screen** when its project says so: the setting *Agents may
   open windows on my screen* (the key `windows` of the project's file, off by default; the project's
   Settings, Tasks tab; `flottille project edit <name> --windows on|off`) is the user's alone: no

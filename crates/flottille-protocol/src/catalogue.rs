@@ -235,6 +235,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("items.refresh", Drive),
     ("run.list", Read),
     ("run.output", Read),
+    ("run.start", Drive),
     ("run.stop", Drive),
     ("run.restart", Drive),
     ("run.dismiss", Drive),

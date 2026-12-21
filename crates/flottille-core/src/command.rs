@@ -21,6 +21,26 @@ pub fn split_line(line: &str) -> Result<Vec<String>, String> {
     })
 }
 
+/// `split_line`, for a line the user runs from the conversation: refused in the user's words, who
+/// has a terminal and none of the agent's tools.
+pub fn split_line_of_user(line: &str) -> Result<Vec<String>, String> {
+    split(line).map_err(|refused| match refused {
+        Refused::Syntax(token) if token == NEW_LINE => {
+            "Flottille runs one command at a time, without a shell, and this holds several lines: \
+             copy them into a terminal to run them."
+                .into()
+        }
+        Refused::Syntax(token) => format!(
+            "Flottille runs a command without a shell, and “{token}” is shell syntax: copy the \
+             command into a terminal to run it."
+        ),
+        Refused::Malformed(sentence) => sentence,
+    })
+}
+
+/// What `shell_syntax` calls a line's end.
+const NEW_LINE: &str = "a new line";
+
 enum Refused {
     /// The shell syntax the line holds.
     Syntax(String),
@@ -252,7 +272,7 @@ fn shell_syntax(chars: &[char], at: usize, quoted: bool, word_start: bool) -> Op
     let next = chars.get(at + 1).copied();
     let taken = |end: usize| chars[at..end].iter().collect::<String>();
     match c {
-        '\n' | '\r' => return Some("a new line".into()),
+        '\n' | '\r' => return Some(NEW_LINE.into()),
         '`' => return Some(c.into()),
         '$' => match next {
             Some('(') | Some('{') => return Some(taken(at + 2)),
@@ -336,6 +356,24 @@ mod tests {
             .unwrap_or_else(|| panic!("not a shell refusal: {sentence}"));
         assert!(sentence.starts_with(&refusal(token)), "{sentence}");
         token.to_owned()
+    }
+
+    #[test]
+    fn a_line_of_the_user_s_is_refused_in_words_that_name_no_tool() {
+        assert_eq!(
+            split_line_of_user("xdg-open 'a b.html'"),
+            Ok(vec!["xdg-open".to_owned(), "a b.html".to_owned()])
+        );
+        for (line, said) in [
+            ("ls | wc", "“|”"),
+            ("cd app && make", "“&&”"),
+            ("echo $HOME", "“$HOME”"),
+            ("cd app\nmake", "several lines"),
+        ] {
+            let why = split_line_of_user(line).unwrap_err();
+            assert!(why.contains(said) && why.contains("terminal"), "{why}");
+            assert!(!why.contains("run_status") && !why.contains("fs_"), "{why}");
+        }
     }
 
     #[test]
