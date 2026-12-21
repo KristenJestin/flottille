@@ -145,6 +145,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(json!({"bot": shown}))
         }
         "bot.set" => set(daemon, serde_json::from_value(params)?),
+        // This machine's view of the bots, kept beside the hidden projects (#2101): the bot is left
+        // as it is, and nothing is asked of its machine.
+        "bot.hide" | "bot.unhide" | "bot.hidden" => crate::drafts::call(daemon, method, params),
         // Read only: the notebook is the bot's, which the user may read and never writes.
         "bot.notebook" => {
             let asked: Named = serde_json::from_value(params)?;

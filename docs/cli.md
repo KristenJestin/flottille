@@ -822,7 +822,7 @@ Hid shop on this machine.
 
 Shows a project hidden on this machine again (`project.unhide`; it is `unhide` and not `show`,
 which already prints a project's configuration). In the window it is the Show of Settings,
-General, Hidden projects.
+General, Hidden.
 
 ```
 $ flottille project unhide shop
@@ -1640,6 +1640,32 @@ has its `appearance` and its face's `expression` too (`docs/protocol.md`, "The b
 ```
 $ flottille bot list
 3f9a1c2b7d04  Ada  at rest (default)
+```
+
+`--hidden` lists the bots this machine's window hides instead, one a line, its id then its name
+(`bot.hidden`; `--json` prints `{"hidden": [<id>]}`), or says `No bot is hidden on this machine.`
+
+### `flottille bot hide <bot>`
+
+Hides a bot on this machine, as `project hide` hides a project: its row leaves this machine's
+window. Nothing else changes: the bot runs where it runs, nothing is sent to its machine, another
+machine's window still shows it, and a question of its still rings and is in the notifications. It
+works on any bot of the list, this machine's own included; it is kept by its id. Hiding twice is
+hiding once. `--json` prints `bot.hide`'s answer, `{"hidden": [<id>]}`.
+
+```
+$ flottille bot hide Ada
+Hid Ada on this machine.
+```
+
+### `flottille bot unhide <bot>`
+
+Shows a bot hidden on this machine again (`bot.unhide`). In the window it is the Show of Settings,
+General, Hidden.
+
+```
+$ flottille bot unhide Ada
+Showing Ada again on this machine.
 ```
 
 ### `flottille bot show <bot>`

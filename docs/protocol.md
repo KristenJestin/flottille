@@ -352,6 +352,9 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.set` | drive |
 | `bot.send` | drive |
 | `bot.remove` | drive |
+| `bot.hide` | local |
+| `bot.unhide` | local |
+| `bot.hidden` | local |
 | `approval.list` | read |
 | `approval.approve` | drive |
 | `approval.deny` | drive |
@@ -3866,6 +3869,17 @@ covers) are given to its live process at once.
 
 `{"bot"}` → `{"bot": "<id>"}`: its process stops, and its settings, its conversation and its
 agent record go.
+
+#### `bot.hide`, `bot.unhide`, `bot.hidden`
+
+`{"bot": "<id>"}` → `{"hidden": [<id>]}`: which bots this machine's window does not show (#2101),
+kept as the hidden projects are (`project.hide`), under their own key of the window's state
+(`hidden_bots`, in the order they were hidden). The bot is named by its id, the key of its row, and
+not looked up: one of another machine not reached for now is hidden or shown all the same. Hiding
+twice is hiding once; `bot.hidden` (`{}`) answers the same list. The three are of the machine alone
+(`Local`): the bot is left as it is, nothing is sent to its machine, and a device that follows over
+a link reads and changes none of it. A window reads it when it opens (`window.get`, `hidden_bots`)
+and asks the daemon at each change it makes.
 
 ### The routine methods
 

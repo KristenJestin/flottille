@@ -11,8 +11,27 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
 pub enum BotAction {
-    /// The bots, each with its state and its machine
+    /// The bots, each with its state and its machine, or with --hidden the bots this machine's
+    /// window hides
     List {
+        /// The bots hidden on this machine instead
+        #[arg(long)]
+        hidden: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Hide a bot on this machine: its row leaves this machine's window, and nothing changes for
+    /// the bot or its machine
+    Hide {
+        /// Its name or its id
+        bot: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a bot hidden on this machine again
+    Unhide {
+        /// Its name or its id
+        bot: String,
         #[arg(long)]
         json: bool,
     },
@@ -165,7 +184,32 @@ fn look_of(
 pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
     let client = || Client::connect_or_start(paths);
     match action {
-        BotAction::List { json } => {
+        BotAction::List { hidden: true, json } => {
+            let mut client = client()?;
+            let hidden = client.request("bot.hidden", json!({}))?;
+            let listed = client.request("bot.list", json!({}))?;
+            say(json, &hidden, || hidden_text(&hidden, &listed));
+        }
+        BotAction::Hide { bot, json } => {
+            let mut client = client()?;
+            let listed = client.request("bot.list", json!({}))?;
+            let Some((id, name)) = named(&listed, &bot) else {
+                return Err(format!("no bot named {bot}").into());
+            };
+            let hidden = client.request("bot.hide", json!({"bot": id}))?;
+            say(json, &hidden, || format!("Hid {name} on this machine."));
+        }
+        BotAction::Unhide { bot, json } => {
+            let mut client = client()?;
+            let listed = client.request("bot.list", json!({}))?;
+            // A bot that is gone is shown again by its id, as it was kept.
+            let (id, name) = named(&listed, &bot).unwrap_or_else(|| (bot.clone(), bot.clone()));
+            let hidden = client.request("bot.unhide", json!({"bot": id}))?;
+            say(json, &hidden, || {
+                format!("Showing {name} again on this machine.")
+            });
+        }
+        BotAction::List { json, .. } => {
             let listed = client()?.request("bot.list", json!({}))?;
             say(json, &listed, || {
                 let bots = listed["bots"].as_array().map_or(&[][..], Vec::as_slice);
@@ -351,6 +395,37 @@ fn scope_of(given: &str) -> Value {
             .filter(|project| !project.is_empty())
             .collect::<Vec<_>>()
     )
+}
+
+/// The id and the name of the bot `given` names, by its id or its name, among those `bot.list`
+/// gave: every machine's, so that one of another machine is hidden by the key of its row.
+fn named(listed: &Value, given: &str) -> Option<(String, String)> {
+    let bots = listed["bots"].as_array()?;
+    let text = |bot: &Value, key: &str| bot[key].as_str().unwrap_or_default().to_owned();
+    bots.iter()
+        .find(|bot| bot["id"] == given)
+        .or_else(|| bots.iter().find(|bot| bot["name"] == given))
+        .map(|bot| (text(bot, "id"), text(bot, "name")))
+}
+
+/// The bots this machine hides, one a line: its id, then its name while it is listed.
+fn hidden_text(hidden: &Value, listed: &Value) -> String {
+    let ids: Vec<&str> = hidden["hidden"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if ids.is_empty() {
+        return "No bot is hidden on this machine.".into();
+    }
+    ids.iter()
+        .map(|id| match named(listed, id) {
+            Some((_, name)) => format!("{id}  {name}"),
+            None => (*id).to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn say(json: bool, answer: &Value, text: impl FnOnce() -> String) {
