@@ -3024,15 +3024,22 @@ pub fn header(
     cx: &mut App,
 ) -> impl IntoElement {
     let name = SharedString::from(bot.name.clone());
-    let avatar = face(
+    let face = face(
         bot,
         page_face_id(&bot.id),
         FaceSize::Medium,
         waiting,
         window,
         cx,
-    )
-    .unwrap_or_else(|| avatar(bot, PAGE_AVATAR, picture, window, cx));
+    );
+    // A face's head is drawn inside its square with room around it for its moves: its frame
+    // comes a step closer to the name, so that the head stands 12 px from it, as the prototype's
+    // avatar does.
+    let inset = match face.is_some() {
+        true => -space::XS,
+        false => gpui_kit::Pixels::ZERO,
+    };
+    let avatar = face.unwrap_or_else(|| avatar(bot, PAGE_AVATAR, picture, window, cx));
     let fade = changed(&"bot-title".into(), &name, window, cx);
     let id = bot.id.clone();
     let settings = Button::icon(bot_settings_button_id(), Icon::Settings, "Settings").on_click(
@@ -3053,6 +3060,7 @@ pub fn header(
             div()
                 .id(bot_page_avatar_id(&bot.id))
                 .flex_none()
+                .mr(inset)
                 .size(px(PAGE_AVATAR))
                 .flex()
                 .items_center()

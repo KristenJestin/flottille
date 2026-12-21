@@ -26,7 +26,13 @@ use serde_json::{Value, json};
 fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
-        {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"}, {"say": "Done."}]}
+        {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"}, {"say": "Done."}]},
+        {"when": "ship it", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"questions": [
+                {"question": "Merge now?", "options": [{"label": "Merge"}, {"label": "Wait"}]}
+            ]}}},
+            {"say": "Asked."}]},
+        {"when": "Merge", "do": [{"say": "Merging."}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
@@ -596,46 +602,221 @@ fn a_removal_keeps_the_name_and_the_next_page_it_was_asked_with_across_a_read(
     });
 }
 
-#[gpui_kit::test]
-fn the_rows_mark_comes_and_goes_with_its_state(cx: &mut TestAppContext) {
-    let user = user();
-    let id = made(&user, "Ada", true);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "its row", |cx| present(cx, bot_row_id(&id)));
-    settle(&shell, cx);
-    let mark = ElementId::Name(format!("bot-row-{id}-mark").into());
-    let width = |cx: &mut VisualTestContext| bounds(cx, mark.clone()).map_or(0., |b| b.2);
-    assert!(!present(cx, mark.clone()), "no mark while idle");
+/// The width of the element `id` while `arrive` brings its state, then while `leave` takes it:
+/// it unfolds through its width, then folds away through it and is gone.
+fn comes_and_goes(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    id: ElementId,
+    arrive: impl FnOnce(&mut VisualTestContext),
+    leave: impl FnOnce(&mut VisualTestContext),
+) {
+    let width = |cx: &mut VisualTestContext| bounds(cx, id.clone()).map_or(0., |b| b.2);
+    assert!(!present(cx, id.clone()), "{id:?} drawn before its state");
 
-    user.call("bot.send", json!({"bot": id, "message": "hello"}))
-        .unwrap();
-    until(&shell, cx, "the spinner starts to come", |cx| {
-        width(cx) > 0.
-    });
+    arrive(cx);
+    until(shell, cx, "the mark starts to come", |cx| width(cx) > 0.);
     let mut widths = Vec::new();
     for _ in 0..30 {
         widths.push(width(cx));
-        step(&shell, cx);
+        step(shell, cx);
     }
     let full = *widths.last().unwrap();
     assert!(full > 0.);
     assert!(
         widths.iter().any(|w| *w > 0. && *w < full),
-        "it unfolds: {widths:?}"
+        "{id:?} unfolds: {widths:?}"
     );
 
-    std::fs::write(user.path("fake").join("release"), "").unwrap();
-    until(&shell, cx, "the spinner starts to go", |cx| {
-        width(cx) < full
-    });
+    leave(cx);
+    until(shell, cx, "the mark starts to go", |cx| width(cx) < full);
     let mut widths = Vec::new();
     for _ in 0..30 {
         widths.push(width(cx));
-        step(&shell, cx);
+        step(shell, cx);
     }
     assert!(
         widths.iter().any(|w| *w > 0. && *w < full),
-        "it folds away: {widths:?}"
+        "{id:?} folds away: {widths:?}"
     );
-    assert!(!present(cx, mark.clone()), "gone once idle");
+    assert!(!present(cx, id.clone()), "{id:?} gone with its state");
+}
+
+#[gpui_kit::test]
+fn the_rows_spinner_comes_and_goes_with_its_turn(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| present(cx, bot_row_id(&id)));
+    settle(&shell, cx);
+
+    comes_and_goes(
+        &shell,
+        cx,
+        ElementId::Name(format!("bot-row-{id}-mark").into()),
+        |_| {
+            user.call("bot.send", json!({"bot": id, "message": "hello"}))
+                .unwrap();
+        },
+        |_| std::fs::write(user.path("fake").join("release"), "").unwrap(),
+    );
+}
+
+#[gpui_kit::test]
+fn the_rows_needs_you_dot_comes_and_goes_with_its_question(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| present(cx, bot_row_id(&id)));
+    settle(&shell, cx);
+    comes_and_goes(
+        &shell,
+        cx,
+        ElementId::Name(format!("bot-row-{id}-mark").into()),
+        |_| {
+            user.call("bot.send", json!({"bot": id, "message": "ship it"}))
+                .unwrap();
+        },
+        |cx| {
+            // The question, as its page's conversation shows it.
+            let ask = shell
+                .read_with(cx, |s, cx| {
+                    s.main().read(cx).session_page().map(|page| {
+                        page.read(cx)
+                            .conversation()
+                            .read(cx)
+                            .blocks()
+                            .iter()
+                            .find_map(|block| match block {
+                                flottille_window::conversation::Block::Question { seq, .. } => {
+                                    Some(*seq)
+                                }
+                                _ => None,
+                            })
+                    })
+                })
+                .flatten()
+                .expect("its question on its page");
+            user.call(
+                "agent.answer",
+                json!({"agent": id, "question": ask, "answers": [{"choices": ["Merge"]}]}),
+            )
+            .unwrap();
+            // Its answer read: at rest, with nothing that waits for the user.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while bots(&user)[0]["state"] != "at_rest" {
+                assert!(Instant::now() < deadline, "the bot never rested");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        },
+    );
+}
+
+#[gpui_kit::test]
+fn the_rows_off_ring_comes_and_goes_with_its_machine(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    for user in [&pc.user, &server.user] {
+        let folder = user.path("work/app");
+        user.git_init(&folder);
+        std::fs::write(folder.join("README.md"), "app\n").unwrap();
+        user.git(&folder, &["add", "README.md"]);
+        user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+        user.call("project.add", json!({"folder": folder, "name": "app"}))
+            .unwrap();
+    }
+    let id = made(&server.user, "Ada", false);
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot", |cx| {
+        present(cx, bot_row_id(&id))
+    });
+    settle(&shell, cx);
+
+    comes_and_goes(
+        &shell,
+        cx,
+        ElementId::Name(format!("bot-row-{id}-off").into()),
+        |_| {
+            let stopped = server.user.run(&["daemon", "stop"]);
+            assert!(stopped.status.success(), "{}", server.log());
+            pc.wait_for("server", "offline");
+        },
+        |_| {
+            server.user.status();
+            pc.wait_for("server", "online");
+        },
+    );
+}
+
+/// The window of the pc, signing as its device the requests to its other machines.
+fn window_signing<'a>(
+    machine: &crate::remote::Machine,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let user = &machine.user;
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: Connect = Arc::new(user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(
+        user.path("state/flottille/remote"),
+    ));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    let folder = machine.folder();
+    let sign: flottille_window::link::Sign = Arc::new(move |target, request| {
+        let key = flottille_link::DeviceKey::load(&crate::remote::NoKeyring, &folder)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .ok_or_else(|| std::io::Error::other("no device key"))?;
+        let signed = flottille_link::Request::sign(
+            &key,
+            &request.id,
+            target,
+            &request.method,
+            &request.params,
+            std::time::SystemTime::now(),
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        serde_json::to_value(signed).map_err(std::io::Error::other)
+    });
+    shell.update(cx, |shell, _| shell.sign_with(sign));
+    (shell, cx)
+}
+
+#[gpui_kit::test]
+fn the_page_avatar_stands_from_the_name_as_the_prototype_s(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its page", |cx| present(cx, page_avatar(&id)));
+    settle(&shell, cx);
+    let avatar = bounds(cx, page_avatar(&id)).unwrap();
+    let title = bounds(cx, "bot-title").unwrap();
+    assert_eq!(
+        title.0 - (avatar.0 + avatar.2),
+        12.,
+        "a colour's square, 12 px away"
+    );
+
+    // A face's head stands inside its square: its frame comes 4 px closer.
+    let set = user.run(&["bot", "set", "Ada", "--look", "face:dome:teal"]);
+    assert!(set.status.success());
+    until(&shell, cx, "its face", |cx| {
+        present(cx, flottille_window::bots::page_face_id(&id))
+    });
+    settle(&shell, cx);
+    let avatar = bounds(cx, page_avatar(&id)).unwrap();
+    let title = bounds(cx, "bot-title").unwrap();
+    assert_eq!(
+        title.0 - (avatar.0 + avatar.2),
+        8.,
+        "a face's frame, 8 px away"
+    );
 }
