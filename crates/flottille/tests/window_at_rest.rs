@@ -1439,6 +1439,45 @@ fn the_window_draws_no_frame_at_rest_with_the_notification_centre_open_and_close
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_with_a_bots_messages_in_the_bell(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let tell = |n: u32| json!({"mcp": {"tool": "tell", "arguments": {"text": format!("**Step {n}** done.")}}});
+    user.fake_script(json!({"turns": [{"when": "three steps", "do": [
+        tell(1), tell(2), tell(3), {"say": "Told the user."}]}]}));
+    idle_session(&user);
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    user.call("bot.send", json!({"bot": bot, "message": "three steps"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bell counts the three", |cx| {
+        shell.read_with(cx, |s, cx| s.top().read(cx).count()) == 3
+    });
+
+    cx.update(|window, cx| window.click("bell", cx));
+    until(
+        &shell,
+        cx,
+        "the panel says the bot's messages in one line",
+        |cx| cx.update(|window, _| window.try_find(format!("bell-told-{bot}")).is_some()),
+    );
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "open: (frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_project_s_notifications_tab(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);

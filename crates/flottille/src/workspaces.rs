@@ -94,7 +94,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 params => serde_json::from_value(params)?,
             };
             let workspaces = daemon.read(|store| store.workspaces(project.as_deref()))?;
-            Ok(json!({"workspaces": workspaces.iter().map(Workspace::to_json).collect::<Vec<_>>()}))
+            let mut workspaces: Vec<Value> = workspaces.iter().map(Workspace::to_json).collect();
+            let more = crate::fits::fit(&mut workspaces, 0, crate::fits::Keep::First);
+            Ok(json!({"workspaces": workspaces, "more": more}))
         }
         "workspace.show" => show(&daemon, serde_json::from_value(params)?).await,
         "workspace.step_output" => step_output(&daemon, serde_json::from_value(params)?),

@@ -522,6 +522,18 @@ async fn view_of(daemon: &Arc<Daemon>, id: &str) -> Option<Value> {
             run["tail"] = Value::Array(Vec::new());
         }
     }
+    // Then the requests, each with its call whole (`fits`): the oldest that fit beside the rest,
+    // none when even one does not, so that the view is sent and the ghost goes on.
+    if view.to_string().len() > FRAME_BYTES
+        && let Some(mut requests) = view["requests"].as_array().cloned()
+    {
+        view["requests"] = Value::Array(Vec::new());
+        let around = view.to_string().len();
+        crate::fits::fit_within(&mut requests, around, crate::fits::Keep::First, FRAME_BYTES);
+        if around + Value::Array(requests.clone()).to_string().len() <= FRAME_BYTES {
+            view["requests"] = Value::Array(requests);
+        }
+    }
     Some(view)
 }
 

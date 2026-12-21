@@ -21,6 +21,9 @@ pub const NEEDS_YOU: &[&str] = &["request", "question", "vault"];
 /// How long a row is kept, and how many at most: whichever is less.
 pub const KEPT_DAYS: u64 = 30;
 pub const KEPT_ROWS: usize = 1000;
+/// How long a row read is kept: past it, it leaves the centre, what it told staying where it was
+/// told (a conversation keeps everything).
+pub const READ_KEPT_MS: u64 = 24 * 3_600_000;
 
 /// The longest an excerpt is kept, in characters.
 pub const EXCERPT: usize = 120;
@@ -52,6 +55,10 @@ pub struct Notification {
     /// what a client opens with the system's handler.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// For a bot's message (`told`), the number of the event it is (its `source`): where a click
+    /// shows it in the bot's conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<u64>,
 }
 
 /// The prefix of an incident's `source`, its link after it.
@@ -99,6 +106,206 @@ pub fn first_line(text: &str) -> String {
             .find(|line| !line.trim().is_empty())
             .unwrap_or_default(),
     )
+}
+
+/// A piece of a message's preview: its words, in bold or in italics as its Markdown said them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// The longest a desktop notification's body says of a message, in characters: one or two lines.
+pub const BODY: usize = 90;
+
+/// The start of a Markdown message as the user reads it in a preview (#2109): its words, in
+/// order, the Markdown reduced to them (no emphasis marks, backticks, heading marks, list markers
+/// nor code fences), the blocks joined and the whitespace folded into single spaces, bold and
+/// italics kept apart for a reader that draws them. Masked as every excerpt is.
+pub fn preview(text: &str) -> Vec<Run> {
+    use markdown::mdast::Node;
+    fn push(runs: &mut Vec<Run>, text: &str, bold: bool, italic: bool) {
+        for piece in text.split_inclusive(char::is_whitespace) {
+            let (word, space) = match piece.strip_suffix(char::is_whitespace) {
+                Some(word) => (word, true),
+                None => (piece, false),
+            };
+            let ends_spaced = runs.last().is_none_or(|run| run.text.ends_with(' '));
+            if !word.is_empty() {
+                match runs.last_mut() {
+                    Some(run) if run.bold == bold && run.italic == italic => {
+                        run.text.push_str(word)
+                    }
+                    _ => runs.push(Run {
+                        text: word.to_owned(),
+                        bold,
+                        italic,
+                    }),
+                }
+            }
+            if space && !(word.is_empty() && ends_spaced) {
+                gap(runs);
+            }
+        }
+    }
+    fn gap(runs: &mut [Run]) {
+        if let Some(run) = runs.last_mut()
+            && !run.text.ends_with(' ')
+        {
+            run.text.push(' ');
+        }
+    }
+    fn walk(node: &Node, runs: &mut Vec<Run>, bold: bool, italic: bool) {
+        match node {
+            Node::Text(text) => push(runs, &text.value, bold, italic),
+            Node::InlineCode(code) => push(runs, &code.value, bold, italic),
+            Node::InlineMath(math) => push(runs, &math.value, bold, italic),
+            Node::Code(code) => {
+                push(runs, &code.value, bold, italic);
+                gap(runs);
+            }
+            Node::Image(image) => push(runs, &image.alt, bold, italic),
+            Node::Break(_) => gap(runs),
+            Node::Strong(strong) => {
+                for child in &strong.children {
+                    walk(child, runs, true, italic);
+                }
+            }
+            Node::Emphasis(emphasis) => {
+                for child in &emphasis.children {
+                    walk(child, runs, bold, true);
+                }
+            }
+            // Raw HTML, a definition's address, a rule: nothing the user reads.
+            Node::Html(_) | Node::Definition(_) | Node::ThematicBreak(_) => {}
+            node => {
+                for child in node.children().into_iter().flatten() {
+                    walk(child, runs, bold, italic);
+                }
+                // A block ends with a space: the next one's words do not run into its own.
+                if !matches!(
+                    node,
+                    Node::Link(_) | Node::LinkReference(_) | Node::Delete(_)
+                ) {
+                    gap(runs);
+                }
+            }
+        }
+    }
+    let masked = secrets::mask(text, &BTreeMap::new());
+    let mut runs = Vec::new();
+    if let Ok(root) = markdown::to_mdast(&masked, &markdown::ParseOptions::gfm()) {
+        walk(&root, &mut runs, false, false);
+    }
+    if let Some(last) = runs.last_mut() {
+        last.text.truncate(last.text.trim_end().len());
+    }
+    runs.retain(|run| !run.text.is_empty());
+    runs
+}
+
+/// `runs` cut to `max` characters at most, at the end of a word, with an ellipsis after it.
+pub fn cut(runs: &[Run], max: usize) -> Vec<Run> {
+    let total: usize = runs.iter().map(|run| run.text.chars().count()).sum();
+    if total <= max {
+        return runs.to_vec();
+    }
+    // Room for the ellipsis; the cut goes back to the last space within it.
+    let room = max.saturating_sub(1);
+    let flat: String = runs.iter().map(|run| run.text.as_str()).collect();
+    let end = flat
+        .char_indices()
+        .nth(room)
+        .map_or(flat.len(), |(at, _)| at);
+    let kept = match flat[..end].rfind(' ') {
+        // At a word, unless one word fills the whole room.
+        Some(space) if !flat[end..].starts_with(' ') => flat[..space].trim_end().len(),
+        _ => flat[..end].trim_end().len(),
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    for run in runs {
+        if at >= kept {
+            break;
+        }
+        let take = (kept - at).min(run.text.len());
+        out.push(Run {
+            text: run.text[..take].to_owned(),
+            ..run.clone()
+        });
+        at += run.text.len();
+    }
+    if let Some(last) = out.last_mut() {
+        last.text.truncate(last.text.trim_end().len());
+    }
+    out.retain(|run| !run.text.is_empty());
+    out.push(Run {
+        text: "…".into(),
+        bold: false,
+        italic: false,
+    });
+    out
+}
+
+/// The runs as plain text: no mark of any kind.
+pub fn plain(runs: &[Run]) -> String {
+    runs.iter().map(|run| run.text.as_str()).collect()
+}
+
+/// The runs in the markup a notification server that says `body-markup` reads: bold as `<b>`,
+/// italics as `<i>`, every other character as itself, escaped.
+pub fn markup(runs: &[Run]) -> String {
+    runs.iter()
+        .map(|run| {
+            // The spaces around the words stay outside the marks.
+            let words = run.text.trim();
+            let (before, after) = run.text.split_once(words).unwrap_or_default();
+            let text = escaped(words);
+            let marked = match (run.bold, run.italic) {
+                (_, _) if words.is_empty() => text,
+                (true, true) => format!("<b><i>{text}</i></b>"),
+                (true, false) => format!("<b>{text}</b>"),
+                (false, true) => format!("<i>{text}</i>"),
+                (false, false) => text,
+            };
+            format!("{before}{marked}{after}")
+        })
+        .collect()
+}
+
+/// A text where a notification server reads markup: `&`, `<` and `>` said as themselves.
+pub fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The kinds whose excerpt is an agent's own text, Markdown as it wrote it: a bot's message, a
+/// report, a question, a routine's summary, what was posted to a pull request or a ticket. A
+/// request's excerpt is a call, said as it is: never reduced.
+pub const AGENT_TEXT: &[&str] = &[
+    "told",
+    "report",
+    "question",
+    "routine",
+    "pull_request",
+    "ticket",
+];
+
+/// What a client shows of an excerpt of `kind`: an agent's text reduced to its plain words (no
+/// mark of Markdown, never the raw `**` or backticks), any other as it is.
+pub fn shown(kind: &str, excerpt: &str) -> String {
+    match AGENT_TEXT.contains(&kind) {
+        true => plain(&preview(excerpt)),
+        false => excerpt.to_owned(),
+    }
+}
+
+/// What the centre shows of a Markdown message (a bot's `tell`, a report): its preview as plain
+/// text on one line, cut at a word within `EXCERPT` characters.
+pub fn message(text: &str) -> String {
+    plain(&cut(&preview(text), EXCERPT))
 }
 
 /// A value on one line, as compact JSON; nothing for no value.
@@ -512,5 +719,48 @@ mod tests {
         failed.data["outcome"] = json!("failed");
         assert!(forged(&failed).is_none());
         assert!(forged(&served(json!({"action": "list"}))).is_none());
+    }
+
+    /// A bot's message as the maintainer saw it notified (#2109): bold, a trailing colon, a list,
+    /// code.
+    const TOLD: &str = "**ABC-12 – Export ready:**\n\n- the `csv` file\n- *its* columns\n  \
+        named\n\n```sh\nmake export\n```\n";
+
+    #[test]
+    fn a_markdown_message_with_a_list_and_a_trailing_colon_is_previewed_as_plain_text() {
+        assert_eq!(
+            message(TOLD),
+            "ABC-12 – Export ready: the csv file its columns named make export"
+        );
+        assert_eq!(message("Done.\n\n\n   Merged   #12."), "Done. Merged #12.");
+    }
+
+    #[test]
+    fn a_preview_keeps_bold_and_italics_apart_for_a_server_that_draws_them() {
+        let runs = preview("**Fix** the <b> & _bug_ in `a<b`");
+        assert_eq!(plain(&runs), "Fix the & bug in a<b");
+        assert_eq!(markup(&runs), "<b>Fix</b> the &amp; <i>bug</i> in a&lt;b");
+    }
+
+    #[test]
+    fn a_long_preview_is_cut_at_a_word_with_an_ellipsis() {
+        let runs = preview("one **two** three four");
+        assert_eq!(plain(&cut(&runs, 12)), "one two…");
+        assert_eq!(markup(&cut(&runs, 12)), "one <b>two</b>…");
+        assert_eq!(plain(&cut(&runs, 40)), "one two three four");
+        let long = "word ".repeat(60);
+        let said = message(&long);
+        assert!(said.chars().count() <= EXCERPT, "{said}");
+        assert!(said.ends_with("word…"), "{said}");
+    }
+
+    #[test]
+    fn an_agents_text_is_shown_plain_and_a_call_as_it_is() {
+        assert_eq!(
+            shown("question", "Merge **ABC-12** with `main`?"),
+            "Merge ABC-12 with main?"
+        );
+        assert_eq!(shown("told", "Done."), "Done.");
+        assert_eq!(shown("request", "Run ls *.rs **/x"), "Run ls *.rs **/x");
     }
 }

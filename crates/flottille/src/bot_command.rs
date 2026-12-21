@@ -35,8 +35,8 @@ pub enum BotAction {
         /// A picture (PNG, JPEG, GIF or WebP), kept as a 128 px square
         #[arg(long, conflicts_with = "look")]
         picture: Option<std::path::PathBuf>,
-        /// A face, `face:<head>:<colour>[:mouth]`: a head of ten in a colour of the palette, with a
-        /// mouth when `:mouth` ends it
+        /// A face, `face:<head>:<colour>[:mouth]`: a head of ten in a colour of the palette or any
+        /// `#rrggbb`, with a mouth when `:mouth` ends it
         #[arg(long)]
         look: Option<String>,
         /// What it may do alone, and what it asks you first
@@ -73,8 +73,8 @@ pub enum BotAction {
         icon: Option<String>,
         #[arg(long, conflicts_with = "look")]
         picture: Option<std::path::PathBuf>,
-        /// A face, `face:<head>:<colour>[:mouth]`: a head of ten in a colour of the palette, with a
-        /// mouth when `:mouth` ends it
+        /// A face, `face:<head>:<colour>[:mouth]`: a head of ten in a colour of the palette or any
+        /// `#rrggbb`, with a mouth when `:mouth` ends it
         #[arg(long)]
         look: Option<String>,
         /// ask, auto or full

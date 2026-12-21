@@ -341,6 +341,21 @@ async fn stopped(mut stopping: tokio::sync::watch::Receiver<bool>) {
     let _ = stopping.wait_for(|stop| *stop).await;
 }
 
+/// The number of a build as its hello says it, `0.7.0-next.54 (next, d7eebb5329fd)`: `0.7.0-next.54`.
+fn number(version: &str) -> &str {
+    version.split_whitespace().next().unwrap_or(version)
+}
+
+/// Whether a machine of build `theirs` is behind this one, of build `ours`: `None` for the same
+/// number, or one that is none.
+fn behind(theirs: &str, ours: &str) -> Option<bool> {
+    let (theirs, ours) = (
+        semver::Version::parse(number(theirs)).ok()?,
+        semver::Version::parse(number(ours)).ok()?,
+    );
+    (theirs != ours).then(|| theirs < ours)
+}
+
 /// This build's hello; a test build may make it another's.
 /// The wall clock; in a test build, as far ahead as the file a test names says, in seconds, to
 /// play a suspend.
@@ -855,6 +870,7 @@ impl Remote {
             "offers": offers,
             "key": key,
             "fingerprint": key.fingerprint(),
+            "version": number(&self.hello.flottille),
         });
         // Read before the lock is taken: no file is read under it.
         let peers = self.peers().machines;
@@ -889,6 +905,16 @@ impl Remote {
                     "reached": seen.link.as_ref().map(|(_, _, dialled)| {
                         json!({"address": "the hub", "dialled": dialled})
                     }),
+                    // Its build, as its link said it: one of another build that speaks the same
+                    // protocol links, and is said as such (`docs/remote.md`, "The version").
+                    "version": seen
+                        .link
+                        .as_ref()
+                        .map(|(_, link, _)| number(&link.theirs().flottille)),
+                    "behind": seen
+                        .link
+                        .as_ref()
+                        .and_then(|(_, link, _)| behind(&link.theirs().flottille, &self.hello.flottille)),
                 })
             })
             .collect();
@@ -2973,6 +2999,7 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
                 answer.end().await;
                 return;
             }
+            let method = accepted.method.clone();
             match remote.start(accepted, request.to_string(), &from).await {
                 Err(refused) => {
                     let _ = answer.send(&message_bytes(&refused)).await;
@@ -2990,6 +3017,9 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
                         }
                     };
                     let Ok(Some(line)) = line else { break };
+                    let Some(line) = fitting(line, &method) else {
+                        continue;
+                    };
                     if !answer.send(line.as_bytes()).await || serving.once {
                         break;
                     }
@@ -3018,6 +3048,37 @@ impl Drop for Serving {
     fn drop(&mut self) {
         if let Some(device) = &self.watch_of {
             eprintln!("flottille daemon: the watch asked by {device} ended");
+        }
+    }
+}
+
+/// A line of the answer to `method` as it crosses the link: one that does not fit a frame (a
+/// single event or agent past what a page holds, `fits`) is its request's error, which says so,
+/// so that the read fails alone; an event of a watch that does not fit is left out, said in the
+/// log.
+fn fitting(line: String, method: &str) -> Option<String> {
+    if line.len() < flottille_link::FRAME_LIMIT {
+        return Some(line);
+    }
+    let size = line.len();
+    match serde_json::from_str::<flottille_core::protocol::Message>(&line) {
+        Ok(message) if message.event.is_none() => {
+            let refused = flottille_core::protocol::Message::error(
+                message.id,
+                flottille_protocol::code::UNAVAILABLE,
+                format!(
+                    "{method}: its answer is {size} bytes, more than a link to another machine \
+                     carries ({} bytes)",
+                    flottille_link::FRAME_LIMIT
+                ),
+            );
+            String::from_utf8(message_bytes(&refused)).ok()
+        }
+        _ => {
+            eprintln!(
+                "flottille daemon: an event of {size} bytes of {method} does not fit a link: left out"
+            );
+            None
         }
     }
 }

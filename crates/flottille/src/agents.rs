@@ -45,12 +45,11 @@ type Answer = Result<Value, Failure>;
 const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
 /// How long a process asked to stop has before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
-/// The events `agent.show` gives at once.
+/// The events `agent.show` gives at once, as many as fit in one answer besides (`fits`): a
+/// thousand events of long tool outputs are tens of megabytes, which the window waited for to open
+/// a conversation (#1531), and a page read from another machine past one frame of the link never
+/// came, so a long conversation showed nothing there (#2105).
 const PAGE: usize = 1000;
-/// What a page read backwards (`before`, the window's) holds at most, in bytes of its events'
-/// data: a thousand events of long tool outputs are tens of megabytes, which the window waited
-/// for to open a conversation (#1531).
-const PAGE_BYTES: usize = 1_000_000;
 
 /// `agent.unqueue`'s and `agent.send_now`'s parameters: a message that waits for the root.
 /// `images` asks for its pictures back.
@@ -637,10 +636,19 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let elsewhere = crate::ghost::browsers_elsewhere(daemon);
             // What each row says, read for all of them at once.
             let known = tree::Known::of_summaries(daemon, &agents)?;
-            Ok(json!({"agents": agents
+            let mut listed: Vec<Value> = agents
                 .iter()
                 .map(|agent| tree::summary_known(daemon, agent, &elsewhere, &known))
-                .collect::<Vec<_>>()}))
+                .collect();
+            // As many as fit in one answer (`fits`): of the live list (its live trees, then the
+            // roots that ended last, the latest first) the first; of every agent (by creation,
+            // oldest first) the newest.
+            let keep = match live {
+                true => crate::fits::Keep::First,
+                false => crate::fits::Keep::Last,
+            };
+            let more = crate::fits::fit(&mut listed, 0, keep);
+            Ok(json!({"agents": listed, "more": more}))
         }
         "agent.read" => {
             let asked: AgentName = serde_json::from_value(params)?;
@@ -707,22 +715,6 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     break (events, more);
                 }
             };
-            if asked.before.is_some() {
-                // The newest events that fit, one at least.
-                let (mut from, mut bytes) = (events.len(), 0);
-                while from > 0 {
-                    let size = events[from - 1].data.to_string().len();
-                    if from < events.len() && bytes + size > PAGE_BYTES {
-                        break;
-                    }
-                    bytes += size;
-                    from -= 1;
-                }
-                if from > 0 {
-                    events.drain(..from);
-                    more = true;
-                }
-            }
             let mut shown = agent.to_json();
             shown["tools_outdated"] = daemon.mcp.outdated(&agent.id).into();
             shown["tools_reload"] = reloading(daemon, &agent.id).into();
@@ -730,6 +722,13 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             shown["bot"] = json!(crate::bot_sessions::bot_of(daemon, &agent));
             shown["launched_from"] = crate::launches::launched_from_shown(daemon, &agent.id);
             shown["quota"] = crate::quota::shown(daemon, &agent);
+            // The events that fit beside the agent: the newest of a page read backwards, the
+            // oldest of one read forward.
+            let keep = match asked.before {
+                Some(_) => crate::fits::Keep::Last,
+                None => crate::fits::Keep::First,
+            };
+            more |= crate::fits::fit(&mut events, shown.to_string().len(), keep);
             Ok(json!({"agent": shown, "events": events, "more": more}))
         }
         method => Err(Failure::new(

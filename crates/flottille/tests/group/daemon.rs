@@ -71,8 +71,12 @@ mod stream_load;
 mod subscriptions;
 #[path = "../timings.rs"]
 mod timings;
+#[path = "../told_notifications.rs"]
+mod told_notifications;
 #[path = "../tool_list_cost.rs"]
 mod tool_list_cost;
+#[path = "../update_next_channel.rs"]
+mod update_next_channel;
 #[path = "../update_restart.rs"]
 mod update_restart;
 #[path = "../update_staged.rs"]
