@@ -878,7 +878,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         flottille_core::agent::new_id().map_err(|e| Failure::new("unavailable", e.to_string()))?;
     own_folder(daemon, &id)?;
     let project = own_place(daemon, &id);
-    let bot = Bot {
+    let mut bot = Bot {
         id,
         name: asked.name.trim().to_owned(),
         role: asked.role,
@@ -897,7 +897,12 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         created_at: now,
         updated_at: now,
     };
+    // Its record's launch checks its own model and effort against what its provider offers, once
+    // known, and refuses one it does not; the model is kept as the provider lists it.
     let agent = record(daemon, &bot, &project)?;
+    if bot.models.bot.is_some() {
+        bot.models.bot = agent.chosen.model.clone();
+    }
     let data = json!({"bot": bot.id, "name": bot.name});
     daemon.write(|store| {
         store.add_bot(&bot, picture.as_deref())?;
@@ -952,7 +957,22 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     let remodelled = asked.models.as_ref().is_some_and(|models| {
         (&models.bot, &models.bot_effort) != (&bot.models.bot, &bot.models.bot_effort)
     });
-    if let Some(models) = asked.models {
+    let mut models = asked.models;
+    // Checked as a session's model change is, against what its provider offers once known: a
+    // model or an effort it does not offer would fail its next process, unsaid.
+    if remodelled
+        && let Some(models) = models.as_mut()
+        && let Some(record) = daemon.read(|store| store.agent(&bot.id))?
+    {
+        let checked = crate::providers::check_change(
+            daemon,
+            &record,
+            models.bot.clone(),
+            models.bot_effort.clone(),
+        )?;
+        models.bot = checked.model;
+    }
+    if let Some(models) = models {
         bot.models = models;
     }
     if let Some(days) = asked.stale_days {
@@ -1442,6 +1462,8 @@ struct CreateCall {
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
     look: Option<Look>,
     #[serde(default)]
     first_message: Option<String>,
@@ -1600,7 +1622,7 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
         "role": crate::mcp::masked(&asked.instructions, &grant.place),
         "scope": asked.scope.unwrap_or_else(|| creator.scope.clone()),
         "mode": asked.mode.unwrap_or_else(|| creator.mode.as_str().to_owned()),
-        "models": {"bot": asked.model},
+        "models": {"bot": asked.model, "bot_effort": asked.effort},
     });
     let made = match Box::pin(call(daemon.clone(), "bot.create", params)).await {
         Ok(made) => made,

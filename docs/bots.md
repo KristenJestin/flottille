@@ -190,7 +190,7 @@ launch names a model or a provider.
 ## The bots it creates
 
 A bot creates a bot as the user does with New bot (`docs/research/bot.md`, "Decided", 38):
-`bot_create {name, instructions, scope?, mode?, look?, first_message?, machine?}`
+`bot_create {name, instructions, scope?, mode?, model?, effort?, look?, first_message?, machine?}`
 (`docs/tools.md`, "The tree's tools") calls the very method New bot calls (`bot.create`), no
 second path, and is answered at once, judged in its mode (a card in Ask, the judge in Auto, through
 in Full), as a launch in a project of its scope is.
