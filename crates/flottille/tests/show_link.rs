@@ -486,6 +486,7 @@ fn a_bot_shows_a_file_of_a_project_of_its_scope() {
 #[test]
 fn a_bot_s_path_outside_its_scope_is_judged_as_its_read_would_be() {
     let user = user();
+    project(&user, "site");
     let kit = project(&user, "kit");
     let (bot, mcp) = bot(&user, "ask");
 
