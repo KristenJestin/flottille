@@ -2884,26 +2884,33 @@ agent never drives the user's desktop through a program (`run` has no graphical 
 - **What may be shown**: an `http` or `https` URL with a host (no `file:`, `javascript:`, `ftp:`,
   `mailto:`; at most 2,000 characters; one that holds what the masking takes for a secret is
   refused), or any path the agent may read, a file or a folder, where it really leads once `..`
-  and links are followed (#2137): inside its place, its project, any workspace of the project,
-  and for a bot every project of its scope with its workspaces, or anywhere else on the machine.
-  A path is never refused for where it lies: what lies outside those folders is judged by the
-  gate as the agent's read of it would be (below). It must lead to a regular file or a folder
-  (`refused: …: it is not a file; nothing was shown` for what does not exist, a device, a fifo or
-  a socket). A folder opens in the file manager. **A click never runs a program**, since the
+  and links are followed (#2137), wherever it lies: inside its place, another project (a bot's
+  scope) or anywhere else on the machine. **Showing a path is judged exactly as reading it**
+  (below): what a read refuses is refused, what a read passes with no word passes, the rest is
+  held. It must lead to a regular file or a folder (`refused: …: it is not a file; nothing was
+  shown` for what does not exist, a device, a fifo or a socket, which is looked at and never
+  opened); where it leads, and whether it exists, is looked at only once the gate let its read
+  through. A folder opens in the file manager. **A click never runs a program**, since the
   system's default handler runs one it is given and an agent writes files in its place: a file a
   desktop would run, with an execute bit (owner, group or others) or an extension, compared
   without case, that a desktop runs or installs (`.desktop`, `.sh`, `.bash`, `.zsh`, `.fish`,
   `.py`, `.pl`, `.rb`, `.js`, `.AppImage`, `.run`, `.bin`, `.jar`, `.exe`, `.msi`, `.bat`, `.cmd`,
   `.ps1`, `.command`, `.app`, `.deb`, `.rpm`, `.flatpakref`, `.flatpak`, `.snap`, `.jnlp`, `.php`,
-  `.lua`, `.vbs`, `.scr`, `.com`, `.lnk`, `.pkg`, `.dmg`), is shown, and its Open shows it
-  selected in its folder in the file manager instead (the desktop's `FileManager1`, `open -R` on
-  macOS, the folder alone when neither answers); the answer tells the agent so. The URL and the
-  path are exclusive, and a title is at most 120 characters. The tool's own address check is not
-  `web read`'s: a link is for the user's eyes, so `localhost` (a dev server) is allowed.
-- **The gate lets an address, and a path inside the folders above, through in every mode**, with
-  no card: like a read it changes nothing, and the user decides by clicking. A path outside them
-  is judged as an `fs_read` of it: a card in Ask, the judge in Auto, through in Full, a sensitive
-  place held as its read is. A link that fails the checks above is refused in every mode.
+  `.lua`, `.vbs`, `.scr`, `.com`, `.lnk`, `.pkg`, `.dmg`), and a folder with one of them (a macOS
+  `.app`, which `open` launches), is shown, and its Open shows it
+  selected in its folder in the file manager instead (the desktop's `FileManager1`, asked for its
+  reply, `open -R` on macOS; the folder alone when neither answers); the answer tells the agent
+  so. The URL and the path are exclusive, and a title is at most 120 characters. The tool's own
+  address check is not `web read`'s: a link is for the user's eyes, so `localhost` (a dev server)
+  is allowed.
+- **The gate lets an address through in every mode**, with no card: like a read it changes
+  nothing, and the user decides by clicking. **A path is judged as an `fs_read` of it**, with the
+  same verdict, everywhere and for every agent, a bot's included: inside its place it passes; a
+  login, Flottille's keys or a key reached through a link are refused in every mode; a `.env` or
+  another sensitive place is held for the user; anywhere else (another project, a bot's scope
+  included) it is a card in Ask, the judge in Auto, through in Full. Once allowed, the path is
+  decided again where it leads now, as the read would be: a link moved while the card waited to a
+  login is refused. A link that fails the checks above is refused in every mode.
 - **In the window**: the links an agent shows one after the other, with nothing between them but
   its thoughts (one turn, consecutive calls), are **one** card in its conversation: `3 links`
   above one line each (title, host or path, **Open**); a single link is the same card without the
@@ -2920,8 +2927,11 @@ agent never drives the user's desktop through a program (`run` has no graphical 
   (`docs/remote.md`, "A file an agent showed"): a picture's line draws a placeholder that fades
   into it, with **Open**, a video's has **Play**, each opening a copy written on this machine, and
   the toast says `The agent shares a picture of server: shot.png` with the same button; any other
-  file is the agent's machine's, so its line says `server: <path>` with no **Open** and no
-  thumbnail, and the toast says `The agent shares a file of server: <path>` with no button.
+  file opens by the route a path of its message takes (#2137): its line says `server: <path>`
+  with **Open** and no thumbnail, and the toast says `The agent shares a file of server: <path>`
+  with the same button: a document opens through the copy that machine sends, a folder in that
+  machine's folder picker, a program's folder there too. The phone draws the same card, its Open
+  writing the copy into the app's cache.
 - **One toast, only when it is needed**: a row of links gives one toast, `The agent shares a
   link: <title or host>` with an **Open** button when it holds one, `The agent shares 3 links`
   with **Show** (it goes to the conversation) when it holds more, and only while the
@@ -2999,17 +3009,18 @@ link that opens the file, whatever machine the session runs on and whatever devi
 - **What is a path**: a `file://` address of this machine (`file:///…`, `file://localhost/…`,
   its `%xx` decoded) or an absolute path (`/…`, `~/…`), with an optional `:line` (`:12`, `:12:3`),
   in a line of text, as a whole code span, or as the destination of a Markdown link
-  (`[the mock-up](/w/design/mock-up.html)`, #2137). A path in a block of code, a picture or a
-  link's label, an address of another host, a relative path: none is read. Nothing is guessed and
-  nothing is fetched.
+  (`[the mock-up](/w/design/mock-up.html)`, #2137), its `%xx` decoded as a link's destination
+  is written (`/w/my%20notes.md`) and a `#L12` after it taken as its line (`/w/a.rs#L12`). A path
+  in a block of code, a picture or a link's label, an address of another host, a relative path:
+  none is read. Nothing is guessed and nothing is fetched.
 - **When the message ends**, the daemon reads its paths with the parser the window's Markdown
   view uses (`flottille_core::written_paths`), on the blocking thread that checks its pictures,
   before the turn's end; at most 50 paths of a message are checked, the rest stay text. A path is
   checked as `show_link` checks one (above: a file or a folder, where it really leads once links
-  and `..` are followed, a program shown in its folder): inside the session's place, the project,
-  any workspace of the project, and for a bot every project of its scope, it is said; anywhere
-  else the gate's word on its read is needed, and a message asks none: it is said only when the
-  read would pass with no word (in Full, or what the gate lets through). A file of secrets
+  and `..` are followed, a program shown in its folder), save that a message asks nobody: what a
+  read refuses in every mode (a login, Flottille's keys) is refused; inside the session's place,
+  the project's folder or any workspace of the project it is said; anywhere else it is judged as
+  its read, and said only when that read would pass with no word (or in Full). A file of secrets
   (`.env`, `.env.*`) and anything through a `.git` folder are never offered, as written and where
   they lead, and `agent.file` refuses them again. A path written alone that leads nowhere or
   that may not be shown says nothing and stays text: no event, no refusal. **A Markdown link is
