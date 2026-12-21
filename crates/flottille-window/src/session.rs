@@ -14141,22 +14141,12 @@ pub struct Reply {
     activity: Option<Activity>,
     /// The pictures that go with the next message.
     attached: Attachments,
-    /// The passages of the conversation it quotes, each with its answer (#1933).
+    /// The passages of the conversation it quotes, each a chip in the field (#1933, #2122).
     quotes: crate::quotes::Quotes,
     /// What the daemon keeps of the draft, and the wait before it is written.
     keeping: Keeping,
     renders: usize,
     _subscriptions: Vec<Subscription>,
-}
-
-impl crate::quotes::HoldsQuotes for Reply {
-    fn quotes(&mut self) -> &mut crate::quotes::Quotes {
-        &mut self.quotes
-    }
-
-    fn quotes_changed(&mut self, cx: &mut Context<Self>) {
-        self.draft_changed(cx);
-    }
 }
 
 impl Reply {
@@ -14189,6 +14179,7 @@ impl Reply {
         let subscriptions = vec![
             cx.subscribe(&tokens, |this: &mut Self, _, event: &TokenEvent, cx| {
                 this.attached.chip_changed(event, cx);
+                this.quotes.chip_changed(event, &this.tokens, cx);
                 this.draft_changed(cx);
             }),
             cx.subscribe_in(
@@ -14206,6 +14197,7 @@ impl Reply {
                         let cursor = field.read(cx).cursor();
                         this.typed_at(&text, cursor, cx);
                         this.attached.follow(cx);
+                        this.quotes.follow(&this.tokens, cx);
                         this.chip_commands(false, window, cx);
                     }
                     InputEvent::PressEnter { shift: false, .. } => this.enter(window, cx),
@@ -14312,8 +14304,7 @@ impl Reply {
             pictures,
             quotes,
         } = draft;
-        self.restore_quotes(quotes, window, cx);
-        self.restore_all(&text, pictures, Vec::new(), focused, window, cx);
+        self.restore_all(&text, pictures, Vec::new(), quotes, focused, window, cx);
         self.draft_changed(cx);
     }
 
@@ -14380,37 +14371,41 @@ impl Reply {
         self.keeping.unanswered()
     }
 
-    /// The composer as the daemon keeps it: its text, its pictures and its quotes.
+    /// The composer as the daemon keeps it: its text, its pictures and its quotes, each with
+    /// what follows its chip as its answer.
     fn draft_now(&self, cx: &App) -> Draft {
-        let (text, pictures) = self.attached.draft(cx);
+        let (marked, pictures) = self.attached.draft(cx);
+        let (text, quotes) = self.quotes.split(&marked);
         Draft {
             text,
             pictures,
-            quotes: self.quotes.quotes(cx),
+            quotes,
         }
     }
 
-    /// Quotes `quote` after the passages it quotes already: its chip unfolds above the field,
-    /// whose caret stays (or comes) where the user writes (#1933).
+    /// Quotes `quote` in the field, a chip where the caret is, and puts the caret right after it,
+    /// ready to answer (#2122).
     pub fn quote(
         &mut self,
         quote: flottille_protocol::Quote,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        crate::quotes::Quotes::add(self, quote, false, window, cx);
+        self.quotes.add(quote, &self.tokens, window, cx);
         let focus = self.field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
+        self.draft_changed(cx);
+        cx.notify();
     }
 
-    /// The keys of the passages it quotes, in order: their chips are `quote-<key>`.
+    /// The keys of the passages it quotes, in the order of their chips: `quote-<key>`.
     pub fn quote_keys(&self) -> Vec<u64> {
         self.quotes.keys()
     }
 
-    /// The passages it quotes, as they would be sent now.
+    /// The passages it quotes, as they would be sent now, each with its answer.
     pub fn quoted(&self, cx: &App) -> Vec<flottille_protocol::Quote> {
-        self.quotes.quotes(cx)
+        self.quotes.split(&self.attached.message(cx)).1
     }
 
     /// The field, its text and its chips, its edge lit while it has the caret.
@@ -14434,20 +14429,6 @@ impl Reply {
                 window.focus(&focus, cx);
             }))
             .test_support()
-    }
-
-    /// Puts back the quotes of a draft or of a message taken back, after those it holds.
-    fn restore_quotes(
-        &mut self,
-        quotes: Vec<flottille_protocol::Quote>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        for quote in quotes {
-            // A quote that comes back with its answer shows it.
-            let answered = !quote.answer.is_empty();
-            crate::quotes::Quotes::add(self, quote, answered, window, cx);
-        }
     }
 
     /// The draft changed: it is written 500 ms after the last change.
@@ -14492,8 +14473,7 @@ impl Reply {
                     pictures,
                     quotes,
                 } = draft;
-                self.restore_quotes(quotes, window, cx);
-                self.restore_all(&text, pictures, Vec::new(), false, window, cx);
+                self.restore_all(&text, pictures, Vec::new(), quotes, false, window, cx);
             }
             _ if typed => self.draft_changed(cx),
             _ => {}
@@ -15194,8 +15174,9 @@ impl Reply {
     /// a message being sent until the daemon records it.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Each picture's chip goes as its marker, where the agent finds it (#773), and each pasted
-        // text's as its marker with the text as a file (#848).
-        let message = self.attached.message(cx).trim().to_owned();
+        // text's as its marker with the text as a file (#848). Each quote's chip takes what follows
+        // it as its answer (#2122).
+        let (message, quotes) = self.quotes.split(&self.attached.message(cx));
         if self.sending {
             return;
         }
@@ -15211,7 +15192,7 @@ impl Reply {
         self.pending.push(Pending {
             key,
             text: message,
-            quotes: self.quotes.take(cx),
+            quotes,
             images: self.attached.take(cx),
             texts: self.attached.take_texts(cx),
             refused: None,
@@ -15224,6 +15205,7 @@ impl Reply {
                 flottille_core::agent::new_id().unwrap_or_default()
             ),
         });
+        self.quotes.take();
         self.has_text = false;
         self.tokens
             .update(cx, |field, cx| field.set_value(Vec::new(), window, cx).ok());
@@ -15298,8 +15280,15 @@ impl Reply {
                 bytes: image.bytes.clone(),
             })
             .collect();
-        self.restore_quotes(pending.quotes, window, cx);
-        self.restore_all(&pending.text, pictures, pending.texts, true, window, cx);
+        self.restore_all(
+            &pending.text,
+            pictures,
+            pending.texts,
+            pending.quotes,
+            true,
+            window,
+            cx,
+        );
     }
 
     /// The message `key` is recorded: it is shown as the daemon has it now.
@@ -15319,23 +15308,26 @@ impl Reply {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.restore_quotes(quotes, window, cx);
-        self.restore_all(text, pictures, Vec::new(), true, window, cx);
+        self.restore_all(text, pictures, Vec::new(), quotes, true, window, cx);
     }
 
     /// [`Reply::restore`], with the pasted texts the message carried: their markers become their
-    /// chips again.
+    /// chips again. Each quote is a chip again on a line of its own after the text, its answer
+    /// after it.
+    #[allow(clippy::too_many_arguments)]
     fn restore_all(
         &mut self,
         text: &str,
         pictures: Vec<Picture>,
         pasted: Vec<Pasted>,
+        quotes: Vec<flottille_protocol::Quote>,
         focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Its pictures' markers become their chips again, its commands once they are known.
-        let restored = self.attached.restore_with(text, pictures, pasted, cx);
+        let text = self.quotes.restore(text, quotes);
+        let restored = self.attached.restore_with(&text, pictures, pasted, cx);
         let mut pieces = self.tokens.read(cx).value(cx);
         if crate::tokens::sent_text(&pieces, |_| None)
             .trim()
@@ -15349,6 +15341,7 @@ impl Reply {
             pieces.push(Piece::Text("\n".into()));
             pieces.extend(restored);
         }
+        let pieces = self.quotes.chips(pieces);
         self.tokens
             .update(cx, |field, cx| field.set_value(pieces, window, cx).ok());
         let joined = self.field.read(cx).value().to_string();
@@ -15469,8 +15462,6 @@ impl Render for Reply {
             this.detach(at, window, cx)
         });
         let slash = self.render_slash(window, cx);
-        // The quotes unfold above the field, each folding its gap with it (#1933).
-        let quoted = crate::quotes::Quotes::render(self, space::XS, cx);
         Attachments::taken_by(div().id("reply").relative().w_full(), cx, Self::attached_of)
             // While the `/` list is open, the arrows move in it and Escape closes it, before the
             // field takes them.
@@ -15510,16 +15501,7 @@ impl Render for Reply {
             .ui_text()
             .text_color(p.text)
             .child(strip)
-            .child(
-                div()
-                    .id("reply-quotes")
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .children(quoted)
-                    .child(self.render_field(focus, cx))
-                    .test_support(),
-            )
+            .child(self.render_field(focus, cx))
             .child(
                 div()
                     .flex()

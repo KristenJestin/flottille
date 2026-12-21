@@ -2105,15 +2105,22 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   same holds in the project page's composer. A passage of a message of the conversation (the
   agent's, the user's own, a led session's) is answered in place (#1933): selecting it shows a
   **Quote** button by the end of the selection, fading in and away, and standing while it is
-  pressed however long (`Ctrl+Shift+Q` does the same), and Quote puts it above the field as a chip (its first words, a × that removes it), the
-  selection cleared and the caret left in the field. Each chip opens into a small field for its
-  answer, which may stay empty; several passages, of one message or several, can be quoted
-  before sending, and the message's own text stays free. The agent receives plain Markdown, each
-  quote as a block quote followed by its answer, in the order they were added, then the text,
-  and nothing of the window (`docs/protocol.md`, `agent.send`). The message sent shows each quote
+  pressed however long, clickable from the first frame of its fade-in where it stands (it never
+  moves under the pointer, and a press on its edge is its click), and kept while a click goes on
+  a sequence (the triple click that selects the sentence after the double click that selected a
+  word), standing for the final selection (`Ctrl+Shift+Q` does the same). Quote puts the passage
+  in the field as a chip where the caret is, as a picture's (#2122): `Quote 1`, its first words
+  between guillemets, a × that removes it as Backspace over it does, an undo bringing it back;
+  several are numbered in the order of the field. The selection is cleared and the caret goes
+  right after the chip, ready to answer. What is typed after a chip, up to the next one, is its
+  answer, which may stay empty; what comes before the first chip is the message's own text.
+  Several passages, of one message or several, can be quoted before sending. The agent receives
+  plain Markdown, each passage whole as a block quote followed by its answer, in the order of the
+  chips, then the text, and nothing of the window (`docs/protocol.md`, `agent.send`). The message sent shows each quote
   as a block quote with its answer under it; a click on one glides the conversation to the
   message it was written in and lights it briefly, reading the pages before when it is no longer
-  loaded. A draft keeps its quotes and their answers, and a message taken back brings them back.
+  loaded. A draft keeps its quotes and their answers, and a message taken back brings them back:
+  the text, then each chip on a line of its own with its answer after it.
   A click on a picture, in a message or in the
   composer, opens it in the large modal: at its own size, scaled down to fit the window and never
   up (a diagram sized by its view box), with the arrows (keys and buttons, "2 of 3") through the

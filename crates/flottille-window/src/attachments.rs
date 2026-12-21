@@ -540,6 +540,10 @@ impl Attachments {
         let mut marked = Vec::new();
         let mut texts = Vec::new();
         tokens::sent_text(&pieces, |id| {
+            // A quote's chip is cut there by its composer (`crate::quotes`).
+            if let Some(key) = crate::quotes::quote_of(id) {
+                return Some(crate::quotes::mark(key));
+            }
             // A pasted text's chip is its marker, numbered in the order of the chips.
             if let Some(id) = tokens::pasted_of(id) {
                 if !with_pasted {
