@@ -1656,7 +1656,8 @@ the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `e
 (`docs/bots.md`, "Its face"). Another head or colour is refused with the list. Its role starts empty, its scope all projects,
 its mode the one new sessions start in: `bot set` changes them. `--model` is the model it runs on,
 one its provider offers, the provider's default when left out, and `--effort` that model's
-effort, the model's own when left out. It runs in a folder of its own
+effort, the model's own when left out; once the provider's models are known, a model or an effort
+it does not offer is refused, naming what it offers. It runs in a folder of its own
 under Flottille's data, in no project (`docs/bots.md`, "Its process").
 
 ### `flottille bot send <bot> <message>`
@@ -1669,7 +1670,7 @@ its answer, which is its conversation.
 Changes what is given and nothing else. `--default` marks the bot the window opens at start and
 unmarks the one that was. A new role is taken by its next process, on its same
 conversation, and so is a new `--model` or `--effort`, the model it runs on and its effort (the
-other models stay). `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
+other models stay), checked as `bot create` checks them. `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
 `all`, which follows the projects as they are registered, or their names, comma-separated, one at
 least, none forced; a project that is not registered is refused. `--stale-days` is
 the days after which a task of the bot's that has not moved wakes it, 1 to 30, 3 until set
