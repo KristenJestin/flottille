@@ -25,6 +25,7 @@ import org.flottille.core.Conversation
 import org.flottille.core.Entry
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
+import org.flottille.core.Member
 import org.flottille.core.PhoneView
 import org.flottille.core.Project
 import org.flottille.core.Reply
@@ -162,6 +163,28 @@ class BotsTest {
         rule.onNodeWithTag("bot:server:b1").performClick()
         rule.waitForIdle()
         assertEquals("nothing more in its header", 0, count("bot-state"))
+    }
+
+    /** Its machine, as a session's row has it (#2101): the phone runs nothing, so every bot's. */
+    @Test
+    fun a_bot_s_row_and_its_header_show_the_machine_it_runs_on() {
+        val phone = phone(bots = listOf(ada.copy(default = false), bea))
+        phone.state.value = phone.state.value.copy(
+            members = listOf(
+                Member("server", "runner", "server", "teal", you = false, addedBy = "the hub"),
+                Member("laptop", "runner", "laptop", "blue", you = false, addedBy = "the hub"),
+            ),
+        )
+        start(phone)
+        rule.onNodeWithTag("tab:sessions").performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("bot-machine:b1", useUnmergedTree = true).assertContentDescriptionEquals("server, online")
+        rule.onNodeWithTag("bot-machine:b2", useUnmergedTree = true).assertContentDescriptionEquals("laptop, offline since 10:00")
+
+        rule.onNodeWithTag("bot:server:b1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("bot-page-machine", useUnmergedTree = true).assertContentDescriptionEquals("server, online")
     }
 
     @Test
