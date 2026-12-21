@@ -1678,7 +1678,9 @@ pictures decoded and written off the runtime's threads.
 - `window.get` answers `{"state": {<key>: <json>}}`: the window's own state, a key-value of the
   window's. The sidebar's folds are under `sidebar`: `{"projects": {<name>: <unfolded>},
   "ended": <unfolded>}`, each node as the user left it; one that is not in it keeps its default
-  (a project unfolded, the "Ended" group folded). Beside
+  (a project unfolded, the "Ended" group folded). With them, `"rails": {<bot>: <open>}`: whether
+  each bot's page has its rail open, by the bot's id (open when it is not in it; `docs/bots.md`,
+  "Its rail"). Beside
   them, `"starts": {<project>: <machine>}`: the machine the user chose a shared project's sessions
   start on, this machine by its own name (#1266; `docs/design.md` §10, the project page). The user's
   arrangement of the projects (#1229) is under its own key, `arrangement`, which only an

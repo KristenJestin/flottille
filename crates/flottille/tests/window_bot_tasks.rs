@@ -1,8 +1,8 @@
-//! A bot's tasks in the window (`docs/bots.md`, "Its tasks"): the light list of its open tasks at
-//! the top of its page, each with its sessions folded under it and nothing at all when there is
-//! none; the task's card in its conversation, posted when work starts and updated in place; the
-//! drop said in one line; the task history in its "⋯". On GPUI's test platform in front of a real
-//! daemon whose agents are the fake ACP agent, with a throwaway user. No window opens on a screen.
+//! A bot's tasks in the window (`docs/bots.md`, "Its tasks"): its open tasks in the Tasks section
+//! of its rail (#2124), each with its sessions folded under it; the task's card in its
+//! conversation, posted when work starts and updated in place; the drop said in one line. On
+//! GPUI's test platform in front of a real daemon whose agents are the fake ACP agent, with a
+//! throwaway user. No window opens on a screen.
 
 use crate::common;
 
@@ -13,12 +13,11 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bot_tasks::{
-    LIST_MOST, card_handoff_id, card_handoff_text_id, card_id, card_launched_by_id, card_pull_id,
-    card_session_id, card_session_link_id, card_session_mark_id, card_session_pill_id,
-    card_session_runs_id, card_sessions_id, card_state_id, card_state_pending_id,
-    card_title_fade_id, card_title_id, history_entry_id, history_row_id, list_id, list_scroll_id,
-    task_line_id, task_session_id, task_state_fade_id, task_state_id, task_stuck_fade_id,
-    task_stuck_id, task_title_fade_id,
+    TASKS_HEADING, card_handoff_id, card_handoff_text_id, card_id, card_launched_by_id,
+    card_pull_id, card_session_id, card_session_link_id, card_session_mark_id,
+    card_session_pill_id, card_session_runs_id, card_sessions_id, card_state_id,
+    card_state_pending_id, card_title_fade_id, card_title_id, task_line_id, task_session_id,
+    task_state_fade_id, task_state_id, task_title_fade_id,
 };
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
@@ -209,34 +208,19 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<gpui_k
     settle(shell, cx);
 }
 
-/// The page of the bot, open at start as the default one.
+/// The page of the bot, open at start as the default one, the Tasks section of its rail unfolded.
 fn on_its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(shell, cx);
-}
-
-#[gpui_kit::test]
-fn the_list_shows_nothing_when_there_is_no_open_task(cx: &mut TestAppContext) {
-    let user = user();
-    let (_, mcp) = bot(&user);
-    let (shell, cx) = window(&user, cx);
-    on_its_page(&shell, cx);
-
-    // No frame, no empty state.
-    assert!(!present(cx, list_id()));
-    assert_eq!(height(cx, "bot-tasks-shown"), 0.0);
-
-    let id = add(&mcp, "Fix the login");
-
-    until(&shell, cx, "the task's line", |cx| {
-        present(cx, task_line_id(id))
+    let folded = cx.update(|window, _| {
+        window
+            .try_find(TASKS_HEADING)
+            .and_then(|found| found.expanded())
+            == Some(false)
     });
-    settle(&shell, cx);
-    assert_eq!(
-        label(cx, task_line_id(id)).as_deref(),
-        Some("Fix the login · To do")
-    );
-    assert_eq!(label(cx, task_state_id(id)).as_deref(), Some("To do"));
+    if folded {
+        click(shell, cx, TASKS_HEADING);
+    }
 }
 
 #[gpui_kit::test]
@@ -248,19 +232,20 @@ fn a_task_s_line_unfolds_as_it_comes_and_its_state_cross_fades(cx: &mut TestAppC
 
     let id = add(&mcp, "Fix the login");
 
+    let item = format!("bot-task-{id}-item");
     until(&shell, cx, "the line starts to come", |cx| {
-        present(cx, task_line_id(id))
+        present(cx, item.clone())
     });
     let mut heights = Vec::new();
     for _ in 0..30 {
-        heights.push(height(cx, list_id()));
+        heights.push(height(cx, item.clone()));
         step(&shell, cx);
     }
     let full = *heights.last().unwrap();
     assert!(full > 0.0, "{heights:?}");
     assert!(
         heights.iter().any(|h| *h > 0.0 && *h < full),
-        "the list unfolds with its first task: {heights:?}"
+        "the line unfolds into the rail: {heights:?}"
     );
 
     update(&mcp, id, json!({"state": "in_progress"}));
@@ -313,41 +298,6 @@ fn a_task_s_sessions_unfold_under_it_and_fold_again(cx: &mut TestAppContext) {
     until(&shell, cx, "its session folded away", |cx| {
         !present(cx, task_session_id(id, &session))
     });
-}
-
-#[gpui_kit::test]
-fn a_task_done_folds_away_and_the_list_leaves_with_its_last(cx: &mut TestAppContext) {
-    let user = user();
-    let (_, mcp) = bot(&user);
-    let id = add(&mcp, "Fix the login");
-    let (shell, cx) = window(&user, cx);
-    on_its_page(&shell, cx);
-    until(&shell, cx, "the task's line", |cx| {
-        present(cx, task_line_id(id))
-    });
-    settle(&shell, cx);
-    let full = height(cx, list_id());
-
-    update(
-        &mcp,
-        id,
-        json!({"state": "done", "proof": "https://forge.example/app/pull/7"}),
-    );
-
-    until(&shell, cx, "the list starts to go", |cx| {
-        height(cx, "bot-tasks-shown") < full
-    });
-    let mut heights = Vec::new();
-    for _ in 0..40 {
-        heights.push(height(cx, "bot-tasks-shown"));
-        step(&shell, cx);
-    }
-    assert!(
-        heights.iter().any(|h| *h > 0.0 && *h < full),
-        "it folds away: {heights:?}"
-    );
-    assert!(!present(cx, task_line_id(id)));
-    assert_eq!(height(cx, "bot-tasks-shown"), 0.0);
 }
 
 #[gpui_kit::test]
@@ -407,7 +357,7 @@ fn user_bot(user: &User) -> String {
 }
 
 #[gpui_kit::test]
-fn a_task_dropped_is_said_in_one_line_and_the_history_keeps_its_reason(cx: &mut TestAppContext) {
+fn a_task_dropped_is_said_in_one_line_and_leaves_the_rail(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
     let done = add(&mcp, "Fix the login");
@@ -433,27 +383,9 @@ fn a_task_dropped_is_said_in_one_line_and_the_history_keeps_its_reason(cx: &mut 
                 .is_some()
         })
     });
-    // Neither is in the list of open tasks.
+    // Neither is in the rail's open tasks: the conversation is their history.
     assert!(!present(cx, task_line_id(done)));
     assert!(!present(cx, task_line_id(dropped)));
-
-    click(&shell, cx, flottille_window::bots::bot_menu_id());
-    click(&shell, cx, history_entry_id());
-
-    until(&shell, cx, "the history", |cx| {
-        present(cx, history_row_id(dropped))
-    });
-    assert_eq!(
-        label(cx, history_row_id(dropped)).as_deref(),
-        Some("Add the export · Dropped: the ticket was closed as a duplicate")
-    );
-    assert_eq!(
-        label(cx, history_row_id(done)).as_deref(),
-        Some("Fix the login · Done: https://forge.example/app/pull/7")
-    );
-    assert!(shell.read_with(cx, |shell, cx| {
-        shell.bot_task_history_dialog().read(cx).is_open()
-    }));
 }
 
 /// The fades of `ids` over the frames from now, each frame's.
@@ -681,7 +613,7 @@ fn a_session_s_pull_request_opened_later_is_said_on_its_line_and_its_card(cx: &m
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
 #[gpui_kit::test]
-fn a_task_that_has_not_moved_says_stuck_for_n_days_cross_fades_and_folds_away_when_it_moves(
+fn a_task_that_has_not_moved_says_stuck_n_days_cross_fades_and_says_its_state_when_it_moves(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -694,61 +626,33 @@ fn a_task_that_has_not_moved_says_stuck_for_n_days_cross_fades_and_folds_away_wh
         present(cx, task_line_id(id))
     });
     settle(&shell, cx);
-    assert!(!present(cx, task_stuck_id(id)));
+    assert_eq!(label(cx, task_state_id(id)).as_deref(), Some("In progress"));
 
     user.call("test.advance", json!({"ms": 3 * DAY})).unwrap();
 
-    until(&shell, cx, "the words start to come", |cx| {
-        present(cx, task_stuck_id(id))
+    until(&shell, cx, "its state says it", |cx| {
+        label(cx, task_state_id(id)).as_deref() == Some("Stuck 3 days")
     });
-    let shown = gpui_kit::ElementId::Name(format!("bot-task-{id}-stuck-shown").into());
-    let mut heights = Vec::new();
-    for _ in 0..30 {
-        heights.push(height(cx, shown.clone()));
-        step(&shell, cx);
-    }
-    let full = *heights.last().unwrap();
-    assert!(full > 0.0, "{heights:?}");
-    assert!(
-        heights.iter().any(|h| *h > 0.0 && *h < full),
-        "the words unfold: {heights:?}"
-    );
-    assert_eq!(
-        label(cx, task_stuck_id(id)).as_deref(),
-        Some("stuck for 3 days")
-    );
-
     user.call("test.advance", json!({"ms": 3 * DAY})).unwrap();
 
     until(&shell, cx, "the new count", |cx| {
-        label(cx, task_stuck_id(id)).as_deref() == Some("stuck for 6 days")
+        label(cx, task_state_id(id)).as_deref() == Some("Stuck 6 days")
     });
-    let mut fades = vec![gpui_design_system::seen::seen(task_stuck_fade_id(id))];
+    let mut fades = vec![gpui_design_system::seen::seen(task_state_fade_id(id))];
     for _ in 0..30 {
         step(&shell, cx);
-        fades.push(gpui_design_system::seen::seen(task_stuck_fade_id(id)));
+        fades.push(gpui_design_system::seen::seen(task_state_fade_id(id)));
     }
     assert!(
         fades.iter().any(|f| f.is_some_and(|f| 0.0 < f && f < 1.0)),
         "the count cross-fades: {fades:?}"
     );
 
-    // The bot carries it on: the words fold away.
+    // The bot carries it on: it is in progress again.
     update(&mcp, id, json!({"ticket": "APP-12"}));
-
-    until(&shell, cx, "the words start to go", |cx| {
-        height(cx, shown.clone()) < full
+    until(&shell, cx, "its state", |cx| {
+        label(cx, task_state_id(id)).as_deref() == Some("In progress")
     });
-    let mut heights = Vec::new();
-    for _ in 0..40 {
-        heights.push(height(cx, shown.clone()));
-        step(&shell, cx);
-    }
-    assert!(
-        heights.iter().any(|h| *h > 0.0 && *h < full),
-        "they fold away: {heights:?}"
-    );
-    assert!(!present(cx, task_stuck_id(id)));
 }
 
 #[gpui_kit::test]
@@ -1029,9 +933,8 @@ fn a_session_without_a_pull_request_shows_its_ticket(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_long_task_text_unfolds_whole_inside_its_box(cx: &mut TestAppContext) {
     let user = user();
-    let (bot, mcp) = bot(&user);
+    let (_, mcp) = bot(&user);
     let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(760.), px(1000.)));
     on_its_page(&shell, cx);
     let id = add(&mcp, "Fix the login");
     let title = format!("{LONG_TITLE}, and say which ones moved");
@@ -1055,43 +958,9 @@ fn a_long_task_text_unfolds_whole_inside_its_box(cx: &mut TestAppContext) {
     // The whole title, wrapped: more than one line, every line inside the row.
     assert!(f32::from(text.size.height) > 25., "{:?}", text.size.height);
     assert!(inside(text, row), "{text:?} outside {row:?}");
-    // The row inside the list, and the list above the conversation, nothing drawn over it.
-    let list = bounds(cx, list_scroll_id());
-    assert!(inside(row, list), "{row:?} outside {list:?}");
-    let conversation = bounds(cx, format!("conversation-{bot}"));
-    assert!(
-        f32::from(list.origin.y + list.size.height) <= f32::from(conversation.origin.y) + 0.5,
-        "{list:?} over {conversation:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn the_list_scrolls_in_its_own_frame_past_its_height(cx: &mut TestAppContext) {
-    let user = user();
-    let (bot, mcp) = bot(&user);
-    let (shell, cx) = window(&user, cx);
-    on_its_page(&shell, cx);
-    let ids: Vec<u64> = (1..=12)
-        .map(|n| add(&mcp, &format!("Task number {n}")))
-        .collect();
-    let last = *ids.last().unwrap();
-    until(&shell, cx, "the twelve lines", |cx| {
-        present(cx, task_line_id(last))
-    });
-    settle(&shell, cx);
-
-    let list = bounds(cx, list_scroll_id());
-    assert!(
-        (f32::from(list.size.height) - LIST_MOST).abs() < 0.5,
-        "{:?}",
-        list.size.height
-    );
-    let conversation = bounds(cx, format!("conversation-{bot}"));
-    assert!(
-        f32::from(list.origin.y + list.size.height) <= f32::from(conversation.origin.y) + 0.5,
-        "{list:?} over {conversation:?}"
-    );
-    assert!(present(cx, list_id()));
+    // The row inside the rail.
+    let rail = bounds(cx, "session-rail");
+    assert!(inside(row, rail), "{row:?} outside {rail:?}");
 }
 
 #[gpui_kit::test]

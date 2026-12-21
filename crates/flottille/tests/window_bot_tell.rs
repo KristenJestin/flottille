@@ -224,7 +224,7 @@ fn a_tell_shows_as_a_message_with_markdown_table_and_mermaid_rendered(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn a_wake_turn_with_no_tell_adds_nothing_visible(cx: &mut TestAppContext) {
+fn a_wake_turn_with_no_tell_adds_only_its_quiet_work_line(cx: &mut TestAppContext) {
     let user = user();
     told(&user);
     let (shell, cx) = window(&user, cx);
@@ -269,6 +269,17 @@ fn a_wake_turn_with_no_tell_adds_nothing_visible(cx: &mut TestAppContext) {
             "row {at} is in sight: {block:?}"
         );
     }
+    // One quiet line says it worked, what woke it, and keeps its work a click away (#2124).
+    let line = page
+        .read_with(cx, |page, cx| {
+            page.conversation().read(cx).work_line_of(before)
+        })
+        .expect("the wake's line");
+    let said = label(cx, line).unwrap();
+    assert!(
+        said.starts_with("Worked ") && said.ends_with("woken by «Read the export», which failed"),
+        "{said}"
+    );
     // Its earlier work too, and what it told stays.
     let work = work_at(&page, cx);
     assert!(!present(cx, format!("row-{work}-text")));

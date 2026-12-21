@@ -1,8 +1,7 @@
-//! A bot's tasks in the window (`docs/bots.md`, "Its tasks"): the light list of its open tasks at
-//! the top of its conversation, each with its sessions folded under it, which shows nothing at all
-//! when there is none; the task's card in the conversation, drawn from the task as it is now, so
-//! that it updates in place; and the task history of its "⋯". The user reads them and never
-//! manages one.
+//! A bot's tasks in the window (`docs/bots.md`, "Its tasks", "Its rail"): its open tasks in the
+//! Tasks section of its page's rail, each with its sessions folded under it; and the task's card in
+//! the conversation, drawn from the task as it is now, so that it updates in place, the history of
+//! its tasks. The user reads them and never manages one.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,7 +11,6 @@ use gpui_design_system::{
     Icon, Item, Listing, Palette, Skeleton, Type as _, awaiting, changing, hoverable, icon,
     palette, presence, presence_of, space, turning,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
@@ -22,9 +20,6 @@ use serde_json::Value;
 
 use crate::shell::Shell;
 use crate::state::{AgentState, Pill, StateIcon, Status};
-
-/// The "⋯" entry of a bot's page that opens its task history.
-pub const HISTORY_ENTRY: &str = "Tasks";
 
 /// One session attached to a task, as its machine last said it.
 #[derive(Clone, Debug, PartialEq)]
@@ -210,8 +205,18 @@ fn state_colour(state: &str, p: &Palette) -> gpui_kit::Hsla {
     }
 }
 
+/// The heading of the Tasks section of a bot's rail, and of its Agents section, the session's
+/// (`docs/bots.md`, "Its rail"): the kit's group, whose count is `<heading>-count`.
+pub const TASKS_HEADING: &str = "rail-tasks-heading";
+pub const AGENTS_HEADING: &str = "rail-agents-heading";
+
+/// The rows of the Tasks section.
 pub fn list_id() -> ElementId {
-    ElementId::Name("bot-tasks".into())
+    ElementId::Name("rail-tasks-list".into())
+}
+/// What the Tasks section says when the bot has no open task.
+pub fn no_task_id() -> ElementId {
+    ElementId::Name("bot-tasks-none".into())
 }
 pub fn task_line_id(task: u64) -> ElementId {
     ElementId::Name(format!("bot-task-{task}").into())
@@ -262,31 +267,17 @@ pub fn card_title_id(task: u64) -> ElementId {
 pub fn card_launched_by_id(task: u64) -> ElementId {
     ElementId::Name(format!("task-card-{task}-launched-by").into())
 }
-/// The list's frame, which scrolls once it is [`LIST_MOST`] high.
-pub fn list_scroll_id() -> ElementId {
-    ElementId::Name("bot-tasks-scroll".into())
-}
-/// The highest the list of open tasks grows above the conversation: past it, it scrolls.
-pub const LIST_MOST: f32 = 240.;
-
 /// The fades of a line's or a card's words that change: what a test reads the cross-fade by.
 pub fn task_title_fade_id(task: u64) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-title-fade").into())
 }
-/// The quiet line under a task's that says how long it has not moved, and its fade.
-pub fn task_stuck_id(task: u64) -> ElementId {
-    ElementId::Name(format!("bot-task-{task}-stuck").into())
+/// The tickets and pull requests a task's line says under its title.
+pub fn task_refs_id(task: u64) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-refs").into())
 }
-pub fn task_stuck_fade_id(task: u64) -> ElementId {
-    ElementId::NamedChild(std::sync::Arc::new(task_stuck_id(task)), "fade".into())
-}
-
-/// How long a task has not moved, as its line says it.
-pub fn stuck_said(days: u64) -> String {
-    match days {
-        1 => "stuck for 1 day".to_owned(),
-        days => format!("stuck for {days} days"),
-    }
+/// What is under a task's line once it is unfolded: its sessions and what it watches.
+pub fn task_body_id(task: u64) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-body").into())
 }
 
 pub fn task_state_fade_id(task: u64) -> ElementId {
@@ -301,12 +292,6 @@ pub fn card_state_fade_id(task: u64) -> ElementId {
 /// The skeleton a card's state is until its task is read.
 pub fn card_state_pending_id(task: u64) -> ElementId {
     ElementId::Name(format!("task-card-{task}-state-pending").into())
-}
-pub fn history_entry_id() -> ElementId {
-    ElementId::Name("bot-menu-tasks".into())
-}
-pub fn history_row_id(task: u64) -> ElementId {
-    ElementId::Name(format!("bot-history-{task}").into())
 }
 
 /// A session's line, a link to its page: its title, then its state, machine and pull request,
@@ -620,8 +605,9 @@ fn card_session_row(
     hoverable(row, move |d, t| d.bg(p.hover.opacity(t))).into_any_element()
 }
 
-/// The light list of a bot's open tasks, at the top of its page: one line each, its title and its
-/// state, its sessions folded under it; nothing at all when there is none.
+/// The rows of the Tasks section of a bot's rail (`docs/bots.md`, "Its rail"): each open task, what
+/// waits for the user first, a line each (its state's mark, its title, its tickets and pull
+/// requests, its state), its sessions and what it watches folded under it.
 pub struct TaskList {
     shell: WeakEntity<Shell>,
     tasks: Tasks,
@@ -629,12 +615,9 @@ pub struct TaskList {
     /// The tasks whose sessions are unfolded.
     unfolded: HashSet<u64>,
     /// The sessions under each task, as they come and go.
-    sessions: std::collections::HashMap<u64, Listing<TaskSession>>,
+    sessions: HashMap<u64, Listing<TaskSession>>,
     /// The machine the bot runs on, `None` for this one: its sessions' links open there.
     machine: Option<String>,
-    /// What each task's quiet line last said of how long it has not moved: kept while the line
-    /// folds away once it moved.
-    stuck: std::collections::HashMap<u64, SharedString>,
 }
 
 impl TaskList {
@@ -644,9 +627,8 @@ impl TaskList {
             tasks: Tasks::default(),
             listing: Listing::default(),
             unfolded: HashSet::new(),
-            sessions: std::collections::HashMap::new(),
+            sessions: HashMap::new(),
             machine: None,
-            stuck: std::collections::HashMap::new(),
         }
     }
 
@@ -676,6 +658,28 @@ impl TaskList {
         }
         cx.notify();
     }
+
+    /// The open tasks in the order the rail lists them.
+    pub fn ordered(&self) -> Vec<Task> {
+        let mut open: Vec<(usize, Task)> = self.tasks.open.iter().cloned().enumerate().collect();
+        open.sort_by_key(|(at, task)| (words::task_rail_rank(&task.state, task.stuck_days), *at));
+        open.into_iter().map(|(_, task)| task).collect()
+    }
+}
+
+/// The colour of an open task's state in the rail.
+fn rail_colour(task: &Task, p: &Palette) -> gpui_kit::Hsla {
+    match words::task_rail_rank(&task.state, task.stuck_days) {
+        0 => p.wait,
+        1 => p.fail,
+        2 => p.acc,
+        _ => p.faint,
+    }
+}
+
+/// What a task holds that its line names: its tickets, then its pull requests.
+fn refs_of(task: &Task) -> Vec<String> {
+    task.ticket.iter().chain(&task.pull).cloned().collect()
 }
 
 impl Render for TaskList {
@@ -683,15 +687,13 @@ impl Render for TaskList {
         let p = palette(cx);
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        let open = self.tasks.open.clone();
+        let open = self.ordered();
         self.listing.sync(
             open.iter().map(|task| (task.id.to_string(), task.clone())),
             now,
             reduce,
         );
         self.sessions
-            .retain(|id, _| open.iter().any(|task| task.id == *id));
-        self.stuck
             .retain(|id, _| open.iter().any(|task| task.id == *id));
         let shell = self.shell.clone();
         let machine = self.machine.clone();
@@ -730,96 +732,125 @@ impl Render for TaskList {
                     .into_any_element()
                 })
                 .collect();
-            let state = SharedString::from(words::task_state_said(&task.state));
+            let state = SharedString::from(words::task_rail_state(&task.state, task.stuck_days));
             let title = SharedString::from(task.title.clone());
-            let colour = state_colour(&task.state, &p);
+            let colour = rail_colour(&task, &p);
+            let refs = SharedString::from(refs_of(&task).join(", "));
             let toggles = cx.entity().downgrade();
-            let foldable = !task.sessions.is_empty();
+            // Its state's mark: a dot in the state's colour, which fades back in as it changes.
+            let mark = changing(
+                ElementId::Name(format!("bot-task-{id}-mark").into()),
+                state.clone(),
+                move |_| {
+                    div()
+                        .mt(px(6.))
+                        .size(px(7.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(colour)
+                        .into_any_element()
+                },
+            );
             let line = div()
                 .id(task_line_id(id))
                 .aria_expanded(unfolded)
                 .aria_label(SharedString::from(format!("{} · {}", task.title, state)))
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(space::SM)
                 .min_w_0()
                 .px(space::SM)
                 .py(space::XS)
-                .rounded(px(7.))
-                .when(foldable, |d| d.cursor_pointer())
-                .text_size(px(13.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .child(mark)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XS)
+                        .child(changing(task_title_fade_id(id), title, |title| {
+                            div()
+                                .text_size(px(13.5))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(title)
+                                .into_any_element()
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(space::SM)
+                                .mono(12.)
+                                .text_color(p.faint)
+                                .child(changing(task_refs_id(id), refs.clone(), move |refs| {
+                                    div()
+                                        .id(task_refs_id(id))
+                                        .aria_label(refs.clone())
+                                        .child(refs)
+                                        .test_support()
+                                        .into_any_element()
+                                }))
+                                .child(changing(task_state_fade_id(id), state, move |state| {
+                                    div()
+                                        .id(task_state_id(id))
+                                        .flex_none()
+                                        .text_color(colour)
+                                        .aria_label(state.clone())
+                                        .child(state)
+                                        .test_support()
+                                        .into_any_element()
+                                })),
+                        ),
+                )
                 .child(
                     icon(Icon::Chevron)
+                        .mt(px(3.))
                         .size(px(11.))
+                        .flex_none()
                         .text_color(p.faint)
-                        .opacity(if foldable { 1.0 } else { 0.0 })
                         .with_transformation(Transformation::rotate(radians(
                             -std::f32::consts::FRAC_PI_2 * (1.0 - turn),
                         ))),
                 )
-                .child(div().flex_1().min_w_0().child(changing(
-                    task_title_fade_id(id),
-                    title,
-                    |title| {
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(title)
-                            .into_any_element()
-                    },
-                )))
-                .child(changing(task_state_fade_id(id), state, move |state| {
-                    div()
-                        .id(task_state_id(id))
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(colour)
-                        .aria_label(state.clone())
-                        .child(state)
-                        .test_support()
-                        .into_any_element()
-                }))
                 .on_click(move |_, _, cx| {
-                    if foldable {
-                        toggles.update(cx, |list, cx| list.toggle(id, cx)).ok();
-                    }
+                    toggles.update(cx, |list, cx| list.toggle(id, cx)).ok();
                 });
             let line = hoverable(line, move |d, t| {
                 d.bg(p.hover.opacity(t)).text_color(mix(p.mute, p.text, t))
             });
-            if let Some(days) = task.stuck_days {
-                self.stuck.insert(id, stuck_said(days).into());
-            }
-            let stuck = self.stuck.get(&id).cloned().unwrap_or_default();
-            let stuck = presence(
-                ElementId::Name(format!("bot-task-{id}-stuck-shown").into()),
-                task.stuck_days.is_some(),
-                div().pl(space::XL).pb(space::XS).child(changing(
-                    task_stuck_fade_id(id),
-                    stuck,
-                    move |stuck| {
-                        div()
-                            .id(task_stuck_id(id))
-                            .text_size(px(12.))
-                            .text_color(p.faint)
-                            .aria_label(stuck.clone())
-                            .child(stuck)
-                            .test_support()
-                            .into_any_element()
-                    },
-                )),
-            );
-            let content = div()
+            let empty = task.sessions.is_empty();
+            let body = div()
+                .id(task_body_id(id))
+                .ml(space::MD)
+                .mb(space::SM)
+                .pl(space::SM)
+                .border_l_1()
+                .border_color(p.line)
                 .flex()
                 .flex_col()
-                .child(line)
-                .child(stuck)
                 .child(presence(
-                    ElementId::Name(format!("bot-task-{id}-sessions").into()),
-                    unfolded && foldable,
-                    div().pl(space::XL).flex().flex_col().children(sessions),
-                ));
+                    ElementId::Name(format!("bot-task-{id}-no-session").into()),
+                    empty,
+                    div()
+                        .px(space::SM)
+                        .py(space::XS)
+                        .text_size(px(12.5))
+                        .text_color(p.faint)
+                        .child(words::TASK_NO_SESSION),
+                ))
+                .children(sessions)
+                .test_support();
+            let content = div().flex().flex_col().child(line).child(presence(
+                ElementId::Name(format!("bot-task-{id}-sessions").into()),
+                unfolded,
+                body,
+            ));
             items.push(
                 Item::new(
                     ElementId::Name(format!("bot-task-{id}-item").into()),
@@ -829,30 +860,25 @@ impl Render for TaskList {
                 .into_any_element(),
             );
         }
-        // The list comes with its first task and leaves with its last: no frame, no empty state.
-        // Past its height the list scrolls in its own frame, never over the conversation.
-        presence(
-            "bot-tasks-shown",
-            !open.is_empty(),
-            div()
-                .id(list_id())
-                .w_full()
-                .max_w(px(780.))
-                .mx_auto()
-                .px(space::XXL)
-                .pt(space::SM)
-                .child(
-                    div()
-                        .id(list_scroll_id())
-                        .max_h(px(LIST_MOST))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .children(items)
-                        .test_support(),
-                )
-                .test_support(),
-        )
+        div()
+            .id(list_id())
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(presence(
+                "bot-tasks-none-shown",
+                open.is_empty(),
+                div()
+                    .id(no_task_id())
+                    .px(space::SM)
+                    .py(space::XS)
+                    .text_size(px(12.5))
+                    .text_color(p.faint)
+                    .child(words::NO_OPEN_TASK)
+                    .test_support(),
+            ))
+            .children(items)
+            .test_support()
     }
 }
 
@@ -1137,129 +1163,6 @@ pub fn card_handoff_id(task: u64) -> ElementId {
 
 pub fn card_handoff_text_id(task: u64) -> ElementId {
     ElementId::Name(format!("task-card-{task}-handoff-text-said").into())
-}
-
-/// The task history of a bot, from its page's "⋯": the tasks done, each with its proof, and those
-/// dropped, each with its reason, the latest first, in the kit's modal. Read only.
-pub struct TaskHistory {
-    /// The bot's name and its history, while it is open; what it showed last stays while it
-    /// fades out.
-    shown: Option<(String, Vec<Task>)>,
-    open: bool,
-    rows: Listing<Task>,
-}
-
-impl TaskHistory {
-    pub fn new() -> Self {
-        Self {
-            shown: None,
-            open: false,
-            rows: Listing::default().at_rest(),
-        }
-    }
-
-    pub fn show(&mut self, name: &str, history: Vec<Task>, cx: &mut Context<Self>) {
-        self.shown = Some((name.to_owned(), history));
-        self.open = true;
-        cx.notify();
-    }
-
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
-        cx.notify();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-}
-
-impl Default for TaskHistory {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Render for TaskHistory {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let (name, history) = self.shown.clone().unwrap_or_default();
-        let now = cx.background_executor().now();
-        self.rows.sync(
-            history
-                .iter()
-                .map(|task| (task.id.to_string(), task.clone())),
-            now,
-            cx.reduce_motion(),
-        );
-        let closes = cx.entity().downgrade();
-        let modal =
-            crate::dialogs::modal("bot-task-history", format!("{name}'s tasks"), self.open, cx)
-                .sentence(match history.is_empty() {
-                    true => {
-                        "No task is done or dropped yet: the bot's open tasks are at the top of \
-                    its conversation."
-                    }
-                    false => {
-                        "The tasks the bot finished, each with what proves it, and those it \
-                    dropped, each with why. Read only."
-                    }
-                })
-                .large()
-                .takes_focus()
-                .on_close(move |_, cx| {
-                    closes.update(cx, |this, cx| this.close(cx)).ok();
-                });
-        let rows: Vec<AnyElement> = self
-            .rows
-            .rows()
-            .map(|row| {
-                let task = row.value;
-                let why = match task.state.as_str() {
-                    "done" => format!("Done: {}", task.proof.clone().unwrap_or_default()),
-                    _ => format!("Dropped: {}", task.reason.clone().unwrap_or_default()),
-                };
-                let label = SharedString::from(format!("{} · {why}", task.title));
-                Item::new(
-                    ElementId::Name(format!("bot-history-item-{}", row.key).into()),
-                    row.placement,
-                    div()
-                        .id(history_row_id(task.id))
-                        .flex()
-                        .flex_col()
-                        .py(space::SM)
-                        .border_b_1()
-                        .border_color(p.line)
-                        .aria_label(label)
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(p.text)
-                                .child(SharedString::from(task.title.clone())),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(p.mute)
-                                .child(SharedString::from(why)),
-                        )
-                        .test_support(),
-                )
-                .into_any_element()
-            })
-            .collect();
-        modal.child(
-            div()
-                .id("bot-task-history-rows")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .children(rows)
-                .test_support(),
-        )
-    }
 }
 
 #[cfg(test)]

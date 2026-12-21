@@ -1,0 +1,684 @@
+//! A bot's page has the session's rail (#2124): its open tasks, then its agents, each section folded
+//! under its heading and its count; a task unfolds to its sessions and what it watches, a click on a
+//! session opens it, a task done leaves; the rail opens and closes as a column, remembered per bot,
+//! and is the session's drawer in a narrower window. Between two of the bot's messages, one quiet
+//! line says what it worked on, and unfolds that stretch alone. Nothing of its tasks is at the top of
+//! its conversation, and its "⋯" has no Tasks. On GPUI's test platform in front of a real daemon
+//! whose agents are the fake ACP agent, with a throwaway user. No window opens on a screen.
+
+use crate::common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Mcp, server_of};
+use flottille_window::Shell;
+use flottille_window::bot_tasks::{
+    AGENTS_HEADING, TASKS_HEADING, task_line_id, task_session_id, task_state_id,
+};
+use flottille_window::bots::{rail_toggle_counts_id, rail_toggle_id};
+use flottille_window::session::SessionPage;
+use flottille_window::session_link::SessionUpdate;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+
+/// What the bot tells first, and the text it ends that turn with.
+const TOLD: &str = "Here is where things stand.";
+const WORK: &str = "Told the user where things stand.";
+
+fn user() -> User {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    user.fake_script(json!({"turns": [
+        {"when": "status", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": TOLD}}},
+            {"say": WORK}]},
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user
+}
+
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The bot Ada, the default one, in Full, once it told the user where things stand: its id and
+/// its MCP session.
+fn bot(user: &User) -> (String, Mcp) {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
+                "default": true}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "status"}))
+        .unwrap();
+    let (url, authorization) = server_of(user, opened);
+    eventually("the bot's answer", || {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["state"] == "idle"
+            && shown["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["name"] == "agent.told")
+    });
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+/// The bot's task `title`: its id.
+fn add(mcp: &Mcp, title: &str) -> u64 {
+    let added = mcp.call("bot_task", json!({"action": "add", "title": title}));
+    assert!(!added.error, "{}", added.text);
+    added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn update(mcp: &Mcp, task: u64, change: Value) {
+    let mut call = json!({"action": "update", "task": task});
+    for (key, value) in change.as_object().unwrap() {
+        call[key] = value.clone();
+    }
+    let answer = mcp.call("bot_task", call);
+    assert!(!answer.error, "{}", answer.text);
+}
+
+/// The session "Login" the bot launches for `task`, its first turn ended: its id.
+fn launched(user: &User, mcp: &Mcp, task: u64) -> String {
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let id = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first turn", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    id
+}
+
+fn window<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let env = gpui_design_system::omarchy::Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(user.connector());
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    (shell, cx)
+}
+
+fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+fn until(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        step(shell, cx);
+        if check(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    for _ in 0..40 {
+        step(shell, cx);
+    }
+}
+
+fn present(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
+    let id = id.into();
+    cx.update(|window, _| window.try_find(id).is_some())
+}
+
+fn height(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
+    let id = id.into();
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .map_or(0., |found| f32::from(found.bounds().size.height))
+    })
+}
+
+fn width(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
+    let id = id.into();
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .map_or(0., |found| f32::from(found.bounds().size.width))
+    })
+}
+
+fn top(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
+    let id = id.into();
+    cx.update(|window, _| f32::from(window.find(id).bounds().origin.y))
+}
+
+fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    let id = id.into();
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+fn expanded(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<bool> {
+    let id = id.into();
+    cx.update(|window, _| window.try_find(id).and_then(|found| found.expanded()))
+}
+
+fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+    let id = id.into();
+    cx.update(|window, cx| window.click(id, cx));
+    settle(shell, cx);
+}
+
+/// The bot's page, open at start as the default one.
+fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
+    until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    settle(shell, cx);
+    shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap()
+}
+
+/// A click on a section's heading, its body seen unfolding over frames.
+fn unfold(shell: &Entity<Shell>, cx: &mut VisualTestContext, heading: &str) {
+    assert_eq!(expanded(cx, heading.to_owned()), Some(false), "{heading}");
+    let body = format!("{heading}-body");
+    cx.update(|window, cx| window.click(ElementId::Name(heading.to_owned().into()), cx));
+    let mut heights = Vec::new();
+    for _ in 0..30 {
+        step(shell, cx);
+        heights.push(height(cx, body.clone()));
+    }
+    let full = *heights.last().unwrap();
+    assert!(full > 0., "{heading}: {heights:?}");
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "{heading} unfolds over frames: {heights:?}"
+    );
+    assert_eq!(expanded(cx, heading.to_owned()), Some(true), "{heading}");
+}
+
+#[gpui_kit::test]
+fn the_rail_shows_tasks_then_agents_folded_with_their_counts(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let first = add(&mcp, "Fix the login");
+    let second = add(&mcp, "Ship the export");
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+
+    // The session's column, on the bot's page.
+    assert!(present(cx, "session-rail"));
+    until(&shell, cx, "the tasks counted", |cx| {
+        label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("2")
+    });
+    assert_eq!(
+        label(cx, format!("{TASKS_HEADING}-title")).as_deref(),
+        Some("Tasks")
+    );
+    assert_eq!(
+        label(cx, format!("{AGENTS_HEADING}-title")).as_deref(),
+        Some("Agents")
+    );
+    // Tasks first, then Agents.
+    assert!(top(cx, TASKS_HEADING) < top(cx, AGENTS_HEADING));
+    // Everything folded: the headings and their counts, nothing under them.
+    assert_eq!(expanded(cx, TASKS_HEADING), Some(false));
+    assert_eq!(expanded(cx, AGENTS_HEADING), Some(false));
+    assert!(!present(cx, task_line_id(first)));
+    // No section of a session's beside them.
+    for heading in [
+        "rail-workspace-heading",
+        "rail-runs-heading",
+        "rail-subscriptions-heading",
+        "rail-waiting-heading",
+    ] {
+        assert!(!present(cx, heading), "{heading}");
+    }
+
+    unfold(&shell, cx, TASKS_HEADING);
+    assert_eq!(
+        label(cx, task_line_id(first)).as_deref(),
+        Some("Fix the login · To do")
+    );
+    assert_eq!(
+        label(cx, task_line_id(second)).as_deref(),
+        Some("Ship the export · To do")
+    );
+    // A task is folded too: its line alone.
+    assert_eq!(expanded(cx, task_line_id(first)), Some(false));
+}
+
+#[gpui_kit::test]
+fn a_task_unfolds_to_its_sessions_and_a_click_on_one_opens_it(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let session = launched(&user, &mcp, id);
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    until(&shell, cx, "the task counted", |cx| {
+        label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("1")
+    });
+    unfold(&shell, cx, TASKS_HEADING);
+    assert!(!present(cx, task_session_id(id, &session)));
+
+    click(&shell, cx, task_line_id(id));
+    until(&shell, cx, "its session", |cx| {
+        present(cx, task_session_id(id, &session))
+    });
+    assert_eq!(expanded(cx, task_line_id(id)), Some(true));
+    let said = label(cx, task_session_id(id, &session)).unwrap();
+    assert!(said.starts_with("Login · "), "{said}");
+
+    click(&shell, cx, task_session_id(id, &session));
+    until(&shell, cx, "the session's page", |cx| {
+        !present(cx, "bot-header")
+            && shell.read_with(cx, |s, cx| {
+                s.main()
+                    .read(cx)
+                    .session_page()
+                    .is_some_and(|page| page.read(cx).id() == session)
+            })
+    });
+}
+
+#[gpui_kit::test]
+fn the_tasks_are_ordered_waiting_stuck_in_progress_then_to_do(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let to_do = add(&mcp, "Write the docs");
+    let in_progress = add(&mcp, "Ship the export");
+    update(&mcp, in_progress, json!({"state": "in_progress"}));
+    let waiting = add(&mcp, "Pick the colours");
+    update(&mcp, waiting, json!({"state": "waiting_for_you"}));
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    until(&shell, cx, "the tasks counted", |cx| {
+        label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("3")
+    });
+    unfold(&shell, cx, TASKS_HEADING);
+    // 3 days on, nothing moved: all are stuck but the one waiting for the user.
+    user.call("test.advance", json!({"ms": 3 * 24 * 60 * 60 * 1000}))
+        .unwrap();
+    until(&shell, cx, "the stuck tasks", |cx| {
+        label(cx, task_state_id(to_do)).as_deref() == Some("Stuck 3 days")
+            && label(cx, task_state_id(in_progress)).as_deref() == Some("Stuck 3 days")
+    });
+    // The one in progress moves again.
+    update(&mcp, in_progress, json!({"ticket": "APP-7"}));
+    until(&shell, cx, "the moving task", |cx| {
+        label(cx, task_state_id(in_progress)).as_deref() == Some("In progress")
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, task_state_id(waiting)).as_deref(),
+        Some("Waiting for you")
+    );
+    assert_eq!(
+        label(cx, task_state_id(to_do)).as_deref(),
+        Some("Stuck 3 days")
+    );
+    let order = [waiting, to_do, in_progress];
+    let tops: Vec<f32> = order.iter().map(|id| top(cx, task_line_id(*id))).collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+}
+
+#[gpui_kit::test]
+fn a_task_done_is_not_in_the_rail(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let done = add(&mcp, "Fix the login");
+    let open = add(&mcp, "Ship the export");
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    until(&shell, cx, "the tasks counted", |cx| {
+        label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("2")
+    });
+    unfold(&shell, cx, TASKS_HEADING);
+    let full = height(cx, task_line_id(done));
+
+    update(
+        &mcp,
+        done,
+        json!({"state": "done", "proof": "https://forge.example/app/pull/7"}),
+    );
+    // It folds away, then is gone, and the count follows.
+    until(&shell, cx, "it starts to go", |cx| {
+        height(cx, format!("bot-task-{done}-item")) < full
+    });
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height(cx, format!("bot-task-{done}-item")));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it folds away: {heights:?}"
+    );
+    assert!(!present(cx, task_line_id(done)));
+    assert!(present(cx, task_line_id(open)));
+    assert_eq!(
+        label(cx, format!("{TASKS_HEADING}-count")).as_deref(),
+        Some("1")
+    );
+}
+
+#[gpui_kit::test]
+fn nothing_of_the_tasks_is_at_the_top_of_the_conversation_and_no_tasks_entry(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    until(&shell, cx, "the task counted", |cx| {
+        label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("1")
+    });
+    // No list above the messages: the task is in the rail alone.
+    assert!(!present(cx, "bot-tasks"));
+    assert!(!present(cx, "bot-tasks-shown"));
+    unfold(&shell, cx, TASKS_HEADING);
+    let line = cx.update(|window, _| window.find(task_line_id(id)).bounds());
+    let rail = cx.update(|window, _| window.find("session-rail").bounds());
+    assert!(line.origin.x >= rail.origin.x, "the line is in the rail");
+
+    // The "⋯" has no Tasks.
+    click(&shell, cx, flottille_window::bots::bot_menu_id());
+    assert!(present(cx, flottille_window::bots::bot_work_entry_id()));
+    assert!(!present(cx, "bot-menu-tasks"));
+}
+
+#[gpui_kit::test]
+fn the_rail_closes_and_opens_and_is_remembered_for_the_bot(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, mcp) = bot(&user);
+    add(&mcp, "Fix the login");
+    add(&mcp, "Ship the export");
+    let other = user
+        .call(
+            "bot.create",
+            json!({"name": "Bo", "look": {"colour": "#f74f8c"}}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    until(&shell, cx, "the tasks counted", |cx| {
+        label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("2")
+    });
+    let open = width(cx, "session-rail");
+    assert!(open > 200., "{open}");
+    assert_eq!(
+        label(cx, rail_toggle_id()).as_deref(),
+        Some("Hide the rail")
+    );
+    assert_eq!(expanded(cx, rail_toggle_id()), Some(true));
+    assert_eq!(
+        width(cx, rail_toggle_counts_id()),
+        0.,
+        "no count while it is open"
+    );
+
+    // It closes over frames, its column narrowing to nothing, and the toggle says what it holds.
+    cx.update(|window, cx| window.click(rail_toggle_id(), cx));
+    let mut widths = Vec::new();
+    for _ in 0..30 {
+        step(&shell, cx);
+        widths.push(width(cx, "session-rail"));
+    }
+    assert!(
+        widths.iter().any(|w| *w > 0. && *w < open),
+        "it closes over frames: {widths:?}"
+    );
+    assert_eq!(widths.last(), Some(&0.), "{widths:?}");
+    assert_eq!(
+        label(cx, rail_toggle_id()).as_deref(),
+        Some("Show the rail")
+    );
+    assert_eq!(expanded(cx, rail_toggle_id()), Some(false));
+    assert_eq!(
+        label(cx, rail_toggle_counts_id()).as_deref(),
+        Some("2 tasks")
+    );
+    assert!(width(cx, rail_toggle_counts_id()) > 0.);
+    // Kept for this bot by the daemon, beside the sidebar's folds.
+    eventually("the rail kept closed", || {
+        user.call("window.get", json!({})).unwrap()["state"]["sidebar"]["rails"][&id] == false
+    });
+
+    // Another bot's rail is open; this one's is still closed when its page comes back.
+    click(&shell, cx, flottille_window::bots::bot_row_id(&other));
+    until(&shell, cx, "the other bot's page", |cx| {
+        present(cx, flottille_window::bots::bot_page_avatar_id(&other))
+    });
+    settle(&shell, cx);
+    assert_eq!(width(cx, "session-rail"), open);
+    click(&shell, cx, flottille_window::bots::bot_row_id(&id));
+    until(&shell, cx, "the bot's page again", |cx| {
+        present(cx, flottille_window::bots::bot_page_avatar_id(&id))
+    });
+    settle(&shell, cx);
+    assert_eq!(width(cx, "session-rail"), 0.);
+
+    // And opens again.
+    cx.update(|window, cx| window.click(rail_toggle_id(), cx));
+    settle(&shell, cx);
+    assert_eq!(width(cx, "session-rail"), open);
+    assert_eq!(width(cx, rail_toggle_counts_id()), 0.);
+    eventually("the rail kept open", || {
+        user.call("window.get", json!({})).unwrap()["state"]["sidebar"]["rails"][&id] == true
+    });
+}
+
+#[gpui_kit::test]
+fn a_narrower_window_has_the_rail_as_the_session_s_drawer(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    add(&mcp, "Fix the login");
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(1000.), px(1200.)));
+    let page = its_page(&shell, cx);
+    assert!(!present(cx, "session-rail"), "no column");
+    assert!(!page.read_with(cx, |page, cx| page.drawer().read(cx).is_open()));
+
+    click(&shell, cx, rail_toggle_id());
+    assert!(page.read_with(cx, |page, cx| page.drawer().read(cx).is_open()));
+    until(&shell, cx, "the tasks in the drawer", |cx| {
+        label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("1")
+    });
+    assert!(present(cx, AGENTS_HEADING));
+}
+
+/// Gives the bot's page an event of its, as its link would.
+fn live(
+    page: &Entity<SessionPage>,
+    cx: &mut VisualTestContext,
+    seq: u64,
+    at: u64,
+    name: &str,
+    data: Value,
+) {
+    let event = flottille_core::protocol::Event {
+        seq,
+        at,
+        name: name.into(),
+        data,
+    };
+    page.update(cx, |p, cx| {
+        let token = p.token().unwrap();
+        p.apply(token, SessionUpdate::Live(event), cx)
+    });
+}
+
+#[gpui_kit::test]
+fn the_work_line_between_two_told_messages_unfolds_its_stretch_alone(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, _) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    // Its conversation read first: what the link reads would replace what is given before it.
+    until(&shell, cx, "what it told", |cx| {
+        page.read_with(cx, |p, cx| {
+            p.conversation().read(cx).blocks().iter().any(|b| {
+                matches!(b, flottille_window::conversation::Block::Text { text } if text == WORK)
+            })
+        })
+    });
+    settle(&shell, cx);
+    let before = page.read_with(cx, |p, cx| p.conversation().read(cx).blocks().len());
+
+    // Its agent failed: it is woken, works two minutes, and tells the user.
+    let at = 1_900_000_000_000u64;
+    live(
+        &page,
+        cx,
+        900_000,
+        at,
+        "agent.prompted",
+        json!({"text":
+        "[flottille:child-failed]\nYour helper \"Read the export\" (agent 0123456789ab) failed: \
+         the agent stopped."}),
+    );
+    live(
+        &page,
+        cx,
+        900_001,
+        at + 60_000,
+        "agent.message",
+        json!({"text": "I start another."}),
+    );
+    live(
+        &page,
+        cx,
+        900_002,
+        at + 120_000,
+        "agent.told",
+        json!({"text": "The export read failed; I retry."}),
+    );
+    live(
+        &page,
+        cx,
+        900_003,
+        at + 121_000,
+        "agent.turn_ended",
+        json!({"stop_reason": "end_turn"}),
+    );
+    until(&shell, cx, "what it told", |cx| {
+        page.read_with(cx, |p, cx| p.conversation().read(cx).blocks().len()) >= before + 3
+    });
+    settle(&shell, cx);
+    let blocks = page.read_with(cx, |p, cx| p.conversation().read(cx).blocks().to_vec());
+    let worked = blocks
+        .iter()
+        .position(|b| matches!(b, flottille_window::conversation::Block::Text { text } if text == "I start another."))
+        .unwrap_or_else(|| panic!("{blocks:#?}"));
+    let line = page
+        .read_with(cx, |p, cx| p.conversation().read(cx).work_line_of(worked))
+        .expect("its stretch has a line");
+    assert!(present(cx, line.clone()));
+    assert_eq!(
+        label(cx, line.clone()).as_deref(),
+        Some("Worked 2 min · woken by «Read the export», which failed")
+    );
+    assert_eq!(expanded(cx, line.clone()), Some(false));
+    // Its work is folded under it.
+    assert!(!present(cx, format!("row-{worked}-text")));
+    // The end of its turn before is in that stretch, which follows what it told.
+    let ended = blocks
+        .iter()
+        .position(
+            |b| matches!(b, flottille_window::conversation::Block::Text { text } if text == WORK),
+        )
+        .unwrap();
+    assert_eq!(
+        page.read_with(cx, |p, cx| p.conversation().read(cx).work_line_of(ended)),
+        Some(line.clone())
+    );
+    // Its steps answering the user's message have no line: the bot answered.
+    let steps = blocks
+        .iter()
+        .position(|b| matches!(b, flottille_window::conversation::Block::Steps { .. }))
+        .unwrap();
+    let earlier = page.read_with(cx, |p, cx| p.conversation().read(cx).work_line_of(steps));
+    assert_eq!(earlier, None);
+    let steps_line = page
+        .read_with(cx, |p, cx| p.conversation().read(cx).group_line_of(steps))
+        .expect("its steps fold under a line");
+
+    // A click unfolds that stretch alone, over frames.
+    cx.update(|window, cx| window.click(line.clone(), cx));
+    let piece = format!("work-{id}-row-{worked}-0");
+    let mut heights = Vec::new();
+    for _ in 0..30 {
+        step(&shell, cx);
+        heights.push(height(cx, piece.clone()));
+    }
+    let full = *heights.last().unwrap();
+    assert!(full > 0., "{heights:?}");
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it unfolds: {heights:?}"
+    );
+    assert!(present(cx, format!("row-{worked}-text")));
+    assert_eq!(expanded(cx, line.clone()), Some(true));
+    assert!(present(cx, format!("row-{ended}-text")));
+    assert!(!present(cx, steps_line), "the other work stays folded");
+
+    // And folds again.
+    click(&shell, cx, line.clone());
+    assert!(!present(cx, format!("row-{worked}-text")));
+    assert_eq!(expanded(cx, line), Some(false));
+}

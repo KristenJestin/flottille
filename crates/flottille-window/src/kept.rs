@@ -271,6 +271,8 @@ pub struct Folds {
     pub on_machines: HashMap<String, bool>,
     /// Each shared project, by name: the machine the user chose its sessions start on (#1266).
     pub starts: HashMap<String, String>,
+    /// Each bot's rail, by the bot's id: whether it is open (#2124).
+    pub rails: HashMap<String, bool>,
 }
 
 /// What the state keeps a project of a machine's section under.
@@ -297,6 +299,7 @@ impl Folds {
             by_machine: state["sidebar"]["by_machine"].as_bool().unwrap_or(false),
             machines: flags("machines"),
             on_machines: flags("on_machines"),
+            rails: flags("rails"),
             starts: state["sidebar"]["starts"]
                 .as_object()
                 .map(|map| {
@@ -325,6 +328,25 @@ impl Folds {
         if !self.starts.is_empty() {
             json["starts"] = json!(self.starts);
         }
+        if !self.rails.is_empty() {
+            json["rails"] = json!(self.rails);
+        }
         json
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bot_s_rail_is_kept_beside_the_sidebar_s_folds() {
+        let mut folds = Folds::default();
+        folds.rails.insert("bot-1".into(), false);
+        let kept = folds.to_json();
+        assert_eq!(kept["rails"], json!({"bot-1": false}));
+        assert_eq!(Folds::of(&json!({"sidebar": kept})), folds);
+        // Left unsaid, none is written.
+        assert!(Folds::default().to_json().get("rails").is_none());
     }
 }

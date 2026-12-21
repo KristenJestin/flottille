@@ -186,6 +186,72 @@ pub fn task_state_said(state: &str) -> &'static str {
     }
 }
 
+/// What the Tasks section of a bot's rail says when it has no open task, and under a task that
+/// has no session yet.
+pub const NO_OPEN_TASK: &str = "No open task.";
+pub const TASK_NO_SESSION: &str = "No session yet.";
+/// What the Agents section of a bot's rail says while none of its agents runs.
+pub const NO_AGENT: &str = "No agent running.";
+
+/// An open task's state as the rail of its bot's page says it (`docs/bots.md`, "Its rail"): waiting
+/// for the user first, then how long it has not moved, then in progress, else to do.
+pub fn task_rail_state(state: &str, stuck_days: Option<u64>) -> String {
+    match (state, stuck_days) {
+        ("waiting_for_you", _) => "Waiting for you".to_owned(),
+        (_, Some(1)) => "Stuck 1 day".to_owned(),
+        (_, Some(days)) => format!("Stuck {days} days"),
+        ("in_progress", None) => "In progress".to_owned(),
+        _ => "To do".to_owned(),
+    }
+}
+
+/// Where an open task stands in its bot's rail: what waits for the user first, then what does not
+/// move, what is in progress, and what is to do; the oldest first among equals.
+pub fn task_rail_rank(state: &str, stuck_days: Option<u64>) -> u8 {
+    match (state, stuck_days) {
+        ("waiting_for_you", _) => 0,
+        (_, Some(_)) => 1,
+        ("in_progress", None) => 2,
+        _ => 3,
+    }
+}
+
+/// What a bot's rail holds, said by its toggle while it is closed: `2 tasks · 1 agent`, `No task`.
+pub fn rail_counts(tasks: usize, agents: usize) -> String {
+    let counted = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    let tasks = match tasks {
+        0 => "No task".to_owned(),
+        n => counted(n, "task"),
+    };
+    match agents {
+        0 => tasks,
+        n => format!("{tasks} · {}", counted(n, "agent")),
+    }
+}
+
+/// The quiet line of a stretch of a bot's work between two of its messages (`docs/bots.md`, "What
+/// the user sees"): how long it worked, then what woke it when a wake opens the stretch, as its
+/// line says it (`woken · «Login» failed` reads `woken by «Login», which failed`).
+pub fn worked_said(ms: u64, woken: Option<&str>) -> String {
+    let secs = ms / 1000;
+    let took = match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", (secs + 30) / 60),
+        _ => format!("{} h", (secs + 1800) / 3600),
+    };
+    let why = woken.map(|line| match line.strip_prefix("woken · ") {
+        Some(rest) => match rest.split_once("» ") {
+            Some((name, what)) => format!("woken by {name}», which {what}"),
+            None => format!("woken by {rest}"),
+        },
+        None => line.to_owned(),
+    });
+    match why {
+        Some(why) => format!("Worked {took} · {why}"),
+        None => format!("Worked {took}"),
+    }
+}
+
 /// A session's state as a task's line says it.
 pub fn task_session_said(state: &str) -> &'static str {
     match state {
@@ -294,5 +360,48 @@ mod task_words {
         assert_eq!(task_state_said("waiting_for_you"), "Waiting for you");
         assert_eq!(task_state_said("whatever"), "To do");
         assert_eq!(task_launched_by("Ada"), "launched by Ada");
+    }
+
+    #[test]
+    fn an_open_task_s_rail_state_and_its_rank() {
+        assert_eq!(
+            task_rail_state("waiting_for_you", Some(4)),
+            "Waiting for you"
+        );
+        assert_eq!(task_rail_state("in_progress", Some(3)), "Stuck 3 days");
+        assert_eq!(task_rail_state("to_do", Some(1)), "Stuck 1 day");
+        assert_eq!(task_rail_state("in_progress", None), "In progress");
+        assert_eq!(task_rail_state("to_do", None), "To do");
+        let ranks: Vec<u8> = [
+            ("waiting_for_you", None),
+            ("to_do", Some(3)),
+            ("in_progress", None),
+            ("to_do", None),
+        ]
+        .into_iter()
+        .map(|(state, stuck)| task_rail_rank(state, stuck))
+        .collect();
+        assert_eq!(ranks, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn the_rail_s_counts() {
+        assert_eq!(rail_counts(2, 1), "2 tasks · 1 agent");
+        assert_eq!(rail_counts(1, 0), "1 task");
+        assert_eq!(rail_counts(0, 2), "No task · 2 agents");
+    }
+
+    #[test]
+    fn a_stretch_of_work_says_how_long_and_what_woke_it() {
+        assert_eq!(
+            worked_said(120_000, Some("woken · «Read the export» failed")),
+            "Worked 2 min · woken by «Read the export», which failed"
+        );
+        assert_eq!(
+            worked_said(90_000, Some("«Ship» has not moved for 3 days")),
+            "Worked 2 min · «Ship» has not moved for 3 days"
+        );
+        assert_eq!(worked_said(12_000, None), "Worked 12 s");
+        assert_eq!(worked_said(2 * 3_600_000, None), "Worked 2 h");
     }
 }
