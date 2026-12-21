@@ -328,7 +328,7 @@ fn a_bot_whose_question_waits_says_needs_you_by_its_row_s_dot_alone(cx: &mut Tes
         let dot = dot.clone();
         cx.update(|window, _| window.try_find(dot).is_some())
     };
-    until(&shell, cx, "the row's dot", &drawn);
+    until(&shell, cx, "the row's dot", drawn);
     settle(&shell, cx);
     let state = flottille_window::bots::bot_state_id(&id);
     assert!(
