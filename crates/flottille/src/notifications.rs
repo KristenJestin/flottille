@@ -566,7 +566,13 @@ fn note(
                 format!("question:{id}:{}", event.seq),
                 Some(id.as_str()),
                 "Asks you a question",
-                notification::message(asked),
+                // Its first line, as words: the options under it are the card's.
+                notification::message(
+                    asked
+                        .lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or_default(),
+                ),
             )?
         }
         "agent.answered" | "agent.replaced" | "agent.resumed" | "agent.ended" | "agent.failed" => {
