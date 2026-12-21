@@ -318,6 +318,10 @@ pub fn task_title_fade_id(task: u64) -> ElementId {
 pub fn task_refs_id(task: u64) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-refs").into())
 }
+/// A watch of a task, under its sessions in the rail: `Watching ticket #5: commented`.
+pub fn task_watch_id(task: u64, watch: &str) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-watch-{watch}").into())
+}
 /// What is under a task's line once it is unfolded: its sessions and what it watches.
 pub fn task_body_id(task: u64) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-body").into())
@@ -670,6 +674,8 @@ pub struct TaskList {
     unfolded: HashSet<u64>,
     /// The sessions under each task, as they come and go.
     sessions: HashMap<u64, Listing<TaskSession>>,
+    /// What each task watches, as it comes and goes.
+    watches: HashMap<u64, Listing<Watch>>,
     /// The machine the bot runs on, `None` for this one: its sessions' links open there.
     machine: Option<String>,
 }
@@ -682,6 +688,7 @@ impl TaskList {
             listing: Listing::default(),
             unfolded: HashSet::new(),
             sessions: HashMap::new(),
+            watches: HashMap::new(),
             machine: None,
         }
     }
@@ -733,7 +740,7 @@ fn rail_colour(task: &Task, p: &Palette) -> gpui_kit::Hsla {
 
 /// What a task holds that its line names: its tickets, then its pull requests.
 fn refs_of(task: &Task) -> Vec<String> {
-    task.ticket.iter().chain(&task.pull).cloned().collect()
+    task.tickets.iter().chain(&task.pulls).cloned().collect()
 }
 
 impl Render for TaskList {
@@ -748,6 +755,8 @@ impl Render for TaskList {
             reduce,
         );
         self.sessions
+            .retain(|id, _| open.iter().any(|task| task.id == *id));
+        self.watches
             .retain(|id, _| open.iter().any(|task| task.id == *id));
         let shell = self.shell.clone();
         let machine = self.machine.clone();
@@ -782,6 +791,45 @@ impl Render for TaskList {
                             machine.clone(),
                             p,
                         ),
+                    )
+                    .into_any_element()
+                })
+                .collect();
+            let watching = self.watches.entry(id).or_default();
+            watching.sync(
+                task.watches
+                    .iter()
+                    .map(|watch| (watch.id.clone(), watch.clone())),
+                now,
+                reduce,
+            );
+            let watches: Vec<AnyElement> = watching
+                .rows()
+                .map(|row| {
+                    let said =
+                        SharedString::from(format!("{} {}", words::TASK_WATCH, row.value.named));
+                    Item::new(
+                        ElementId::Name(format!("bot-task-{id}-watch-item-{}", row.key).into()),
+                        row.placement,
+                        div()
+                            .id(task_watch_id(id, row.key))
+                            .flex()
+                            .items_start()
+                            .gap(space::SM)
+                            .px(space::SM)
+                            .py(space::XS)
+                            .text_size(px(12.5))
+                            .text_color(p.mute)
+                            .aria_label(said.clone())
+                            .child(
+                                icon(crate::glyphs::SHOW)
+                                    .mt(px(2.))
+                                    .size(px(13.))
+                                    .flex_none()
+                                    .text_color(p.faint),
+                            )
+                            .child(div().flex_1().min_w_0().child(said))
+                            .test_support(),
                     )
                     .into_any_element()
                 })
@@ -878,7 +926,7 @@ impl Render for TaskList {
             let line = hoverable(line, move |d, t| {
                 d.bg(p.hover.opacity(t)).text_color(mix(p.mute, p.text, t))
             });
-            let empty = task.sessions.is_empty();
+            let empty = task.sessions.is_empty() && task.watches.is_empty();
             let body = div()
                 .id(task_body_id(id))
                 .ml(space::MD)
@@ -899,6 +947,7 @@ impl Render for TaskList {
                         .child(words::TASK_NO_SESSION),
                 ))
                 .children(sessions)
+                .children(watches)
                 .test_support();
             let content = div().flex().flex_col().child(line).child(presence(
                 ElementId::Name(format!("bot-task-{id}-sessions").into()),
