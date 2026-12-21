@@ -1441,6 +1441,8 @@ struct CreateCall {
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
     look: Option<Look>,
     #[serde(default)]
     first_message: Option<String>,
@@ -1599,7 +1601,7 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
         "role": crate::mcp::masked(&asked.instructions, &grant.place),
         "scope": asked.scope.unwrap_or_else(|| creator.scope.clone()),
         "mode": asked.mode.unwrap_or_else(|| creator.mode.as_str().to_owned()),
-        "models": {"bot": asked.model},
+        "models": {"bot": asked.model, "bot_effort": asked.effort},
     });
     let made = match Box::pin(call(daemon.clone(), "bot.create", params)).await {
         Ok(made) => made,

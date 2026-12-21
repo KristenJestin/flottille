@@ -426,3 +426,29 @@ fn a_bot_creates_a_bot_with_a_face() {
     );
     assert!(named(&user, "Iris").is_none());
 }
+
+#[test]
+fn a_bot_creates_a_bot_on_a_model_and_an_effort_of_its_own() {
+    let user = user();
+    user.fake_script(
+        json!({"models": ["fake-small", "fake-large"], "efforts": ["low", "high"],
+        "turns": [{"when": "hello", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}}, {"say": "Hello."}]}]}),
+    );
+    let (_, mcp) = bot(&user, "full", json!("all"));
+    let schema = mcp
+        .tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "bot_create")
+        .expect("bot_create listed")["inputSchema"]["properties"]
+        .clone();
+    assert!(schema["effort"].is_object(), "{schema:#}");
+
+    passed(&mcp.call(
+        "bot_create",
+        nova(json!({"model": "fake-large", "effort": "high"})),
+    ));
+    let made = user.call("bot.show", json!({"bot": "Nova"})).unwrap();
+    assert_eq!(made["bot"]["models"]["bot"], "fake-large", "{made:#}");
+    assert_eq!(made["bot"]["models"]["bot_effort"], "high", "{made:#}");
+}
