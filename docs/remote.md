@@ -2010,16 +2010,18 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   what changed), `bot_notebook` (`bot.notebook`), `bot_memory` (`memory.list` of its entries) and
   `remove_memory` (`memory.remove`), `remove_bot` (`bot.remove`).
 - **Sessions** starts with the **Bots** section, folded as a project is: a row per bot, its
-  avatar, its name and its state (`in a turn`, `at rest`, `offline`, and `· 1 waiting`); a tap
-  opens its page, an offline bot's too.
+  avatar, its name and its state said once, as in the window (`docs/bots.md`, "In the window",
+  #2112): a face says it alone, with the pulsing dot while it needs the user and the dashed ring
+  while its machine is off; another look by its mark (a spinner, the dot, the ring); no state in
+  words. A tap opens its page, an offline bot's too.
 - **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
   "Its face"), still in its row and alive in its page's header, its expression following its
   state (awake, thinking, asking, offline, loading). The phone's face and the window's are held
   to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
-- **The bot's page** is the session page with the bot's header (its avatar, its name, its state;
-  no mode, no tree), the light list of its open tasks above the messages (nothing when
+- **The bot's page** is the session page with the bot's header (its avatar, its name, and
+  `server is off` while its machine is; no mode, no tree), the light list of its open tasks above the messages (nothing when
   there is none; a tap on a task unfolds its sessions, each opening its page on its machine; a task
   that has not moved says `stuck for 4 days` under its line, as the window's does), its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
@@ -2102,7 +2104,10 @@ never told, and with no session to the hub nothing is told and nothing is kept f
   refused, on both sides: no title, excerpt, path or command can ride in it. The hub takes it from a
   runner's machine only (`only a runner's machine tells the phones`, otherwise) and keeps it, in
   memory, for the sessions to come (#1817): the newest 256, each a day at most, a `dismissed` taking
-  the place of the notice it dismisses (the same machine and `notification`).
+  the place of the notice it dismisses (the same machine and `notification`). A bot's message
+  (`told`) is told as a `report`, which it rings as (a kind a hub of before it does not know would
+  end the runner's session to it), and a bot's messages stand as one notice: its newest, the one
+  told before dismissed; the phone titles it with the bot's name.
 - **What the phone listens to** (#828): on its session to the hub, `{"notice": {"from": <the
   runner's machine key>, "notice": N}}`, `Pushed::Notice { from, notice }` in the core. The hub
   sends it to every open session of a member that asked for the notices (`{"kind": "about",
