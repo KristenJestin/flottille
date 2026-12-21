@@ -1444,7 +1444,7 @@ pub fn refuses(daemon: &Daemon, agent: &str, tool: &str, args: &Value) -> Option
             .read(|store| store.agent(agent))
             .ok()
             .flatten()
-            .is_some_and(|agent| crate::bots::is_helper(daemon, &agent));
+            .is_some_and(|agent| crate::bots::is_bot_child(daemon, &agent));
         match helper {
             true => format!(
                 "refused: you are a bot's agent: you read, and write nothing, in every mode \

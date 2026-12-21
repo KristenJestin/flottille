@@ -2477,8 +2477,8 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
         crate::bots::bot_tools(daemon, provider, &bot, &mut tools);
     }
     // A bot's helper has a worker's tools less its questions: no one answers them.
-    if crate::bots::is_helper(daemon, agent) {
-        crate::bots::helper_tools(provider, &mut tools);
+    if crate::bots::is_bot_child(daemon, agent) {
+        crate::bots::child_tools(provider, &mut tools);
     }
     // A routine's session keeps the tool of its result, which its role alone does not give.
     if crate::routines::is_run(daemon, &agent.id) {
@@ -4952,10 +4952,6 @@ async fn performed_once(
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }
         "vault" => crate::vault::tool(daemon, grant, args),
-        // A bot's own agent: a child of its, read only, in a project of its scope.
-        "agent_launch" if crate::bots::launches_child(daemon, &grant.agent, &args) => {
-            crate::bots::child(daemon, grant, args)
-        }
         tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args).await,
         tool if crate::actions::TOOLS.contains(&tool) => {
             crate::actions::perform(daemon, grant, tool, args).await

@@ -633,7 +633,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             };
             agents.retain(|a| project.as_ref().is_none_or(|p| &a.project == p));
             // A bot's agents are no session: no row of the user's.
-            crate::bots::without_helpers(daemon, &mut agents);
+            crate::bots::without_bot_children(daemon, &mut agents);
             let elsewhere = crate::ghost::browsers_elsewhere(daemon);
             // What each row says, read for all of them at once.
             let known = tree::Known::of_summaries(daemon, &agents)?;

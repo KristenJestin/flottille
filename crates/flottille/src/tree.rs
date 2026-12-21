@@ -399,9 +399,21 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     }
     let led = asked.kind() == LaunchKind::Led;
     let by_bot = crate::bots::is_bot(daemon, &caller.id);
+    // A bot's child is one of its agents, a short read (`docs/bots.md`, "Its agents").
+    let bot_child = by_bot && !session;
     if asked.task.is_some() && !by_bot {
         return Err(refused(
             "refused: task names a bot's task: a session launches without one",
+        ));
+    }
+    if asked.task.is_some() && bot_child {
+        return Err(refused(
+            "refused: task goes with a session (led or handed): an agent of yours serves none",
+        ));
+    }
+    if bot_child && asked.role.is_some() {
+        return Err(refused(
+            "refused: role is not taken for an agent of yours: it reads, and reports to you",
         ));
     }
     let task = asked.task.filter(|_| by_bot);
@@ -412,16 +424,31 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     if let Some(task) = task {
         asked.brief = crate::bot_handoff::brief(daemon, task, &asked.brief);
     }
+    // Its own agents on its helpers' model, else the smallest of its provider when this machine's
+    // offers it.
     if asked.model.is_none() && asked.provider.is_none() {
         let models = crate::bots::of_record(daemon, &caller.id).map(|bot| bot.models);
         if let Some(models) = models {
-            asked.model = models.sessions;
+            let (model, effort) = match bot_child {
+                true => (
+                    models
+                        .helpers
+                        .or_else(|| crate::bots::smallest(daemon, &caller.provider)),
+                    models.helpers_effort,
+                ),
+                false => (models.sessions, models.sessions_effort),
+            };
+            asked.model = model;
             if asked.effort.is_none() {
-                asked.effort = models.sessions_effort;
+                asked.effort = effort;
             }
         }
     }
-    asked.elsewhere_refusal(&caller.project)?;
+    // A bot has no project of its own: its agent reads in the one of its scope it names, which
+    // its scope checked.
+    if !bot_child {
+        asked.elsewhere_refusal(&caller.project)?;
+    }
     let elsewhere = asked
         .project
         .as_deref()
@@ -440,12 +467,21 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             "refused: a child needs a title and a brief: the brief is all it will know",
         ));
     }
+    if bot_child && asked.title.trim().contains('\n') {
+        return Err(refused(
+            "refused: title is its short name, one line: \"Read the open pull requests\"",
+        ));
+    }
     // A session for the user is made as the window makes one: a lead by default.
     let role = match session {
         true => roles::LEAD,
         false => roles::WORKER,
     };
-    let role = roles::role(asked.role.as_deref().unwrap_or(role)).ok_or_else(|| {
+    let role = match bot_child {
+        true => Some(&roles::BOT_CHILD),
+        false => roles::role(asked.role.as_deref().unwrap_or(role)),
+    };
+    let role = role.ok_or_else(|| {
         refused(format!(
             "refused: there is no role {}: the roles are lead and worker",
             asked.role.as_deref().unwrap_or_default()
@@ -535,7 +571,12 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             (Some(name), true)
         }
     };
-    let child = agents::create(
+    // A bot's agent is made as any child is, its tools and its read-only flag its own.
+    let create = match bot_child {
+        true => crate::bots::child_created,
+        false => agents::create,
+    };
+    let child = create(
         daemon,
         &project,
         New {
@@ -652,6 +693,13 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
              user's, not your child: the user follows it in the window and the agent_* tools do not reach \
              it. You hear nothing more of it unless it writes to you; you can write to it with \
              session_send.{leave}",
+            named(&child)
+        )));
+    }
+    if bot_child {
+        return Ok(Outcome::Done(format!(
+            "Launched {} on {runs}, in {place}. It reads only; its report comes to you as a \
+             message, and it ends with it: go on meanwhile.",
             named(&child)
         )));
     }
@@ -3190,9 +3238,9 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if !queued.is_empty() || asking || agent.waiting_on_answer || children_run {
         return;
     }
-    // A bot's helper is one-shot: its turn over, it ends, reported or not, and its bot, which has
+    // A bot's agent is one-shot: its turn over, it ends, reported or not, and its bot, which has
     // no tool to remind or stop it, is told.
-    if crate::bots::is_helper(daemon, &agent) {
+    if crate::bots::is_bot_child(daemon, &agent) {
         let last = last_messages(daemon, id)
             .pop()
             .map(|m| format!(" Its last message:\n\n{}", cut(&m, MESSAGE_CHARS)))
@@ -3620,8 +3668,8 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
             live
         }
     };
-    // A bot's helpers are no session: its parent is in no list, they would be roots of their own.
-    crate::bots::without_helpers(daemon, &mut all);
+    // A bot's agents are no session: its parent is in no list, they would be roots of their own.
+    crate::bots::without_bot_children(daemon, &mut all);
     let by_id: std::collections::HashMap<&str, &Agent> =
         all.iter().map(|agent| (agent.id.as_str(), agent)).collect();
     fn root_in<'a>(

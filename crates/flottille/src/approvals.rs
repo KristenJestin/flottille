@@ -54,7 +54,7 @@ fn holder(daemon: &Daemon, agent: &str) -> String {
     let agent = daemon.read(|store| store.agent(agent)).ok().flatten();
     if agent
         .as_ref()
-        .is_some_and(|agent| crate::bots::is_helper(daemon, agent))
+        .is_some_and(|agent| crate::bots::is_bot_child(daemon, agent))
     {
         return approval::USER.to_owned();
     }
