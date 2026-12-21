@@ -590,6 +590,28 @@ impl Prompt {
 /// The agent's queued deliveries as one prompt, taken: those that start a session first, then the
 /// others in their order. `None` when there is none, or the agent has ended.
 pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
+    take(daemon, agent, &[], None)
+}
+
+/// What waits for the agent, taken as `pump` does to join a prompt it took already, whose
+/// `images` count in the budget of the one prompt they make; only the deliveries of `kind` when
+/// given. The prompt taken already says whether the turn is quiet: what joins it never makes it
+/// so.
+pub fn pump_joining(
+    daemon: &Daemon,
+    agent: &str,
+    images: &[String],
+    kind: Option<&str>,
+) -> Option<Prompt> {
+    let quiet = crate::compaction::bot::is_quiet(daemon, agent);
+    let taken = take(daemon, agent, images, kind);
+    if !quiet {
+        crate::compaction::bot::not_quiet(daemon, agent);
+    }
+    taken
+}
+
+fn take(daemon: &Daemon, agent: &str, before: &[String], kind: Option<&str>) -> Option<Prompt> {
     // Its conversation is being summarised: what comes waits for the new session.
     if crate::compaction::holding(daemon, agent) {
         return None;
@@ -626,9 +648,15 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
     if crate::compaction::handing(daemon, agent) {
         queued.retain(|d| d.kind == crate::compaction::HANDOFF_KIND);
     }
-    // A bot asked to file its memory: the same.
+    // A bot asked to file its memory: the same, with its notebook given at a start, which that
+    // turn brings up to date.
     if crate::compaction::bot::remembering(daemon, agent) {
-        queued.retain(|d| d.kind == crate::compaction::bot::KIND);
+        queued.retain(|d| {
+            d.kind == crate::compaction::bot::KIND || d.kind == crate::bots::NOTEBOOK_KIND
+        });
+    }
+    if let Some(kind) = kind {
+        queued.retain(|d| d.kind == kind);
     }
     // A message sent now is the whole prompt (after what starts a session): the others wait for
     // the next one, in their order.
@@ -636,7 +664,7 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
         queued.retain(|d| d.urgency == approval::REDIRECT || rank(d) < 4);
     }
     daemon.notes.unpin(agent);
-    queued.truncate(fitting_images(daemon, agent, &queued));
+    queued.truncate(fitting_images(daemon, agent, before, &queued));
     let ids: Vec<String> = queued.iter().map(|d| d.id.clone()).collect();
     let moved = daemon
         .write(|store| store.move_deliveries(agent, &ids, "queued", "sending", "prompt"))
@@ -718,18 +746,21 @@ pub use flottille_core::images::{MAX_IMAGE_BYTES, MAX_IMAGES};
 pub const MAX_PROMPT_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// How many of the queued deliveries, in order, one prompt takes without more than `MAX_IMAGES`
-/// images or `MAX_PROMPT_IMAGE_BYTES` bytes of them; at least one.
-fn fitting_images(daemon: &Daemon, agent: &str, queued: &[Delivery]) -> usize {
-    let (mut count, mut bytes) = (0, 0);
-    for (at, delivery) in queued.iter().enumerate() {
-        let size: u64 = delivery
-            .images
+/// images or `MAX_PROMPT_IMAGE_BYTES` bytes of them, `before` (what it holds already) counted; at
+/// least one when it holds nothing yet.
+fn fitting_images(daemon: &Daemon, agent: &str, before: &[String], queued: &[Delivery]) -> usize {
+    let size = |images: &[String]| -> u64 {
+        images
             .iter()
             .map(|name| {
                 std::fs::metadata(daemon.paths.images(agent).join(name)).map_or(0, |m| m.len())
             })
-            .sum();
-        if at > 0
+            .sum()
+    };
+    let (mut count, mut bytes) = (before.len(), size(before));
+    for (at, delivery) in queued.iter().enumerate() {
+        let size = size(&delivery.images);
+        if (at > 0 || !before.is_empty())
             && (count + delivery.images.len() > MAX_IMAGES || bytes + size > MAX_PROMPT_IMAGE_BYTES)
         {
             return at;
