@@ -113,6 +113,8 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   ticket or unblock a stuck workspace anywhere it works. Its own sessions remove their workspaces
   themselves once their work is merged; a removal is the bot's only to unblock what went wrong
   ("Its process").
+- **`project {"action": "machines"}`** lists the user's machines, whose names `agent_launch` and
+  `bot_create` take as `machine` (`docs/tools.md`, "The project"): it is of no project.
 - **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine`, `helper` and
   `agent_launch` take the only project of its scope when it has one; otherwise the call is refused
   before anything is asked, with the projects it may name (`refused: name the project: one of app,

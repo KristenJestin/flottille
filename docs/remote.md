@@ -1159,7 +1159,8 @@ user's request does so on the `client` side, with the device's signature.
 
 `agent_launch {kind: "child" | "led", machine?, title, brief, model?, role?, …}`. **No other tool**:
 the agent has the same `agent_launch`, with one more optional field, `machine`, the name of a
-runner; left out, this machine, and nothing changes. `handed` takes it too.
+runner; left out, this machine, and nothing changes. `handed` takes it too. `project {"action":
+"machines"}` lists the names it takes (`docs/tools.md`, "The project").
 
 **The transport is the daemons', never the agent's.** The agent gets no network, no remote git and
 no tool to move code: bare mode is unchanged. Its daemon sends the code and brings the commits back.

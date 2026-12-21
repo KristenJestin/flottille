@@ -559,7 +559,8 @@ const SERVED: [Definition; 43] = [
             set_rules replaces the project's text whole (text, at most 8000 characters): send \
             every rule, never one alone. about reads About you, what every agent is told of the \
             user; set_about {name?, pronouns?, notes?, all?} changes it on this machine, or with \
-            all: true for all machines, once the user allows it, each field given whole. A forge is {kind: github | bitbucket-cloud, repository} \
+            all: true for all machines, once the user allows it, each field given whole. \
+            machines lists the user's machines: name, role, state, agents. A forge is {kind: github | bitbucket-cloud, repository} \
             or {kind: bitbucket-data-center, host, repository}, a tracker {kind: github, \
             repository} or {kind: jira, site, projects}. {\"action\": \"set_settings\", \"repositories\": [{\"path\": \"api\", \
             \"base\": [\"develop\", \"main\"], \"depends_on\": [\"lib\"]}]}.",
@@ -568,7 +569,7 @@ const SERVED: [Definition; 43] = [
         destructive: true,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["settings", "set_settings", "rules", "set_rules", "about", "set_about"]},
+                "action": {"type": "string", "enum": ["settings", "set_settings", "rules", "set_rules", "about", "set_about", "machines"]},
                 "repositories": {"type": "array", "items": {"type": "object", "properties": {
                     "path": {"type": "string"},
                     "forge": {"type": ["object", "null"], "description": "{kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, repository}."},
@@ -815,7 +816,7 @@ const SERVED: [Definition; 43] = [
             \"...\"}; {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \
             \"workspace\": \"login\"}; {\"kind\": \"handed\", \"title\": \"Add API\", \
             \"brief\": \"...\", \"new_workspace\": \"api\", \"repositories\": [\"api\"]} \
-            machine: another machine, a copy of your place with your uncommitted \
+            machine: another machine (project machines lists them), a copy of your place with your uncommitted \
             changes. project: another registered project, held for the user. new_workspace: \
             name its branch by the repository's convention.",
         read_only: false,
@@ -824,7 +825,7 @@ const SERVED: [Definition; 43] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "kind": {"type": "string", "enum": ["child", "led", "handed"], "description": "child: a part of your task, in your place, that reports to you. led: an autonomous session you pilot, which asks you and wakes you. handed: a session you start for the user and let go."},
-                "machine": {"type": "string", "description": "Another of the user's machines, by name, to start it on, judged there, in a copy of your place (your branch and uncommitted changes are sent with it); this machine when left out. Its commits come back to you on a branch of their own, refs/flottille/machines/<machine>/<launch>/<branch>, which you review and merge as you would a local child's work; nothing moves your branch."},
+                "machine": {"type": "string", "description": "Another of the user's machines, by name (project machines lists them), to start it on, judged there, in a copy of your place (your branch and uncommitted changes are sent with it); this machine when left out. Its commits come back to you on a branch of their own, refs/flottille/machines/<machine>/<launch>/<branch>, which you review and merge as you would a local child's work; nothing moves your branch."},
                 "project": {"type": "string", "description": "With led or handed: another registered project to start the session in, a full lead of its own there; yours when left out. Always held for the user."},
                 "title": {"type": "string", "description": "The task in a few words: how you and the user will name this session or child."},
                 "brief": {"type": "string", "description": "Everything the session or the child needs to know."},
@@ -1065,7 +1066,7 @@ const SERVED: [Definition; 43] = [
                     flottille_core::bot::FACE_COLOURS.join(", ")
                 )},
                 "first_message": {"type": "string", "description": "Its first message, as from the user."},
-                "machine": {"type": "string", "description": "Another of the user's machines, by name, to create it on; this one when left out."}
+                "machine": {"type": "string", "description": "Another of the user's machines, by name (project machines lists them), to create it on; this one when left out."}
             }, "required": ["name", "instructions"], "additionalProperties": false})
         },
     },
@@ -1335,7 +1336,9 @@ const PROJECT_WHOLE: &str = "This project's settings. settings reads each reposi
     changes this machine's, each field given whole (empty clears it), for the agents \
     started after, once the user allows it, in every mode; with all: true it proposes the \
     values of all machines instead, which the user's device signs when they allow it \
-    (refused on a machine with no hub). A forge is \
+    (refused on a machine with no hub). machines lists the user's machines, whatever the \
+    project: each one's name (what agent_launch and bot_create take as machine), its role (only a \
+    runner runs agents), whether it is online and the agent providers signed in there. A forge is \
     {kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, \
     repository}, a tracker {kind: github, repository} or {kind: jira, site, projects}. \
     A change is done once the judge or the \
@@ -1374,8 +1377,8 @@ pub const BOT_LAUNCH: Definition = Definition {
         start for the user and let go. task (required): the id of the task it serves, which it \
         is attached to. You start no child: a short read is a helper. Answered at once; never \
         poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix \
-        login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: another machine. \
-        project: a project of your scope, judged in your mode.",
+        login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: another machine \
+        (project machines lists them). project: a project of your scope, judged in your mode.",
     read_only: false,
     idempotent: false,
     destructive: false,
