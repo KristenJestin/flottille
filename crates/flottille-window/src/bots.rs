@@ -757,6 +757,11 @@ impl LookChoice {
 
     /// The name of the swatch chosen, or the custom colour's `#rrggbb`.
     fn colour_said(&self) -> String {
+        // The custom swatch is chosen only once it holds a colour (`look_row`'s `on_choose`).
+        debug_assert!(
+            self.colour < COLOURS.len() || self.custom.is_some(),
+            "the custom swatch chosen with no colour"
+        );
         match self.custom_chosen() {
             Some(hex) => hex.to_owned(),
             None => COLOURS[self.colour.min(COLOURS.len() - 1)].0.to_owned(),

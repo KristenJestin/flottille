@@ -29,7 +29,7 @@ port.
 | `#` | A comment: how the file was made. Skipped. |
 | `h` | The heads a bot's look names, in order: `h squircle dome pill …`. Their place in this list is a head's number. |
 | `c` | The palette a face's colour is taken from, each as `<name>:<rrggbb>`, the window's shade of it: `c grey:8b8f98 red:e5534b …`. |
-| `f` | A few free colours and the shade the rule gives each (below), as `<rrggbb>:<r>,<g>,<b>`: `f 12ab34:21.857…,207.642…,63.142… …`. |
+| `f` | A few free colours and the shade the rule gives each (below), as `<rrggbb>:<r>,<g>,<b>`: `f 7b4fd6:123,79,214 12ab34:21.857…,207.642…,63.142… …` (a colour inside the band is its own shade). |
 | `n` | One number or table of the model, by name: `n <key> <value>…`. |
 | `s` | A scenario: `s <name> <field>=<value>…`, followed by its frames. |
 | `d` | One frame of the scenario above: `d <scenario> <k> <value>…`, `k` counting from 0. |

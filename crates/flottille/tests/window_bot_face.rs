@@ -713,6 +713,20 @@ fn a_plain_colour_look_takes_a_custom_colour(cx: &mut TestAppContext) {
     click(&shell, cx, flottille_window::bots::new_bot_id());
     pick_custom(&shell, cx, "new-bot", "#7a3e9d");
     assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(true));
+    // A colour of the palette chosen: the custom one is not, and still holds its colour.
+    click(&shell, cx, "new-bot-colour-teal");
+    assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(false));
+    let held = gpui_design_system::seen::colour("new-bot-colour-custom-fill").unwrap();
+    assert!(
+        near(held, gpui_design_system::color::hex(0x7a3e9d)),
+        "the custom swatch keeps #7a3e9d: {held:?}"
+    );
+    // A click on it chooses it again, and that is the look made.
+    click(&shell, cx, "new-bot-colour-custom");
+    cx.update(|window, cx| window.press("escape", cx));
+    settle(&shell, cx);
+    assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(true));
+    assert_eq!(chosen(cx, "new-bot-colour-teal"), Some(false));
     click(&shell, cx, "new-bot-name");
     cx.simulate_input("Ada");
     settle(&shell, cx);

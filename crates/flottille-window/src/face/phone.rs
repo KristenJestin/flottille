@@ -541,9 +541,9 @@ fn play(line: &str, out: &mut String) {
     }
 }
 
-/// The free colours the fixture holds the rule to: one in the band, one too dark, one too light,
-/// black and white.
-const FREE: [&str; 5] = ["12ab34", "1a1a2e", "a0c4ff", "000000", "ffffff"];
+/// The free colours the fixture holds the rule to: one in the band (its own shade), two too dark,
+/// one too light, black and white.
+const FREE: [&str; 6] = ["7b4fd6", "12ab34", "1a1a2e", "a0c4ff", "000000", "ffffff"];
 
 /// `rrggbb` in 0–255 sRGB.
 fn rgb_of_hex(hex: &str) -> [f64; 3] {

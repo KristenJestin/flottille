@@ -206,6 +206,9 @@ class FaceFixtureTest {
     fun a_free_colour_takes_the_windows_shade() {
         val free = fixture.first { it.startsWith("f ") }.split(' ').drop(1)
         assertTrue("the fixture's free colours", free.size >= 4)
+        // A colour inside the band is its own shade.
+        assertEquals("7b4fd6:123,79,214", free.first())
+        assertTrue(freeShade(rgbOf("7b4fd6")).contentEquals(rgbOf("7b4fd6")))
         for (said in free) {
             val (hex, shade) = said.split(':')
             val theirs = shade.split(',').map { it.toDouble() }
