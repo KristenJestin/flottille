@@ -1146,7 +1146,25 @@ fn a_task_in_the_rail_says_its_tickets_and_unfolds_to_what_it_watches(cx: &mut T
     assert!(!present(cx, row.clone()), "folded under its line");
 
     click(&shell, cx, task_line_id(id));
-    until(&shell, cx, "what it watches", |cx| present(cx, row.clone()));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !present(cx, row.clone()) {
+        step(&shell, cx);
+        let expanded = cx.update(|window, _| {
+            window
+                .try_find(task_line_id(id))
+                .and_then(|found| found.expanded())
+        });
+        assert!(
+            Instant::now() < deadline,
+            "what it watches never came: expanded {expanded:?}, body {}, read {:?}",
+            present(cx, flottille_window::bot_tasks::task_body_id(id)),
+            shell.read_with(cx, |s, cx| s
+                .main()
+                .read(cx)
+                .session_page()
+                .and_then(|page| page.read(cx).bot_task(id, cx)))
+        );
+    }
     let said = label(cx, row).unwrap();
     assert!(
         said.starts_with("Watching ") && said.contains("#5"),
