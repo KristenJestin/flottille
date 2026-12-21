@@ -374,6 +374,55 @@ pub fn kept_close(
     Ok((member.clone(), agent.to_owned()))
 }
 
+/// The methods of what the user writes to a session or a bot, which another machine keeps while
+/// the one it is for is off (`docs/remote.md`, "Machines are one").
+pub const KEPT_WRITES: [&str; 2] = ["agent.send", "bot.send"];
+
+/// Checks a message the user wrote while `machine`, this one, was off, kept by another machine
+/// and sent when it linked again: signed by a member that may write (a runner or a controller),
+/// for this machine, one of [`KEPT_WRITES`], and counting for `CLOSE_LASTS` from when it was
+/// signed, by `now`. Its nonce is not checked here: the receiver serves it once (`ClosesServed`),
+/// and a message that names its delivery is stored once whatever the times it comes.
+pub fn kept_write(
+    request: &Request,
+    machine: &str,
+    members: &Members,
+    now: SystemTime,
+) -> Result<Member, RequestError> {
+    let refused = |why: &str| Err(RequestError(format!("the message {why}")));
+    let Some(member) = members
+        .get(&request.signed.device)
+        .filter(|_| request.is_signed())
+    else {
+        return refused("is not signed by a member");
+    };
+    if member.role == Role::Viewer {
+        return refused(&format!("is {}'s, who may only view", member.name));
+    }
+    if request.machine != machine {
+        return refused(&format!(
+            "is for {}, not for {}",
+            shown(&request.machine),
+            shown(machine)
+        ));
+    }
+    if !KEPT_WRITES.contains(&request.signed.method.as_str()) {
+        return refused(&format!(
+            "is {}, not a message",
+            shown(&request.signed.method)
+        ));
+    }
+    let now = milliseconds(now);
+    let at = request.signed.at;
+    if at > now.saturating_add(REQUEST_WINDOW.as_millis() as u64) {
+        return refused("is dated ahead of this machine's clock");
+    }
+    if at < now.saturating_sub(CLOSE_LASTS.as_millis() as u64) {
+        return refused("is older than thirty days");
+    }
+    Ok(member.clone())
+}
+
 /// How many closes served a machine remembers; past it, the oldest are let go.
 pub const CLOSES_SERVED_MOST: usize = 4096;
 

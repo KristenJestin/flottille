@@ -30,7 +30,7 @@ class PhoneViewTest {
     private fun session(machine: String, agent: String, pilotMachine: String = "", pilot: String = "") =
         SessionView(
             machine = machine, agent = agent, title = "t", state = "idle", last = 7uL, created = 3uL,
-            pilot = pilot, pilotMachine = pilotMachine, subject = null, renamed = false, blocked = null,
+            pilot = pilot, pilotMachine = pilotMachine, subject = null, renamed = false, blocked = null, pinned = false,
         )
 
     private fun state(
@@ -45,12 +45,14 @@ class PhoneViewTest {
         dismissed: List<org.flottille.core.ffi.DismissedView> = emptyList(),
         listed: List<org.flottille.core.ffi.ListedProjectView> = emptyList(),
         workspaces: List<org.flottille.core.ffi.WorkspaceView> = emptyList(),
+        bots: List<org.flottille.core.ffi.BotView> = emptyList(),
     ) = ViewState(
         role = role,
         name = "pixel",
         hub = "",
         reconnecting = false,
         machines = machines,
+        bots = bots,
         members = listOf(
             MemberView(name = "pixel", role = role, icon = "phone", colour = "blue", you = true, addedBy = "the hub"),
         ),
@@ -172,6 +174,13 @@ class PhoneViewTest {
     }
 
     @Test
+    fun a_pinned_session_reaches_the_screens() {
+        val pinned = session("server", "a1").copy(pinned = true)
+        val view = state(projects = listOf(ProjectView("alpha", listOf(pinned, session("server", "a2")), ""))).toPhoneView()
+        assertEquals(listOf(true, false), view.projects[0].sessions.map { it.pinned })
+    }
+
+    @Test
     fun a_session_s_pilot_and_its_machine_reach_the_screens() {
         val led = session("server", "s1", pilotMachine = "laptop", pilot = "r1")
         val view = state(projects = listOf(ProjectView("alpha", listOf(led, session("server", "u1")), ""))).toPhoneView()
@@ -196,14 +205,15 @@ class PhoneViewTest {
                 machine = "server", agent = "a1", title = "Fix the login", mode = "full", state = "working", working = true,
                 child = false, ended = false, more = true,
                 entries = listOf(
-                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = "", files = emptyList()),
-                    org.flottille.core.ffi.Entry(seq = 4uL, kind = "link", text = "The app", images = emptyList(), link = "http://localhost:5173/", delivery = "", summary = "", files = emptyList()),
-                    org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass", files = emptyList()),
+                    org.flottille.core.ffi.Entry(seq = 3uL, kind = "user", text = "look [Image 1: shot.png]", images = listOf("shot.png"), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false),
+                    org.flottille.core.ffi.Entry(seq = 4uL, kind = "link", text = "The app", images = emptyList(), link = "http://localhost:5173/", delivery = "", summary = "", files = emptyList(), task = 0uL, work = false),
+                    org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass", files = emptyList(), task = 0uL, work = false),
                 ),
                 children = listOf(
                     org.flottille.core.ffi.ChildView(agent = "c1", title = "Check", doing = "running", role = "worker", depth = 1u),
                 ),
                 runs = listOf(org.flottille.core.ffi.RunView(run = "r1", line = "pnpm dev", url = "http://localhost:5173/")),
+                bot = false, tasks = emptyList(), tasksRead = false,
             ),
             requests = listOf(
                 RequestView(
@@ -263,5 +273,66 @@ class PhoneViewTest {
         ).toPhoneView()
         assertEquals(Tunnel("t1", "server", "r1", 5173, 5174), view.tunnels.single())
         assertEquals(TunnelEnd("t0", "server", "r0", "run r0 ended"), view.tunnelsEnded.single())
+    }
+
+    @Test
+    fun the_bots_their_tasks_and_their_cards_are_the_module_s_types() {
+        val view = state(
+            bots = listOf(
+                org.flottille.core.ffi.BotView(
+                    machine = "server", bot = "b1", name = "Ada", colour = "#4f8cf7", icon = "", picture = false,
+                    state = "working", default = true, waiting = 2u, faceHead = "", faceColour = "", faceMouth = false,
+                    showWork = false,
+                ),
+                org.flottille.core.ffi.BotView(
+                    machine = "server", bot = "b2", name = "Bea", colour = "", icon = "", picture = false,
+                    state = "at_rest", default = false, waiting = 0u, faceHead = "dome", faceColour = "teal", faceMouth = true,
+                    showWork = true,
+                ),
+            ),
+        ).copy(
+            conversation = org.flottille.core.ffi.ConversationView(
+                machine = "server", agent = "b1", title = "Ada", mode = "ask", state = "working", working = true,
+                child = false, ended = false, more = false,
+                entries = listOf(
+                    org.flottille.core.ffi.Entry(seq = 6uL, kind = "task", text = "Add the export", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 3uL, work = false),
+                    org.flottille.core.ffi.Entry(seq = 7uL, kind = "thought", text = "The export first.", images = emptyList(), link = "", delivery = "", summary = "", files = emptyList(), task = 0uL, work = true),
+                ),
+                children = emptyList(), runs = emptyList(), bot = true,
+                tasks = listOf(
+                    org.flottille.core.ffi.TaskView(
+                        id = 3uL, title = "Add the export", state = "in_progress", said = "In progress", open = true,
+                        sessions = listOf(
+                            org.flottille.core.ffi.TaskSessionView(machine = "server", agent = "s1", title = "Export", state = "working", facts = "working"),
+                        ),
+                        line = "Sessions · 1 launched · 1 running", pull = "", ticket = "", proof = "", reason = "",
+                        stuckDays = 4uL,
+                    ),
+                ),
+                tasksRead = true,
+            ),
+        ).toPhoneView()
+        assertEquals(
+            listOf(
+                Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2),
+                Bot("server", "b2", "Bea", faceHead = "dome", faceColour = "teal", faceMouth = true, showWork = true),
+            ),
+            view.bots,
+        )
+        val page = view.conversation!!
+        assertTrue(page.bot && page.tasksRead)
+        // A bot's work is the core's to say, carried as it is.
+        assertEquals(
+            listOf(Entry(6, "task", "Add the export", task = 3), Entry(7, "thought", "The export first.", work = true)),
+            page.entries,
+        )
+        assertEquals(
+            Task(
+                3, "Add the export", "in_progress", "In progress", true,
+                listOf(TaskSession("server", "s1", "Export", "working", "working")), "Sessions · 1 launched · 1 running",
+                stuckDays = 4,
+            ),
+            page.tasks.single(),
+        )
     }
 }

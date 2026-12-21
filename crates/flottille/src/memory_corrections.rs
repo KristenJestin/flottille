@@ -41,6 +41,8 @@ struct SourceAsked {
 #[serde(deny_unknown_fields)]
 struct Write {
     project: Option<String>,
+    /// The bot of an entry of the `bot` scope: its own memory.
+    bot: Option<String>,
     scope: String,
     #[serde(rename = "type")]
     kind: String,
@@ -68,6 +70,7 @@ struct Move {
     id: String,
     scope: String,
     project: Option<String>,
+    bot: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -342,18 +345,36 @@ fn fits_the_hub(daemon: &Daemon, plain: &Value) -> Result<(), Failure> {
 }
 
 fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
-    let project = place(daemon, &asked.scope, asked.project)?;
+    let bot = match (asked.scope.as_str(), asked.bot) {
+        ("bot", Some(bot)) if asked.project.is_none() => {
+            if !crate::bots::is_bot(daemon, &bot) {
+                return Err(Failure::new("not-found", format!("there is no bot {bot}")));
+            }
+            Some(bot)
+        }
+        ("bot", _) => {
+            return Err(invalid(
+                "an entry of a bot's own memory names its bot, and no project",
+            ));
+        }
+        (_, Some(_)) => return Err(invalid("only an entry of the bot scope names a bot")),
+        (_, None) => None,
+    };
+    let project = match &bot {
+        Some(_) => None,
+        None => place(daemon, &asked.scope, asked.project)?,
+    };
     let kind = type_of(daemon, &asked.kind)?;
     open_to_user(&kind, project.as_deref())?;
     let sources = sources_of(asked.sources.unwrap_or_default())?;
-    if project.is_none() && !sources.is_empty() {
+    if project.is_none() && bot.is_none() && !sources.is_empty() {
         return Err(invalid(
             "a global entry has no source inside a project: leave sources out",
         ));
     }
     if let Some(replaced) = &asked.replaces {
         let old = known(daemon, replaced)?;
-        if old.project != project || old.kind != asked.kind {
+        if old.project != project || old.bot != bot || old.kind != asked.kind {
             return Err(invalid(format!(
                 "{replaced} is not a {} of the same scope: an entry replaces one of its own kind",
                 asked.kind
@@ -362,6 +383,7 @@ fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
     }
     let written = UserWritten {
         project,
+        bot,
         kind: asked.kind,
         at: match &asked.at {
             Some(at) => crate::memory::instant(at, false)?,
@@ -373,7 +395,7 @@ fn write(daemon: &Arc<Daemon>, asked: Write) -> Result<Value, Failure> {
         sources,
         replaces: asked.replaces,
     };
-    if written.project.is_none() {
+    if written.project.is_none() && written.bot.is_none() {
         clean(daemon, &written.title, &written.body, &written.fields)?;
         let links = written
             .replaces
@@ -422,7 +444,7 @@ fn edit(daemon: &Arc<Daemon>, asked: EditAsked) -> Result<Value, Failure> {
             .map(|at| crate::memory::instant(at, false))
             .transpose()?,
     };
-    if entry.project.is_none() {
+    if entry.global() {
         let mut changed = entry.clone();
         changed.title = edited.title.clone().unwrap_or(changed.title);
         changed.body = edited.body.clone().unwrap_or(changed.body);
@@ -437,27 +459,53 @@ fn edit(daemon: &Arc<Daemon>, asked: EditAsked) -> Result<Value, Failure> {
 
 fn move_to(daemon: &Arc<Daemon>, asked: Move) -> Result<Value, Failure> {
     let entry = known(daemon, &asked.id)?;
-    let project = place(daemon, &asked.scope, asked.project)?;
-    if project == entry.project {
+    let bot = match (asked.scope.as_str(), asked.bot) {
+        ("bot", Some(bot)) if asked.project.is_none() => {
+            if !crate::bots::is_bot(daemon, &bot) {
+                return Err(Failure::new("not-found", format!("there is no bot {bot}")));
+            }
+            Some(bot)
+        }
+        ("bot", _) => {
+            return Err(invalid(
+                "a move to a bot's own memory names its bot, and no project",
+            ));
+        }
+        (_, Some(_)) => return Err(invalid("only a move to the bot scope names a bot")),
+        (_, None) => None,
+    };
+    let project = match &bot {
+        Some(_) => None,
+        None => place(daemon, &asked.scope, asked.project)?,
+    };
+    if project == entry.project && bot == entry.bot {
         return Err(invalid(format!(
-            "{} is there already: a move names another project, or the other scope",
+            "{} is there already: a move names another project, a bot, or the other scope",
             asked.id
         )));
     }
     let kind = type_of(daemon, &entry.kind)?;
     let scopes = kind["scopes"].as_str().unwrap_or("both");
-    if scopes != "both" && scopes != asked.scope {
+    // A bot's entry is of no project: a type that is a project's alone never goes there, as
+    // `memory.write` refuses it.
+    let compared = if project.is_some() {
+        "project"
+    } else {
+        "global"
+    };
+    if scopes != "both" && scopes != compared {
         return Err(Failure::refused(format!(
             "{} is a {scopes} type: its entries are never of the {} scope",
             entry.kind, asked.scope
         )));
     }
-    if project.is_none() {
+    if project.is_none() && bot.is_none() {
         fits_the_hub(daemon, &flottille_core::store::global_plain(&entry))?;
     }
     let check = checker(daemon);
-    let moved =
-        daemon.write_all(|store| store.move_memory(&asked.id, project.as_deref(), &check))?;
+    let moved = daemon.write_all(|store| {
+        store.move_memory(&asked.id, project.as_deref(), bot.as_deref(), &check)
+    })?;
     Ok(json!({"entry": moved.to_json(), "from": asked.id}))
 }
 
@@ -628,9 +676,7 @@ pub fn cut(daemon: &Arc<Daemon>) {
         .into_iter()
         .filter(|project| crate::memory::on_in(daemon, project))
         .collect();
-    if projects.is_empty() {
-        return;
-    }
+    // With no project on, the bots' own memories are still bounded.
     if let Err(error) = daemon.write_all(|store| {
         let events = store.cut_memory(
             &projects,

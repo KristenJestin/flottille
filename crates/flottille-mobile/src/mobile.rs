@@ -121,7 +121,7 @@ pub trait Listener: Send + Sync {
 /// The mobile core.
 #[derive(uniffi::Object)]
 pub struct Core {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
 }
 
@@ -229,6 +229,13 @@ pub(crate) enum Note {
         projects: Option<Value>,
         /// Its routines (`routine.list`); none from a runner of before, which has none.
         routines: Option<Value>,
+        /// Its bots and those other machines listed (`bot.list`); none from a runner of before.
+        bots: Option<Value>,
+    },
+    /// What the runner lists of the bots again, once one was made or another machine's changed.
+    Bots {
+        machine: String,
+        bots: Value,
     },
     Changed,
 }
@@ -489,11 +496,23 @@ impl Core {
                 let tree = inner
                     .call(&machine, "agent.tree", json!({"agent": agent}))
                     .await;
+                // A bot's page has its tasks above its messages (`docs/bots.md`, "Its tasks").
+                let bot = inner.state().view.is_bot(&machine, &agent);
+                let tasks = match bot {
+                    true => inner
+                        .call(&machine, "bot.tasks", json!({"bot": agent}))
+                        .await
+                        .ok(),
+                    false => None,
+                };
                 {
                     let mut state = inner.state();
                     state.view.shown(&machine, &agent, &shown);
                     if let Ok(tree) = &tree {
                         state.view.tree(&machine, &agent, tree);
+                    }
+                    if let Some(tasks) = &tasks {
+                        state.view.tasks(&machine, &agent, tasks);
                     }
                 }
                 inner.note(Note::Changed);
@@ -543,6 +562,58 @@ impl Core {
         pictures: Vec<Picture>,
         quotes: Vec<Quote>,
     ) -> Result<(), MobileError> {
+        let words = json!({"agent": agent, "message": text});
+        self.message(machine, "agent.send", words, pictures, quotes)
+            .await
+    }
+
+    /// A message of the user to the bot `bot` of `machine` (`bot.send`), as [`Core::send`] sends
+    /// one to a session: the same pictures, quotes and limits.
+    pub async fn send_bot(
+        &self,
+        machine: String,
+        bot: String,
+        text: String,
+        pictures: Vec<Picture>,
+        quotes: Vec<Quote>,
+    ) -> Result<(), MobileError> {
+        let words = json!({"bot": bot, "message": text});
+        self.message(machine, "bot.send", words, pictures, quotes)
+            .await
+    }
+
+    /// The picture of the bot `bot` of `machine` whose look is one (`bot.show`): a 128 px square
+    /// PNG.
+    pub async fn bot_picture(&self, machine: String, bot: String) -> Result<Vec<u8>, MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let shown = inner
+                    .call(&machine, "bot.show", json!({"bot": bot}))
+                    .await?;
+                let picture = shown["bot"]["picture"]
+                    .as_str()
+                    .ok_or_else(|| MobileError::new(format!("{bot} has no picture")))?;
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD
+                    .decode(picture)
+                    .map_err(|error| MobileError::new(format!("{bot}'s picture: {error}")))
+            })
+            .await
+    }
+}
+
+impl Core {
+    /// `words`, the message to send by `method`, with its pictures and quotes, checked first.
+    async fn message(
+        &self,
+        machine: String,
+        method: &'static str,
+        mut words: Value,
+        pictures: Vec<Picture>,
+        quotes: Vec<Quote>,
+    ) -> Result<(), MobileError> {
+        let text = words["message"].as_str().unwrap_or_default().to_owned();
         if pictures.len() > PICTURES_MOST {
             return Err(MobileError::new(format!(
                 "a message carries {PICTURES_MOST} pictures at most"
@@ -565,7 +636,6 @@ impl Core {
         if text.trim().is_empty() && pictures.is_empty() && quotes.is_empty() {
             return Err(MobileError::new("the message is empty"));
         }
-        let mut words = json!({"agent": agent, "message": text});
         if !quotes.is_empty() {
             let quotes: Vec<flottille_protocol::Quote> = quotes
                 .into_iter()
@@ -582,10 +652,13 @@ impl Core {
         }
         let inner = self.inner.clone();
         self.inner
-            .on(async move { inner.send_message(&machine, words, &pictures).await })
+            .on(async move { inner.send_message(&machine, method, words, &pictures).await })
             .await
     }
+}
 
+#[uniffi::export]
+impl Core {
     /// The user's answers to the ask `asked` of the session `agent` (the number of its
     /// `agent.asked` event), one per question in order: the daemon sends the agent one message.
     pub async fn answer_ask(
@@ -636,6 +709,29 @@ impl Core {
                         &machine,
                         "agent.mode",
                         json!({"agent": agent, "mode": mode}),
+                    )
+                    .await
+                    .map(drop)
+            })
+            .await
+    }
+
+    /// Pins the root session `agent` (`pinned`), never closed for inactivity, or unpins it
+    /// (`agent.pin`): its machine refuses a child.
+    pub async fn pin(
+        &self,
+        machine: String,
+        agent: String,
+        pinned: bool,
+    ) -> Result<(), MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                inner
+                    .call(
+                        &machine,
+                        "agent.pin",
+                        json!({"agent": agent, "pinned": pinned}),
                     )
                     .await
                     .map(drop)
@@ -1094,6 +1190,7 @@ impl Inner {
     async fn send_message(
         &self,
         machine: &str,
+        method: &str,
         mut words: Value,
         pictures: &[Picture],
     ) -> Result<(), MobileError> {
@@ -1104,7 +1201,7 @@ impl Inner {
                 bytes: &picture.data,
             })
             .collect();
-        if files.is_empty() || flottille_link::fits_with("agent.send", &words, &files) {
+        if files.is_empty() || flottille_link::fits_with(method, &words, &files) {
             if !files.is_empty() {
                 use base64::Engine;
                 words["images"] = pictures
@@ -1115,10 +1212,10 @@ impl Inner {
                     })
                     .collect();
             }
-            return self.call(machine, "agent.send", words).await.map(drop);
+            return self.call(machine, method, words).await.map(drop);
         }
         // The words still travel in one frame: when they cannot, nothing is sent.
-        if !flottille_link::fits("agent.send", &words) {
+        if !flottille_link::fits(method, &words) {
             return Err(MobileError::new(TOO_BIG));
         }
         let link = self.link_of(machine)?;
@@ -1127,9 +1224,7 @@ impl Inner {
             self.call_on(machine, &link, "agent.upload", chunk).await?;
         }
         words["upload"] = json!(upload);
-        self.call_on(machine, &link, "agent.send", words)
-            .await
-            .map(drop)
+        self.call_on(machine, &link, method, words).await.map(drop)
     }
 
     /// `method` on `machine`: its result, or its refusal.
@@ -1194,19 +1289,25 @@ impl Inner {
             .call_on(machine, link, "routine.list", json!({}))
             .await
             .ok();
+        // The bots, which head the Sessions destination; their events keep them up from then on.
+        let bots = self
+            .call_on(machine, link, "bot.list", json!({}))
+            .await
+            .ok();
         self.note(Note::Loaded {
             machine: machine.to_owned(),
             agents,
             requests,
             projects,
             routines,
+            bots,
         });
         Ok(())
     }
 
     /// The runner's events on `link`, after the last one handed over, until the link ends. The
     /// pump hands them over, and only then counts them seen.
-    async fn watch(&self, machine: &str, key: PublicKey, link: &Link) {
+    async fn watch(self: &Arc<Self>, machine: &str, key: PublicKey, link: &Link) {
         let after = self.state().seen.get(&machine_id(&key)).copied();
         let params = match after {
             Some(after) => json!({"after": after}),
@@ -1225,6 +1326,20 @@ impl Inner {
                     key,
                     event: event.clone(),
                 });
+                // A bot made says only its name, and another machine's list of bots says only that
+                // it changed: the list is read again, beside the events.
+                if event["name"] == "bot.created"
+                    || event["name"] == "bot.updated" && event["data"]["machine"].is_string()
+                {
+                    let (inner, link, machine) = (self.clone(), link.clone(), machine.to_owned());
+                    tokio::spawn(async move {
+                        if let Ok(bots) =
+                            inner.call_on(&machine, &link, "bot.list", json!({})).await
+                        {
+                            inner.note(Note::Bots { machine, bots });
+                        }
+                    });
+                }
             } else if let Some(error) = frame.get("error") {
                 let mut state = self.state();
                 state.view.say(format!(
@@ -1712,8 +1827,12 @@ async fn pump(
                         requests,
                         projects,
                         routines,
+                        bots,
                     } => {
                         state.view.load(&machine, &agents, &requests);
+                        if let Some(bots) = &bots {
+                            state.view.bots(&machine, bots);
+                        }
                         if let Some(routines) = &routines {
                             state.view.routines(&machine, routines);
                         }
@@ -1721,6 +1840,7 @@ async fn pump(
                             state.view.projects(&machine, projects);
                         }
                     }
+                    Note::Bots { machine, bots } => state.view.bots(&machine, &bots),
                     Note::Changed => {}
                 }
             }

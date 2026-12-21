@@ -98,6 +98,23 @@ sentence.
 Sent only on a connection that subscribed with `events.watch`. The event's fields are in
 [`events.md`](events.md).
 
+### What one answer holds
+
+A list or a page a method answers (`agent.show`, `agent.list`, `agent.trees`, `approval.list`,
+`bot.list`, `notifications.list`, `workspace.list`, `vault.asks`, `run.list`,
+`subscription.list`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
+counted whole (one at least), and says `more` when it left some out (`agent.trees` and
+`agent.show` page on from there): the same for every client, so that an answer read from another
+machine fits one frame of the link (1 MiB, `docs/remote.md`). `project.list` is not cut: it holds
+the user's own projects, each a settings file of a few kilobytes, so that even hundreds stay far
+under it, and a project left out would vanish from every window. A single item past it (one event
+of tens of megabytes, an agent whose instructions are) still makes an answer past the frame: the
+machine that serves it for another machine answers that request alone `unavailable`, `<method>:
+its answer is <n> bytes, more than a link to another machine carries (1048576 bytes)`, and leaves
+out an event of a watch that does not fit (its log says so). The window reads each of these lists
+alone: one that fails, or that says `more`, leaves the rest of that machine as it is, and a toast
+says what could not be read or was cut.
+
 ## Methods
 
 Every method the daemon answers is in the catalogue of `flottille-protocol`
@@ -336,6 +353,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.ending` | read |
 | `agent.detach` | drive |
 | `agent.mode` | drive |
+| `agent.pin` | drive |
 | `agent.options` | drive |
 | `agent.list` | read |
 | `agent.show` | read |
@@ -343,6 +361,14 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.status` | read |
 | `agent.tree` | read |
 | `agent.trees` | read |
+| `bot.create` | drive |
+| `bot.list` | read |
+| `bot.show` | read |
+| `bot.notebook` | read |
+| `bot.tasks` | read |
+| `bot.set` | drive |
+| `bot.send` | drive |
+| `bot.remove` | drive |
 | `approval.list` | read |
 | `approval.approve` | drive |
 | `approval.deny` | drive |
@@ -439,8 +465,10 @@ for each gap, which `flottille doctor` adds to its warnings.
 
 ### `daemon.stop`
 
-No parameters. The result is `{"stopping": true}`; the daemon then emits `daemon.stopping`,
-removes its socket, lets the subscribers receive what remains, closes every connection and exits.
+No parameters. The result is `{"stopping": true, "compacting": <bool>}`, `compacting` when bots,
+picked now, compact before it goes (`docs/bots.md`, "Its compaction": 90 seconds in all); the
+daemon then removes its socket, stops everything but those bots, emits `daemon.stopping`, lets them
+compact, lets the subscribers receive what remains, closes every connection and exits.
 
 ### `events.watch`
 
@@ -1765,9 +1793,9 @@ Each write emits `key.changed`.
 
 The requests agents made for an entry (`docs/vault.md`, "Asking the user for an entry"):
 
-- `vault.asks` answers `{"asks": [{"ask", "at", "agent", "project", "name", "why", "description",
+- `vault.asks` answers `{"more", "asks": [{"ask", "at", "agent", "project", "name", "why", "description",
   "url", "host", "username", "for", "every", "takes_username", "edit", "joined"}]}`, the open requests,
-  oldest first; `ask` is the number of its `vault.asked` event, `project` the asking agent's,
+  oldest first, the first that fit in one answer ("What one answer holds"); `ask` is the number of its `vault.asked` event, `project` the asking agent's,
   `every` whether the entry is every project's, `description`, `url`, `username` and `for` what
   prefills the form of a new entry (`null` when not given), `host` where the secret goes as the
   daemon read `url`, `joined` the agents whose ask joined it. The
@@ -1818,9 +1846,12 @@ was removed on 2026-11-21).
   it is answered and kept nowhere. A runner tells the phone only when no client of the user had an
   input in the last 2 minutes (`docs/remote.md`, "Notifications").
 
-- `remote.machines` answers `{"this": {"name", "key", "fingerprint"}, "machines": [{"name",
-  "key", "fingerprint", "state", "since", "reason", "reached"}]}`: this machine's member name
-  (`null` until it is set up) and its public key; then each machine it trusts, its
+- `remote.machines` answers `{"this": {"name", "key", "fingerprint", "version"}, "machines":
+  [{"name", "key", "fingerprint", "state", "since", "reason", "reached", "version", "behind"}]}`:
+  this machine's member name (`null` until it is set up), its public key and its build; then each
+  machine it trusts, its build while it is linked (`version`, as its link said it, else `null`) and
+  `behind`, `true` when that build is older than this machine's, `false` when newer, `null` for the
+  same or while it is not linked (`docs/remote.md`, "The version"), its
   `state` `online`, `offline` or `needs an update`, `since` when it is so (milliseconds since the
   Unix epoch), `reason` why it is not online (`server refused the link: …`, the sentence of
   `docs/remote.md`, "The version"), or `null`, and `reached` its live link (`{"address",
@@ -1903,9 +1934,9 @@ was removed on 2026-11-21).
   never under a session of this machine (`docs/remote.md`, "One list of every machine"); `line`,
   `subscriptions` and `sub_agents`, a session of another machine whose ghost this machine holds:
   what its line says of its place, what it runs on, what it is about, whom it waits on and the
-  last run it followed that ended (`id`, `workspace`, `runs_on`, `subject`, `blocked`, `run`, as
-  that machine's `agent.list` gives them, `on` included; a machine of before leaves `blocked` and
-  `run` out), what its tree follows (the
+  last run it followed that ended, and whether the user keeps it open (`id`, `workspace`,
+  `runs_on`, `subject`, `blocked`, `run`, `pinned`, as that machine's `agent.list` gives them, `on`
+  included; a machine of before leaves `blocked`, `run` and `pinned` out), what its tree follows (the
   first 100 that `subscription.list {tree}` gives, each by `agent`, `source`, `target`, `events`,
   `expires_at` and `paused` alone) and the sub-agents those are of, with those between them and
   the session, each `{"id", "parent"}`; all three as its ghost last reflected them, left out while
@@ -2133,7 +2164,8 @@ workspace is answered `failed`, with the step's failure.
 
 #### `workspace.list`
 
-`{"project"?}`. `{"workspaces": [...]}`, every workspace or the project's, by project then name.
+`{"project"?}`. `{"workspaces": [...], "more"}`, every workspace or the project's, by project then
+name, the first that fit in one answer ("What one answer holds").
 
 #### `workspace.show`
 
@@ -2583,12 +2615,14 @@ there. An agent in a result:
   "launched_by": null,
   "led": false,
   "led_by": null,
+  "bot": null,
   "detached_from": null,
   "routine": null,
   "reported_at": null,
   "quiet_turns": 0,
   "waiting_on_answer": false,
   "gate_mode": "auto",
+  "pinned": false,
   "account": "Default",
   "project": "app",
   "workspace": "login",
@@ -2636,7 +2670,9 @@ line of its first message), `launched_by` the id of the agent
 that started a root for the user (`null` for a root the user started, and for a child), whose
 `brief` is then that agent's first message, never the user's, `led` whether that agent leads it
 (`led_by` its id, `null` for a session handed to the user, `docs/tools.md`, "Sessions an agent
-starts"), `detached_from` the agent the user detached it from (`agent.detach`; `launched_by` is
+starts"), `bot` the id of the bot that leads it, on the bot's own machine, whether the bot runs
+here or on another machine (`null` for any other session; a window counts it on the bot's row and
+marks nothing on the session's, `docs/bots.md`, "The sessions it launches"), `detached_from` the agent the user detached it from (`agent.detach`; `launched_by` is
 then `null`), `routine` the routine whose run it is, by its id, while it is the routine's: no
 client makes a row of it among the user's sessions but while it needs the user; `null` for any
 other session, and for a run the user wrote to, which is theirs from then on (`agent.claimed`,
@@ -2649,7 +2685,8 @@ that agent's tree there, whose Agents panel holds it), `null` for any other: wit
 it waits for an answer: a child's from its parent, a led session's from its pilot, any other
 root's from the user, until that one writes to
 it (`docs/agents.md`, "The tree"). `gate_mode` is its session's mode, `ask`, `auto` or `full`
-(`agent.mode`). `subject` (in `agent.list` and the tree) is what the session is about, derived
+(`agent.mode`). `pinned` whether the user pinned the session, which the inactivity ending then
+never ends (`agent.pin`, `docs/design.md` §5.7); `false` for a child. `subject` (in `agent.list` and the tree) is what the session is about, derived
 from what it took in hand (`docs/design.md` §10, "What a session is about") and kept as its last
 `agent.updated` said it, so that a list derives nothing: `null` while it
 never held anything, else `{"kind", "key", "title", "url", "from", "last", "pull_request"}`, `kind`
@@ -2707,7 +2744,7 @@ A message `/name rest`, where name is one of the project's commands, is sent as 
 
 #### `agent.send`
 
-`{"agent", "message", "images"?, "texts"?, "compact"?, "quotes"?}`. Gives the agent a message (a `user` delivery), played after the turn that
+`{"agent", "message", "images"?, "texts"?, "compact"?, "quotes"?, "delivery"?}`. Gives the agent a message (a `user` delivery), played after the turn that
 runs if one does, starting its process again when it was released: `{"agent", "after",
 "delivery"}`. `delivery` is the id of the delivery stored for the message: its `delivery.queued`
 event (numbered after `after`), then `delivery.sent` when a prompt takes it (`docs/events.md`), name
@@ -2728,6 +2765,13 @@ beside what the agent read (`typed` of `agent.prompted`), and the window draws e
 block quote above that text, a click on it showing where it was written. With quotes, the message
 may be empty. `refused` for more than 20 quotes, an empty passage, a passage or an answer over 64
 KiB, or a `from` with no agent; `invalid-params` for another field.
+
+`delivery` is the id the client chooses for its delivery, `user-` and 1 to 64 hexadecimal digits
+(`invalid-params` otherwise): the answer and the events name it, and a message sent again with the
+same id is stored once. The window names each message it sends, so that one written to a machine
+that is off, which waits on the window's machine and is answered `{"waits": "<machine> is offline
+since 22:14"}` (`docs/remote.md`, "Machines are one"), is known when its record comes (#2043).
+`bot.send` takes it too.
 
 `compact` is the composer's **Compact** chip (compact before sending): when the agent's prompt cache expired
 (`agent.cache_expired`), `true` compacts it before the turn the message starts and `false` sends it
@@ -2960,6 +3004,16 @@ unless set) unless the user's `agent.start` names its `gate_mode`, and a session
 `invalid-params` for another mode, `not-found` for an agent that does not exist. The user's door
 alone reaches it: no tool of an agent changes a mode.
 
+#### `agent.pin`
+
+`{"agent", "pinned"}`. Pins a root session (`pinned` `true`), or unpins it: a pinned session is
+never ended for inactivity, whatever its dates (`docs/design.md` §5.7); the user's `agent.stop`
+still ends it. The pin is the root's, kept in the store across restarts, of an ended session as
+of a live one. Answers `{"agent"}` with its `pinned`, and emits `agent.pinned` (`docs/events.md`)
+when it changed. `refused` for a child (`only a root session can be pinned`), and nothing changes;
+`invalid-params` when `pinned` is not a boolean. The user's door alone reaches it: no tool of an
+agent pins a session.
+
 #### `agent.quota_resume`
 
 `{"agent", "resume"}`: whether this session, which waits for its quota's reset, is resumed at it
@@ -2991,7 +3045,7 @@ each after its launcher's own children and followed by its own tree, at any dept
 `docs/remote.md`, "Machines are one"): such a session is no root of its own in `agent.trees` while
 its launcher's tree is listed there. `agent` is the agent in short
 (`id`, `provider`, `account`, `role`, `title`, `project`, `workspace`, `parent`, `launched_by`, `led_by`, `detached_from`, `routine`, `launched_from`, `depth`, `epoch`, `state`,
-`state_reason`, `created_at`, `active_at`, `exchanged_at`, `ended_at`, `waiting_on_answer`, `model`: the model it
+`state_reason`, `created_at`, `active_at`, `exchanged_at`, `ended_at`, `waiting_on_answer`, `pinned`, `model`: the model it
 took at the last start of its process, else the one asked, `null` for the agent's default before it
 started; `effort`: the same for its effort; `pending`: `{"model", "effort"}` the user changed to and
 the session has not taken yet, `null` when nothing waits; `resumable`: whether `agent.resume` takes it once its last process is gone; `stopping`:
@@ -3053,7 +3107,10 @@ messages, the oldest first, each cut at 600 characters.
 #### `agent.list`
 
 `{"project"?, "live"?, "ended"?}`. Every agent, or the project's, in short as in `agent.tree`:
-`{"agents"}`. With `live: true`, the agents of the trees that are not over only (a live agent and
+`{"agents", "more"}`, as many as fit in one answer ("What one answer holds"), `more` saying that
+some were left out: every agent is listed by creation, oldest first, and the newest are kept; the
+live list holds its live trees, then the roots that ended (the latest end first), and its first are
+kept. With `live: true`, the agents of the trees that are not over only (a live agent and
 every agent under it, ended ones included, with the sessions its agents lead), and the roots that
 ended: each one still kept to be resumed, and the `ended` (0 when left out) that ended last among
 the others, the sessions an agent leads counted out. What the window shows, read in a few queries
@@ -3064,7 +3121,7 @@ however many agents ever ran (#1744).
 `{"project"?, "ended"?, "before"?}`. A page of **root** agents, newest first, each with its status
 (as `agent.status`) and its whole tree (as `agent.tree`), in one answer: `{"trees": [{"status",
 "agents"}], "more", "hidden"}`. The live roots only, unless `ended` is true. A page holds at most 20
-roots; `more` says whether roots follow, and `before` (the id of the last root of the page before)
+roots, and fewer when they do not fit in one answer ("What one answer holds"); `more` says whether roots follow, and `before` (the id of the last root of the page before)
 reads on after it, even if that root has ended since. `hidden` is how many ended roots a live-only
 listing leaves out. A session an agent leads is in its launcher's tree, unless that tree is not
 listed (another `project`, or a launcher that ended in a live-only listing): it is then a root of
@@ -3076,9 +3133,9 @@ of the trees that are over.
 
 `{"agent", "after"?, "before"?}`. `{"agent", "events", "more"}`: the agent, and a page of its
 events, oldest first: at most 1000, the first ones (those numbered after `after` when it is given),
-or with `before` the last ones numbered before it, as many of them as hold at most 1 MB of data
-(one at least: a page of long tool outputs is not tens of megabytes). `more` says whether events
-remain past the page: newer ones, or with `before` older ones.
+or with `before` the last ones numbered before it, as many of them as fit in one answer ("What
+one answer holds"). `more` says whether events remain past the page: newer ones, or with
+`before` older ones.
 
 ### The run methods
 
@@ -3126,8 +3183,8 @@ card in the conversation shows folded, a running command's as well as one that e
 
 #### `run.list`
 
-`{"project"?, "tree"?, "ended"?, "user"?}`. `{"commands": [...]}`: the commands running, oldest
-first. With `project`, the project's, the user's included; with `tree`, an agent's id, those of the
+`{"project"?, "tree"?, "ended"?, "user"?}`. `{"commands": [...], "more"}`: the commands running,
+oldest first, the first that fit in one answer ("What one answer holds"). With `project`, the project's, the user's included; with `tree`, an agent's id, those of the
 agents of its root's tree, the tree `agent.tree` shows (the sessions an agent of it leads are of
 it, #1887), and the tasks the user ran in the root's place (its workspace, or the project folder);
 without either, every one. With `user` (and `project`, required), only
@@ -3182,7 +3239,8 @@ it. The agent's own way is the `forge` and `tickets` tools (`docs/tools.md`).
 
 #### `subscription.list`
 
-`{"tree"?}`. `{"subscriptions": [...]}`, the open ones, the oldest first. With `tree`, an agent's id,
+`{"tree"?}`. `{"subscriptions": [...], "more"}`, the open ones, the oldest first, the first that fit
+in one answer ("What one answer holds"). With `tree`, an agent's id,
 those of the agents of its root's tree (`not-found` when it names no agent); without, every one. Each
 is `{"id", "agent", "source", "named", "target", "events", "from", "created_at", "expires_at", "paused"}`: `named`
 says what it watches (`pull request #12 of api, workspace login`, a repository that is the project's
@@ -3567,7 +3625,9 @@ marked read. The user's own list, read and unread, is the notification centre (`
 
 `{"after"?, "limit"?, "unread"?}`. The notification centre: one list of what the daemon tells the
 user, kept in its store, which every client reads and marks (the window's bell, the command line,
-and later the phone). `{"notifications": [...], "unread": {"needs_you", "new"}}`, oldest first.
+and later the phone). `{"notifications": [...], "unread": {"needs_you", "new"}, "more"}`, oldest
+first: of the `limit`, those that fit in one answer ("What one answer holds"), the first after
+`after`, else the newest, `more` saying that some were left out.
 A notification is:
 
 ```json
@@ -3602,7 +3662,7 @@ on every other row: what a client opens with the system's handler.
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
-| `question` | `Asks you a question` | the first question | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced, resumed or ended |
+| `question` | `Asks you a question` | the first question | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
 | `report` | `Reported` | the first line of its report | never: it tells |
 | `failure` | `Failed` | its reason | never |
@@ -3714,6 +3774,130 @@ this machine (`local`). With a focused window the daemon sends no system notific
 `notification.rang` (`docs/events.md`) and the window draws a toast; for the session the window
 shows, it rings nothing (`docs/design.md`, §11).
 
+### The bot methods
+
+A bot (`docs/bots.md`): someone the user talks to, its own object and not a session. A bot in a
+result:
+
+```json
+{"id": "3f9a1c2b7d04", "name": "Ada", "role": "", "look": {"colour": "#4f8cf7"},
+ "mode": "ask", "models": {"sessions": null, "helpers": null},
+ "scope": ["app", "site"], "machine": null, "default": false, "stale_days": 3,
+ "show_work": false, "ceiling": 120000, "state": "at_rest", "created_at": 1794900000000, "updated_at": 1794900000000}
+```
+
+- `scope`: the projects the bot covers, its leave (`docs/bots.md`, "Its scope"): `"all"`, which
+  follows the projects as they are registered, or their names, one at least, none forced; a bot
+  has no project of its own.
+- `stale_days`: the days after which an open task of the bot's that has not moved wakes it, and
+  again at each such period (`docs/bots.md`, "Tasks that do not move"); 3 until set.
+- `show_work`: whether its page shows its work beside what it tells the user (`docs/bots.md`,
+  "What the user sees"); `false` until set.
+- `ceiling`: the size of its context, in tokens, past which it compacts at rest, whatever its
+  window (`docs/bots.md`, "Its compaction"); 120000 until set.
+
+- `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
+  a colour of the palette below or any `#rrggbb`; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
+  `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
+  to an agent, or `{"face": {"head", "colour"}}`, a head of `squircle`, `dome`, `pill`, `circle`,
+  `hexagon`, `tv`, `bean`, `egg`, `eared`, `cloud` in a colour of `grey`, `red`, `orange`,
+  `yellow`, `green`, `teal`, `blue`, `purple` or any `#rrggbb` (`invalid-params` otherwise; a free
+  colour is drawn in the shade of `docs/reference/face.md`, "A free colour"), which the window draws
+  as a face following the bot's state (`docs/bots.md`, "Its face"). Carried between machines as
+  the others are.
+- `state`: `working` (a turn runs), `at_rest`, or `offline` (its process died or failed, or its
+  machine is off: it comes back by itself).
+- `appearance`: the look as another program draws it, its kind first and nothing left to a
+  default: `{"kind": "face", "head", "colour", "mouth"}` (`mouth` `true` or `false`),
+  `{"kind": "icon", "icon", "colour"}` (`colour` `null` for an icon kept before it had one),
+  `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
+- `expression`: what the window's face of the bot shows now, by the window's own mapping
+  (`flottille_core::bot::face_expression`): `awake` at rest, `thinking` in a turn, `asking` while a
+  question of its waits for the user (as the bell says it), `offline`; `loading` for a state not
+  read. Given whatever its look; `bot.state` says each change of it. The face's other
+  expressions (`asleep`, `busy`, `done`, `error`, `blocked`) are said by no state of a bot today
+  (`docs/reference/face.md`).
+- `machine`: null for a bot of this machine; the name of its machine for one another machine
+  lists, which its methods go to, signed and carried as any request (`--machine`).
+- `bot` in the parameters is a bot's id or its name.
+
+There is no `bot.stop` and no `bot.start`: a bot is always on, and only `bot.remove` ends it. The
+`agent.*` methods of a session's page (`agent.show`, `agent.image`, `agent.file`, `agent.read`,
+`agent.status`, `agent.cancel`, `agent.unqueue`, `agent.send_now`, `agent.answer`) read and answer
+its conversation by the bot's id; the others answer `not-found`: a bot is no session.
+
+#### `bot.create`
+
+`{"name", "look", "role"?, "picture"?, "mode"?, "models"?, "scope"?, "default"?}` →
+`{"bot"}`. `picture` is the picture of a `{"picture": true}` look, in base64. Its role is empty
+when none is given, its scope all projects, its mode the one new sessions start in. It has no
+project: its agent record runs in a folder of its own, `$XDG_DATA_HOME/flottille/bots/<id>/`, made
+now and removed with it. `models` is `{"bot"?, "sessions"?, "helpers"?, "bot_effort"?,
+"sessions_effort"?, "helpers_effort"?}`: the model it runs on and the defaults of the sessions
+and helpers it launches, each its provider's default when left out, and the effort of each, the
+model's own when left out (`bot.set` takes the same, whole; a new `bot` model is taken by its next process). Its agent
+record is made at once, at rest: no process runs until it has something to answer.
+
+#### `bot.list`
+
+`{}` → `{"bots": [...], "more"}`: this machine's bots, then those other machines listed, each with
+its machine, `offline` while that machine is not linked; the first that fit in one answer ("What one
+answer holds").
+
+#### `bot.show`
+
+`{"bot"}` → `{"bot"}`, with `picture` (base64 PNG) when its look is one, and `compacted_at`, when
+it was last compacted (milliseconds since the epoch; `null` before its first compaction): its
+conversation never shows it (`docs/bots.md`, "Its compaction").
+
+#### `bot.notebook`
+
+`{"bot"}` → `{"bot": "<id>", "text"}`: its notebook (`docs/bots.md`, "Its notebook"), empty when it
+wrote none. Read only: the bot writes it with its `notebook` tool, and no method writes it for the
+user.
+
+#### `bot.tasks`
+
+`{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
+tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
+(`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
+"pull", "ticket", "proof", "reason", "handoff", "stuck_days", "created_at", "updated_at"}`;
+`handoff` is what the last session its bot stopped before its work was done left it, `null` when
+none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
+"at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is
+the days it had not moved when its bot was last woken for it, while it still has not (`stuck for
+6 days`), `null` otherwise (`docs/bots.md`, "Tasks that do not move"); each of its `sessions` is
+`{"id", "title", "state", "needs_you", "machine", "project", "model", "pull_request", "ticket"}`,
+drawn from what Flottille knows of it now: its agent's state (`starting`, `working`, `idle`,
+`ended`, `failed`; a session of another machine in the same words, `machine` its name), or
+`unknown` once no list has it; `needs_you` whether it waits for the user (a question to them, a
+request held for them), as its own window says it; `model` the model it runs on by name
+(`agent.list`'s `runs_on.model`); `pull_request` as its subject gives it (`agent.list`:
+`{"key", "repository", "title", "state", "url", "checks"}`) and `ticket` the ticket its subject is
+(`{"key", "url"}`), `null` when it has none. A session of another machine is drawn from the ghost
+this machine keeps of it, as that machine's own tree says it. Read only: the bot makes and moves its
+tasks with `bot_task`, and no method changes one for the user.
+
+#### `bot.send`
+
+`{"bot", "message", "images"?, "texts"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
+message, delivered as a session's is; its process starts in its own folder.
+
+#### `bot.set`
+
+`{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "scope"?,
+"stale_days"?, "show_work"?, "ceiling"?, "default"?}` → `{"bot"}`. Only what is given changes. `stale_days` is 1 to 30
+and `ceiling` 20000 at least (`invalid-params` otherwise). `default: true` unmarks the bot that was. A
+new role is taken by its next process, on the same conversation. `scope` is `"all"` or a list of
+one or more projects registered on one of the user's machines (one that is not is `not-found`, an
+empty list `invalid-params`); the tools it brings (the forge or the tracker of a project it
+covers) are given to its live process at once.
+
+#### `bot.remove`
+
+`{"bot"}` → `{"bot": "<id>"}`: its process stops, and its settings, its conversation and its
+agent record go.
+
 ### The routine methods
 
 Routines (`docs/design.md`, "Routines"): work the daemon starts by itself, each run a new root
@@ -3726,7 +3910,7 @@ session of the routine's project, at its time or when its event comes. A routine
  "schedule": "weekdays 08:30", "event": null, "zone": "Europe/Paris", "mode": "read_only",
  "rings": "something", "paused": false, "missed_hours": 12,
  "next_at": 1795000200000, "delayed": null, "created_at": 1794900000000,
- "updated_at": 1794900000000, "made_by": null, "edited_by": null}
+ "updated_at": 1794900000000, "made_by": null, "edited_by": null, "bot": null}
 ```
 
 - `schedule`: days and an hour, never a cron line: `every day 07:00` (`daily 07:00`),
@@ -3771,8 +3955,15 @@ session of the routine's project, at its time or when its event comes. A routine
   it. The user edits and removes such a routine as any other. A run of such a routine starts no
   higher than that session's mode at the time of the run: `auto` runs in Ask while it is in Ask
   (an ended session's last mode; Ask when it is gone), and the run's `mode` says the one it got.
+  Cleared when it names a bot and that bot is removed: the routine is the user's then, and runs
+  in its own mode.
 - `edited_by`: the session whose agent edited it last with the tool `routine`, as `made_by`
-  is given; null while no agent has. The user's own edits leave it as it is.
+  is given; null while no agent has. The user's own edits leave it as it is; cleared, as
+  `made_by`, when its bot is removed.
+- `bot`: the bot that owns it (`docs/bots.md`, "Its routines"), `{"id", "name"}`, its name as
+  it is now: the bot that made it with the tool `routine`, which each run's end wakes. Null for
+  one the user or a session made, and once the bot is removed: the routine stays, the user's.
+  Set when it is made, never changed by an edit.
 - `name`: unique across projects; one shaped as a routine's id (twelve hexadecimal digits) is
   refused, since `routine` takes an id or a name.
 
@@ -3982,7 +4173,10 @@ An entry:
  "links": []}
 ```
 
-`id` is `M-<n>` for a project entry, `G-` and 8 characters for a global one. `at` is when what it
+`id` is `M-<n>` for a project entry, `G-` and 8 characters for a global one. An entry of a bot's
+own memory (`docs/memory.md`, "A bot's memory") is of the scope `bot`, with its `bot` (the bot's
+id) and no `project`, `M-<n>` as a project entry; every other entry's `bot` is `null`. An entry
+filed from a bot's note says the bot's name in its `noted_by` (`"bot": "Dev"`). `at` is when what it
 says happened (a merge's time as the forge says it), in milliseconds; `by` is `"flottille"` for a
 recorded entry. `sources` are `{kind, value}`: `session` (an agent's id), `pull` and `ticket`
 (`#212`, `api#212`, `ABC-41`), `request` (its number). `links` are `{kind, entry, way}`.
@@ -4007,11 +4201,12 @@ commits of the base after the entry's touched one of its files (`git rev-list --
 commit (removed, or not fetched yet). `stale` is whether one of them counts any. What git said is
 kept per entry and tip of the base, in the daemon's memory alone. A stale entry stays as it is.
 
-- `memory.list {project?, scope?, words?, since?, until?, type?, ticket?, pull?, file?, session?,
-  by?, state?, limit?, cursor?}` answers `{"entries": [...], "cursor", "total"}`: newest first, or best matched
+- `memory.list {project?, bot?, scope?, words?, since?, until?, type?, ticket?, pull?, file?,
+  session?, by?, state?, limit?, cursor?}` answers `{"entries": [...], "cursor", "total"}`: newest first, or best matched
   first with `words` (searched in titles, bodies and fields, each word a prefix). With `project`,
   the project's entries and the global ones (`scope`: `both`, the default, `project` or `global`);
-  without, the global ones only. `since` and `until` are a day (`2026-11-01`, in UTC; `until`
+  with `bot`, that bot's own memory alone (`scope` `bot`), on the bot's machine; without either,
+  the global ones only. `since` and `until` are a day (`2026-11-01`, in UTC; `until`
   takes the whole day) or an instant (`2026-11-12T13:00Z`); `ticket` and `pull` a number
   (`212`, `#212`, `api#212`) or a key; `file` a path or a folder; `session` an agent's id;
   `by` who wrote it (`flottille`, `writer` or `user`); `state` `current` (the default) or `all`. A
@@ -4048,17 +4243,19 @@ kept per entry and tip of the base, in the daemon's memory alone. A stale entry 
   "waits_for_settings"}}, "writer"}`: the notes not filed yet, oldest first, each `{"id": "N-3",
   "project", "agent", "noted_by": {agent, session, title, role, place, branch}, "at", "text",
   "why", "sources", "outside", "batch"}` (`batch` `null` while the turn it was taken in runs), and
-  why each project's wait (its last error, `the memory is off`).
+  why each project's wait (its last error, `the memory is off`). A bot's notes are of no project:
+  their `project` is `""`, and so is the key of their wait, which follows the memory of the
+  machine and its writer settings, never a project's switch.
 - `memory.file_now` files every project's notes waiting now, their failures forgotten, and answers
   `{"projects"}`, those it files.
 
 **The user's corrections** (`docs/memory.md`, "Who writes", "Stale and wrong entries"). Each
 answers `not-found` for an entry there is none of, and emits the event it says.
 
-- `memory.write {scope, project?, type, title, body?, fields?, at?, sources?, replaces?}` writes an
-  entry of the user's, `by` `"user"`, and answers `{"entry"}` (`memory.written`). `scope` is
-  `project` (with `project`) or `global` (with none: its id is `G-` and 8 random capitals or
-  digits). The type is one the user writes (`writers` `agents` or `user`), not retired, of that
+- `memory.write {scope, project?, bot?, type, title, body?, fields?, at?, sources?, replaces?}`
+  writes an entry of the user's, `by` `"user"`, and answers `{"entry"}` (`memory.written`). `scope`
+  is `project` (with `project`), `global` (with none: its id is `G-` and 8 random capitals or
+  digits) or `bot` (with `bot`, its own memory, on the bot's machine). The type is one the user writes (`writers` `agents` or `user`), not retired, of that
   scope; `fields` are its own, each a text of 1,000 characters at most, its required ones there.
   `at` is a day or an instant, now when left out; `sources` are `{kind, value}` (`session`,
   `ticket`, `pull`, `file`, `commit`), a project entry's only. `replaces` names an entry of the
@@ -4070,14 +4267,16 @@ answers `not-found` for an entry there is none of, and emits the event it says.
   (`memory.changed` `edited`). `fields` named replace those of the same name. `refused` for a
   recorded entry: what Flottille saw is removed, never edited, and for a global entry that would
   then name what is proper to a project (the clean check).
-- `memory.move {id, scope, project?}` moves a written entry to another project or to the other
-  scope, and answers `{"entry", "from"}`. It leaves its sources, files, commits and links, which
+- `memory.move {id, scope, project?, bot?}` moves a written entry to another project, to the other
+  scope, or into a bot's own memory (`scope` `bot`, with `bot`, its id, and no `project`; on the
+  bot's machine), and answers `{"entry", "from"}`. It leaves its sources, files, commits and links, which
   were its old place's. To the other scope it takes a new id (`G-…`, or `M-<n>` back in a
-  project), and `memory.show` of the old one answers the entry with `"moved_from"`
+  project or a bot's memory), and `memory.show` of the old one answers the entry with `"moved_from"`
   (`memory.changed` `moved`, `id` the old, `to` the new). Wherever it goes, it keeps of each note
   only its agent's role and time, and drops its revisions, which were its old place's text; moved
   to global, it passes the clean check first. `refused` for a recorded entry, a type of the other
-  scope, or what the clean check finds.
+  scope (a bot's entry is of no project: a type of the project scope alone never goes there), or
+  what the clean check finds; `not-found` for a bot there is none of.
 - `memory.remove {id}` deletes the entry, its revisions, links, sources and words, and answers
   `{"removed"}` (`memory.changed` `removed`).
 - An entry a removed or moved one replaced, which nothing else replaces now, is `current` again
@@ -4108,9 +4307,10 @@ its written entries older than their days go when their days are set, then its r
 older than theirs, unless pinned, linked to another entry, or, for a recorded one, named as a
 source by a written entry of the project (the same session, pull request, ticket or request);
 then, above `entries` in a project, its oldest recorded entries go first, then its oldest written
-ones, never a pinned one, one another entry links to, nor one that replaces another. A project
-that lost any emits `memory.cut`. Nothing is cut while the memory is off, on this machine or in
-the project, nor while `memory.toml` cannot be read.
+ones, never a pinned one, one another entry links to, nor one that replaces another. Each bot's own
+memory is cut so too, by the same days, above 1,000 entries of the bot. A project or a bot that
+lost any emits `memory.cut`. Nothing is cut while the memory is off, on this machine or in the
+project, nor while `memory.toml` cannot be read.
 
 **Notes and the memory writer** (`docs/memory.md`, "Who writes", "The memory writer"). A session's
 agent calls `memory {action: "note"}`: the note is kept before the call is answered
@@ -4150,6 +4350,12 @@ the writer's settings change or its provider is ready, or at `memory.file_now`
 `{"ms"}`. Only when the daemon runs with `FLOTTILLE_TEST_CLOCK` set (`docs/agents.md`, "For tests
 and development"); otherwise `unknown-method`. Moves the daemon's clock `ms` milliseconds ahead and
 runs the sweep at once: `{"now"}`, the clock's time.
+
+### `test.restart`
+
+No parameters. Only in a test build run with `FLOTTILLE_TEST_CLOCK` set; otherwise
+`unknown-method`. A restart to update as Restart now asks it, nothing staged: the daemon stops (its
+bots compacting first, `daemon.stop`) and starts again from its own binary. `{}`.
 
 ### `test.travel`, `test.travel_back`
 
@@ -4203,7 +4409,8 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 
 #### `approval.list`
 
-`{"tree"?}`. `{"requests": [...]}`: the pending requests the user holds, oldest first. A request
+`{"tree"?}`. `{"requests": [...], "more"}`: the pending requests the user holds, oldest first, the
+first that fit in one answer ("What one answer holds"). A request
 held by an agent is not there. With `tree`, an agent's id: every request an agent of its root's
 tree asked that reached the user, pending, decided or cancelled, oldest first (`not-found` when
 there is no such agent). The tree is the one `agent.tree` shows: the sessions an agent of it

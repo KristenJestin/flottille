@@ -15,6 +15,10 @@ mod remote;
 
 #[path = "../window_at_rest.rs"]
 mod window_at_rest;
+#[path = "../window_bot_memory.rs"]
+mod window_bot_memory;
+#[path = "../window_bot_routines.rs"]
+mod window_bot_routines;
 #[path = "../window_commands.rs"]
 mod window_commands;
 #[path = "../window_compaction.rs"]
@@ -23,6 +27,8 @@ mod window_compaction;
 mod window_exceptions;
 #[path = "../window_expired_login.rs"]
 mod window_expired_login;
+#[path = "../window_face.rs"]
+mod window_face;
 #[path = "../window_items.rs"]
 mod window_items;
 #[path = "../window_kept_state.rs"]

@@ -466,7 +466,7 @@ fn busy(daemon: &Daemon) -> Result<bool, Failure> {
 }
 
 /// Stops the daemon to start it again from its binary, which applies what is staged.
-fn restart(daemon: &Daemon) {
+pub(crate) fn restart(daemon: &Daemon) {
     eprintln!("flottille daemon: restarting to apply the build staged");
     RESTART.store(true, Ordering::SeqCst);
     daemon.stop();

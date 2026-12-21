@@ -17,10 +17,22 @@ mod remote;
 mod window;
 #[path = "../window_about_all_machines.rs"]
 mod window_about_all_machines;
+#[path = "../window_bot_conversation.rs"]
+mod window_bot_conversation;
+#[path = "../window_bot_create.rs"]
+mod window_bot_create;
+#[path = "../window_bot_questions.rs"]
+mod window_bot_questions;
+#[path = "../window_bot_tasks.rs"]
+mod window_bot_tasks;
+#[path = "../window_bot_tell.rs"]
+mod window_bot_tell;
 #[path = "../window_browser.rs"]
 mod window_browser;
 #[path = "../window_cards.rs"]
 mod window_cards;
+#[path = "../window_catch_up.rs"]
+mod window_catch_up;
 #[path = "../window_charts.rs"]
 mod window_charts;
 #[path = "../window_code_colours.rs"]
@@ -55,6 +67,8 @@ mod window_models;
 mod window_new_session_page;
 #[path = "../window_pilot_leads.rs"]
 mod window_pilot_leads;
+#[path = "../window_pinned_session.rs"]
+mod window_pinned_session;
 #[path = "../window_questions.rs"]
 mod window_questions;
 #[path = "../window_quotes.rs"]

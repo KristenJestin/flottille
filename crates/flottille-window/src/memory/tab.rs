@@ -20,9 +20,10 @@ use std::collections::{HashMap, HashSet};
 use gpui_design_system::{
     Block, Button, Card, Disclosure, EmptyLine, Field, Group, Grouped, Icon, Item, LabelledLine,
     Menu, Placement, SearchField, Section, Segmented, Select, SelectOption, Skeleton, Toast,
-    awaiting, enter, palette, presence, presence_of, space, toast,
+    awaiting, changing, enter, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
@@ -31,8 +32,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::forms::{EntryForm, MoveForm};
-use super::{Entry, Kind, entries_of, field_label, kinds_of};
-use crate::actions::Command;
+use super::{Entry, Kind, Owner, counted, entries_of, field_label, kinds_of};
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced};
 use crate::shell::Selection;
 
@@ -55,7 +55,15 @@ pub enum Then {
     Moved { id: String },
     /// `rules.append` of an entry: to `project`'s rules, or to the user's for a global entry.
     Copied { project: Option<String> },
+    /// `memory.notes` of a bot's memory, the read `asked`: its notes waiting.
+    Notes { asked: u64 },
+    /// `memory.file_now` of a bot's memory.
+    Filed,
 }
+
+/// What File now on a bot's memory does: the writer files every note waiting, not this bot's alone.
+pub const FILE_NOW_ALL: &str =
+    "File now files every note waiting: this bot's, and those of the other bots and sessions.";
 
 /// The entries a page of the list holds.
 pub const PAGE: usize = 50;
@@ -109,6 +117,9 @@ fn day_of(ms: u64) -> (String, String) {
 
 pub struct MemoryTab {
     shell: ShellOf,
+    /// A project's, or a bot's own memory.
+    owner: Owner,
+    /// The project of a project's tab; empty for a bot's.
     project: String,
     /// Whether the memory is on in the project, on this machine and in its own file: the tab shows
     /// while it is; `None` until the daemon said.
@@ -145,21 +156,41 @@ pub struct MemoryTab {
     pinning: HashMap<String, bool>,
     form: Entity<EntryForm>,
     mover: Entity<MoveForm>,
+    /// A bot's notes waiting for the memory writer, and why they wait when a batch failed.
+    waiting: (usize, Option<String>),
+    notes_asked: u64,
+    filing: bool,
 }
 
 impl MemoryTab {
     pub fn new(shell: ShellOf, project: String, cx: &mut Context<Self>) -> Self {
+        Self::of(shell, Owner::Project(project), cx)
+    }
+
+    /// The list of a bot's own memory (`docs/memory.md`, "A bot's memory"): the same list and
+    /// actions, its entries alone, asked of the machine it runs on.
+    pub fn for_bot(
+        shell: ShellOf,
+        id: String,
+        machine: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::of(shell, Owner::Bot { id, machine }, cx)
+    }
+
+    fn of(shell: ShellOf, owner: Owner, cx: &mut Context<Self>) -> Self {
         let form = {
-            let (shell, project) = (shell.clone(), project.clone());
-            cx.new(|_| EntryForm::new(shell, project))
+            let (shell, owner) = (shell.clone(), owner.clone());
+            cx.new(|_| EntryForm::new(shell, owner))
         };
         let mover = {
-            let (shell, project) = (shell.clone(), project.clone());
-            cx.new(|_| MoveForm::new(shell, project))
+            let (shell, owner) = (shell.clone(), owner.clone());
+            cx.new(|_| MoveForm::new(shell, owner))
         };
         Self {
             shell,
-            project,
+            project: owner.project().unwrap_or_default().to_owned(),
+            owner,
             on: None,
             settings_asked: 0,
             started: false,
@@ -185,6 +216,9 @@ impl MemoryTab {
             pinning: HashMap::new(),
             form,
             mover,
+            waiting: (0, None),
+            notes_asked: 0,
+            filing: false,
         }
     }
 
@@ -227,28 +261,24 @@ impl MemoryTab {
         }
     }
 
+    /// Whose memory it shows.
+    pub fn owner(&self) -> &Owner {
+        &self.owner
+    }
+
     fn ask(&self, method: &str, params: Value, then: Then, cx: &mut App) {
-        perform_later(
-            &self.shell,
-            Command::Ask {
-                method: method.to_owned(),
-                params,
-                then: crate::extensions::Then::Memory(super::Then::Tab(self.project.clone(), then)),
-            },
-            cx,
-        );
+        perform_later(&self.shell, self.owner.command(method, params, then), cx);
     }
 
     /// Asks whether the memory is on in the project: read when the page opens, for its tab.
     pub fn read_settings(&mut self, cx: &mut App) {
         self.settings_asked += 1;
         let asked = self.settings_asked;
-        self.ask(
-            "memory.settings",
-            json!({"project": self.project}),
-            Then::Settings { asked },
-            cx,
-        );
+        let params = match self.owner.project() {
+            Some(project) => json!({"project": project}),
+            None => json!({}),
+        };
+        self.ask("memory.settings", params, Then::Settings { asked }, cx);
     }
 
     /// Reads the list, and the types, the first time the tab is shown.
@@ -281,8 +311,9 @@ impl MemoryTab {
         self.typed_text(|typed| &typed.search, cx)
     }
 
-    /// Asks the daemon for the entries the filters keep.
+    /// Asks the daemon for the entries the filters keep, and a bot's notes waiting.
     pub fn read(&mut self, cx: &mut App) {
+        self.read_notes(cx);
         self.asked += 1;
         self.loading_more = false;
         let params = self.list_params(cx);
@@ -293,6 +324,39 @@ impl MemoryTab {
             Then::Listed { asked, more: false },
             cx,
         );
+    }
+
+    /// A bot's notes waiting: a note it made never vanishes without a trace on its page.
+    fn read_notes(&mut self, cx: &mut App) {
+        if self.owner.bot().is_none() {
+            return;
+        }
+        self.notes_asked += 1;
+        let asked = self.notes_asked;
+        self.ask("memory.notes", json!({}), Then::Notes { asked }, cx);
+    }
+
+    /// A note taken, filed or held back: a bot's memory reads its notes waiting again.
+    pub fn notes_changed(&mut self, name: &str, cx: &mut App) {
+        if self.started
+            && matches!(
+                name,
+                "memory.noted" | "memory.filed" | "memory.writer_waiting"
+            )
+        {
+            self.read_notes(cx);
+        }
+    }
+
+    /// The bot's notes waiting, and why, once read.
+    pub fn waiting(&self) -> &(usize, Option<String>) {
+        &self.waiting
+    }
+
+    fn file_now(&mut self, cx: &mut Context<Self>) {
+        self.filing = true;
+        self.ask("memory.file_now", json!({}), Then::Filed, cx);
+        cx.notify();
     }
 
     /// Reads the next page, after those shown: the "Show more" at the list's end, and the page's
@@ -328,8 +392,11 @@ impl MemoryTab {
 
     /// What the filters ask the daemon: the same for each page.
     fn list_params(&self, cx: &App) -> Value {
-        let mut params = json!({"project": self.project, "scope": SCOPES[self.scope].0,
-            "state": "all", "limit": PAGE});
+        let mut params = match &self.owner {
+            Owner::Project(project) => json!({"project": project, "scope": SCOPES[self.scope].0,
+                "state": "all", "limit": PAGE}),
+            Owner::Bot { id, .. } => json!({"bot": id, "state": "all", "limit": PAGE}),
+        };
         let texts = [
             ("words", self.words(cx)),
             ("since", self.typed_text(|t| &t.since, cx)),
@@ -456,6 +523,37 @@ impl MemoryTab {
                     }
                 }
             }
+            Then::Notes { asked } => {
+                if asked == self.notes_asked
+                    && let (Ok(answer), Some(bot)) = (answer, self.owner.bot())
+                {
+                    let mine: Vec<&Value> = answer["notes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|note| note["agent"] == bot)
+                        .collect();
+                    let why = mine.iter().find_map(|note| {
+                        let project = note["project"].as_str()?;
+                        answer["projects"][project]["why"]
+                            .as_str()
+                            .map(str::to_owned)
+                    });
+                    let waiting = (mine.len(), why);
+                    if self.waiting != waiting {
+                        self.waiting = waiting;
+                        cx.notify();
+                    }
+                }
+            }
+            Then::Filed => {
+                self.filing = false;
+                if let Err(why) = answer {
+                    toast(Toast::failure("The notes were not filed").detail(why), cx);
+                }
+                self.read_notes(cx);
+                cx.notify();
+            }
             Then::Types => {
                 if let Ok(answer) = answer {
                     self.kinds = kinds_of(&answer);
@@ -471,8 +569,8 @@ impl MemoryTab {
                     cx.notify();
                 }
             }
-            Then::Acted { what, id } => {
-                if let Err(why) = answer {
+            Then::Acted { what, id } => match answer {
+                Err(why) => {
                     self.pinning.remove(&id);
                     let title = match what {
                         "remove" => format!("{id} was not removed"),
@@ -481,7 +579,13 @@ impl MemoryTab {
                     toast(Toast::failure(title).detail(why), cx);
                     cx.notify();
                 }
-            }
+                // A bot's list is read again from its machine: another machine's events never
+                // reach this window.
+                Ok(_) if matches!(self.owner, Owner::Bot { .. }) => {
+                    self.read(cx);
+                }
+                Ok(_) => {}
+            },
             Then::Saved { editing } => match answer {
                 Ok(answer) => {
                     self.form.update(cx, |form, cx| form.saved(cx));
@@ -624,28 +728,52 @@ impl MemoryTab {
     }
 
     fn move_entry(&mut self, id: &str, cx: &mut Context<Self>) {
-        let projects: Vec<String> = self
+        let (projects, bots) = self
             .shell
             .upgrade()
             .map(|shell| {
-                shell
-                    .read(cx)
-                    .snapshot()
+                let snapshot = shell.read(cx).snapshot();
+                let projects = snapshot
                     .projects
                     .iter()
                     .map(|project| project.name.clone())
-                    .collect()
+                    .collect();
+                // A move runs in one machine's store: the bots it may go to are those of the
+                // machine the entry is on, which this tab asks.
+                let this = snapshot.this_machine.as_ref();
+                let machine_of =
+                    |bot: &crate::model::Bot| bot.machine.clone().filter(|m| Some(m) != this);
+                let machine = match &self.owner {
+                    Owner::Project(_) => self
+                        .shell
+                        .machine()
+                        .map(str::to_owned)
+                        .filter(|m| Some(m) != this),
+                    Owner::Bot { id, .. } => snapshot.bot(id).and_then(machine_of),
+                };
+                let bots = snapshot
+                    .bots
+                    .iter()
+                    .filter(|bot| machine_of(bot) == machine)
+                    .cloned()
+                    .collect();
+                (projects, bots)
             })
             .unwrap_or_default();
         if let Some(entry) = self.entry(id).cloned() {
             self.mover
-                .update(cx, |mover, cx| mover.open(&entry, projects, cx));
+                .update(cx, |mover, cx| mover.open(&entry, projects, bots, cx));
         }
     }
 
     fn new_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut sources: Vec<(String, String)> = Vec::new();
-        if let Some(shell) = self.shell.upgrade() {
+        // A bot's own entry is of no project: nothing of one is its source.
+        if let Some(shell) = self
+            .shell
+            .upgrade()
+            .filter(|_| self.owner.project().is_some())
+        {
             let shell = shell.read(cx);
             for session in shell.snapshot().live_sessions_of(&self.project) {
                 sources.push((format!("session:{}", session.id), session.title.clone()));
@@ -680,6 +808,9 @@ impl MemoryTab {
         cx: &mut Context<Self>,
     ) {
         let (project, kind, value) = (self.project.clone(), kind.to_owned(), value.to_owned());
+        if self.owner.project().is_none() && kind != "session" {
+            return;
+        }
         self.shell
             .update(cx, |shell, cx| match kind.as_str() {
                 "session" => shell.open(Selection::Session(value), window, cx),
@@ -896,7 +1027,8 @@ impl MemoryTab {
                     .flex_wrap()
                     .items_end()
                     .gap(space::LG)
-                    .child(scope)
+                    // A bot's own memory is one scope.
+                    .when(self.owner.project().is_some(), |row| row.child(scope))
                     .child(labelled(
                         "memory-type-filter-label",
                         "Type",
@@ -1379,19 +1511,102 @@ impl MemoryTab {
     }
 }
 
+impl MemoryTab {
+    /// A bot's notes the memory writer has not filed yet, why when a batch failed, and File now:
+    /// the line unfolds while some wait, its count fades to its new words, its reason unfolds.
+    fn waiting_line(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let (count, why) = self.waiting.clone();
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(space::MD)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(changing(
+                        "memory-bot-notes-waiting-change",
+                        SharedString::from(counted(
+                            count,
+                            "note waiting to be filed",
+                            "notes waiting to be filed",
+                        )),
+                        |said| {
+                            div()
+                                .id("memory-bot-notes-waiting")
+                                .aria_label(said.clone())
+                                .text_size(px(13.))
+                                .child(said)
+                                .test_support()
+                                .into_any_element()
+                        },
+                    ))
+                    .child(
+                        presence_of(
+                            "memory-bot-notes-why-block",
+                            why.map(SharedString::from),
+                            move |said| {
+                                div()
+                                    .id("memory-bot-notes-why")
+                                    .aria_label(said.clone())
+                                    .text_size(px(12.5))
+                                    .text_color(p.mute)
+                                    .child(said)
+                                    .test_support()
+                                    .into_any_element()
+                            },
+                        )
+                        .space(space::XS),
+                    )
+                    .child(
+                        div()
+                            .id("memory-bot-file-now-said")
+                            .pt(space::XS)
+                            .aria_label(FILE_NOW_ALL)
+                            .text_size(px(12.5))
+                            .text_color(p.mute)
+                            .child(FILE_NOW_ALL)
+                            .test_support(),
+                    ),
+            )
+            .child(
+                Button::secondary("memory-bot-file-now", "File now")
+                    .disabled(self.filing)
+                    .on_click(cx.listener(|this, _, _, cx| this.file_now(cx))),
+            );
+        presence(
+            "memory-bot-notes-block",
+            self.owner.bot().is_some() && count > 0,
+            line,
+        )
+        .space(space::XL)
+        .into_any_element()
+    }
+}
+
 impl Render for MemoryTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure(cx);
         self.make_typed(window, cx);
         // Every page's count, as the daemon says it, not the rows read so far.
         let count = self.total.unwrap_or(self.shown().len() as u64);
-        let header = Section::new("memory-entries", "Memory")
-            .count(count.to_string())
-            .sentence(
+        let sentence = match &self.owner {
+            Owner::Project(_) => {
                 "What happened in this project and why, each dated: what Flottille recorded, \
                  what the memory writer filed from the agents' notes, and your own entries. The \
-                 global ones are read in every project.",
-            )
+                 global ones are read in every project."
+            }
+            Owner::Bot { .. } => {
+                "What this bot keeps of how it works for you, each dated: what the memory \
+                 writer filed from its notes, and your own entries. Only this bot reads them."
+            }
+        };
+        let header = Section::new("memory-entries", "Memory")
+            .count(count.to_string())
+            .sentence(sentence)
             .action(
                 Button::secondary("memory-new", "New entry")
                     .leading(Icon::Plus)
@@ -1402,6 +1617,7 @@ impl Render for MemoryTab {
             Some(Err(why)) => Some(SharedString::from(why.clone())),
             _ => None,
         };
+        let waiting = self.waiting_line(cx);
         let list = self.list(window, cx);
         let none = self.none_said(cx).map(SharedString::from);
         let more = div().flex().justify_center().child(
@@ -1456,6 +1672,7 @@ impl Render for MemoryTab {
             .flex()
             .flex_col()
             .child(enter("enter-memory-tab-header", 0, header))
+            .child(waiting)
             .child(div().pt(space::XL).child(enter(
                 "enter-memory-tab-list",
                 1,

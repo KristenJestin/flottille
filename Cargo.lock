@@ -2606,6 +2606,7 @@ dependencies = [
  "markdown",
  "merman",
  "merman-render",
+ "resvg 0.46.0",
  "serde_json",
  "syn 2.0.119",
  "tempfile",
@@ -3180,7 +3181,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-beta.34#de3759a2963971ebe0c6053437892fb365f3a38c"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-beta.36#57a34358d58d6767ce8f9b804f9497016d2cc71b"
 dependencies = [
  "gpui-kit",
  "qrcodegen",

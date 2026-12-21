@@ -15,6 +15,13 @@ mod appearance;
 mod approval_command;
 mod approvals;
 mod blocked;
+mod bot_command;
+mod bot_handoff;
+mod bot_history;
+mod bot_sessions;
+mod bot_tasks;
+mod bot_tell;
+mod bots;
 mod bridge;
 mod browsers;
 mod changes_command;
@@ -47,6 +54,7 @@ mod files;
 mod filled;
 mod finding_issues;
 mod findings;
+mod fits;
 mod follow;
 mod forge;
 mod forge_scopes;
@@ -259,6 +267,11 @@ enum Command {
     Tunnel {
         #[command(subcommand)]
         action: TunnelAction,
+    },
+    /// Bots: someone you talk to, always on, who works in a project of yours
+    Bot {
+        #[command(subcommand)]
+        action: Box<bot_command::BotAction>,
     },
     /// Routines: sessions the daemon starts by itself on a schedule, their runs and results
     Routine {
@@ -849,6 +862,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Runs { action } => runs_command::run(&paths, action)?,
         Command::Tunnel { action } => tunnel_command::run(&paths, action, machine)?,
         Command::Service { action } => service_command::run(&paths, action)?,
+        Command::Bot { action } => bot_command::run(&paths, *action)?,
         Command::Routine { action } => routine_command::run(&paths, *action)?,
         Command::Memory { action } => memory_command::run(&paths, *action)?,
         Command::Approvals { json } => approval_command::approvals(&paths, json)?,
@@ -970,15 +984,23 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             flottille_window::run(
                 // A daemon that migrates its store is not waited for here: the window says it,
                 // and tries again.
+                // Nor one that finishes before it goes: the window says it is restarting.
                 std::sync::Arc::new(move || {
-                    Client::connect_or_start_while(&paths, || {
-                        Err(flottille_window::link::StoreUpdating.into())
+                    use flottille_window::link::{Finishing, StoreUpdating};
+                    Client::connect_or_start_while(&paths, |waiting| {
+                        Err(match waiting {
+                            client::Waiting::Store => StoreUpdating.into(),
+                            client::Waiting::Finishing => Finishing.into(),
+                        })
                     })
                     .map(Client::into_stream)
                     .map_err(|error| {
-                        match error.downcast::<flottille_window::link::StoreUpdating>() {
+                        match error.downcast::<StoreUpdating>() {
                             Ok(updating) => std::io::Error::other(*updating),
-                            Err(error) => std::io::Error::other(error.to_string()),
+                            Err(error) => match error.downcast::<Finishing>() {
+                                Ok(finishing) => std::io::Error::other(*finishing),
+                                Err(error) => std::io::Error::other(error.to_string()),
+                            },
                         }
                     })
                 }),

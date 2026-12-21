@@ -87,6 +87,8 @@ pub fn label(kind: &str) -> &'static str {
 pub fn kind_of(row_kind: &str) -> &str {
     match row_kind {
         "unchecked" | "put_back" | "dropped" => "daemon",
+        // What a bot tells the user is a result, as a session's report is.
+        "told" => "report",
         other => other,
     }
 }

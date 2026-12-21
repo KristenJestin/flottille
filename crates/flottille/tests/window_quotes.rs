@@ -35,6 +35,9 @@ const REPLY: &str = "Which port should the preview server listen on, the default
 /// The user's first message.
 const MINE: &str = "lead the work and start the preview server for the review";
 
+/// What a bot tells the user (#2048): plain words, as a session's reply is.
+const TOLD: &str = "The export is merged and the release notes wait for your review";
+
 fn script() -> Value {
     let output: String = (0..2000)
         .map(|n| format!("line {n}: the build compiled the module and its tests passed\n"))
@@ -62,6 +65,9 @@ fn script() -> Value {
         {"when": "write a lot", "do": a_lot},
         {"when": "write long", "do": [{"say": long}]},
         {"when": "hold on", "do": [{"hold": "release"}, {"say": "Released."}]},
+        {"when": "status", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": TOLD}}},
+            {"say": "Told the user."}]},
     ]})
 }
 
@@ -782,4 +788,185 @@ fn a_window_opened_again_finds_the_chips_of_its_draft(cx: &mut TestAppContext) {
         0,
         "at rest"
     );
+}
+
+/// The bot Ada, the default one, once it told the user something: its id.
+fn bot_told(user: &User) -> String {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
+                "default": true}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    user.call("bot.send", json!({"bot": id, "message": "status"}))
+        .unwrap();
+    eventually("its turn", || {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["state"] == "idle"
+            && shown["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["name"] == "agent.told")
+    });
+    id
+}
+
+fn is_told(block: &Block) -> bool {
+    matches!(block, Block::Text { text } if text == TOLD)
+}
+
+/// A drag along the first line of row `at`, from its start: Quote stands where it ended.
+fn drag_along(at: usize, cx: &mut VisualTestContext) {
+    let region = cx.update(|window, _| window.find(format!("row-{at}-text-region")).bounds());
+    let none = Modifiers::default();
+    let pressed = point(region.origin.x + px(20.), region.origin.y + px(8.));
+    let released = point(region.origin.x + px(260.), pressed.y);
+    cx.simulate_mouse_move(pressed, None, none);
+    settle(cx);
+    cx.simulate_mouse_down(pressed, MouseButton::Left, none);
+    for step in 1..=10 {
+        let to = pressed + (released - pressed) * (step as f32 / 10.);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        settle(cx);
+    }
+    cx.simulate_mouse_up(released, MouseButton::Left, none);
+    settle(cx);
+}
+
+/// A press on the middle of Quote, held longer than a fade, then released: a hand that clicks
+/// slowly. While it is held, Quote still stands whole.
+fn press_quote(cx: &mut VisualTestContext) {
+    let at = cx.update(|window, _| window.find(format!("{QUOTE_ID}-button")).bounds().center());
+    let none = Modifiers::default();
+    cx.simulate_mouse_move(at, None, none);
+    settle(cx);
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    settle(cx);
+    assert_eq!(seen(QUOTE_ID), Some(1.0), "Quote stays under the press");
+    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn quote_on_a_passage_a_bot_told_puts_it_in_the_composer(cx: &mut TestAppContext) {
+    let user = user();
+    let bot = bot_told(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page shows what it told", |cx| {
+        page_of(&shell, cx).is_some_and(|page| {
+            page.read_with(cx, |page, _| page.id() == bot)
+                && row(&page, cx, is_told).is_some()
+                && page.read_with(cx, |page, _| page.reply().is_some())
+        }) && shell.read_with(cx, |s, _| s.reply_of(&bot).is_some())
+    });
+    settle(cx);
+    let page = page_of(&shell, cx).unwrap();
+    let at = row(&page, cx, is_told).unwrap();
+
+    drag_along(at, cx);
+    assert!(has(QUOTE_ID, cx), "Quote shows by the selection");
+    press_quote(cx);
+
+    let reply = reply_of(&shell, &bot, cx);
+    let quotes = quoted(&reply, cx);
+    assert_eq!(quotes.len(), 1, "a chip in the composer");
+    assert!(
+        !quotes[0].text.is_empty() && TOLD.contains(&quotes[0].text),
+        "the passage selected: {:?}",
+        quotes[0].text
+    );
+    let source = page.read_with(cx, |page, cx| page.conversation().read(cx).seq_of(at));
+    assert_eq!(
+        quotes[0]
+            .from
+            .as_ref()
+            .map(|from| (from.agent.as_str(), from.seq)),
+        Some((bot.as_str(), source)),
+        "where it was written"
+    );
+    assert!(has("quote-0", cx), "its chip is drawn above the field");
+    let focused = reply.read_with(cx, |reply, cx| reply.field().read(cx).focus_handle(cx));
+    assert!(
+        cx.update(|window, _| focused.is_focused(window)),
+        "the field keeps the caret"
+    );
+    assert!(!has(QUOTE_ID, cx), "Quote went with the selection");
+}
+
+#[gpui_kit::test]
+fn quote_pressed_on_a_passage_of_a_session_puts_it_in_the_composer(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    let at = row(&page, cx, is_reply).unwrap();
+
+    drag_along(at, cx);
+    assert!(has(QUOTE_ID, cx), "Quote shows by the selection");
+    press_quote(cx);
+
+    let quotes = quoted(&reply_of(&shell, &lead, cx), cx);
+    assert_eq!(quotes.len(), 1, "a chip in the composer");
+    assert!(REPLY.contains(&quotes[0].text), "{:?}", quotes[0].text);
+}
+
+#[gpui_kit::test]
+fn a_press_outside_the_conversation_takes_quote_away_once_released(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    drag_along(row(&page, cx, is_reply).unwrap(), cx);
+    assert!(has(QUOTE_ID, cx), "Quote shows by the selection");
+
+    let at = cx.update(|window, _| window.find("reply-field").bounds().center());
+    let none = Modifiers::default();
+    cx.simulate_mouse_move(at, None, none);
+    settle(cx);
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    settle(cx);
+    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let fading = seen(QUOTE_ID).expect("Quote fades out");
+    assert!(fading < 1.0, "it fades out: {fading}");
+    settle(cx);
+    assert!(!has(QUOTE_ID, cx), "Quote went with the selection");
+    assert!(
+        quoted(&reply_of(&shell, &lead, cx), cx).is_empty(),
+        "nothing quoted"
+    );
+}
+
+#[gpui_kit::test]
+fn a_quick_click_on_quote_with_reduced_motion_puts_it_in_the_composer(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    drag_along(row(&page, cx, is_reply).unwrap(), cx);
+    assert!(has(QUOTE_ID, cx), "Quote shows by the selection");
+
+    // A tap: pressed and released within a frame or two.
+    let at = cx.update(|window, _| window.find(format!("{QUOTE_ID}-button")).bounds().center());
+    let none = Modifiers::default();
+    cx.simulate_mouse_move(at, None, none);
+    settle(cx);
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    settle(cx);
+
+    let quotes = quoted(&reply_of(&shell, &lead, cx), cx);
+    assert_eq!(quotes.len(), 1, "a chip in the composer");
 }

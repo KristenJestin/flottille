@@ -593,6 +593,7 @@ fn agent_send(paths: &Paths, args: Value) -> Done {
             upload: None,
             compact: None,
             quotes: Vec::new(),
+            delivery: None,
         },
     )
     .map_err(|outcome| unknown_agent(outcome, &asked.agent_id))?;

@@ -397,6 +397,8 @@ pub struct Daemon {
     pub step_outputs: Lock<HashMap<(i64, u32), Arc<workspaces::StepLive>>>,
     /// The agents that have a task, and so maybe a process.
     pub agents: Live,
+    /// What the daemon keeps of its bots between their events (`bots`).
+    pub bots: crate::bots::Bots,
     /// The agents' MCP server: its tokens, and what its tools keep (reads, runs).
     pub mcp: mcp::Server,
     /// The services of the machine: their runs, and one start of each at a time.
@@ -477,6 +479,12 @@ pub struct Daemon {
     pub uploads: crate::uploads::Uploads,
     /// Becomes true when the daemon stops.
     stopping: watch::Sender<bool>,
+    /// Becomes true once the daemon is done: the MCP server ends then, after the bots' last
+    /// compaction (`stopping` comes before it).
+    closed: watch::Sender<bool>,
+    /// Becomes true when the daemon is asked to stop: its bots compact first, while all the rest
+    /// still runs, then it stops (`stopping`).
+    asked_to_stop: watch::Sender<bool>,
 }
 
 /// The store held, and since when when the request holding it is measured.
@@ -609,6 +617,7 @@ impl Daemon {
             removing: Lock::named("removing", HashMap::new()),
             step_outputs: Lock::named("step_outputs", HashMap::new()),
             agents: Live::default(),
+            bots: Default::default(),
             mcp: mcp::Server::new(port),
             services: crate::services::Live::default(),
             notes: deliveries::Notes::default(),
@@ -644,17 +653,24 @@ impl Daemon {
             rings: crate::rings::Rings::new(paths),
             uploads: crate::uploads::Uploads::default(),
             stopping: watch::Sender::new(false),
+            asked_to_stop: watch::Sender::new(false),
+            closed: watch::Sender::new(false),
         }
     }
 
     /// Asks the daemon to stop, as `daemon.stop` does.
     pub fn stop(&self) {
-        self.stopping.send_replace(true);
+        self.asked_to_stop.send_replace(true);
     }
 
     /// Becomes true when the daemon stops.
     pub fn stopping(&self) -> watch::Receiver<bool> {
         self.stopping.subscribe()
+    }
+
+    /// Whether the daemon stops: only the bots that compact before it goes are served.
+    pub fn is_stopping(&self) -> bool {
+        *self.stopping.borrow()
     }
 
     /// Stores the event and hands it to the subscribers under one lock, so that they see the
@@ -758,7 +774,8 @@ impl Daemon {
     ///
     /// A read that finds the queue full commits it, `fsync` included: the lock report then names
     /// that reader as the one who held the store, not the stream.
-    pub fn say(self: &Arc<Self>, agent: &str, name: &str, data: Value, activity: bool) {
+    pub fn say(self: &Arc<Self>, agent: &str, name: &str, mut data: Value, activity: bool) {
+        crate::compaction::hush(self, agent, &mut data);
         let mut events = self.events.lock().unwrap();
         events
             .said
@@ -862,6 +879,13 @@ impl Daemon {
         std::thread::sleep(held);
     }
 
+    /// Takes the store's lock again while it holds it, as the deadlock of #2102 did: for the
+    /// tests of the watchdog, which ends such a daemon.
+    pub fn deadlock(&self) {
+        let _store = self.events.lock().unwrap();
+        let _again = self.events.lock().unwrap();
+    }
+
     /// `hold_store`, saying on `holding` once the lock is held.
     pub fn hold_store_then(&self, held: Duration, holding: tokio::sync::oneshot::Sender<()>) {
         let _store = self.events.lock().unwrap();
@@ -938,7 +962,7 @@ async fn serve(
         tools.local_addr()?.port(),
         Some(bus),
     ));
-    watchdog::start(&daemon.watch)?;
+    watchdog::start(&daemon.watch, paths.sessions())?;
     // What came in chunks to a daemon that stopped waits for no message any more.
     crate::uploads::clear(&daemon);
     if let Some(key) = machine_key
@@ -949,7 +973,7 @@ async fn serve(
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut child_ended = signal(SignalKind::child())?;
-    let mut stop_requested = daemon.stopping.subscribe();
+    let mut stop_requested = daemon.asked_to_stop.subscribe();
     // A runtime folder removed under the daemon leaves nobody able to reach it, or to ask it to
     // stop: it ends itself.
     let mut socket_check =
@@ -977,6 +1001,8 @@ async fn serve(
     crate::launches::interrupted_at_start(&daemon);
     workspaces::resume_at_start(&daemon);
     agents::settle_at_start(&daemon);
+    // Before a bot's process starts: a bot of before ran in a project's checkout.
+    crate::bots::settle(&daemon);
     tree::brief_at_start(&daemon);
     crate::subscriptions::resume_at_start(&daemon);
     approvals::settle_at_start(&daemon);
@@ -989,11 +1015,7 @@ async fn serve(
     let picking = daemon.clone();
     // Files written: off the daemon's workers.
     let _ = crate::timings::spawn_blocking(move || providers::pick_judge(&picking)).await;
-    tokio::spawn(mcp::serve(
-        daemon.clone(),
-        tools,
-        daemon.stopping.subscribe(),
-    ));
+    tokio::spawn(mcp::serve(daemon.clone(), tools, daemon.closed.subscribe()));
     // Once the tools are served: a run started again is an agent's, which reaches them.
     tokio::spawn(runs::after_stop_at_start(daemon.clone(), updated));
     tokio::spawn(sweep::run(daemon.clone(), daemon.stopping.subscribe()));
@@ -1024,6 +1046,10 @@ async fn serve(
         daemon.stopping.subscribe(),
     ));
     tokio::spawn(crate::whatsnew::watch(daemon.clone()));
+    tokio::spawn(crate::bots::run(
+        daemon.clone(),
+        daemon.stopping.subscribe(),
+    ));
     crate::models::check(&daemon);
     crate::inactive::check(&daemon);
     crate::quota::check(&daemon);
@@ -1067,27 +1093,52 @@ async fn serve(
     if judge(socket_identity(&socket), ours) == Socket::Ours {
         std::fs::remove_file(&socket)?;
     }
+    // The bots that compact before it goes (`docs/bots.md`, "Its compaction"): everything else
+    // stops first, and a client that finds the daemon meanwhile waits for it, told why.
+    let bots = crate::compaction::bot::picked_at_stop(&daemon);
+    if !bots.is_empty() {
+        mark_finishing(&daemon.paths);
+    }
     if let Some(Ok(remote)) = daemon.link() {
         remote.close().await;
     }
-    agents::stop_all(&daemon).await;
+    // Nothing more is taken: the connections, the sweep, the routines and the hub's session end,
+    // and the MCP server serves those bots alone.
+    daemon.stopping.send_replace(true);
+    agents::stop_all_but(&daemon, &bots).await;
     runs::stop_all(&daemon).await;
     extensions::stop_all(&daemon).await;
-    wind_down(&daemon, &mut connections, reason).await?;
+    // Said once what it ran ended (`run.ended` comes before it).
+    daemon.emit("daemon.stopping", json!({"reason": reason}))?;
+    // A second signal ends the wait at once.
+    crate::compaction::bot::at_stop(&daemon, &bots, async {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+    .await;
+    agents::stop_all(&daemon).await;
+    wind_down(&daemon, &mut connections).await?;
+    let _ = std::fs::remove_file(daemon.paths.finishing());
     eprintln!("flottille daemon stopped ({reason})");
     Ok(())
 }
 
+/// There, with the daemon's pid, while it lets its bots compact before it goes: a client waits for
+/// it rather than give up (`Client::connect_or_start_while`).
+fn mark_finishing(paths: &Paths) {
+    if let Err(error) = std::fs::write(paths.finishing(), format!("{}\n", std::process::id())) {
+        eprintln!("flottille daemon: cannot mark that it is finishing: {error}");
+    }
+}
+
 /// Tells the subscribers and the connections the daemon stops, waits for them `GRACE` at most,
 /// and commits what the sessions said meanwhile.
-async fn wind_down(
-    daemon: &Arc<Daemon>,
-    connections: &mut JoinSet<()>,
-    reason: &str,
-) -> Result<()> {
-    daemon.emit("daemon.stopping", json!({"reason": reason}))?;
+async fn wind_down(daemon: &Arc<Daemon>, connections: &mut JoinSet<()>) -> Result<()> {
     daemon.events.lock().unwrap().bus = None;
     daemon.stopping.send_replace(true);
+    daemon.closed.send_replace(true);
     let _ = tokio::time::timeout(GRACE, async {
         while connections.join_next().await.is_some() {}
     })
@@ -1314,6 +1365,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         if [
             "workspace.",
             "agent.",
+            "bot.",
             "approval.",
             "draft.",
             "test.",
@@ -1360,6 +1412,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                 let serving = crate::timings::Request::scope(timed.as_ref(), async move {
                     let answer = if request.method.starts_with("agent.") {
                         agents::call(daemon, &request.method, request.params).await
+                    } else if request.method.starts_with("bot.") {
+                        crate::bots::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("approval.") {
                         approvals::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("draft.") {
@@ -1482,8 +1536,13 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
             None,
         ),
         "daemon.stop" => {
-            daemon.stopping.send_replace(true);
-            (Message::result(id, json!({"stopping": true})), None)
+            // Said so that `daemon stop` waits for them.
+            let compacting = !crate::compaction::bot::picked_at_stop(daemon).is_empty();
+            daemon.stop();
+            (
+                Message::result(id, json!({"stopping": true, "compacting": compacting})),
+                None,
+            )
         }
         "events.watch" => {
             let params = match request.params {
@@ -1773,6 +1832,10 @@ async fn send_events(daemon: &Daemon, mut subscription: Subscription, out: mpsc:
             }
             for event in page {
                 subscription.last = event.seq;
+                // A bot's compaction is never shown.
+                if crate::compaction::is_quiet(&event) {
+                    continue;
+                }
                 if out.send(Message::event(event)).await.is_err() {
                     return;
                 }
@@ -1783,6 +1846,9 @@ async fn send_events(daemon: &Daemon, mut subscription: Subscription, out: mpsc:
                 Ok(event) if event.seq <= subscription.last => {}
                 Ok(event) => {
                     subscription.last = event.seq;
+                    if crate::compaction::is_quiet(&event) {
+                        continue;
+                    }
                     if out.send(Message::event(event)).await.is_err() {
                         return;
                     }
@@ -1903,6 +1969,7 @@ pub(crate) mod tests {
             reopens: false,
             images: None,
             gate_mode: GateMode::Auto,
+            pinned: false,
             launched_by: None,
             led: false,
             detached_from: None,
@@ -2062,9 +2129,7 @@ pub(crate) mod tests {
             ));
         });
 
-        wind_down(&daemon, &mut connections, "request")
-            .await
-            .unwrap();
+        wind_down(&daemon, &mut connections).await.unwrap();
 
         assert_eq!(stored_texts(&daemon, "a"), ["the last word"]);
     }

@@ -29,8 +29,14 @@ pub const MILESTONE: Icon = Icon::Lucide("milestone");
 pub const PERSON: Icon = Icon::Lucide("user-round");
 /// The address of a page a browser shows.
 pub const LOCK: Icon = Icon::Lucide("lock");
+/// A session the user pinned: it stays open, never closed for inactivity.
+pub const PIN: Icon = Icon::Lucide("pin");
 /// Changing how a device is drawn.
 pub const LOOK: Icon = Icon::Lucide("palette");
+/// A bot whose look is a colour or a picture, in a choice that draws no avatar.
+pub const BOT: Icon = Icon::Lucide("bot");
+/// A bot's routines, in its menu (#2042).
+pub const ROUTINES: Icon = Icon::Lucide("calendar-clock");
 /// A device's icon, by its word in the member list (`desktop`, `laptop`, `server`, `phone`,
 /// `tablet`): a desktop that is none of them is the monitor.
 pub fn device(word: &str) -> Icon {
@@ -75,7 +81,10 @@ gpui_kit::assets::icon_assets!(
         ShieldCheck,
         UserRound,
         Globe,
-        Lock
+        Lock,
+        Pin,
+        Bot,
+        CalendarClock
     ]
 );
 
@@ -124,6 +133,9 @@ mod tests {
             PULL_REQUEST,
             TICKET,
             MILESTONE,
+            PIN,
+            BOT,
+            ROUTINES,
             STOP,
             Icon::Lucide("power"),
             Icon::Lucide("log-in"),

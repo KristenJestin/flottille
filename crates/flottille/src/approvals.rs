@@ -44,16 +44,21 @@ fn waiting_on_parent(number: u64) -> String {
     )
 }
 
-/// Who holds an agent's requests: its parent, or the user for a root and for an agent an
-/// extension launched, whose parent (the session it reads) has no say in what it does.
+/// Who holds an agent's requests: its parent, or the user for a root, for an agent an extension
+/// launched, whose parent (the session it reads) has no say in what it does, and for a bot's
+/// helper, whose bot answers none of the gate's requests.
 fn holder(daemon: &Daemon, agent: &str) -> String {
     if crate::extensions::launched(daemon, agent).is_some() {
         return approval::USER.to_owned();
     }
-    daemon
-        .read(|store| store.agent(agent))
-        .ok()
-        .flatten()
+    let agent = daemon.read(|store| store.agent(agent)).ok().flatten();
+    if agent
+        .as_ref()
+        .is_some_and(|agent| crate::bots::is_helper(daemon, agent))
+    {
+        return approval::USER.to_owned();
+    }
+    agent
         // A child an agent of another machine launched: that agent, stood in for here, holds it,
         // whose machine is told, or gives it to the user while it is off. One stored before it had
         // its parent here is held by that agent's id.
@@ -99,7 +104,7 @@ pub fn ask(
         agent: grant.agent.clone(),
         call_key: key.map(str::to_owned),
         tool: tool.to_owned(),
-        arguments: args.clone(),
+        arguments: crate::bots::unplaced(daemon, grant, tool, args),
         shown: {
             let mut shown = mcp::record_of(args, &grant.place);
             // What the window signs on Allow is the card's, whole.
@@ -289,7 +294,10 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     daemon.read(|store| store.requests_reaching(approval::USER, &ids))?
                 }
             };
-            Ok(json!({"requests": requests.iter().map(Request::to_json).collect::<Vec<_>>()}))
+            // The oldest that fit in one answer (`fits`): a tool's input is said whole.
+            let mut requests: Vec<Value> = requests.iter().map(Request::to_json).collect();
+            let more = crate::fits::fit(&mut requests, 0, crate::fits::Keep::First);
+            Ok(json!({"requests": requests, "more": more}))
         }
         "approval.approve" => {
             let asked: Approve = serde_json::from_value(params)?;
@@ -593,6 +601,12 @@ async fn performed(
     if !grant.tools.contains(&tool) {
         return not_executed(format!("the agent has no tool {tool}."));
     }
+    // A bot's call in a project of its scope is played there, as it was held: its project's
+    // main checkout and its arguments without the project (`bots::placed`).
+    let (grant, arguments) = match crate::bots::placed(daemon, &grant, tool, &request.arguments) {
+        Some((placed, arguments)) => (Arc::new(placed), arguments),
+        None => (grant, request.arguments.clone()),
+    };
     // An exception the user accepted is the session's from now on, whatever becomes of the call:
     // its check below finds the call without the rule it lifts.
     crate::exceptions::grant(
@@ -604,7 +618,7 @@ async fn performed(
     );
     // The situation may have changed since the request was made. A creation is judged with the
     // setup steps the user's answer chose: a line refused outright is still refused.
-    let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &request.arguments).await;
+    let (verdict, first) = mcp::judged_off(daemon, &grant, tool, &arguments).await;
     let added = added_steps(daemon, &agent, request);
     // A connection's write compares once more, where it writes, what it does with what the user
     // read: the words go with it.
@@ -644,22 +658,22 @@ async fn performed(
     // A ticket created in a milestone goes in the one its card named, not one merely named so now.
     // A reply goes out with the quote its card showed, not with the comment as edited since.
     // A worklog is changed or deleted as its card showed it, not as it became since.
-    let review = gate::decides_a_review(tool, &request.arguments);
+    let review = gate::decides_a_review(tool, &arguments);
     // A change of all machines' About you stands only once the values carry it: the daemon's
     // approval alone shares nothing (the user's device signs it), and a change signed after it
     // stands instead.
-    if actions::sets_about_for_all(tool, &request.arguments) {
-        if let Err(why) = actions::about_carried(daemon, &request.arguments) {
+    if actions::sets_about_for_all(tool, &arguments) {
+        if let Err(why) = actions::about_carried(daemon, &arguments) {
             return not_executed(why);
         }
     } else if request.kind == Kind::Action
         || review
-        || gate::creates_in_a_milestone(tool, &request.arguments)
-        || gate::replies_to_a_comment(tool, &request.arguments)
-        || gate::changes_a_worklog(tool, &request.arguments)
-        || gate::edits_a_description_part(tool, &request.arguments)
+        || gate::creates_in_a_milestone(tool, &arguments)
+        || gate::replies_to_a_comment(tool, &arguments)
+        || gate::changes_a_worklog(tool, &arguments)
+        || gate::edits_a_description_part(tool, &arguments)
     {
-        match actions::prepared(daemon, &grant, tool, &request.arguments).await {
+        match actions::prepared(daemon, &grant, tool, &arguments).await {
             Err(
                 Outcome::Refused(why)
                 | Outcome::Invalid(why)
@@ -688,9 +702,7 @@ async fn performed(
     // The losses the user discards are the ones they read, up to the removal itself, and so is
     // the state they were read in: a workspace whose state was not read is kept.
     let discarding = match discard {
-        true => match actions::approved_losses(daemon, &grant, &request.arguments, &request.says)
-            .await
-        {
+        true => match actions::approved_losses(daemon, &grant, &arguments, &request.says).await {
             Ok(losses) => match &request.digest {
                 Some(digest) => Some((losses, digest.clone())),
                 None => {
@@ -729,7 +741,7 @@ async fn performed(
         daemon,
         &grant,
         tool,
-        request.arguments.clone(),
+        arguments.clone(),
         number,
         class,
         &gate::pinned(request.digest.as_deref()),
@@ -744,7 +756,7 @@ async fn performed(
             .reasons
             .iter()
             .any(|reason| reason == gate::LEAVE || reason == gate::READ_LEAVE)
-        && let Some(session) = request.arguments["session"].as_str()
+        && let Some(session) = arguments["session"].as_str()
     {
         tree::grant_leave(daemon, &request.agent, session, number);
     }
@@ -833,10 +845,13 @@ pub fn waiting_for_user(daemon: &Daemon) -> flottille_core::Result<usize> {
             .into_iter()
             .map(|request| tree::root_in(store, &request.agent))
             .collect();
+        // A bot's question waits for the user as a root's does.
+        let bots = store.bot_records()?;
         agents.extend(
             store
                 .live_agents()?
                 .into_iter()
+                .chain(bots.into_iter().filter(|bot| !bot.state.is_final()))
                 .filter(|agent| tree::asks_the_user_in(store, agent))
                 .map(|agent| agent.id),
         );
@@ -887,6 +902,7 @@ pub(crate) mod tests {
             reopens: false,
             images: None,
             gate_mode: GateMode::Auto,
+            pinned: false,
             launched_by: None,
             led: false,
             detached_from: None,

@@ -22,6 +22,12 @@ An event emitted while the daemon serves a request of another machine's client h
 field in `data`, `device`: the name of the member whose device signed the request
 (`docs/remote.md`, "Requests from another machine's clients").
 
+An event of a bot's compaction has one more field in `data`, `quiet: true`: its memory-first turn,
+its new session's first turn when it takes nothing but what the compaction gives it again, and
+the compaction's own events (`docs/bots.md`, "Its compaction"). It is stored, read by Flottille
+(the bot's `history` searches it), and never shown: `events.watch` does not stream it, and
+`agent.show` leaves it out.
+
 ## The events
 
 ### `daemon.started`
@@ -636,14 +642,53 @@ given again once it changes.
 
 ### `memory.cut`
 
-The cut of the memory's retention removed entries of a project (`docs/memory.md`, "On disk"): said
-once a cut, so that the window can say how many went.
+The cut of the memory's retention removed entries of a project or of a bot's own memory
+(`docs/memory.md`, "On disk"): said once a cut, so that the window can say how many went.
 
 | Field | |
 |---|---|
-| `project` | The project. |
+| `project` | The project; absent for a bot's own memory. |
+| `bot` | The bot whose own memory lost them; absent for a project. |
 | `aged` | How many went for being older than their days. |
 | `over_cap` | How many went for the project being above its entries. |
+
+### `bot.created`
+
+`{"bot", "name"}`: a bot was made (`docs/bots.md`). The first event of its conversation.
+
+### `bot.updated`
+
+`{"bot"}` (the bot, as `bot.show` gives it): its settings changed, or it is no longer the default
+one. `{"machine"}`: another machine's list of bots changed.
+
+### `bot.state`
+
+`{"bot", "state", "expression"}`: `working`, `at_rest` or `offline`, and the expression its face
+shows (`docs/protocol.md`, "The bot methods"). Said when either changes: a question of the bot's
+that comes or is answered changes the expression alone. Its conversation's events are an agent's
+(`agent.message`, `agent.turn_ended`…), their `agent` the bot's id.
+
+### `bot_task.changed`
+
+`{"bot", "agent", "task"}` (`agent` the bot's id, `task` as `bot.tasks` gives it): the bot added,
+moved, attached sessions to or reopened one of its tasks (`docs/bots.md`, "Its tasks").
+
+### `bot.task_card`, `bot.task_dropped`
+
+Two events of the bot's conversation, beside an agent's: `bot.task_card` `{"task", "title"}`, the
+task's card, posted once when work on it starts, which the window draws from the task as it is
+now; and `bot.task_dropped` `{"task", "title", "reason", "line"}`, the line that says it was
+dropped.
+
+### `bot.created_by`
+
+An event of the conversation of a bot another bot created (`docs/bots.md`, "The bots it
+creates"), its first: `{"by", "line"}`, the creator's name and the line that says it,
+`Created by Ada`. Nothing else records who created it.
+
+### `bot.removed`
+
+`{"bot"}`: the bot, its conversation and its settings are gone.
 
 ### `routine.changed`
 
@@ -1056,7 +1101,7 @@ compactor summarised it before the agent went on in a new session.
 | `before` | Flottille's only: the tokens of the context in use before, as the last `agent.usage` said. |
 | `after` | Flottille's only: the tokens of what the new session starts with (the brief, the summary and the messages kept), counted as 4 characters a token. |
 | `summary` | Flottille's only: the summary the compactor wrote, or the handoff the agent wrote; `null` when the agent's handoff is missing. |
-| `source` | Flottille's only: `compactor`, or `agent` when the agent wrote its own handoff (`summary = "agent"`). |
+| `source` | Flottille's only: `compactor`, `agent` when the agent wrote its own handoff (`summary = "agent"`), or `bot` for a bot's checkpoint (`docs/bots.md`, "Its compaction": the event is `quiet`, never shown). |
 | `missing` | `true` when the agent was asked for its handoff and it failed: the new session started from Flottille's state and the user's last message. Absent otherwise. |
 
 #### `agent.cache_expired`
@@ -1094,7 +1139,8 @@ session, and its CLI's own compaction stays. A failed handoff of an agent that w
 |---|---|
 | `agent` | |
 | `used` | The tokens of the context in use when it started, as the last `agent.usage` said: Flottille compacts by itself again only past this size plus a tenth of the window. |
-| `reason` | Why: the compactor failed or was silent, its summary was cut off by its length, tried to call a tool, or was not smaller than what it replaces. |
+| `reason` | Why: the compactor failed or was silent, its summary was cut off by its length, tried to call a tool, or was not smaller than what it replaces; a bot's memory-first turn ended otherwise than well, wrote no checkpoint, or its process died. |
+| `source` | `bot` for a bot's compaction (`quiet`, never shown); `agent` for a handoff; absent for the compactor's. |
 
 #### `agent.plan`, `agent.usage`, `agent.mode_changed`, `agent.options_changed`
 
@@ -1333,6 +1379,43 @@ after, whatever ended the turns between. No sign of activity.
 | `agent` | |
 | `upto` | The `seq` of the last `agent.asked` event the wake said: the questions past the wake's character budget, shown only as `[N more]`, count as said too, as requests do. |
 
+#### `agent.went_quiet`
+
+A session a bot leads ended a turn with neither a report nor a question, with nothing left to wait
+for, its count of idle turns at zero (`docs/bots.md`, "The sessions it launches"): the user's
+messages to it after this event are said to the bot if it goes idle again after its reminder. No
+sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+
+#### `agent.handoff_asked`
+
+The bot that leads a session, or any bot whose task it serves, stopped it before the work of the
+task was done (`docs/bots.md`, "A stopped task's handoff", #2077): the session is asked for its
+handoff in one more turn. Recorded on the session's own machine, which keeps where its handoff
+stands. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | The session. |
+| `pilot` | The bot that stopped it, by its id there: a bot of that machine, or its stand-in. |
+| `bot` | The bot's name. |
+| `tasks` | The tasks the handoff is for: `{"id", "title"}`, ids of the bot's machine. |
+| `at` | When it was asked. |
+
+#### `agent.handoff_ended`
+
+The session wrote its handoff (`report`, or its last message), or leaves none. No sign of
+activity.
+
+| Field | |
+|---|---|
+| `agent` | The session. |
+| `state` | `written` or `none`. |
+| `why` | Why there is none; `null` when written. |
+
 #### `agent.released`
 
 Its process was let go; the next message starts it again.
@@ -1387,6 +1470,16 @@ The user put the agent's session in Ask, Auto or Full (`agent.mode`, `docs/proto
 |---|---|
 | `agent` | |
 | `mode` | `ask`, `auto` or `full`. |
+
+#### `agent.pinned`
+
+The user pinned the session or unpinned it (`agent.pin`, `docs/protocol.md`): a pinned session is
+never ended for inactivity (`docs/design.md` §5.7). The window's row and Agents panel follow it.
+
+| Field | |
+|---|---|
+| `agent` | The session's root. |
+| `pinned` | `true` once pinned, `false` once unpinned. |
 
 #### `agent.options_pending`
 
@@ -1451,6 +1544,18 @@ lists it (`docs/cli.md`), and a pilot sees it with `events_since`.
 |---|---|
 | `agent` | |
 | `text` | Its report, masked. |
+
+#### `agent.told`
+
+A bot told the user something with `tell` (`docs/bots.md`, "What the user sees"): its message in
+its conversation, the only one its page shows by default, and a row of the notification centre
+(`told`, which the user's settings treat as a report). Its other events are its work.
+
+| Field | |
+|---|---|
+| `agent` | The bot's id. |
+| `text` | What it told, masked: Markdown. |
+| `fallback` | `true` when the bot left a message of the user's unanswered after its reminder: its turn's last message, told for it. Absent otherwise. |
 
 #### `agent.asked`
 
@@ -1550,11 +1655,12 @@ once, with that message.
 #### `agent.answered`
 
 A question of the agent may no longer wait: it took a message of the user (a root) or of its
-parent (a child) while a question of its waited, or its session was replaced or resumed while one
-did, or the user answered an ask from its card (`agent.answer`). It tells a client to read the
+parent (a child) while a question of its waited, or its session was replaced (but for a bot's
+compaction) or resumed while one did, or the user answered an ask from its card (`agent.answer`). It tells a client to read the
 root's open questions again (`agent.tree`, `questions`); it does not say which are open, the store
 does: an ask is answered once the root took a message of the user written after it (an answer from
-an ask's card answers that ask alone), and none asked before a replacement or a resume waits.
+an ask's card answers that ask alone), and none asked before a replacement or a resume waits, but
+across a bot's compaction (`questions_kept`).
 
 | Field | |
 |---|---|
@@ -1583,6 +1689,7 @@ A new session takes the agent's work on (`docs/agents.md`, "Replacement").
 | `epoch` | The new session's number, counted from 0 for the first. |
 | `reason` | Why, a sentence. |
 | `counted` | Whether it counts against the limit of replacements. |
+| `questions_kept` | `true` for a bot's compaction: its open questions stay open, and its new session waits on them (`docs/bots.md`, "Its compaction"). Absent otherwise. |
 
 #### `delivery.queued`
 
@@ -1817,5 +1924,5 @@ A subscription is over, once.
 | Field | |
 |---|---|
 | `agent`, `subscription` | |
-| `why` | `delivered` (the end of its target, with what it waited for of that read, or a wake's time, or the end of a followed run, was delivered; an event that leaves the target open is delivered and ends nothing), `expired` (the deadline the agent gave passed, said to the agent), `cancelled` (the agent's `unsubscribe`, the user's `subscription.cancel`, or a new subscription to the same target), `agent-ended` (its agent ended), `session-ended` (the session it followed ended or failed, said to the agent), `unavailable` (until #257, when a subscription held a watch of its own: the daemon could not watch its target again after a restart). Only the first two wake the agent. |
+| `why` | `delivered` (the end of its target, with what it waited for of that read, or a wake's time, or the end of a followed run, was delivered; an event that leaves the target open is delivered and ends nothing), `expired` (the deadline the agent gave passed, said to the agent), `cancelled` (the agent's `unsubscribe`, the user's `subscription.cancel`, or a new subscription to the same target), `agent-ended` (its agent ended), `session-ended` (the session it followed ended or failed, said to the agent), `handed` (it goes on for another agent: a session its bot stopped hands it to the bot, or to the bot's stand-in on the session's machine, which hands it to the next session of the task, #2077), `unavailable` (until #257, when a subscription held a watch of its own: the daemon could not watch its target again after a restart). Only the first two wake the agent. |
 

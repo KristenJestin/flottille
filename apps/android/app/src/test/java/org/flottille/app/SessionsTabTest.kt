@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -67,9 +68,10 @@ class SessionsTabTest {
         pilotMachine: String = if (pilot.isEmpty()) "" else machine,
         subject: Subject? = null,
         renamed: Boolean = false,
+        pinned: Boolean = false,
     ) = SessionRow(
         machine, agent, "Session $agent", state, last, waiting,
-        created = created, pilot = pilot, pilotMachine = pilotMachine, subject = subject, renamed = renamed,
+        created = created, pilot = pilot, pilotMachine = pilotMachine, subject = subject, renamed = renamed, pinned = pinned,
     )
 
     private fun joined(vararg projects: Project) = PhoneView(
@@ -594,5 +596,34 @@ class SessionsTabTest {
         assertTrue(words("SHOP-60").isEmpty())
         assertEquals(1, words("Export by month").size)
         assertEquals(1, words("SHOP-61").size)
+    }
+
+    @Test
+    fun a_pinned_row_shows_the_mark_and_unpinning_removes_it() {
+        fun pin(agent: String) = rule.onAllNodes(hasTestTag("pinned:server:$agent"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        fun view(pinned: Boolean) = joined(Project("alpha", listOf(session("a2", 200), session("a1", 100, pinned = pinned))))
+        val phone = FakePhone(view(pinned = true))
+        start(phone)
+        rule.waitForIdle()
+        // The pin follows the pinned row's words, said to a screen reader; the other row has none.
+        assertTrue(pin("a1"))
+        assertTrue(!pin("a2"))
+        rule.onNodeWithTag("pinned:server:a1", useUnmergedTree = true)
+            .assert(hasContentDescription("Stays open: never closed for inactivity"))
+
+        // Unpinned: the pin folds away and fades out, it does not vanish at once.
+        rule.mainClock.autoAdvance = false
+        phone.state.value = view(pinned = false)
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(60)
+        assertTrue(pin("a1"))
+        rule.mainClock.advanceTimeBy(1000)
+        assertTrue(!pin("a1"))
+
+        // Pinned again: it unfolds and fades in.
+        phone.state.value = view(pinned = true)
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(1000)
+        assertTrue(pin("a1"))
     }
 }

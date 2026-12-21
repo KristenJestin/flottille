@@ -13,8 +13,13 @@
 //! Flottille holds of the agent. The CLI's own compaction is then off where it can be, and a
 //! handoff that fails still starts a new session, from Flottille's state and the user's last
 //! message.
+//!
+//! A bot is compacted its own way (`bot`): at rest, after a turn of its own that files its memory
+//! and writes its checkpoint, and nothing of it is shown.
 
-use std::collections::HashMap;
+pub mod bot;
+
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -69,8 +74,8 @@ pub const MARGINS: std::ops::RangeInclusive<u64> = 1..=30;
 pub const MINIMUM: u64 = 50_000;
 /// The most the minimum size may be, in tokens.
 pub const MINIMUM_MAX: u64 = 1_000_000;
-/// The smallest maximum size, in tokens.
-pub const MAXIMUM_MIN: u64 = 20_000;
+/// The smallest maximum size, in tokens: a bot's ceiling has the same.
+pub const MAXIMUM_MIN: u64 = flottille_core::bot::CEILING_MIN;
 /// The margin, a share of the window in percent, by which the context must grow past the size a
 /// session started at, or the size at a failed compaction, before Flottille compacts by itself
 /// again: without it a session that starts past the threshold, or a compactor that fails, would
@@ -876,7 +881,14 @@ pub struct Live {
     /// The handoffs asked, by agent.
     handoffs: crate::locks::Lock<HashMap<String, Handoff>>,
     /// The agents whose turn Flottille cut to ask for their handoff.
-    cut: crate::locks::Lock<std::collections::HashSet<String>>,
+    cut: crate::locks::Lock<HashSet<String>>,
+    /// The memory-first turns asked of bots, by bot.
+    remembering: crate::locks::Lock<HashMap<String, Handoff>>,
+    /// The bots in a turn of their compaction's, which nobody sees: what they say and do is kept
+    /// and marked `quiet`.
+    quiet: crate::locks::Lock<HashSet<String>>,
+    /// The bots that compact as the daemon stops, once picked (`bot::picked_at_stop`).
+    at_stop: crate::locks::Lock<Option<Vec<String>>>,
 }
 
 /// A handoff asked of an agent: the message that asks it, and the context it had then.
@@ -894,6 +906,22 @@ enum Phase {
     Running,
     /// The agent writes its handoff: the message that asks for it is its only prompt.
     Handing,
+    /// A bot files its memory and writes its checkpoint: the message that asks for it is its only
+    /// prompt.
+    Remembering,
+}
+
+/// `data`, an event of the agent's, marked `quiet` while the agent is a bot in a turn of its
+/// compaction's: kept in the store, never shown (`agent.show`, the events a client follows).
+pub fn hush(daemon: &Daemon, agent: &str, data: &mut Value) {
+    if daemon.compactions.quiet.lock().unwrap().contains(agent) {
+        data["quiet"] = true.into();
+    }
+}
+
+/// Whether an event is one nobody is shown: a bot's compaction's.
+pub fn is_quiet(event: &Event) -> bool {
+    event.data["quiet"] == true
 }
 
 /// Whether the agent's prompts wait: its compaction is under way.
@@ -940,7 +968,7 @@ pub fn ask(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent) -> Result
     let in_turn = agent.state == AgentState::Working;
     let mut phases = daemon.compactions.phases.lock().unwrap();
     match phases.get(&agent.id) {
-        Some(Phase::Running | Phase::Handing) => {
+        Some(Phase::Running | Phase::Handing | Phase::Remembering) => {
             return Err(Failure::refused(
                 "a compaction runs for this agent already: its new session follows it",
             ));
@@ -973,6 +1001,11 @@ fn begin(daemon: &Arc<Daemon>, phases: &mut HashMap<String, Phase>, agent: &str,
 /// grew by a margin past the size its session started at or its last compaction failed at. Not
 /// while the compactor was picked and the user has not seen it said.
 pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
+    // Its end was the last of the turn's events.
+    daemon.compactions.quiet.lock().unwrap().remove(agent);
+    if crate::bots::is_bot(daemon, agent) {
+        return bot::turn_ended(daemon, agent);
+    }
     let asked = daemon
         .compactions
         .phases
@@ -981,7 +1014,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
         .get(agent)
         .copied();
     match asked {
-        Some(Phase::Running) => return,
+        Some(Phase::Running | Phase::Remembering) => return,
         Some(Phase::Handing) => return handed(daemon, agent),
         Some(Phase::Asked) => {}
         None => {
@@ -1110,11 +1143,17 @@ fn expiry(daemon: &Daemon, agent: &Agent, settings: &Settings) -> Option<u64> {
     if settings.compactor.as_ref().is_none_or(|c| c.picked) {
         return None;
     }
-    let lifetime = (providers::get(&agent.provider)?.cache_lifetime)();
     let (used, _) = usage(daemon, &agent.id)?;
     if used < settings.minimum || floor(daemon, &agent.id).is_some_and(|floor| used <= floor) {
         return None;
     }
+    cache_expires(daemon, agent)
+}
+
+/// When the agent's prompt cache expires, by the store's clock: none when the lifetime of its
+/// provider's cache is not established, or before its first turn ended.
+fn cache_expires(daemon: &Daemon, agent: &Agent) -> Option<u64> {
+    let lifetime = (providers::get(&agent.provider)?.cache_lifetime)();
     // Its last request is its last turn's.
     let last = daemon
         .read(|store| store.last_agent_events(&agent.id, "agent.turn_ended", 1))
@@ -1122,6 +1161,13 @@ fn expiry(daemon: &Daemon, agent: &Agent, settings: &Settings) -> Option<u64> {
         .into_iter()
         .next()?;
     expires_at(lifetime, last.at)
+}
+
+/// Whether `now` is within the margin before `expires`: the moment Flottille compacts an agent at
+/// rest, never once its cache expired (a machine that was off finds every cache cold, nothing
+/// would be saved).
+fn inside_margin(settings: &Settings, expires: u64, now: u64) -> bool {
+    expires.saturating_sub(settings.margin * 60_000) <= now && now < expires
 }
 
 /// When a cache written at `last` (ms) expires: none when its lifetime (s) is unknown.
@@ -1146,16 +1192,18 @@ pub fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64) {
     let Ok(settings) = settings(daemon) else {
         return;
     };
+    // A bot is compacted its own way, at the same moment.
+    if agent.role == crate::roles::BOT.name {
+        return bot::at_rest(daemon, agent, now, &settings);
+    }
     let Some(expires) = expiry(daemon, agent, &settings) else {
         return;
     };
     let queued = daemon
         .read(|store| store.deliveries(&agent.id, "queued"))
         .unwrap_or_default();
-    // Only while the cache is still warm: once expired the compaction saves nothing (the machine
-    // was off, the first sweep sees every cache cold), and the next message decides (`before_turn`).
-    let inside_margin = expires.saturating_sub(settings.margin * 60_000) <= now && now < expires;
-    if settings.before_expiry && queued.is_empty() && inside_margin {
+    // Once expired, the next message decides (`before_turn`).
+    if settings.before_expiry && queued.is_empty() && inside_margin(&settings, expires, now) {
         start(daemon, &agent.id);
         return;
     }
@@ -1181,12 +1229,13 @@ pub fn at_rest(daemon: &Arc<Daemon>, agent: &Agent, now: u64) {
 /// message's sender or the setting asks for it. The prompt waits for the new session.
 pub fn before_turn(daemon: &Arc<Daemon>, agent: &str) {
     let chosen = daemon.compactions.choices.lock().unwrap().remove(agent);
-    if daemon
-        .compactions
-        .phases
-        .lock()
-        .unwrap()
-        .contains_key(agent)
+    if crate::bots::is_bot(daemon, agent)
+        || daemon
+            .compactions
+            .phases
+            .lock()
+            .unwrap()
+            .contains_key(agent)
     {
         return;
     }
@@ -1386,6 +1435,7 @@ fn handed(daemon: &Arc<Daemon>, agent: &str) {
                     before: handoff.before,
                     by_agent: true,
                     interrupted: handoff.interrupted,
+                    digest: None,
                 })),
             );
         }
@@ -1435,6 +1485,7 @@ pub fn handoff_failed(daemon: &Daemon, agent: &str, reason: &str) -> Option<Comp
         before: handoff.before,
         by_agent: true,
         interrupted: handoff.interrupted,
+        digest: None,
     })
 }
 
@@ -1471,7 +1522,8 @@ pub fn reported(daemon: &Arc<Daemon>, agent: &str, used: u64, size: Option<u64>)
         .ok()
         .flatten()
         .is_some_and(|found| found.state == AgentState::Working);
-    if !working {
+    // A bot's turn is never cut: it is compacted at rest.
+    if !working || crate::bots::is_bot(daemon, agent) {
         return;
     }
     {
@@ -1510,6 +1562,9 @@ pub struct Compacted {
     pub by_agent: bool,
     /// Flottille cut the agent's turn to ask for it.
     pub interrupted: bool,
+    /// The digest of the memory built for the new session, in place of the one given at the
+    /// start: a bot's, built again at each compaction (`docs/memory.md`, "A bot's memory").
+    pub digest: Option<String>,
 }
 
 /// `agent.compacting`: the compaction began, `source` writing the summary (`compactor`, or the
@@ -1686,6 +1741,7 @@ async fn compact(daemon: &Arc<Daemon>, agent: &str) -> Result<Compacted, String>
         before,
         by_agent: false,
         interrupted: false,
+        digest: None,
     })
 }
 
@@ -1748,6 +1804,8 @@ impl Read {
                 self.previous = Some(text("summary"));
                 self.entries.clear();
             }
+            // A bot's turn of its compaction's: its memory, not its conversation.
+            _ if data["quiet"] == true => {}
             // The new session's first prompt holds the summary and the messages kept: they are
             // the previous summary's, not news.
             "agent.prompted"
@@ -1908,17 +1966,26 @@ fn state(daemon: &Daemon, agent: &flottille_core::agent::Agent, with_brief: bool
 /// of the size that compacts it (the threshold's share of its window, the maximum size), so that a
 /// new session never starts near it.
 pub fn kept_now(daemon: &Daemon, agent: &str, settings: &Settings) -> u64 {
-    let window = daemon
+    let compacts_at = compacts_at(window(daemon, agent), settings);
+    compacts_at.map_or(settings.kept, |at| settings.kept.min(at / 4))
+}
+
+/// The agent's context window at its last report, when known.
+fn window(daemon: &Daemon, agent: &str) -> Option<u64> {
+    daemon
         .read(|store| store.last_agent_events(agent, "agent.usage", 1))
         .ok()
         .and_then(|events| events.into_iter().next())
-        .and_then(|report| report.data["size"].as_u64());
-    let compacts_at = window
+        .and_then(|report| report.data["size"].as_u64())
+}
+
+/// The size that compacts an agent of `window`: the threshold's share of it, the maximum size.
+fn compacts_at(window: Option<u64>, settings: &Settings) -> Option<u64> {
+    window
         .map(|size| size * settings.threshold / 100)
         .into_iter()
         .chain(settings.maximum)
-        .min();
-    compacts_at.map_or(settings.kept, |at| settings.kept.min(at / 4))
+        .min()
 }
 
 /// What the new session is sent after the brief: the summary, then the latest messages word for
@@ -1926,7 +1993,9 @@ pub fn kept_now(daemon: &Daemon, agent: &str, settings: &Settings) -> u64 {
 /// handoff (or the user's last message when it failed) and what Flottille holds of it. Its size in
 /// tokens, with the brief's.
 pub fn resumed(daemon: &Daemon, agent: &str, compacted: &Compacted, kept: u64) -> (String, u64) {
+    let bot = crate::bots::is_bot(daemon, agent);
     let body = match (compacted.by_agent, &compacted.summary) {
+        (true, Some(checkpoint)) if bot => bot::body(daemon, agent, checkpoint, kept),
         (true, summary) => handed_body(daemon, agent, summary.as_deref(), compacted.interrupted),
         (false, summary) => {
             compactor_body(daemon, agent, summary.as_deref().unwrap_or_default(), kept)
@@ -2048,9 +2117,9 @@ pub fn fresh_body(
     )
 }
 
-/// `opening`, the summary framed as data when there is one, then the latest messages word for
-/// word, oldest first, as many as fit in `kept` tokens.
-fn body(daemon: &Daemon, agent: &str, opening: &str, summary: Option<&str>, kept: u64) -> String {
+/// The agent's latest messages since its last compaction, each under who said it, oldest first,
+/// as many as fit in `kept` tokens.
+fn latest(daemon: &Daemon, agent: &str, kept: u64) -> Vec<String> {
     let read = Read::of(daemon, agent).unwrap_or(Read {
         previous: None,
         entries: Vec::new(),
@@ -2066,6 +2135,13 @@ fn body(daemon: &Daemon, agent: &str, opening: &str, summary: Option<&str>, kept
         latest.push(format!("[{who}]\n{text}"));
     }
     latest.reverse();
+    latest
+}
+
+/// `opening`, the summary framed as data when there is one, then the latest messages word for
+/// word, oldest first, as many as fit in `kept` tokens.
+fn body(daemon: &Daemon, agent: &str, opening: &str, summary: Option<&str>, kept: u64) -> String {
+    let latest = latest(daemon, agent, kept);
     let mut body = opening.to_owned();
     if let Some(summary) = summary {
         body.push_str(&format!(

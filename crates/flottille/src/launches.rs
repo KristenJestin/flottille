@@ -52,6 +52,8 @@ pub struct Asked {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub role: String,
+    /// A bot's task the session serves, attached to it here once it is placed there.
+    pub task: Option<u64>,
 }
 
 type Done = Result<Outcome, Outcome>;
@@ -104,34 +106,54 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Starts what `caller` asked on the machine named `machine`, in a copy of its place there:
-/// refused at once when that machine cannot take it, answered at once with the agent it started
-/// there, or the request that waits for the user there.
-pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: Asked) -> Done {
+/// The machine named `machine` that an agent's call starts something on (a session, a bot), as
+/// the link to the user's machines: refused when it is this machine (`leave machine out to <verb>
+/// it here`) or one that runs no agent.
+pub(crate) async fn runner_named(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    verb: &str,
+) -> Result<Arc<crate::link::Remote>, String> {
     let remote = crate::link::remote_of(daemon)
-        .map_err(|_| refused("refused: this machine is linked to no other: remote is off"))?;
+        .map_err(|_| "refused: this machine is linked to no other: remote is off".to_owned())?;
     let (members, this) = {
         let remote = remote.clone();
         crate::timings::spawn_blocking(move || remote.members())
             .await
             .unwrap_or_else(|_| Err("the member list could not be read".to_owned()))
-            .map_err(|why| refused(format!("refused: {why}")))?
+            .map_err(|why| format!("refused: {why}"))?
     };
     if machine == this {
-        return Err(refused(format!(
-            "refused: {machine} is this machine: leave machine out to start it here"
-        )));
+        return Err(format!(
+            "refused: {machine} is this machine: leave machine out to {verb} it here"
+        ));
     }
     flottille_link::runs_agents(&members, machine, "agent.start")
-        .map_err(|why| refused(actioned(&why.to_string(), machine, &asked.provider)))?;
+        .map_err(|why| actioned(&why.to_string(), machine, ""))?;
+    Ok(remote)
+}
+
+/// Starts what `caller` asked on the machine named `machine`, in a copy of its place in `project`
+/// there (a bot's, the main checkout of the project it named): refused at once when that machine
+/// cannot take it, answered at once with the agent it started there, or the request that waits for
+/// the user there.
+pub async fn launch(
+    daemon: &Arc<Daemon>,
+    caller: &Agent,
+    project: &str,
+    machine: &str,
+    asked: Asked,
+) -> Done {
+    let remote = runner_named(daemon, machine, "start")
+        .await
+        .map_err(refused)?;
     let (link, key) = remote.link_to(machine).map_err(|why| {
         refused(format!(
             "refused: {}",
             actioned(&why, machine, &asked.provider)
         ))
     })?;
-    let project =
-        projects::load_project(daemon, &caller.project).map_err(|f| refused(f.message))?;
+    let project = projects::load_project(daemon, project).map_err(|f| refused(f.message))?;
     let child = asked.kind == LaunchKind::Child;
     let offers = remote.offers();
     let takes = |name: &str| {
@@ -220,6 +242,8 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
         copied: crate::travelled::copied(&project, &repositories),
         tools: crate::across::carried(daemon, caller),
         account: caller.account.clone(),
+        bot: crate::bots::carried(daemon, &caller.id),
+        task: asked.task,
     };
     let judged = remote
         .send(
@@ -278,6 +302,9 @@ pub async fn launch(daemon: &Arc<Daemon>, caller: &Agent, machine: &str, asked: 
     record.agent = placed["session"].as_str().map(str::to_owned);
     if let Some(session) = &record.agent {
         placing.named(session);
+        if let Some(task) = asked.task {
+            crate::bot_tasks::launched(daemon, &caller.id, task, session, Some(&record.machine));
+        }
     }
     while crate::across::playing_slow_call() {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1234,6 +1261,7 @@ async fn with_agent(
     // started here does: the caller, stood in for here.
     let led = launch.kind == "led";
     let caller = crate::across::pilot_stand_in(daemon, &launch, &asked.project, mode)?;
+    let stand_in = caller.clone();
     let (parent, pilot) = match child {
         true => (Some((caller, asked.depth)), None),
         false => (None, Some(caller)),
@@ -1263,6 +1291,10 @@ async fn with_agent(
     )
     .map_err(|failure| failure.message)?;
     launch.agent = Some(agent.id.clone());
+    // What the bot held here for its task since its last session was stopped is this one's.
+    if let (false, Some(task)) = (child, asked.task) {
+        crate::subscriptions::hand_to_session(daemon, &stand_in, task, &agent.id);
+    }
     if launch.state == "held" {
         let says: Vec<String> =
             serde_json::from_value(launch.asked["says"].clone()).unwrap_or_default();

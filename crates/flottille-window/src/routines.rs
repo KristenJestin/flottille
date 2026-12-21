@@ -49,6 +49,10 @@ pub struct Routine {
     pub made_by: Option<String>,
     /// The session that edited it last with the tool `routine`, named as `made_by` is.
     pub edited_by: Option<String>,
+    /// The bot that owns it, by its name; none for the user's own.
+    pub bot: Option<String>,
+    /// The id of the bot that owns it.
+    pub bot_id: Option<String>,
 }
 
 /// The event a routine runs on: its kind, and the fields of its kind (`docs/protocol.md`).
@@ -300,6 +304,11 @@ fn by(value: &Value) -> Option<String> {
         .map(|session| plain(&value["title"]).unwrap_or_else(|| format!("session {session}")))
 }
 
+/// Whether the routine's `key` (`made_by`, `edited_by`) names the bot that owns it.
+fn of_its_bot(value: &Value, key: &str) -> bool {
+    value["bot"]["id"].is_string() && value[key]["session"] == value["bot"]["id"]
+}
+
 /// A line of the agent's, with no control and no invisible character (a bidirectional override
 /// would make it read as another text).
 fn plain(value: &Value) -> Option<String> {
@@ -426,8 +435,13 @@ impl Routine {
             delayed: text(&value["delayed"]),
             unread: value["unread"].as_u64().unwrap_or_default(),
             last: Run::of(&value["last"]),
-            made_by: by(&value["made_by"]),
-            edited_by: by(&value["edited_by"]),
+            // The bot that owns it says who made it: its record is no session to name.
+            made_by: by(&value["made_by"]).filter(|_| !of_its_bot(value, "made_by")),
+            edited_by: by(&value["edited_by"]).filter(|_| !of_its_bot(value, "edited_by")),
+            bot: value["bot"]["id"]
+                .as_str()
+                .map(|id| plain(&value["bot"]["name"]).unwrap_or_else(|| format!("bot {id}"))),
+            bot_id: value["bot"]["id"].as_str().map(str::to_owned),
         })
     }
 

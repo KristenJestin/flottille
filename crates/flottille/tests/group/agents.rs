@@ -19,6 +19,42 @@ mod agent_runs_on;
 mod agents;
 #[path = "../approvals.rs"]
 mod approvals;
+#[path = "../bot_ceiling.rs"]
+mod bot_ceiling;
+#[path = "../bot_compaction.rs"]
+mod bot_compaction;
+#[path = "../bot_create.rs"]
+mod bot_create;
+#[path = "../bot_face.rs"]
+mod bot_face;
+#[path = "../bot_handoff.rs"]
+mod bot_handoff;
+#[path = "../bot_helpers.rs"]
+mod bot_helpers;
+#[path = "../bot_memory.rs"]
+mod bot_memory;
+#[path = "../bot_memory_cli.rs"]
+mod bot_memory_cli;
+#[path = "../bot_no_home.rs"]
+mod bot_no_home;
+#[path = "../bot_notebook.rs"]
+mod bot_notebook;
+#[path = "../bot_questions.rs"]
+mod bot_questions;
+#[path = "../bot_routines.rs"]
+mod bot_routines;
+#[path = "../bot_scope.rs"]
+mod bot_scope;
+#[path = "../bot_sessions.rs"]
+mod bot_sessions;
+#[path = "../bot_tasks.rs"]
+mod bot_tasks;
+#[path = "../bot_tell.rs"]
+mod bot_tell;
+#[path = "../bot_user_sessions.rs"]
+mod bot_user_sessions;
+#[path = "../bots.rs"]
+mod bots;
 #[path = "../bridge.rs"]
 mod bridge;
 #[path = "../claude.rs"]

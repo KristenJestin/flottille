@@ -32,13 +32,14 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 13] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 18] = [
     "instructions",
     crate::memory::digest::KIND,
     "brief",
     "launched",
     "resume",
     crate::compaction::HANDOFF_KIND,
+    crate::compaction::bot::KIND,
     "mode",
     "tools",
     "reminder",
@@ -46,6 +47,10 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 13] = [
     crate::quota::KIND,
     "workspace-base",
     "unfollowed",
+    crate::bot_tasks::STALE,
+    crate::bot_tell::REMINDER,
+    crate::bot_handoff::KIND,
+    crate::bots::NOTEBOOK_KIND,
 ];
 
 const MARK: &str = "[flottille:";
@@ -222,6 +227,7 @@ fn taken_of(daemon: &Daemon, ids: &[String]) -> Vec<(String, String)> {
 /// until no question of its is left unanswered (`tree::unanswered`): a message of the user
 /// written before a question does not answer it.
 fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
+    crate::bot_tell::took(daemon, agent, taken);
     let Ok(Some(found)) = daemon.read(|store| store.agent(agent)) else {
         return;
     };
@@ -240,15 +246,22 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
             .as_ref()
             .is_some_and(|pilot| crate::tree::written_by(id, pilot))
     };
+    // What a compaction gives a new session again is no news: it answers nothing.
     let answering = found.waiting_on_answer
-        && taken
-            .iter()
-            .any(|(k, id)| k == "parent" || k == "user" || (k == "session" && from_pilot(id)));
+        && taken.iter().any(|(k, id)| {
+            !flottille_core::prompt::is_replay(id)
+                && (k == "parent" || k == "user" || (k == "session" && from_pilot(id)))
+        });
     let open =
         |to| crate::tree::unanswered_to(daemon, agent, to).is_ok_and(|open| !open.is_empty());
     let still = answering && found.parent_here().is_none() && (open("user") || open("pilot"));
     let change = AgentChange {
-        quiet_turns: taken.iter().any(|(k, _)| k != "reminder").then_some(0),
+        quiet_turns: taken
+            .iter()
+            .any(|(k, _)| {
+                k != "reminder" && !crate::bot_sessions::counts_through(daemon, &found, k)
+            })
+            .then_some(0),
         waiting_on_answer: (answering && !still).then_some(false),
         ..AgentChange::default()
     };
@@ -550,9 +563,55 @@ pub struct Prompt {
     pub deliveries: Vec<String>,
 }
 
+impl Prompt {
+    /// This prompt, then `next`, as one: each delivery keeps its section, its pictures and what
+    /// was typed of it, in order.
+    pub fn then(mut self, next: Prompt) -> Prompt {
+        let at = self.text.len() + 2;
+        self.text = format!("{}\n\n{}", self.text, next.text);
+        self.places
+            .extend(next.places.into_iter().map(|place| place + at));
+        self.images.extend(next.images);
+        let typed = |typed: Value, count: usize| match typed {
+            Value::Null => vec![Value::Null; count],
+            Value::Array(typed) => typed,
+            other => vec![other],
+        };
+        if !(self.typed.is_null() && next.typed.is_null()) {
+            let mut all = typed(self.typed, self.deliveries.len());
+            all.extend(typed(next.typed, next.deliveries.len()));
+            self.typed = Value::Array(all);
+        }
+        self.deliveries.extend(next.deliveries);
+        self
+    }
+}
+
 /// The agent's queued deliveries as one prompt, taken: those that start a session first, then the
 /// others in their order. `None` when there is none, or the agent has ended.
 pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
+    take(daemon, agent, &[], None)
+}
+
+/// What waits for the agent, taken as `pump` does to join a prompt it took already, whose
+/// `images` count in the budget of the one prompt they make; only the deliveries of `kind` when
+/// given. The prompt taken already says whether the turn is quiet: what joins it never makes it
+/// so.
+pub fn pump_joining(
+    daemon: &Daemon,
+    agent: &str,
+    images: &[String],
+    kind: Option<&str>,
+) -> Option<Prompt> {
+    let quiet = crate::compaction::bot::is_quiet(daemon, agent);
+    let taken = take(daemon, agent, images, kind);
+    if !quiet {
+        crate::compaction::bot::not_quiet(daemon, agent);
+    }
+    taken
+}
+
+fn take(daemon: &Daemon, agent: &str, before: &[String], kind: Option<&str>) -> Option<Prompt> {
     // Its conversation is being summarised: what comes waits for the new session.
     if crate::compaction::holding(daemon, agent) {
         return None;
@@ -572,12 +631,16 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
     // The first message by its id: a root's is the user's (`user`), as any message of theirs.
     // The digest of the memory goes just before it.
     let first = format!("brief-{agent}-");
+    // A bot reads the user's messages ahead of every other that waits for it (`docs/bots.md`,
+    // "What the user sees").
+    let user_first = crate::bots::is_bot(daemon, agent);
     let rank = |d: &Delivery| match d.kind.as_str() {
         "instructions" => 0,
         _ if crate::memory::digest::is_digest(agent, &d.id) => 1,
         _ if d.id.starts_with(&first) => 2,
         "resume" => 3,
-        _ => 4,
+        approval::USER if user_first => 4,
+        _ => 5,
     };
     queued.sort_by_key(rank);
     // Asked for its handoff: that message is the whole prompt, and the others wait for the new
@@ -585,13 +648,23 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
     if crate::compaction::handing(daemon, agent) {
         queued.retain(|d| d.kind == crate::compaction::HANDOFF_KIND);
     }
+    // A bot asked to file its memory: the same, with its notebook given at a start, which that
+    // turn brings up to date.
+    if crate::compaction::bot::remembering(daemon, agent) {
+        queued.retain(|d| {
+            d.kind == crate::compaction::bot::KIND || d.kind == crate::bots::NOTEBOOK_KIND
+        });
+    }
+    if let Some(kind) = kind {
+        queued.retain(|d| d.kind == kind);
+    }
     // A message sent now is the whole prompt (after what starts a session): the others wait for
     // the next one, in their order.
     if queued.iter().any(|d| d.urgency == approval::REDIRECT) {
         queued.retain(|d| d.urgency == approval::REDIRECT || rank(d) < 4);
     }
     daemon.notes.unpin(agent);
-    queued.truncate(fitting_images(daemon, agent, &queued));
+    queued.truncate(fitting_images(daemon, agent, before, &queued));
     let ids: Vec<String> = queued.iter().map(|d| d.id.clone()).collect();
     let moved = daemon
         .write(|store| store.move_deliveries(agent, &ids, "queued", "sending", "prompt"))
@@ -604,6 +677,7 @@ pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
         .iter()
         .map(|d| (d.kind.clone(), d.id.clone()))
         .collect();
+    crate::compaction::bot::taking(daemon, &found, &kinds);
     took(daemon, agent, &kinds);
     let typed = if taken.iter().any(|d| d.typed.is_some()) {
         taken
@@ -672,18 +746,21 @@ pub use flottille_core::images::{MAX_IMAGE_BYTES, MAX_IMAGES};
 pub const MAX_PROMPT_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// How many of the queued deliveries, in order, one prompt takes without more than `MAX_IMAGES`
-/// images or `MAX_PROMPT_IMAGE_BYTES` bytes of them; at least one.
-fn fitting_images(daemon: &Daemon, agent: &str, queued: &[Delivery]) -> usize {
-    let (mut count, mut bytes) = (0, 0);
-    for (at, delivery) in queued.iter().enumerate() {
-        let size: u64 = delivery
-            .images
+/// images or `MAX_PROMPT_IMAGE_BYTES` bytes of them, `before` (what it holds already) counted; at
+/// least one when it holds nothing yet.
+fn fitting_images(daemon: &Daemon, agent: &str, before: &[String], queued: &[Delivery]) -> usize {
+    let size = |images: &[String]| -> u64 {
+        images
             .iter()
             .map(|name| {
                 std::fs::metadata(daemon.paths.images(agent).join(name)).map_or(0, |m| m.len())
             })
-            .sum();
-        if at > 0
+            .sum()
+    };
+    let (mut count, mut bytes) = (before.len(), size(before));
+    for (at, delivery) in queued.iter().enumerate() {
+        let size = size(&delivery.images);
+        if (at > 0 || !before.is_empty())
             && (count + delivery.images.len() > MAX_IMAGES || bytes + size > MAX_PROMPT_IMAGE_BYTES)
         {
             return at;
@@ -764,6 +841,38 @@ pub fn fall_back(daemon: &Daemon) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_then_another_keeps_each_deliverys_section_picture_and_typed_text() {
+        let notebook = Prompt {
+            text: "[flottille:notebook]\nWaiting for #12.".into(),
+            images: Vec::new(),
+            places: Vec::new(),
+            typed: Value::Null,
+            deliveries: vec!["notebook-b1-1-replay".into()],
+        };
+        let text = "[flottille:user]\nlook [Image 1: a.png]";
+        let woke = Prompt {
+            text: text.into(),
+            images: vec!["a.png".into()],
+            places: vec![text.len()],
+            typed: json!([{"text": "/look", "commands": ["look"]}]),
+            deliveries: vec!["user-1".into()],
+        };
+
+        let both = notebook.then(woke);
+
+        assert!(both.text[..both.places[0]].ends_with("[Image 1: a.png]"));
+        assert_eq!(both.images, ["a.png"]);
+        assert_eq!(both.deliveries, ["notebook-b1-1-replay", "user-1"]);
+        assert_eq!(
+            both.typed,
+            json!([null, {"text": "/look", "commands": ["look"]}])
+        );
+        let sections = flottille_core::prompt::sections(&both.text);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].0, "notebook");
+    }
 
     fn paths_in(dir: &std::path::Path) -> Paths {
         Paths {

@@ -52,6 +52,11 @@ with `flottille daemon: watchdog:`:
 
 When it answers again, it says so, and it would report the next time it is stuck.
 
+A daemon stuck while a thread waits for a lock it holds itself (the line `it waits for itself`
+of the named locks) never answers again: the watchdog says so, then ends it with the processes
+it ran, as `daemon stop` ends one that does not answer, so that the next command starts a new
+one (#2102).
+
 The gate's verdict on an agent's call (`mcp::judged_off`) is made on the blocking pool, off the
 runtime's thread: it reads the file system (a folder walked for a secret, paths resolved), and
 asks git whether a branch is pushed, 5 s at most (`PUSHED_WAIT`), a git that does not answer
@@ -88,7 +93,15 @@ cannot refuse a client an agent started, so the command refuses itself (`refused
 started by an agent; it does not end the daemon`), and one whose ancestry cannot be read counts as
 such a client. One that answered is stopping its agents, one after
 another and up to 4 s each, so it is given 30 s more and 5 s for each process it runs before it is
-ended in turn.
+ended in turn, and 90 s more when it said its bots compact first (`compacting`).
+
+The order of a stop: the socket goes, the link closes, the daemon takes nothing more (its
+connections, sweep, routines and hub session end), every agent but the bots picked to compact is stopped, with the
+runs and the extensions, and it says `daemon.stopping` (after their `run.ended`); then those bots
+compact, together, 90 s in all at most, the MCP server
+serving them alone (any other caller is answered "Flottille is stopping"), while
+`daemon.finishing` tells a client to wait; a second `SIGTERM` or `SIGINT` cuts it at once. Then the
+bots are stopped and the daemon exits.
 
 Ending it: the daemon and the processes below it that are its own, those of its session (its
 agents and their process groups) and of the sessions it started (runs, setup steps, probes), are

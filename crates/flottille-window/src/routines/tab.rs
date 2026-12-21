@@ -122,6 +122,9 @@ pub struct RoutinesTab {
     /// A notification's run to open once the list read after it came: the run's session, its
     /// routine's name, and the read that settles it.
     waiting: Option<(String, String, u64)>,
+    /// The bot whose routines alone the list shows, by its id and its name: its menu's Routines
+    /// asks it (#2042); Show all, or the list opened from elsewhere, shows them all again.
+    only: Option<(String, String)>,
 }
 
 impl RoutinesTab {
@@ -166,6 +169,7 @@ impl RoutinesTab {
             branch: None,
             report: None,
             waiting: None,
+            only: None,
         }
     }
 
@@ -374,7 +378,32 @@ impl RoutinesTab {
     /// Shows the list of the project's routines, read again: the project's group in the sidebar
     /// opens it (#1893).
     pub fn show_list(&mut self, cx: &mut Context<Self>) {
+        self.only = None;
         self.at = Where::List;
+        self.status = None;
+        self.read(cx);
+        cx.notify();
+    }
+
+    /// Shows the list with only the routines the bot `id`, named `name`, owns, read again: its
+    /// menu asks it.
+    pub fn show_only(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        self.only = Some((id.to_owned(), name.to_owned()));
+        self.at = Where::List;
+        self.status = None;
+        self.read(cx);
+        cx.notify();
+    }
+
+    /// Shows every routine of the project again.
+    fn show_all(&mut self, cx: &mut Context<Self>) {
+        self.only = None;
+        cx.notify();
+    }
+
+    /// Opens the page of the routine `id`, the list read again first: a bot's settings ask it.
+    pub fn show_routine(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.at = Where::Routine(id.to_owned());
         self.status = None;
         self.read(cx);
         cx.notify();
@@ -693,7 +722,16 @@ impl RoutinesTab {
     }
 
     fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let routines: Vec<Routine> = self.routines().to_vec();
+        let only = self.only.clone();
+        let routines: Vec<Routine> = self
+            .routines()
+            .iter()
+            .filter(|routine| {
+                only.as_ref()
+                    .is_none_or(|(id, _)| routine.bot_id.as_deref() == Some(id.as_str()))
+            })
+            .cloned()
+            .collect();
         let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
         self.rows
             .sync(routines.iter().map(|r| (r.id.clone(), ())), now, reduce);
@@ -735,7 +773,50 @@ impl RoutinesTab {
             _ => None,
         };
         let p = palette(cx);
+        // Whose routines alone are shown, and Show all: it unfolds with the filter and folds away
+        // without it.
+        let shows_all = cx.entity().downgrade();
+        let only_line = presence_of(
+            "routines-only-block",
+            only.map(|(_, name)| SharedString::from(name)),
+            move |bot| {
+                let said = SharedString::from(format!("{bot}'s routines"));
+                let shows_all = shows_all.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_size(px(12.5))
+                    .child(
+                        div()
+                            .id("routines-only")
+                            .aria_label(said.clone())
+                            .text_color(p.mute)
+                            .child(said)
+                            .test_support(),
+                    )
+                    .child(
+                        div()
+                            .id("routines-show-all")
+                            .aria_label("Show all")
+                            .child(hoverable(
+                                div()
+                                    .id("routines-show-all-link")
+                                    .cursor_pointer()
+                                    .child("Show all")
+                                    .on_click(move |_, _, cx| {
+                                        shows_all.update(cx, |tab, cx| tab.show_all(cx)).ok();
+                                    }),
+                                move |d, hover| d.text_color(mix(p.acc, p.text, hover)),
+                            ))
+                            .test_support(),
+                    )
+                    .into_any_element()
+            },
+        )
+        .space(space::MD);
         let content = stack(space::MD)
+            .child(only_line)
             .child(
                 presence("routines-none-block", empty && failed.is_none(), none).space(space::MD),
             )
@@ -864,19 +945,36 @@ impl RoutinesTab {
         // An agent's routine says whose it is, and which agent changed it last: the user reads it
         // as theirs to keep or remove. Either line unfolds when an agent's write brings it in.
         let routine_id = routine.id.clone();
-        let by = |id: &'static str, label: &'static str, title: Option<String>| {
+        let by = |id: &'static str, glyph: Icon, label: &'static str, title: Option<String>| {
             // The routine's own: another routine's page never carries this line's last text
             // while it folds.
             let block = ElementId::Name(format!("{id}-{routine_id}-block").into());
             presence_of(block, title.map(SharedString::from), move |title| {
-                LabelledLine::new(id, Icon::Edit, label, title.clone())
+                LabelledLine::new(id, glyph, label, title.clone())
                     .child(title)
                     .into_any_element()
             })
             .space(LINE_GAP)
         };
-        let made_by = by("routine-made-by", "Made by", routine.made_by.clone());
-        let edited_by = by("routine-edited-by", "Edited by", routine.edited_by.clone());
+        // Its bot holds it: the key of who owns it, not the pen of who wrote it.
+        let owned_by = by(
+            "routine-owned-by",
+            Icon::Key,
+            "Owned by",
+            routine.bot.clone(),
+        );
+        let made_by = by(
+            "routine-made-by",
+            Icon::Edit,
+            "Made by",
+            routine.made_by.clone(),
+        );
+        let edited_by = by(
+            "routine-edited-by",
+            Icon::Edit,
+            "Edited by",
+            routine.edited_by.clone(),
+        );
         let facts = stack(LINE_GAP)
             .child(fact(
                 "routine-trigger",
@@ -910,6 +1008,7 @@ impl RoutinesTab {
                     _ => "When it has something to say".to_owned(),
                 },
             ))
+            .child(owned_by)
             .child(made_by)
             .child(edited_by);
         let prompt = div()

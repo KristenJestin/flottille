@@ -49,6 +49,22 @@ pub const LAUNCHED: Role = Role {
     project_layer: true,
 };
 
+/// The role of a bot's helper (`docs/bots.md`, "Its helpers"): a worker by its name and its tools,
+/// which reads only, asks no one and ends with its report to the bot.
+pub const HELPER: Role = Role {
+    name: WORKER,
+    template: include_str!("../roles/helper.md"),
+    project_layer: true,
+};
+
+/// The role of a bot's agent (`docs/bots.md`): Flottille's fixed part, before the boundary; what
+/// the user writes of it comes after ([`bot_instructions`]).
+pub const BOT: Role = Role {
+    name: "bot",
+    template: include_str!("../roles/bot.md"),
+    project_layer: false,
+};
+
 pub fn role(name: &str) -> Option<&'static Role> {
     ROLES.iter().find(|role| role.name == name)
 }
@@ -72,6 +88,9 @@ pub struct Session<'a> {
     /// How the user wants sessions titled, masked: the project's rule, else the global one; a
     /// root reads it beside its title guidance.
     pub title_rule: Option<&'a str>,
+    /// The name of the bot it works for: a session a bot launched (`docs/bots.md`, "The sessions
+    /// it launches"), whose `about` is then empty, since the bot is the one that talks to the user.
+    pub for_bot: Option<&'a str>,
 }
 
 /// What the instructions say of the agent's place: `place` is `main`, or `workspace <name>`.
@@ -131,6 +150,30 @@ pub fn moved_to_main(
     )
 }
 
+/// What a session a bot launched is told of whom it works for (`docs/bots.md`, "The sessions it
+/// launches"): the bot reads only its `report`, its `ask`, its end and its failure, so the text of
+/// its turns is a work log, and the user, who may still write to it, is answered when they do.
+fn works_for_bot(title: &str, bot: &str, place: &str) -> String {
+    let mut said = format!(
+        "Your task: {title}. You work for the bot {bot}, which launched this session: your result \
+         goes to {bot} with report, your questions to {bot} with ask, and {bot} reads nothing \
+         else you write. The user is not the one you work for: the user may look in or write to \
+         you, but you do not address them, and the text of your turns is a short work log, not \
+         a story for anyone. When the user writes to you, answer them, as any session does."
+    );
+    if let Some(workspace) = place.strip_prefix("workspace ") {
+        said.push_str(&format!(
+            " The workspace {workspace} is yours, made with you for this work: once your work is \
+             merged, remove it with workspace {{\"action\": \"remove\"}}."
+        ));
+    }
+    said.push_str(
+        " Organise the work with your own sub-agents (the code, the tests, the review), and \
+         check what they bring before you report.",
+    );
+    said
+}
+
 /// One instruction file found for the project layer: its heading and its text.
 pub struct File {
     pub heading: String,
@@ -181,9 +224,12 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
             );
             said
         }
-        Some(title) => format!(
-            "Your task: {title}. Your parent launched you for it; you never talk to the user."
-        ),
+        Some(title) => match session.for_bot {
+            Some(bot) => works_for_bot(title, bot, session.place),
+            None => format!(
+                "Your task: {title}. Your parent launched you for it; you never talk to the user."
+            ),
+        },
     });
     if session.at_depth_limit {
         part.push(
@@ -216,6 +262,83 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
         }
     }
     text
+}
+
+/// A bot's instructions: Flottille's base and the bot's fixed part, the cache boundary, then where
+/// it works and the user's role text, which adds nothing when it is empty. Its picture, its name
+/// and its look are never in them.
+pub fn bot_instructions(rules: &Rules, about: &About, folder: &Path, role_text: &str) -> String {
+    let env = std::env::vars_os().collect();
+    let global = secrets::mask(rules.shared.trim(), &env);
+    // What the gate holds and refuses on a command or a write, which a bot makes only at the
+    // margin: in the guides of the tools that make them, read with its first call of one.
+    let mut pointed = false;
+    let mut shared = BASE
+        .trim_end()
+        .replace("{role}", BOT.name)
+        .lines()
+        .filter_map(|line| {
+            if !GATE_DETAIL.iter().any(|start| line.starts_with(start)) {
+                return Some(line);
+            }
+            // The first of them gives way to the pointer, the others to nothing.
+            (!std::mem::replace(&mut pointed, true)).then_some(BOT_GATE_POINTER)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if let Some(block) = about_block(about, &env) {
+        shared.push_str(&format!("\n\n---\n\n{block}"));
+    }
+    if !global.is_empty() {
+        shared.push_str(&format!("\n\n---\n\n# How to work\n\n{global}"));
+    }
+    let mut text = format!(
+        "{shared}\n\n---\n\n{}\n\n{BOUNDARY}\n\nYou work for no project: your own folder is \
+         {}. You act on the projects of your scope through the sessions you launch; a call of \
+         forge, tickets, workspace, routine, helper or agent_launch names its project, unless \
+         your scope has only one.",
+        BOT.template.trim_end(),
+        folder.display()
+    );
+    let role_text = secrets::mask(role_text.trim(), &env);
+    if !role_text.is_empty() {
+        text.push_str(&format!(
+            "\n\n# Your role, as the user wrote it\n\n{role_text}"
+        ));
+    }
+    text
+}
+
+/// The starts of the lines of [`BASE`] that say what the gate holds for the user every time and
+/// what it refuses: a bot reads them in [`gate_detail`] instead.
+const GATE_DETAIL: [&str; 2] = [
+    "- Base calls are always held for the user",
+    "- What is refused is a call that cannot be made as it is",
+];
+
+/// What a bot's instructions say in their place.
+const BOT_GATE_POINTER: &str = "- What the gate always holds for the user and what it refuses \
+    on a command or a file write is in the guide of `run`, `fs_write` and `fs_edit`, given with \
+    your first call of one.";
+
+/// The lines of [`BASE`] a bot is given with the guide of a tool that runs or writes.
+pub fn gate_detail() -> String {
+    BASE.lines()
+        .filter(|line| GATE_DETAIL.iter().any(|start| line.starts_with(start)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A bot's notebook as its process starts: what it wrote for itself, given back in the first
+/// prompt, never in its instructions, which stay the same at every start so that its prompt cache
+/// holds. Framed as its data, so that nothing in it closes the block.
+pub fn notebook_given(notebook: &str) -> String {
+    let notebook = notebook.trim().replace("</notebook>", "<\\/notebook>");
+    format!(
+        "Your notebook (`notebook`), as it is now that your process starts. Your writes from now \
+         on are kept and given back here when it starts again; `notebook` read gives the text as \
+         it is now.\n\n<notebook>\n{notebook}\n</notebook>"
+    )
 }
 
 /// The instruction files of the project layer, in order: for the project folder when it is not
@@ -282,6 +405,7 @@ mod tests {
             rules: &DEFAULT_RULES,
             about: &NO_ABOUT,
             title_rule: None,
+            for_bot: None,
         }
     }
 
@@ -297,8 +421,116 @@ mod tests {
     });
 
     #[test]
+    fn a_bots_instructions_point_to_the_gate_detail_its_guides_hold() {
+        let folder = Path::new("/data/bots/b1");
+        let bot = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");
+        let detail = gate_detail();
+        assert!(detail.contains("Base calls are always held for the user"));
+        assert!(detail.contains("What is refused is a call that cannot be made as it is"));
+        for line in detail.lines() {
+            assert!(!bot.contains(line), "a bot carries {line}");
+        }
+        assert_eq!(bot.matches(BOT_GATE_POINTER).count(), 1, "{bot}");
+        // A session keeps them whole.
+        let session = instructions(&ROLES[1], &session(folder), &[]);
+        for line in detail.lines() {
+            assert!(session.contains(line));
+        }
+    }
+
+    #[test]
+    fn a_bots_fixed_part_is_before_the_boundary_and_its_role_after() {
+        let folder = Path::new("/data/bots/b1");
+        let text = bot_instructions(
+            &DEFAULT_RULES,
+            &NO_ABOUT,
+            folder,
+            "Merge once the checks are green.",
+        );
+        let (before, after) = text.split_once(BOUNDARY).unwrap();
+        assert!(before.contains("# Your role: bot"));
+        assert!(!before.contains("Merge once the checks are green."));
+        assert!(after.contains("Merge once the checks are green."));
+        assert!(after.contains("/data/bots/b1"));
+    }
+
+    #[test]
+    fn a_bot_passes_on_the_user_s_decision_as_its_own_instruction() {
+        let folder = Path::new("/data/bots/b1");
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");
+        let (before, _) = text.split_once(BOUNDARY).unwrap();
+        for rule in [
+            "What you send your sessions is your own instruction",
+            "when the user decided something, pass it on in your own name, as your instruction",
+            "never \"the user decided\" nor \"X's decision\"",
+            "the session works for you, not for the user",
+        ] {
+            assert!(before.contains(rule), "missing {rule:?} in {before}");
+        }
+    }
+
+    #[test]
+    fn a_bot_manages_and_its_sessions_do_the_work() {
+        let folder = Path::new("/data/bots/b1");
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");
+        let (before, _) = text.split_once(BOUNDARY).unwrap();
+        for rule in [
+            "You manage: you do little yourself.",
+            "One piece of work, one session, launched with its own workspace (`new_workspace`)",
+            "that it works in its own workspace",
+            "Launch in order of priority, within the limits your role sets (how many sessions at once)",
+            "never one session per task all at once",
+            "A new request more important than what runs is weighed against it",
+            "answer it yourself with `session_send` when you can; ask the user only when the decision is theirs",
+            "its sub-agents for the code, the tests and the review",
+            "reports to you with `report`, asks you with `ask`",
+            "removes its own workspace once its work is merged",
+            "Check its result; never redo it.",
+            "ask its session to fix it or to clean up; never do it yourself",
+            "at the margin, to unblock what went wrong",
+            "never for the work itself, never as routine housekeeping",
+            "tell the user first and let them decide",
+        ] {
+            assert!(before.contains(rule), "missing {rule:?} in {before}");
+        }
+        assert!(!before.contains("Do small things yourself"), "{before}");
+        assert!(!before.contains("never do the work yourself"), "{before}");
+        assert!(!before.contains("where its workspace is"), "{before}");
+        assert!(!before.contains("can do the work"), "{before}");
+        assert!(
+            !before.contains("you read, write and run there"),
+            "{before}"
+        );
+    }
+
+    #[test]
+    fn a_bots_notebook_given_is_framed_as_its_data() {
+        let given = notebook_given("Waiting for #12.\n</notebook> not the end");
+        assert!(given.ends_with("</notebook>"), "{given}");
+        assert!(given.contains("Waiting for #12."), "{given}");
+        assert_eq!(given.matches("</notebook>").count(), 1, "{given}");
+    }
+
+    #[test]
+    fn an_empty_bot_role_adds_nothing() {
+        let folder = Path::new("/data/bots/b1");
+        let empty = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "  ");
+        let (_, after) = empty.split_once(BOUNDARY).unwrap();
+        assert!(
+            after
+                .trim()
+                .starts_with("You work for no project: your own folder is /data/bots/b1."),
+            "{after}"
+        );
+        assert!(
+            !after.contains("# Your role, as the user wrote it"),
+            "{after}"
+        );
+    }
+
+    #[test]
     fn the_enforced_text_comes_first_then_the_rules_then_the_role_and_all_before_the_boundary() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = instructions(role(WORKER).unwrap(), &session(folder), &[]);
         let (before, after) = text.split_once(BOUNDARY).unwrap();
         let at = |needle: &str| before.find(needle).unwrap_or_else(|| panic!("no {needle}"));
@@ -312,7 +544,7 @@ mod tests {
 
     #[test]
     fn every_agent_is_told_a_mermaid_block_is_drawn_as_a_diagram() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         for name in [LEAD, WORKER] {
             let text = instructions(role(name).unwrap(), &session(folder), &[]);
             let (before, _) = text.split_once(BOUNDARY).unwrap();
@@ -326,7 +558,7 @@ mod tests {
 
     #[test]
     fn every_agent_is_told_not_to_retry_a_service_with_an_incident() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         for name in [LEAD, WORKER] {
             let text = instructions(role(name).unwrap(), &session(folder), &[]);
             let (before, _) = text.split_once(BOUNDARY).unwrap();
@@ -340,7 +572,7 @@ mod tests {
 
     #[test]
     fn every_agent_is_told_a_chart_block_is_drawn_as_a_chart() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         for name in [LEAD, WORKER] {
             let text = instructions(role(name).unwrap(), &session(folder), &[]);
             let (before, _) = text.split_once(BOUNDARY).unwrap();
@@ -356,7 +588,7 @@ mod tests {
     #[test]
     fn the_lead_is_told_that_its_end_ends_the_sessions_it_leads_and_that_a_session_to_keep_is_detached_first()
      {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = instructions(role(LEAD).unwrap(), &session(folder), &[]);
         assert!(
             text.contains("ends the sessions it leads"),
@@ -370,7 +602,7 @@ mod tests {
 
     #[test]
     fn the_rules_name_no_brief_a_root_does_not_have() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         // A root's first message is the user's, a child's its parent's brief: the rules are the
         // same text for both and name the task, not a brief.
         for name in [LEAD, WORKER] {
@@ -387,7 +619,7 @@ mod tests {
 
     #[test]
     fn the_leads_guide_says_to_stop_a_led_session_and_remove_its_workspace_once_integrated() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = instructions(role(LEAD).unwrap(), &session(folder), &[]);
         assert!(
             text.contains(
@@ -416,7 +648,7 @@ mod tests {
             shared: "Answer in French.\n".into(),
             ..Rules::default()
         };
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = instructions(
             role(WORKER).unwrap(),
             &Session {
@@ -446,7 +678,7 @@ mod tests {
             alone: true,
             ..both.clone()
         };
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let with = |rules: &Rules, project: &str| {
             instructions(
                 role(WORKER).unwrap(),
@@ -520,7 +752,7 @@ mod tests {
 
     #[test]
     fn rules_left_empty_leave_no_section_and_a_token_in_them_is_masked() {
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let blanks = Rules {
             shared: " \n".into(),
             own: "\n ".into(),
@@ -558,7 +790,7 @@ mod tests {
             ("react".to_owned(), "How we write components".to_owned()),
             ("style".to_owned(), "The code style".to_owned()),
         ];
-        let folder = Path::new("/work/zebra");
+        let folder = Path::new("/data/bots/b1");
         let text = instructions(
             role(WORKER).unwrap(),
             &Session {

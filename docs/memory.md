@@ -357,7 +357,9 @@ judgement or a compaction is.
 **When.** The notes of one turn of one agent are filed together **at that turn's end**: one batch,
 one run of the writer, never one per note. A turn that noted nothing starts nothing. Batches run
 one at a time per project, in the order their turns ended, so that two batches never file the same
-thing twice; batches of different projects may run side by side, two at most.
+thing twice; batches of different projects may run side by side, two at most. The notes of a turn
+a daemon's stop cut, never said to end, are filed at its next start, still one agent's per run: a
+bot's notes and a session's are never filed together.
 
 **A run.** A fresh session of the writer's provider, one process, stopped after its batch or after
 **5 minutes** (D18, to confirm). It is given, as data in a block of its own, every `<` escaped:
@@ -652,6 +654,78 @@ confirm)**:
 - **Nothing in the memory grants anything.** The gate reads no entry: a decision that says "pushes
   to main are fine" changes nothing a push needs, and a call an entry led to is judged as any call.
 
+## A bot's memory
+
+A bot (`docs/bots.md`) works across projects for months. Its memory is built on the one above, and
+there are **three kinds of memory**, each with one role (#1967):
+
+1. **A project's memory**, shared by everything that works on the project, sessions and bots alike:
+   a bot reads it, and what the sessions learn serves the bot. Nothing of a bot's notes is filed
+   there (#2065); how a bot's knowledge could serve a project's sessions is an open question, to be
+   designed later.
+2. **The global memory**, read by every session and every bot, as above.
+3. **The bot's own memory**: how that bot works for the user (how the user wants a thing done, even
+   in a project, where things are, how it reports, what it may do alone, its habits). Only that bot
+   reads it: no other bot and no session, in any recall, with any argument. Its entries are of the
+   scope `bot`, of no project, kept on the bot's machine and never sent to the hub; their ids are
+   `M-<n>`, as a project's. Removing the bot removes them; a project's memory stays as it is.
+
+The bot's notebook stays apart: it is its working state, not memory (`docs/bots.md`, "Its
+notebook").
+
+- **Where a note goes** (#2065). A bot notes as any agent does (`memory note`), and the memory writer
+  files it: a batch of a bot's notes says so, and each note goes to **the bot's own memory**
+  (`scope: "bot"`, the default of a bot's batch), even one that names a project: a bot told how the
+  user wants a project's wiki written (in French, rewritten rather than copied, a draft until
+  validated) and where its repository is keeps all of it as its own, since it is how it works for
+  the user. Only what holds for the user anywhere may go to the global memory, by its rule; a
+  write of a bot's note with `scope: "project"` is refused. When in doubt, it is the bot's own. In
+  a bot's batch the writer's `recall` and `show` read the bot's own memory alone, so a note of the
+  bot is judged a duplicate only of what the bot keeps, never dropped for a project's entry. An
+  entry of the bot's own has no files; the writer's search, updates, replacements and links stay
+  within it.
+- **What a bot recalls**: the projects of its scope this machine has whose memory is on, the global
+  entries and its own (`recall`'s `scope`: `project`, `global`, `bot` or `both`, the default);
+  `show` gives one of those, any other id unknown. It has the tool while the memory is on on its
+  machine, whatever its projects' switches: it has no project of its own (`docs/bots.md`, "Its
+  process"), and its own memory and the writer of its notes follow the memory of its machine and
+  the machine's writer settings. A batch of its notes the writer failed is said on its Memory page.
+- **It is bounded as the others are** (#2011): at the cut ("On disk"), its entries older than the
+  days of a project's go, as a project's do, and above 1,000 entries its oldest go first, never a
+  pinned one, one another entry links to, nor one that replaces another; `memory.cut` says how many
+  went, with the bot. It is cut while the memory is on on its machine.
+- **Its note cap counts per day** (UTC), not per session: 20 notes a day, refused past them (`you
+  have noted 20 things today: …`), taken again the next day.
+- **Its digest is built when it is made and again at each new session**, as of then, never once
+  for good, and holds durable facts, never the activity of the work (#2065). In order, each part
+  newest first and cut as a session's is, within the same size ("The digest"):
+  1. **The user**: the global preferences, as a session's.
+  2. **Its own memory**, whole: its working knowledge, what it noted itself included (every current
+     entry, newest first).
+  3. **Its projects**: the durable entries of the projects of its scope alone, each line saying
+     its project: decisions, lessons, conventions, facts and the user's answers, that is the solid
+     entries ("The digest") and those the user pinned. Never a record of an event (`session`,
+     `request`, `pull`, `ticket` by Flottille), however recent: the bot follows its sessions
+     through its wakes and reports, and finds the history with `memory recall`.
+  4. **The global memory**: its durable entries, those of the user part aside.
+
+  The new session of its compaction, or of a lost session (`bots.md`, "Its compaction"), is given
+  the new one in place of the old. A session's digest is unchanged.
+- **Machines are one**: a bot runs on one machine, and its `memory` calls run there through the
+  same code as on any machine; its own memory is in that machine's store, and the window asks that
+  machine for it.
+- **In the window**: a global entry filed from a bot's note says "noted by <bot>". A bot's own
+  memory is in its page's "⋯" → Memory: the list and the actions of a project's Memory tab (Pin,
+  Edit, Move, Copy to my rules, Remove, New entry), its entries alone, with no Scope filter; a new
+  entry there is of its memory. Above the list, what is pending, so that a note the bot made never
+  vanishes without a trace: its notes the writer has not filed yet (`3 notes waiting to be filed`),
+  why when a batch failed, and **File now**, which files every note waiting (as Settings' memory
+  tab has them); the line unfolds while notes wait and folds away once they are filed.
+- **On the command line** (`docs/cli.md`, "The memory"): `memory list --bot <bot>` lists its own
+  memory, `memory write --bot <bot>` writes in it, and `memory move <id> --to-bot <bot>` moves an
+  entry of its machine into it, each through the same methods as the window, asked of the bot's
+  machine wherever it is typed.
+
 ## In the window
 
 Built from the kit's components under the rules of the window (`reference/gpui.md`).
@@ -674,7 +748,9 @@ Built from the kit's components under the rules of the window (`reference/gpui.m
   sources and links each a link (a session opens its page, a pull request or a ticket its detail,
   another entry its row), its revisions folded, and its actions: **Pin** or **Unpin** (a pinned
   entry is given in the digest of its scope's sessions, 5 at most), **Edit**, **Move to global…** or
-  **Move to a project…** (the clean check shown as the user types), **Copy to my rules**, **Remove**
+  **Move to a project…** (the clean check shown as the user types; its dialog also offers, under
+  Bots, each bot of the entry's machine by its look and name, which moves the entry into that bot's
+  own memory, `memory.move` `scope: "bot"` asked of that machine), **Copy to my rules**, **Remove**
   (the one confirmation dialog of the window). A recorded entry is never edited nor moved: the user
   removes it.
 - **New entry**, at the top of the tab: a type, a scope, a date (now by default), a title, a body,
@@ -683,7 +759,8 @@ Built from the kit's components under the rules of the window (`reference/gpui.m
   first line>`, which, once the writer filed it, says `filed as M-230` or `updated M-230` (a link to
   the entry) or `dropped: <why>`, or `Recalled 6 entries`, which unfolds to what was read; the
   writer itself has no step and no session; the digest of the first message is one folded line,
-  `Memory: 6 lines`, which unfolds to what the agent was given.
+  `Memory: 6 lines`, which unfolds to what the agent was given. On a bot's page it is the bot's
+  context, not a message for the user: the line says `What it remembers`, folded and closed.
 - **On a session's page**, the rail's line `Memory: 2 noted`, which opens the tab filtered to that
   session.
 
@@ -751,7 +828,9 @@ their own among the purposes, and their own part of "Where the tokens go".
   the user removes them (or as many days as the setting says). Above **20,000 entries** in a
   project, the oldest recorded ones go first, then the oldest written ones not pinned, and a notice
   says once how many went. It runs in the sweep that already runs about once an hour (`design.md`
-  §5.7), with no timer of its own. The global entries are bounded by the hub's 1,000.
+  §5.7), with no timer of its own. The global entries are bounded by the hub's 1,000. A bot's own
+  memory is cut by the same days, and above **1,000 entries** of a bot, as many as the hub keeps of
+  the global ones, its oldest go first, never a pinned one ("A bot's memory").
 - The digest reads a bounded slice through indexes (scope, project and date, type): its time does
   not grow with the memory.
 - A project removed takes its entries with it, at the next sweep, as its items go (`items.md`).

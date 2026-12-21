@@ -5,7 +5,10 @@ what it needs, and starts it in the background when nobody listens. It waits 10 
 daemon to listen, and as long as the daemon migrates its store first (the first start after an
 update, on a large store), up to 5 minutes: the daemon leaves `daemon.updating` with its pid in
 the runtime folder meanwhile, and the command says "Updating the store…" once on the standard
-error. A mark is trusted only when its pid is the one the daemon holding the lock wrote in it.
+error. A daemon that stops and lets its bots compact before it goes (`docs/bots.md`, "Its
+compaction": 90 seconds in all) leaves `daemon.finishing` the same way: the command waits for it
+to go, says "Flottille is finishing, starting in a moment…" once, then starts a new one. A mark is
+trusted only when its pid is the one the daemon holding the lock wrote in it.
 Past the 5 minutes the command says the update of the store took too long, and where the daemon's
 log is.
 A daemon that holds its lock and does not listen yet (it starts, or it stops) is waited for, never
@@ -74,7 +77,8 @@ the lock taken and refuses to start.
 Stops the running daemon, and its agents with it. The next command starts another, which reads
 the user's files again: that is the restart a refusal of a push names (`docs/vault.md`, "The
 gaps"); there is no `flottille daemon restart`. A daemon that does not answer within 30
-seconds, or does not end in the time its agents take to stop, is ended: it and the processes it
+seconds, or does not end in the time its agents take to stop (and its bots to compact first,
+90 seconds at most: `docs/bots.md`, "Its compaction"), is ended: it and the processes it
 ran are killed (a helper they left detached in a session of its own is spared), and the command
 says it had to (`docs/reference/daemon.md`).
 
@@ -1523,6 +1527,30 @@ $ flottille agent rename bd7ed8152969 "Release notes"
 Renamed agent bd7ed8152969: "Release notes".
 ```
 
+### `flottille agent pin <agent>`
+
+Pins a session (`agent.pin`, `docs/protocol.md`; the window's session menus have `Stays open: never
+closed for inactivity`): it stays open, never ended by "End sessions inactive for", whatever its
+dates (`docs/design.md` §5.7). Ending it yourself still ends it. `agent show` says `pinned: stays
+open, never closed for inactivity` under its model. `--json` prints `{"agent": {...}}`, with
+`pinned`. Refused for a child, which ends with its root.
+
+```
+$ flottille agent pin bd7ed8152969
+Pinned agent bd7ed8152969: it stays open, never closed for inactivity.
+```
+
+### `flottille agent unpin <agent>`
+
+Unpins a session (`agent.pin` with `pinned` false; the same entry of the window's menus, off): it
+may be ended for inactivity again, as any session, when that is on. `--json` prints
+`{"agent": {...}}`. Refused for a child.
+
+```
+$ flottille agent unpin bd7ed8152969
+Unpinned agent bd7ed8152969: it may be closed for inactivity again.
+```
+
 ### `flottille agent detach <agent>`
 
 Takes a session an agent started (led or handed) away from that agent (`agent.detach`,
@@ -1603,6 +1631,79 @@ $ flottille agent tree bd7ed8152969
 agent bd7ed8152969, lead in shop, workspace login, on claude (sonnet): idle for 2 s
   "add the login page" (agent 1eb211e2dbf2), worker in shop, workspace login, on opencode (openai/gpt-5): in a turn
 ```
+
+## Bots
+
+Someone you talk to, who works in a project of yours (`docs/bots.md`). A bot is always on: there is
+no stop and no start, only `remove`. `<bot>` is its name or its id. Every command takes `--json`,
+which prints the daemon's answer (`docs/protocol.md`, "The bot methods"), and `--machine` drives a
+bot of another machine as any command does.
+
+### `flottille bot list`
+
+Each bot on a line: its id, its name, its state (`in a turn`, `at rest`, `offline`), its machine
+when it is another, and `(default)` for the one the window opens at start. With `--json`, each bot
+has its `appearance` and its face's `expression` too (`docs/protocol.md`, "The bot methods").
+
+```
+$ flottille bot list
+3f9a1c2b7d04  Ada  at rest (default)
+```
+
+### `flottille bot show <bot>`
+
+Its line, then its mode, its scope (the projects it covers, or `all projects`), the model it runs
+on (with its effort), the models of what it launches, and its role (`(empty)` until written).
+
+### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--role <text>] [--model M] [--effort E]`
+
+Makes a bot. Its look is a colour (the default), an icon of the window's set, a picture, kept
+as a 128 px square and never given to an agent, or a face, `--look face:<head>:<colour>`: one of
+the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `egg`, `eared`,
+`cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
+`purple`) or any colour, `#rrggbb`, as `face:dome:teal` or `face:egg:#12ab34`, with a mouth when
+`:mouth` ends it, `face:dome:teal:mouth` (`docs/bots.md`, "Its face"). Another head or colour is
+refused with the list. Its role starts empty, its scope all projects,
+its mode the one new sessions start in: `bot set` changes them. `--model` is the model it runs on,
+one its provider offers, the provider's default when left out, and `--effort` that model's
+effort, the model's own when left out; once the provider's models are known, a model or an effort
+it does not offer is refused, naming what it offers. It runs in a folder of its own
+under Flottille's data, in no project (`docs/bots.md`, "Its process").
+
+### `flottille bot send <bot> <message>`
+
+Writes to the bot. Its process starts when it has something to answer; `flottille watch` follows
+its answer, which is its conversation.
+
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--mode ask|auto|full] [--model M] [--effort E] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--default | --not-default]`
+
+Changes what is given and nothing else. `--default` marks the bot the window opens at start and
+unmarks the one that was. A new role is taken by its next process, on its same
+conversation, and so is a new `--model` or `--effort`, the model it runs on and its effort (the
+other models stay), checked as `bot create` checks them. `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
+`all`, which follows the projects as they are registered, or their names, comma-separated, one at
+least, none forced; a project that is not registered is refused. `--stale-days` is
+the days after which a task of the bot's that has not moved wakes it, 1 to 30, 3 until set
+(`docs/bots.md`, "Tasks that do not move"). `--ceiling` is the size of its context, in tokens,
+past which it compacts at rest whatever its window, 20000 at least, 120000 until set
+(`docs/bots.md`, "Its compaction").
+
+### `flottille bot remove <bot>`
+
+Removes the bot, its conversation and its settings.
+
+### `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`
+
+Writes the bot's face at rest on the standard output, as an SVG (the default) or a PNG,
+`--size` pixels square (128 unless given, 8 to 1024), transparent around it: its head, its eyes
+and their glints, and its mouth when its look has one, in the expression it shows now
+(`expression` of `bot show --json`) or the one `--expression` names (`asleep`, `thinking`, `busy`,
+`asking`, `offline`, `loading`, `done`, `error`, `blocked`, `awake`). It is the frame the window
+draws with reduced motion, by the window's own code, tuned for its size as the window's (one
+glint an eye from 22 px, a second from 40 px): a tile, a launcher's icon or a notification of
+another program shows the face with no port of it (`docs/reference/face.md`). A bot whose look is
+not a face is refused, and so is an expression it does not know, with the list. For scripts: the
+window draws the face live where the bot is.
 
 ## Routines
 
@@ -1688,12 +1789,14 @@ Forgets the routine and its history; the sessions of its runs stay, as any sessi
 The memory of the work (`docs/memory.md`): what Flottille records of each project's sessions,
 pull requests, tickets, requests and answers, dated, with no agent and no token.
 
-### `flottille memory list [--project <project>] [--global] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--file <path>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
+### `flottille memory list [--project <project> | --bot <bot>] [--global] [--type <type>] [--words <words>] [--since <day>] [--until <day>] [--ticket <n>] [--pull <n>] [--file <path>] [--session <agent>] [--all] [--limit <n>] [--cursor <c>] [--json]`
 
 The entries, newest first (best matched first with `--words`), each on a line: its id, its date
 in local time, its type and its title, then `(stale)` when a commit of its base changed one of its
 files since, or `(its commit is gone or not fetched yet)`. With `--project`, the project's entries and the global
-ones (`--global` alone: the global ones only); without, the global ones. `--since` and `--until`
+ones (`--global` alone: the global ones only); with `--bot` (its name or its id), that bot's own
+memory alone (`docs/memory.md`, "A bot's memory"), asked of the machine the bot runs on, whichever
+machine you type it on; without either, the global ones. `--since` and `--until`
 take a day (`2026-11-01`, in UTC) or an instant (`2026-11-12T13:00Z`); `--all` adds the replaced
 entries. A page holds 50 entries (`--limit`, 200 at most); the next page's cursor is said under
 it.
@@ -1710,10 +1813,11 @@ One entry whole: its scope, type, date and author, its title and body, its sourc
 its files and commits, whether it is stale (`stale: 2 commits of origin/main changed its files
 since`), and its marks (`filled in`, `outside` for a title from a forge or a tracker).
 
-### `flottille memory write (--project <project> | --global) --type <type> --title <title> [--body <text>] [--field <name>=<text>]… [--at <day>] [--source <kind>=<value>]… [--replaces <id>] [--json]`
+### `flottille memory write (--project <project> | --global | --bot <bot>) --type <type> --title <title> [--body <text>] [--field <name>=<text>]… [--at <day>] [--source <kind>=<value>]… [--replaces <id>] [--json]`
 
 Writes an entry of your own, of any type you write (`memo`, `decision`, `lesson`, `preference`,
-or one added), in a project or global. `--field` gives a field of its type (`why=…`,
+or one added), in a project, global, or in a bot's own memory (`--bot`, its name or its id: on the
+bot's machine, wherever you type it). `--field` gives a field of its type (`why=…`,
 `set_aside=…`, `user_said=…`), `--source` what it is about (`ticket=#208`, `pull=#212`,
 `file=src/upload/retry.ts`, `commit=4e1c9a0`, `session=<agent>`), a project entry's only.
 `--replaces` names the decision it changes, which is then replaced.
@@ -1728,10 +1832,12 @@ Written: M-231  2026-11-15 10:12  memo     The demo is on Fridays
 Corrects an entry: what it said is kept as a revision (`memory show --json` gives them), and the
 memory writer no longer updates it. An entry Flottille recorded is never edited: remove it.
 
-### `flottille memory move <id> (--project <project> | --global) [--json]`
+### `flottille memory move <id> (--project <project> | --global | --to-bot <bot>) [--json]`
 
 Moves an entry you or the memory writer wrote to another project, or to the global entries, or
-back. It leaves its sources, files and links, which were its old place's; to the other scope it
+back; `--to-bot` (its name or its id) moves it into that bot's own memory, on the bot's machine:
+`<id>` is then an entry of that machine. An entry of a bot's own memory moves out with `--project`
+or `--global`. It leaves its sources, files and links, which were its old place's; to the other scope it
 takes a new id, and the old one still shows it.
 
 ### `flottille memory rm <id> [--json]`
@@ -2056,7 +2162,8 @@ Opens the window, one more client of the daemon (`docs/design.md` §10): your pr
 work happens (`main`, the project folder, and its workspaces), the sessions in each place, and a
 bell counting what waits for you. It starts the daemon like any command when nobody listens, and
 when the daemon goes away it connects again and catches up with the events it missed. While the
-daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting…".
+daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
+while it finishes before it goes (its bots compacting), "Restarting in a moment…".
 
 There is **one window**: a second `flottille window` while one is open does not open another. The
 open window holds a lock in the runtime folder (`window.lock`, beside the daemon's) and listens on

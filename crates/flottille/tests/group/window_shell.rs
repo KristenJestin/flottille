@@ -21,12 +21,24 @@ mod window_all_machines_settings;
 mod window_all_settings;
 #[path = "../window_allow_files.rs"]
 mod window_allow_files;
+#[path = "../window_another_build.rs"]
+mod window_another_build;
 #[path = "../window_any_machine.rs"]
 mod window_any_machine;
 #[path = "../window_appearance.rs"]
 mod window_appearance;
 #[path = "../window_blocked.rs"]
 mod window_blocked;
+#[path = "../window_bot_dialogs.rs"]
+mod window_bot_dialogs;
+#[path = "../window_bot_face.rs"]
+mod window_bot_face;
+#[path = "../window_bot_sessions.rs"]
+mod window_bot_sessions;
+#[path = "../window_bots.rs"]
+mod window_bots;
+#[path = "../window_bots_section.rs"]
+mod window_bots_section;
 #[path = "../window_centre.rs"]
 mod window_centre;
 #[path = "../window_clicks.rs"]
@@ -63,6 +75,8 @@ mod window_hidden_projects;
 mod window_instance;
 #[path = "../window_link.rs"]
 mod window_link;
+#[path = "../window_long_history.rs"]
+mod window_long_history;
 #[path = "../window_machines.rs"]
 mod window_machines;
 #[path = "../window_memory_settings.rs"]

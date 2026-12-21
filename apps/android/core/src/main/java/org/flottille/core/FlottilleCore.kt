@@ -119,12 +119,40 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) =
         core.send(machine, agent, text, pictures, quotes)
 
+    /** A message of the user to the bot `bot` (`bot.send`), checked as [send] checks one. */
+    suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) =
+        core.sendBot(machine, bot, text, pictures, quotes)
+
+    /** The picture of a bot whose look is one. */
+    suspend fun botPicture(machine: String, bot: String): ByteArray = core.botPicture(machine, bot)
+
+    /** The bot's settings (`bot.show`). */
+    suspend fun botSettings(machine: String, bot: String) = core.botSettings(machine, bot)
+
+    /** Changes what `changes` says of the bot (`bot.set`). */
+    suspend fun setBot(machine: String, bot: String, changes: org.flottille.core.ffi.BotChanges) = core.setBot(machine, bot, changes)
+
+    /** The bot's notebook (`bot.notebook`). */
+    suspend fun botNotebook(machine: String, bot: String): String = core.botNotebook(machine, bot)
+
+    /** The entries of the bot's own memory (`memory.list`). */
+    suspend fun botMemory(machine: String, bot: String) = core.botMemory(machine, bot)
+
+    /** Removes the memory entry `id` (`memory.remove`). */
+    suspend fun removeMemory(machine: String, id: String) = core.removeMemory(machine, id)
+
+    /** Removes the bot (`bot.remove`). */
+    suspend fun removeBot(machine: String, bot: String) = core.removeBot(machine, bot)
+
     /** The answers to the ask `asked`, one [Reply] per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
         core.answerAsk(machine, agent, asked.toULong(), replies)
 
     /** The session's mode: `ask`, `auto` or `full`. */
     suspend fun setMode(machine: String, agent: String, mode: String) = core.setMode(machine, agent, mode)
+
+    /** Pins the root session, never closed for inactivity, or unpins it. */
+    suspend fun pin(machine: String, agent: String, pinned: Boolean) = core.pin(machine, agent, pinned)
 
     /** The bytes of a picture of the conversation. */
     suspend fun image(machine: String, agent: String, name: String): ByteArray = core.image(machine, agent, name)

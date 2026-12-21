@@ -1,0 +1,835 @@
+//! The sessions a bot launches (`docs/bots.md`, "The sessions it launches"; `docs/tools.md`, "A
+//! bot's sessions"): real root sessions, the user's, `agent_launch` with `kind: led` and the bot
+//! as their pilot. It is woken only when one of them reports, asks, ends or fails, or goes idle
+//! twice without reporting; they never end with it, and they work for it (#2049). Against the real
+//! daemon with the fake ACP agent, throwaway projects and temporary XDG folders.
+
+use crate::common;
+
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Answer, Mcp, server_of};
+use flottille_core::store::Store;
+use serde_json::{Value, json};
+
+const WAKE: &str = "session-turn-ended";
+
+fn user() -> User {
+    User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1")
+}
+
+/// A project `name` over a throwaway repository with one commit.
+fn project(user: &User, name: &str) {
+    let folder = user.path(&format!("work/{name}"));
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), format!("{name}\n")).unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": name}))
+        .unwrap();
+}
+
+fn eventually(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// A pause long enough for a wake that was going to come to have come.
+fn settle() {
+    std::thread::sleep(Duration::from_millis(800));
+}
+
+fn store(user: &User) -> Store {
+    Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap()
+}
+
+fn shown(user: &User, id: &str) -> Value {
+    user.call("agent.show", json!({"agent": id})).unwrap()["agent"].clone()
+}
+
+fn turns(user: &User, agent: &str) -> usize {
+    store(user)
+        .last_agent_events(agent, "agent.turn_ended", 200)
+        .unwrap()
+        .len()
+}
+
+/// The bodies of the deliveries of `kind` stored for `agent`, newest first.
+fn delivered(user: &User, agent: &str, kind: &str) -> Vec<String> {
+    store(user)
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == kind)
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+fn wakes(user: &User, bot: &str) -> Vec<String> {
+    delivered(user, bot, WAKE)
+}
+
+/// The bot `name`, in `mode`, covering all projects, once it answered its first
+/// message: its id and its MCP session.
+fn bot(user: &User, name: &str, mode: &str) -> (String, Mcp) {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": mode}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(user, opened);
+    eventually("the bot's answer", || turns(user, &id) >= 1);
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+/// What the bot gets for `agent_launch` with `arguments`: the answer, and the session's id and
+/// MCP session once it started.
+fn launch(user: &User, mcp: &Mcp, arguments: Value) -> (Answer, Option<(String, Mcp)>) {
+    let opened = user.received_requests("session/new").len();
+    let title = arguments["title"].clone();
+    // What a bot launches serves one of its tasks (`docs/bots.md`, "Its tasks").
+    let mut arguments = arguments;
+    if arguments["task"].is_null() {
+        let added = mcp.call(
+            "bot_task",
+            json!({"action": "add", "title": title.as_str().unwrap_or("Work")}),
+        );
+        assert!(!added.error, "{}", added.text);
+        arguments["task"] = added.text["Task ".len()..]
+            .split_whitespace()
+            .next()
+            .and_then(|id| id.parse::<u64>().ok())
+            .unwrap()
+            .into();
+    }
+    let answer = mcp.call("agent_launch", arguments);
+    if answer.error || answer.text.starts_with("Waiting for") {
+        return (answer, None);
+    }
+    let (url, authorization) = server_of(user, opened);
+    let id = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == title)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (answer, Some((id, Mcp::initialize(&url, &authorization))))
+}
+
+/// The session "Login" the bot launches and leads, started with `brief`: its id and MCP session.
+fn led(user: &User, mcp: &Mcp, brief: &str) -> (String, Mcp) {
+    let (answer, session) = launch(
+        user,
+        mcp,
+        json!({"kind": "led", "title": "Login", "brief": brief}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    session.unwrap()
+}
+
+fn asks(question: &str) -> Value {
+    json!({"mcp": {"tool": "ask", "arguments": {"question": question}}})
+}
+
+fn reports(text: &str) -> Value {
+    json!({"mcp": {"tool": "report", "arguments": {"text": text}}})
+}
+
+fn requests(user: &User) -> Vec<Value> {
+    user.call("approval.list", json!({})).unwrap()["requests"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_bot_launches_a_led_session_a_root_of_its_project_in_the_sidebar_the_user_s_to_talk_to() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]},
+        {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+
+    let (answer, session) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "led", "title": "Login", "brief": "Fix the login."}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    let (session, _) = session.unwrap();
+    let agent = shown(&user, &session);
+    assert_eq!(agent["project"], "app");
+    assert!(agent["parent"].is_null(), "{agent}");
+    assert_eq!(agent["depth"], 0);
+    assert_eq!(agent["launched_by"], bot.as_str());
+    assert_eq!(agent["led_by"], bot.as_str());
+    // A root of its project, in the list the sidebar reads.
+    let listed = user.call("agent.list", json!({"project": "app"})).unwrap()["agents"].clone();
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|agent| agent["id"] == session.as_str()),
+        "{listed}"
+    );
+    eventually("its first turn", || turns(&user, &session) == 1);
+    // The user talks to it directly.
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Cover the logout."}),
+    )
+    .unwrap();
+    eventually("its answer to the user", || turns(&user, &session) == 2);
+}
+
+#[test]
+fn a_bot_launches_no_child_it_is_the_parent_of_no_session() {
+    let user = user();
+    project(&user, "app");
+    let (_, mcp) = bot(&user, "Ada", "full");
+
+    let (answer, _) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "child", "title": "worker", "brief": "Write the tests."}),
+    );
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("helper"), "{}", answer.text);
+    assert!(requests(&user).is_empty());
+}
+
+#[test]
+fn turn_ends_that_neither_report_nor_ask_do_not_wake_the_bot() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "Looking at it."}]},
+        {"when": "Go on.", "do": [{"say": "Still at it."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("its second turn", || turns(&user, &session) == 2);
+    settle();
+
+    assert!(wakes(&user, &bot).is_empty(), "{:?}", wakes(&user, &bot));
+}
+
+#[test]
+fn its_report_wakes_the_bot_once_with_the_report() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [reports("Login fixed in a1b2c3."), {"say": "Reported."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+
+    eventually("the report's wake", || !wakes(&user, &bot).is_empty());
+    settle();
+    let woken = wakes(&user, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(woken[0].contains("it reported"), "{}", woken[0]);
+    assert!(woken[0].contains("\"Login\""), "{}", woken[0]);
+    // The session stays open after its report, as any led one.
+    assert!(!["ended", "failed"].contains(&shown(&user, &session)["state"].as_str().unwrap()));
+}
+
+#[test]
+fn its_ask_goes_to_the_bot_and_wakes_it_and_the_bot_s_session_send_answers_it() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [asks("Cover the logout too?"), {"say": "I asked."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+
+    eventually("the question's wake", || !wakes(&user, &bot).is_empty());
+    let woken = wakes(&user, &bot).remove(0);
+    assert!(woken.contains("asked you"), "{woken}");
+    assert!(woken.contains("Cover the logout too?"), "{woken}");
+    let asked = store(&user)
+        .last_agent_events(&session, "agent.asked", 1)
+        .unwrap();
+    assert_eq!(asked[0].data["to"], "pilot");
+    assert_eq!(asked[0].data["pilot"], bot.as_str());
+
+    let answered = mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Yes, the logout too."}),
+    );
+
+    assert!(!answered.error, "{}", answered.text);
+    eventually("the question answered", || {
+        !shown(&user, &session)["waiting_on_answer"]
+            .as_bool()
+            .unwrap_or(false)
+    });
+}
+
+#[test]
+fn its_failure_wakes_the_bot_with_why() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"die": 4}]},
+        {"when": "your last turn was cut", "do": [{"die": 4}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+
+    eventually("the failure's wake", || !wakes(&user, &bot).is_empty());
+    assert_eq!(shown(&user, &session)["state"], "failed");
+    let woken = wakes(&user, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(woken[0].contains("failed:"), "{}", woken[0]);
+}
+
+#[test]
+fn an_idle_turn_is_reminded_once_after_ten_minutes_and_a_second_wakes_the_bot() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "Looking at it."}]},
+        {"when": "Check the logout too.", "do": [{"say": "Checking."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    // The user's own message meanwhile, which the wake says.
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Check the logout too."}),
+    )
+    .unwrap();
+    eventually("its second turn", || turns(&user, &session) == 2);
+
+    // Not yet ten minutes: nothing.
+    user.call("test.advance", json!({"ms": 9 * 60 * 1000}))
+        .unwrap();
+    settle();
+    assert!(delivered(&user, &session, "reminder").is_empty());
+
+    user.call("test.advance", json!({"ms": 60 * 1000})).unwrap();
+
+    eventually("the reminder", || {
+        delivered(&user, &session, "reminder").len() == 1
+    });
+    let reminder = delivered(&user, &session, "reminder").remove(0);
+    assert!(reminder.contains("report"), "{reminder}");
+    assert!(reminder.contains("ask"), "{reminder}");
+    // It names the bot it works for.
+    assert!(
+        reminder.contains("the bot Ada hears of your work only then"),
+        "{reminder}"
+    );
+    assert!(!reminder.contains("the agent that leads"), "{reminder}");
+    eventually("the reminded turn", || turns(&user, &session) == 3);
+    eventually("the bot woken", || !wakes(&user, &bot).is_empty());
+    let woken = wakes(&user, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(
+        woken[0].contains("went idle without reporting"),
+        "{}",
+        woken[0]
+    );
+    assert!(woken[0].contains("Check the logout too."), "{}", woken[0]);
+    // Reminded once: ten more minutes say nothing more.
+    user.call("test.advance", json!({"ms": 11 * 60 * 1000}))
+        .unwrap();
+    settle();
+    assert_eq!(delivered(&user, &session, "reminder").len(), 1);
+    assert_eq!(wakes(&user, &bot).len(), 1);
+}
+
+#[test]
+fn the_bot_removed_its_session_stays_at_rest_unchanged() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    let before = turns(&user, &session);
+
+    user.call("bot.remove", json!({"bot": bot})).unwrap();
+
+    settle();
+    let agent = shown(&user, &session);
+    assert_eq!(agent["state"], "idle", "{agent}");
+    assert_eq!(agent["title"], "Login");
+    assert_eq!(turns(&user, &session), before);
+    // Nothing is said to it: it stays as it was.
+    assert!(delivered(&user, &session, "unfollowed").is_empty());
+}
+
+#[test]
+fn a_bot_s_session_has_no_detach() {
+    let user = user();
+    project(&user, "app");
+    let (_, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+
+    let refused = user.call("agent.detach", json!({"agent": session}));
+
+    let (_, failure) = refused.unwrap_err();
+    assert!(failure.contains("bot"), "{failure}");
+    assert!(shown(&user, &session)["led_by"].is_string());
+}
+
+#[test]
+fn a_session_the_bot_did_not_launch_in_its_scope_never_wakes_it() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [reports("Done."), asks("Anything else?"), {"say": "ok"}]}
+    ]}));
+    project(&user, "app");
+    let (bot, _) = bot(&user, "Ada", "full");
+    let wakes_before = wakes(&user, &bot).len();
+
+    let started = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let id = started["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("its turn", || turns(&user, &id) == 1);
+    settle();
+
+    assert_eq!(wakes(&user, &bot).len(), wakes_before);
+}
+
+#[test]
+fn a_led_session_restarted_gets_a_byte_identical_system_prompt() {
+    let user = user().with_env("FLOTTILLE_IDLE_RELEASE_MS", "300");
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]},
+        {"when": "Go on.", "do": [{"say": "Going on."}]}
+    ]}));
+    project(&user, "app");
+    let (_, mcp) = bot(&user, "Ada", "full");
+    let bots_folder = user.received_requests("session/new")[0]["params"]["cwd"].clone();
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its release", || {
+        !store(&user)
+            .last_agent_events(&session, "agent.released", 10)
+            .unwrap()
+            .is_empty()
+    });
+
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("its second turn", || turns(&user, &session) == 2);
+
+    let opened: Vec<String> = user
+        .received()
+        .into_iter()
+        .map(|entry| entry["received"].clone())
+        .filter(|request| {
+            matches!(
+                request["method"].as_str(),
+                Some("session/new" | "session/resume" | "session/load")
+            ) && request["params"]["cwd"] != bots_folder
+        })
+        .map(|request| request["params"]["_meta"].to_string())
+        .collect();
+    assert_eq!(opened.len(), 2, "{opened:#?}");
+    assert_eq!(opened[0], opened[1]);
+}
+
+#[test]
+fn two_bots_write_to_one_session_in_order_and_each_reads_the_other_s_framed_as_its() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    let (ada, ada_mcp) = bot(&user, "Ada", "full");
+    let (bea, bea_mcp) = bot(&user, "Bea", "full");
+    let (session, _) = led(&user, &ada_mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+
+    let first = ada_mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Use the new token store."}),
+    );
+    let second = bea_mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Keep the old cookie name."}),
+    );
+
+    assert!(!first.error, "{}", first.text);
+    assert!(!second.error, "{}", second.text);
+    let mut written = delivered(&user, &session, "session");
+    written.reverse();
+    assert_eq!(written.len(), 2, "{written:?}");
+    assert!(written[0].starts_with(&format!("\"Ada\" (agent {ada}) wrote to this session:")));
+    assert!(written[0].contains("Use the new token store."));
+    assert!(written[1].starts_with(&format!("\"Bea\" (agent {bea}) wrote to this session:")));
+    assert!(written[1].contains("Keep the old cookie name."));
+    eventually("both taken", || turns(&user, &session) >= 2);
+
+    let read = ada_mcp.call("session_read", json!({"session": session}));
+    assert!(!read.error, "{}", read.text);
+    let theirs = read
+        .text
+        .find("Keep the old cookie name.")
+        .expect("Bea's message in Ada's read");
+    let mine = read
+        .text
+        .find("Use the new token store.")
+        .expect("Ada's own message in her read");
+    assert!(mine < theirs, "{}", read.text);
+    assert!(
+        read.text.contains(&format!(
+            "said by the bot Bea (agent {bea}), with session_send"
+        )),
+        "{}",
+        read.text
+    );
+    let read = bea_mcp.call("session_read", json!({"session": session}));
+    assert!(
+        read.text.contains(&format!(
+            "said by the bot Ada (agent {ada}), with session_send"
+        )),
+        "{}",
+        read.text
+    );
+    assert!(
+        read.text.contains("said by you, with session_send"),
+        "{}",
+        read.text
+    );
+}
+
+const SAM: &str = "Sam";
+const NOTES: &str = "Talk to me in French, short and direct.";
+
+/// What the user says of themselves, which a session a bot launched is never told.
+fn about(user: &User) {
+    user.call(
+        "about.set",
+        json!({"name": SAM, "pronouns": "he/him", "notes": NOTES}),
+    )
+    .unwrap();
+}
+
+fn instructions(user: &User, id: &str) -> String {
+    store(user).agent(id).unwrap().unwrap().instructions
+}
+
+#[test]
+fn a_session_a_bot_launched_works_for_the_bot_and_is_never_told_about_the_user() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    about(&user);
+    let (bot, mcp) = bot(&user, "Zephyrine", "full");
+
+    let (answer, session) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "led", "title": "Login", "brief": "Fix the login.",
+            "new_workspace": "login"}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    let (session, _) = session.unwrap();
+    let told = instructions(&user, &session);
+    assert!(!told.contains("# About the user"), "{told}");
+    assert!(!told.contains(SAM) && !told.contains(NOTES), "{told}");
+    for said in [
+        "You work for the bot Zephyrine",
+        "your result goes to Zephyrine with report",
+        "your questions to Zephyrine with ask",
+        // The user may look in and write to it, but it does not address them.
+        "the user may look in or write to you, but you do not address them",
+        "a short work log",
+        "When the user writes to you, answer them",
+        // It owns its workspace, its sub-agents and its cleanup.
+        "The workspace login is yours",
+        "your own sub-agents",
+        "once your work is merged, remove it",
+    ] {
+        assert!(told.contains(said), "lacks {said:?}: {told}");
+    }
+    assert!(!told.contains("you never talk to the user"), "{told}");
+    // The bot keeps About you: it is the one that talks to the user.
+    let its_own = instructions(&user, &bot);
+    assert!(its_own.contains("# About the user") && its_own.contains(NOTES));
+}
+
+#[test]
+fn a_session_the_user_opened_is_still_told_about_the_user_and_works_for_no_bot() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    about(&user);
+    let (_, _) = bot(&user, "Zephyrine", "full");
+
+    let opened = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Fix the login."}),
+        )
+        .unwrap();
+
+    let told = instructions(&user, opened["agent"]["id"].as_str().unwrap());
+    assert!(told.contains("# About the user"), "{told}");
+    assert!(told.contains(SAM) && told.contains(NOTES), "{told}");
+    assert!(
+        !told.contains("Zephyrine") && !told.contains("work for the bot"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_session_led_by_another_session_not_a_bot_is_unchanged() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Lead it.", "do": [{"say": "Leading."}]},
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    about(&user);
+    let opened = user.received_requests("session/new").len();
+    let lead = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Lead it."}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (url, authorization) = server_of(&user, opened);
+    user.call("agent.mode", json!({"agent": lead, "mode": "full"}))
+        .unwrap();
+    eventually("its first turn", || turns(&user, &lead) == 1);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let session = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first message", || {
+        !delivered(&user, &session, "launched").is_empty()
+    });
+
+    let told = instructions(&user, &session);
+    assert!(
+        told.contains("# About the user") && told.contains(NOTES),
+        "{told}"
+    );
+    assert!(told.contains("you never talk to the user"), "{told}");
+    assert!(!told.contains("work for the bot"), "{told}");
+    let (_, first) = store(&user)
+        .last_deliveries(&session, 64)
+        .unwrap()
+        .into_iter()
+        .map(|delivery| (delivery.kind, delivery.body))
+        .find(|(kind, _)| kind == "launched")
+        .unwrap();
+    assert!(
+        first.contains(&format!("this session is led by agent {lead}")),
+        "{first}"
+    );
+    assert!(!first.contains("the bot"), "{first}");
+}
+
+#[test]
+fn the_bot_s_messages_in_its_session_name_the_bot() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Zephyrine", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+
+    let sent = mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Use the new token store."}),
+    );
+
+    assert!(!sent.error, "{}", sent.text);
+    let named = format!("\"Zephyrine\" (agent {bot})");
+    let written = delivered(&user, &session, "session");
+    assert!(
+        written[0].starts_with(&format!("{named} wrote to this session:")),
+        "{written:?}"
+    );
+    let first = delivered(&user, &session, "launched");
+    assert!(
+        first[0].starts_with(&format!("{named} started")),
+        "{first:?}"
+    );
+    // Where its questions go names the bot too.
+    assert!(
+        first[0].contains("this session is led by the bot Zephyrine"),
+        "{first:?}"
+    );
+}
+
+#[test]
+fn a_launch_in_another_project_of_its_scope_is_judged_in_its_mode_not_held() {
+    let user = user();
+    project(&user, "app");
+    project(&user, "site");
+    let (_, mcp) = bot(&user, "Ada", "ask");
+
+    let (answer, _) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "led", "project": "site", "title": "Fonts", "brief": "Make the fonts settable."}),
+    );
+
+    assert!(
+        answer.text.starts_with("Waiting for the user's approval"),
+        "{}",
+        answer.text
+    );
+    let requests = requests(&user);
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    assert_eq!(requests[0]["tool"], "agent_launch");
+    // A card of its mode, Ask, as a launch in a project of its scope: no request held for the user every time.
+    assert_eq!(requests[0]["class"], "judge", "{:#?}", requests[0]);
+}
+
+#[test]
+fn a_launch_in_another_project_of_its_scope_passes_in_full() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Make the fonts settable.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    project(&user, "site");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+
+    let (answer, session) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "led", "project": "site", "title": "Fonts", "brief": "Make the fonts settable."}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    let (session, _) = session.unwrap();
+    let agent = shown(&user, &session);
+    assert_eq!(agent["project"], "site");
+    assert_eq!(agent["led_by"], bot.as_str());
+    assert!(requests(&user).is_empty());
+}
+
+#[test]
+fn a_launch_in_a_project_out_of_its_scope_is_refused_before_the_gate() {
+    let user = user();
+    project(&user, "app");
+    project(&user, "kit");
+    let (bot, mcp) = bot(&user, "Ada", "ask");
+    user.call("bot.set", json!({"bot": bot, "scope": ["app"]}))
+        .unwrap();
+
+    let (answer, _) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "led", "project": "kit", "title": "Fonts", "brief": "Make the fonts settable."}),
+    );
+
+    assert!(answer.error, "{}", answer.text);
+    assert_eq!(
+        answer.text,
+        "refused: kit is not in this bot's scope (app): the user changes it in the bot's settings"
+    );
+    assert!(requests(&user).is_empty());
+}
+
+#[test]
+fn a_bot_s_session_runs_on_the_session_model_of_its_settings() {
+    let user = user();
+    user.fake_script(json!({"models": ["fake-large", "fake-small"], "turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    user.call(
+        "bot.set",
+        json!({"bot": bot, "models": {"sessions": "fake-small"}}),
+    )
+    .unwrap();
+
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+
+    let shown = user.call("agent.show", json!({"agent": session})).unwrap();
+    assert_eq!(shown["agent"]["chosen"]["model"], "fake-small", "{shown:#}");
+}
+
+#[test]
+fn a_bot_s_agent_launch_offers_sessions_only_that_wake_it_when_their_work_ends() {
+    let user = user();
+    project(&user, "app");
+    let (_, mcp) = bot(&user, "Ada", "full");
+
+    let tool = mcp
+        .tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "agent_launch")
+        .unwrap();
+
+    let description = tool["description"].as_str().unwrap();
+    assert!(
+        !description.contains("wakes you at each end"),
+        "{description}"
+    );
+    assert!(
+        description.contains("never at each end of its turns"),
+        "{description}"
+    );
+    assert!(!description.contains("held for the user"), "{description}");
+    assert!(
+        description.contains("project: a project of your scope"),
+        "{description}"
+    );
+    assert_eq!(
+        tool["inputSchema"]["properties"]["kind"]["enum"],
+        json!(["led", "handed"])
+    );
+}

@@ -2,8 +2,11 @@ package org.flottille.app
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.flottille.core.BotChanges
+import org.flottille.core.BotSettings
 import org.flottille.core.Conversation
 import org.flottille.core.HubCard
+import org.flottille.core.MemoryEntry
 import org.flottille.core.NewSession
 import org.flottille.core.OpenedTunnel
 import org.flottille.core.Tunnel
@@ -60,7 +63,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** What older messages `older` brings: it replaces the page. */
     val earlier = mutableMapOf<String, Conversation>()
 
-    /** The sentence the core refuses a method with (`send`, `answer`, `answerAsk`, `setMode`, `stop`). */
+    /** The sentence the core refuses a method with (`send`, `answer`, `answerAsk`, `setMode`, `pin`, `stop`). */
     val refusals = mutableMapOf<String, String>()
 
     /** The bytes of the pictures of a conversation, by name. */
@@ -145,6 +148,90 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         sent += Sent(machine, agent, text, pictures, quotes)
     }
 
+    /** What the bot's page sent its bot (`bot.send`), in order. */
+    val sentToBots = mutableListOf<Sent>()
+
+    /** The bytes of each bot's picture, by its id. */
+    val botPictures = mutableMapOf<String, ByteArray>()
+
+    override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) {
+        refuse("sendBot")
+        sentToBots += Sent(machine, bot, text, pictures, quotes)
+    }
+
+    override suspend fun botPicture(machine: String, bot: String): ByteArray =
+        botPictures[bot] ?: throw PhoneException("$bot has no picture")
+
+    /** Each bot's settings as its machine gives them, by its id; the reads asked, as `machine:bot`. */
+    val botSettings = mutableMapOf<String, BotSettings>()
+    val botSettingsAsked = mutableListOf<String>()
+
+    /** A change of a bot asked (`bot.set`). */
+    data class BotSet(val machine: String, val bot: String, val changes: BotChanges)
+
+    val botSets = mutableListOf<BotSet>()
+
+    /** Each bot's notebook, by its id; the reads asked, as `machine:bot`. */
+    val notebooks = mutableMapOf<String, String>()
+    val notebooksAsked = mutableListOf<String>()
+
+    /** The entries of each bot's own memory, by its id; the reads asked, and the entries removed, as `machine:id`. */
+    val memories = mutableMapOf<String, List<MemoryEntry>>()
+    val memoriesAsked = mutableListOf<String>()
+    val memoryRemoved = mutableListOf<String>()
+
+    /** The bots removed, as `machine:bot`. */
+    val botsRemoved = mutableListOf<String>()
+
+    override suspend fun botSettings(machine: String, bot: String): BotSettings {
+        botSettingsAsked += "$machine:$bot"
+        refuse("botSettings")
+        return botSettings[bot] ?: throw PhoneException("there is no bot $bot")
+    }
+
+    /** As its machine: the change is done, and its event changes the bot in the list. */
+    override suspend fun setBot(machine: String, bot: String, changes: BotChanges) {
+        refuse("setBot")
+        botSets += BotSet(machine, bot, changes)
+        state.value = state.value.copy(
+            bots = state.value.bots.map {
+                when {
+                    it.machine == machine && it.bot == bot -> it.copy(
+                        name = changes.name ?: it.name,
+                        showWork = changes.showWork ?: it.showWork,
+                        default = changes.default ?: it.default,
+                    )
+                    // One default at most on a machine.
+                    changes.default == true && it.machine == machine -> it.copy(default = false)
+                    else -> it
+                }
+            },
+        )
+    }
+
+    override suspend fun botNotebook(machine: String, bot: String): String {
+        notebooksAsked += "$machine:$bot"
+        refuse("botNotebook")
+        return notebooks[bot].orEmpty()
+    }
+
+    override suspend fun botMemory(machine: String, bot: String): List<MemoryEntry> {
+        memoriesAsked += "$machine:$bot"
+        refuse("botMemory")
+        return memories[bot].orEmpty()
+    }
+
+    override suspend fun removeMemory(machine: String, id: String) {
+        refuse("removeMemory")
+        memoryRemoved += "$machine:$id"
+    }
+
+    override suspend fun removeBot(machine: String, bot: String) {
+        refuse("removeBot")
+        botsRemoved += "$machine:$bot"
+        state.value = state.value.copy(bots = state.value.bots.filterNot { it.machine == machine && it.bot == bot })
+    }
+
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) {
         refuse("answerAsk")
         askAnswers += AskAnswered(machine, agent, asked, replies)
@@ -158,6 +245,19 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     override suspend fun setMode(machine: String, agent: String, mode: String) {
         refuse("setMode")
         modes += Triple(machine, agent, mode)
+    }
+
+    /** Each pin asked: machine, session, pinned. The machine's event follows: the row says it. */
+    val pins = mutableListOf<Triple<String, String, Boolean>>()
+
+    override suspend fun pin(machine: String, agent: String, pinned: Boolean) {
+        refuse("pin")
+        pins += Triple(machine, agent, pinned)
+        state.value = state.value.copy(
+            projects = state.value.projects.map { project ->
+                project.copy(sessions = project.sessions.map { if (it.machine == machine && it.agent == agent) it.copy(pinned = pinned) else it })
+            },
+        )
     }
 
     override suspend fun startChoices(machine: String, project: String): StartChoices {

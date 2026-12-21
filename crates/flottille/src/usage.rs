@@ -205,6 +205,7 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
             }
         }
         let sessions: Vec<String> = then.keys().map(|session| (*session).to_owned()).collect();
+        // A bot is a part of its own, named by its name.
         let now = daemon.read(|store| store.agent_titles(&sessions))?;
         then.into_iter()
             .map(|(session, then)| {

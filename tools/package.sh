@@ -2,7 +2,8 @@
 # The archive of a build (docs/releases.md): `flottille-<version>-x86_64-linux.tar.gz`, holding
 # the binary, Flottille's licence, the fonts' licence and the launcher's files (`share/`: the
 # desktop entry and the icon, from packaging/linux) in one folder, and its SHA-256 sum beside
-# it, as `sha256sum --check` reads it.
+# it, as `sha256sum --check` reads it; beside them, the face's fixture of this version,
+# `face-fixture-<version>.txt` (docs/reference/face.md).
 #   tools/package.sh <version> <binary> <out folder>
 set -euo pipefail
 
@@ -36,4 +37,7 @@ mkdir -p "$out"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$work" -cf - "$name" |
   gzip -9 -n >"$out/$archive"
 (cd "$out" && sha256sum "$archive" >"$archive.sha256")
+# What a port of the living face is checked against: the very file the window's `face/phone.rs`
+# holds the window to.
+install -m 0644 "$root/crates/flottille-window/src/face/phone.txt" "$out/face-fixture-$version.txt"
 echo "$out/$archive"

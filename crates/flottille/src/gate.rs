@@ -405,6 +405,7 @@ pub fn decide(call: &Call) -> Verdict {
             root_launch(call.grant, call.args)
         }
         "session_send" => session_send(call.grant, call.args),
+        "bot_create" => bot_create(call.grant, call.args),
         // Its own session (none named, or its id) is no other's conversation: the answer says the tree's mode.
         "session_read"
             if call.args["session"].is_null()
@@ -544,6 +545,33 @@ pub fn root_launch(grant: &Grant, args: &Value) -> Verdict {
     }
     if let Err(refused) = texts(grant, args, &["brief"], &mut found) {
         return refused;
+    }
+    found.verdict(Kind::Action)
+}
+
+/// Why a bot's `bot_create` is judged: a bot that works on its own, within its creator's leave.
+pub const BOT_CREATE: &str = "it creates a bot of the user's, which works on its own in the \
+    projects of its scope, in its mode";
+
+/// `bot_create`: judged in the creator's mode as a launch in a project of its scope is (a card in
+/// Ask, the judge in Auto, through in Full). Its role and first message are shown whole, masked as
+/// they are when the new bot is given them.
+fn bot_create(grant: &Grant, args: &Value) -> Verdict {
+    let mut found = Found::default();
+    found.judge(BOT_CREATE.into());
+    // Both are masked before the new bot is given them: nothing of a secret reaches it.
+    for key in ["instructions", "first_message"] {
+        if let Some(refused) = too_long(key, &args[key]) {
+            return refused;
+        }
+        if let Some(text) = args[key].as_str()
+            && crate::mcp::masked(text, &grant.place) != text
+        {
+            found.judge(format!(
+                "its {key} holds what looks like a secret: it is masked on this card and in what \
+                 the new bot is given"
+            ));
+        }
     }
     found.verdict(Kind::Action)
 }
@@ -769,6 +797,18 @@ pub const END_LED: &str = "it ends a session this agent started as led and leads
 pub fn end_led() -> Verdict {
     let mut found = Found::default();
     found.judge(END_LED.into());
+    found.verdict(Kind::Action)
+}
+
+/// Why a bot's `agent_stop` of a session of its scope is to judge: the scope is its leave, and its
+/// mode decides (`docs/bots.md`, "Its scope").
+pub const END_IN_SCOPE: &str = "it ends a session of this bot's scope, which the user let it act \
+    on: its tree, its runs and what was queued for it stop; its workspace stays";
+
+/// `agent_stop` of a bot on a session of its scope: judged in its mode, never held "always".
+pub fn end_in_scope() -> Verdict {
+    let mut found = Found::default();
+    found.judge(END_IN_SCOPE.into());
     found.verdict(Kind::Action)
 }
 
@@ -5361,13 +5401,14 @@ pub fn forbidden(
     }
     // A project's workspaces may sit in Flottille's data folder, the first of its own, and so
     // does a project made for another machine's launches (`docs/remote.md`, "Which project"):
-    // they are the project's, not Flottille's.
+    // they are the project's, not Flottille's. So is a bot's own folder, where it runs
+    // (`docs/bots.md`, "Its process").
     let folders = own_folders(own);
     let data = own_folders(&own[..own.len().min(1)]);
     let flottille_s = |path: &Path| {
         folders.iter().any(|own| path.starts_with(own))
             && !data.iter().any(|data| {
-                ["workspaces", "projects"].iter().any(|projects_s| {
+                ["workspaces", "projects", "bots"].iter().any(|projects_s| {
                     path.strip_prefix(data.join(projects_s))
                         .is_ok_and(|rest| rest.components().count() >= 2)
                 })

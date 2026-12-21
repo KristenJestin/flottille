@@ -100,6 +100,7 @@ import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
+import org.flottille.app.ui.SwitchRow
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
 import org.flottille.app.ui.Unfold
@@ -140,18 +141,24 @@ private sealed interface Block {
     val id: String
     val key: String
 
+    /** A bot's work ([Entry.work]): drawn only with its "Show its work" on. */
+    val work: Boolean
+
     data class Message(val entry: Entry, override val id: String) : Block {
         override val key get() = "m:$id"
+        override val work get() = entry.work
     }
 
     /** Something Flottille sent the agent (a subscription's news, a child's report…): one line, its body folded. */
     data class Delivery(val entry: Entry, override val id: String) : Block {
         override val key get() = "d:$id"
+        override val work get() = entry.work
     }
 
     data class Steps(val steps: List<Entry>) : Block {
         override val id get() = "${steps.first().seq}"
         override val key get() = "s:$id"
+        override val work get() = steps.all { it.work }
     }
 }
 
@@ -201,7 +208,7 @@ private sealed interface Item {
  * its pictures shown, what Flottille delivered folded to one line; it follows its end unless the
  * user scrolled up. The composer with pictures from the gallery, the camera or the share sheet;
  * the ask card and the requests, answered in place; the mode (one control, its choices in a
- * panel), Stop, and the tree read only in a panel of the top bar. The
+ * panel), Stop, the tree read only and a root's menu (its pin) in panels of the top bar. The
  * page follows its session only while it is on screen. What the device may do is the machine's to
  * say; hiding what a `viewer` cannot do is this page's half.
  */
@@ -218,18 +225,31 @@ fun SessionPage(
     onBack: () -> Unit,
     tunnels: TunnelHost = TunnelHost.None,
     now: () -> Long = { System.currentTimeMillis() },
+    onOpenSession: (machine: String, agent: String) -> Unit = { _, _ -> },
+    /**
+     * Whether this page is the one shown, which follows its conversation. One leaving (another
+     * page cross-fading in, or Back) is drawn from a still [view] and follows nothing.
+     */
+    follows: Boolean = true,
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // A bot's page is its conversation (`docs/bots.md`): its tasks above it, no mode or tree, and its own ⋯.
+    val bot = view.bots.firstOrNull { it.machine == key.machine && it.bot == key.agent }
     val machine = view.machines.firstOrNull { it.name == key.machine }
     val online = machine?.state == MachineState.Online
     val page = view.conversation?.takeIf { it.machine == key.machine && it.agent == key.agent }
     val readOnly = view.role == "viewer"
+    val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
+    // A root's menu, the user's: a child ends with its root, a viewer changes nothing.
+    val menu = page != null && !readOnly && !page.child && row != null && bot == null
+    // A bot's ⋯, the window's: what it opens changes the bot, which a viewer does not.
+    val botMenu = bot != null && !readOnly
 
     // Followed while it is on screen, and while the machine is linked; left, nothing is kept.
-    LaunchedEffect(key, online) {
-        if (online) {
+    LaunchedEffect(key, online, follows) {
+        if (online && follows) {
             try {
                 phone.follow(key.machine, key.agent)
             } catch (cancelled: CancellationException) {
@@ -239,7 +259,9 @@ fun SessionPage(
             }
         }
     }
-    DisposableEffect(key) { onDispose { phone.unfollow() } }
+    // Left (or no longer the one shown), nothing of it is followed: let go before the next page
+    // follows, never after.
+    DisposableEffect(key, follows) { onDispose { if (follows) phone.unfollow() } }
 
     val attached = remember(key) { mutableStateListOf<Picture>().apply { addAll(carried) } }
     // The passages quoted into the composer, in the order they were added; one removed folds away first.
@@ -269,10 +291,24 @@ fun SessionPage(
     var askingFull by remember(key) { mutableStateOf(false) }
     var choosingMode by remember(key) { mutableStateOf(false) }
     var treeOpen by remember(key) { mutableStateOf(false) }
+    var menuOpen by remember(key) { mutableStateOf(false) }
+    var botMenuOpen by remember(key) { mutableStateOf(false) }
     fun setMode(mode: String) {
         scope.launch {
             try {
                 phone.setMode(key.machine, key.agent, mode)
+            } catch (refused: PhoneException) {
+                onToast(refused.why)
+            }
+        }
+    }
+
+    // Said once it is done on its machine, whose event moves the switch and the row's pin.
+    fun pin(pinned: Boolean) {
+        scope.launch {
+            try {
+                phone.pin(key.machine, key.agent, pinned)
+                onToast(if (pinned) PINNED else UNPINNED)
             } catch (refused: PhoneException) {
                 onToast(refused.why)
             }
@@ -399,24 +435,31 @@ fun SessionPage(
             val childIds = page?.children?.map { it.agent }.orEmpty().toSet()
             val waitingBelow = view.requests.any { it.machine == key.machine && it.agent in childIds } ||
                 view.asks.any { it.machine == key.machine && it.agent in childIds }
-            val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
             Header(
+                phone = phone,
+                bot = bot,
                 page = page,
                 // Named as the window's header names it (#1661): what it is about, never its key.
-                title = row?.headerLine(view.leads(row)) ?: page?.title.orEmpty(),
+                title = bot?.name ?: row?.headerLine(view.leads(row)) ?: page?.title.orEmpty(),
                 key = key,
                 project = project,
                 readOnly = readOnly,
                 onBack = onBack,
                 // A child's page, a viewer's and an ended session's change no mode.
-                mode = if (page != null && !readOnly && !page.child && !page.ended) page.mode else null,
+                mode = if (page != null && bot == null && !readOnly && !page.child && !page.ended) page.mode else null,
                 onMode = { choosingMode = true },
                 waitingBelow = waitingBelow,
-                onTree = if (page != null) ({ treeOpen = true }) else null,
+                onTree = if (page != null && bot == null) ({ treeOpen = true }) else null,
+                onMenu = when {
+                    menu -> ({ menuOpen = true })
+                    botMenu -> ({ botMenuOpen = true })
+                    else -> null
+                },
             )
             // Whom it waits on, since when; it needs nothing of the user (`docs/design.md` §10).
             WaitLine(row?.blocked, zone, now())
             if (page != null) RunsSection(page.runs, view.tunnels.filter { it.machine == key.machine }, opening)
+            if (bot != null && page != null) TaskList(page.tasks, onOpenSession)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (page == null) {
                     Label(
@@ -429,7 +472,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onOlder = {
+                    ConversationList(phone, key, page, bot?.showWork == true, opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onOpenSession = onOpenSession, onOlder = {
                         scope.launch {
                             try {
                                 phone.older(key.machine, key.agent)
@@ -497,6 +540,7 @@ fun SessionPage(
                     offline = if (online) null else offlineSentence(key.machine, machine, zone),
                     onToast = onToast,
                     waiting = requests.size + asks.size,
+                    toBot = bot != null,
                 )
             }
         }
@@ -504,6 +548,27 @@ fun SessionPage(
             val waiting = (view.requests.filter { it.machine == key.machine }.map { it.agent } +
                 view.asks.filter { it.machine == key.machine }.map { it.agent }).toSet()
             TreeRows(page?.title.orEmpty().ifEmpty { "This session" }, key.agent, page?.working == true, page?.children.orEmpty(), waiting)
+        }
+        Sheet(visible = menuOpen && menu, title = "Session actions", tag = "session-menu", onClose = { menuOpen = false }) {
+            SwitchRow(PIN_ENTRY, on = row?.pinned == true, onChange = { pin(it) }, tag = "pin")
+        }
+        // Drawn with the bot as it was last listed: removed, it leaves the view before its removal
+        // is answered, and what the menu does next (the toast, Back) must not go with it.
+        var menuBot by remember(key) { mutableStateOf(bot) }
+        if (bot != null) menuBot = bot
+        val shownBot = menuBot
+        if (shownBot != null && !readOnly) {
+            BotMenus(
+                phone = phone,
+                view = view,
+                bot = shownBot,
+                tasks = page?.tasks.orEmpty(),
+                open = botMenuOpen,
+                onClose = { botMenuOpen = false },
+                onToast = onToast,
+                // Its page gives way, as the window's does.
+                onRemoved = onBack,
+            )
         }
         Sheet(visible = choosingMode, title = "Mode", tag = "modes", onClose = { choosingMode = false }) {
             ModeChoices(page?.mode.orEmpty()) { mode ->
@@ -581,6 +646,15 @@ private fun WaitLine(blocked: Blocked?, zone: ZoneId, now: Long) {
     }
 }
 
+/** The switch of a session's menu that pins it (`agent.pin`), in the window's words. */
+const val PIN_ENTRY = "Stays open: never closed for inactivity"
+
+/** What a pinned row's pin says, and the toast once a session is pinned. */
+const val PINNED = "Stays open: never closed for inactivity"
+
+/** The toast once a session is unpinned. */
+const val UNPINNED = "May close for inactivity again"
+
 /** Why nothing can be sent to a machine that is not linked, and since when. */
 internal fun offlineSentence(name: String, machine: org.flottille.core.Machine?, zone: ZoneId): String =
     when (machine?.state) {
@@ -600,10 +674,13 @@ private fun pressedFill(source: MutableInteractionSource): androidx.compose.ui.g
 
 /**
  * The top bar: Back, the session and where it runs, the mode's chip when the user may change it,
- * and the tree's icon, its amber dot while an agent under the session waits for the user.
+ * the tree's icon, its amber dot while an agent under the session waits for the user, and the
+ * session's menu when it has one.
  */
 @Composable
 private fun Header(
+    phone: Phone,
+    bot: org.flottille.core.Bot?,
     page: Conversation?,
     title: String,
     key: SessionKey,
@@ -614,6 +691,7 @@ private fun Header(
     onMode: () -> Unit,
     waitingBelow: Boolean,
     onTree: (() -> Unit)?,
+    onMenu: (() -> Unit)?,
 ) {
     val palette = LocalPalette.current
     Row(
@@ -622,6 +700,8 @@ private fun Header(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(Icons.Back, "Back", onBack, modifier = Modifier.testTag("page-back"))
+        // Its face, alive here: a frame of it draws the face again and nothing else of the page.
+        if (bot != null) BotAvatar(phone, bot, size = 30.dp, modifier = Modifier.padding(start = Space.Xs), alive = true)
         Column(Modifier.weight(1f).padding(start = Space.Xs)) {
             // What it is about changes: the words fade to the new ones, as its row's do.
             Crossfade(title.ifEmpty { "Session" }, animationSpec = Motion.spec(Motion.HOVER), label = "header words") {
@@ -633,12 +713,19 @@ private fun Header(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            BasicText(
-                listOfNotNull(key.machine, project).joinToString(" · "),
-                style = Type.Small.copy(color = palette.faint),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (bot != null) {
+                // Its state: in a turn, at rest, offline; the words cross-fade as it changes.
+                Crossfade(botStateSaid(bot.state), animationSpec = Motion.spec(Motion.HOVER), label = "bot state") {
+                    BasicText(it, Modifier.testTag("bot-state"), style = Type.Small.copy(color = palette.faint), maxLines = 1)
+                }
+            } else {
+                BasicText(
+                    listOfNotNull(key.machine, project).joinToString(" · "),
+                    style = Type.Small.copy(color = palette.faint),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (readOnly) Tag("View only")
         AnimatedVisibility(
@@ -668,6 +755,17 @@ private fun Header(
                 )
             }
         }
+        AnimatedVisibility(
+            visible = onMenu != null,
+            enter = fadeIn(Motion.spec(Motion.ENTER)) + scaleIn(Motion.spec(Motion.ENTER), initialScale = 0.8f),
+            exit = fadeOut(Motion.spec(Motion.HOVER)) + scaleOut(Motion.spec(Motion.HOVER), targetScale = 0.8f),
+        ) {
+            if (bot != null) {
+                IconButton(Icons.More, "Bot actions", { onMenu?.invoke() }, modifier = Modifier.testTag("open-bot-menu"))
+            } else {
+                IconButton(Icons.More, "Session actions", { onMenu?.invoke() }, modifier = Modifier.testTag("open-session-menu"))
+            }
+        }
     }
 }
 
@@ -676,26 +774,37 @@ private fun ConversationList(
     phone: Phone,
     key: SessionKey,
     page: Conversation,
+    /** A bot's "Show its work": its work ([Entry.work]) is drawn only when it is on. */
+    showWork: Boolean,
     opening: Opening,
     requests: List<Request>,
     records: List<Pair<Request, Boolean>>,
     requestCard: @Composable (Request, Modifier) -> Unit,
     onCopied: () -> Unit,
     onQuote: ((Entry, String) -> Unit)?,
+    onOpenSession: (String, String) -> Unit,
     onOlder: () -> Unit,
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
-    val lines = toLines(page.entries)
+    // Every line, hidden ones too: what names a line and where a request sits never change with the switch.
+    val every = toLines(page.entries)
+    val lines = every.filter { showWork || !it.work }
     // It opens on its end: the last line, or the last request after it.
     val state = rememberLazyListState(initialFirstVisibleItemIndex = lines.size + requests.size)
     // What was there when the page opened is simply there; what arrives after unfolds and fades in.
-    val initial = remember(key) { (lines.map { "m-${it.key}" } + requests.map { "r-${it.number}" }).toSet() }
+    val initial = remember(key) { (lines.map { "m-${it.key}" } + requests.map { "r-${it.number}" }).toMutableSet() }
     val appeared = remember(key) { mutableStateListOf<String>() }
+    // A line that left (a bot's work hidden) unfolds again when it comes back.
+    val drawn = lines.map { "m-${it.key}" }.toSet()
+    LaunchedEffect(drawn) {
+        initial.retainAll { !it.startsWith("m-") || it in drawn }
+        appeared.retainAll { !it.startsWith("m-") || it in drawn }
+    }
     val unfolded = remember(key) { mutableStateListOf<String>() }
     // A request sits after the line that was the last when it came, its record once answered too.
     val anchors = remember(key) { mutableMapOf<Long, String?>() }
-    val lastLine = lines.lastOrNull()?.key
+    val lastLine = every.lastOrNull()?.key
     for (request in requests) anchors.getOrPut(request.number) { lastLine }
     for ((request, _) in records) anchors.getOrPut(request.number) { lastLine }
     val rows = buildList<Item> {
@@ -704,8 +813,8 @@ private fun ConversationList(
             records.filter { anchors[it.first.number] == after }.forEach { (request, allowed) -> add(Item.Record(request, allowed)) }
         }
         asked(null)
-        for (line in lines) {
-            add(Item.Line(line))
+        for (line in every) {
+            if (showWork || !line.work) add(Item.Line(line))
             asked(line.key)
         }
     }
@@ -768,6 +877,8 @@ private fun ConversationList(
                             when (line) {
                                 is Block.Message -> when (line.entry.kind) {
                                     "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening)
+                                    "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession)
+                                    "dropped" -> DroppedLine(line.entry)
                                     else -> MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote)
                                 }
                                 is Block.Delivery -> DeliveryView(line.entry, line.id, open, toggle)
@@ -1140,6 +1251,7 @@ private fun Composer(
     offline: String?,
     onToast: (String) -> Unit,
     waiting: Int,
+    toBot: Boolean = false,
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -1165,7 +1277,11 @@ private fun Composer(
         sending = true
         scope.launch {
             try {
-                phone.send(key.machine, key.agent, text.trim(), attached.toList(), kept.map { it.quote() })
+                if (toBot) {
+                    phone.sendBot(key.machine, key.agent, text.trim(), attached.toList(), kept.map { it.quote() })
+                } else {
+                    phone.send(key.machine, key.agent, text.trim(), attached.toList(), kept.map { it.quote() })
+                }
                 text = ""
                 attached.clear()
                 kept.forEach { it.remove() }

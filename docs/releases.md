@@ -320,6 +320,9 @@ cannot write, and a branch of another name never had an alpha):
     `share/`: the desktop entry and the icon (`packaging/linux/`, see "The launcher entry"), and its
     SHA-256 sum beside it, `<archive>.sha256`, as `sha256sum --check` reads it. The same files
     give the same archive: no owner, no time of the build.
+  - **The face's fixture**: `face-fixture-<version>.txt`, the very
+    `crates/flottille-window/src/face/phone.txt` the window is held to, which a program that
+    ports the living face checks itself against (`docs/reference/face.md`).
   - **The notes**: the version, the channel and the commit, how to install it with the
     `install.sh` of that very commit, the system libraries the window needs (fontconfig, freetype,
     xkbcommon and xkbcommon-x11, wayland-client or libxcb, a Vulkan loader and driver), then the

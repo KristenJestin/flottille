@@ -41,6 +41,7 @@ const EVENTS: &[&str] = &[
     "agent.ended",
     "agent.failed",
     "agent.reported",
+    crate::bot_tell::TOLD,
     "vault.asked",
     "vault.ask_answered",
     "session.following_paused",
@@ -104,13 +105,22 @@ fn status(daemon: &Daemon) -> Value {
 }
 
 fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
-    let (rows, (needs_you, new)) = daemon.read(|store| {
+    let (mut rows, (needs_you, new)) = daemon.read(|store| {
         Ok((
             store.notifications(asked.after, asked.limit.unwrap_or(LAST), asked.unread)?,
             store.unread_notifications()?,
         ))
     })?;
-    Ok(json!({"notifications": rows, "unread": {"needs_you": needs_you, "new": new}}))
+    // As many as fit in one answer (`fits`): the first after `after`, else the newest.
+    let keep = match asked.after {
+        Some(_) => crate::fits::Keep::First,
+        None => crate::fits::Keep::Last,
+    };
+    let more = crate::fits::fit(&mut rows, 0, keep);
+    Ok(
+        json!({"notifications": rows, "unread": {"needs_you": needs_you, "new": new},
+        "more": more}),
+    )
 }
 
 fn read(daemon: &Daemon, asked: Read) -> Result<Value, Failure> {
@@ -581,6 +591,16 @@ fn note(
             )?,
             None => Vec::new(),
         },
+        // What a bot tells the user is its message to them: the rest of its turns rings nothing.
+        crate::bot_tell::TOLD => add(
+            daemon,
+            event,
+            "told",
+            format!("event:{}", event.seq),
+            agent,
+            "Tells you",
+            notification::first_line(data["text"].as_str().unwrap_or_default()),
+        )?,
         "vault.asked" => add(
             daemon,
             event,

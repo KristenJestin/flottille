@@ -354,8 +354,9 @@ pub fn check(daemon: &Arc<Daemon>) {
     let roots = daemon.read(Store::agents).unwrap_or_default();
     for root in roots
         .iter()
-        // A child of another machine's agent is its parent's: it ends with it.
-        .filter(|a| !a.is_child() && a.state == AgentState::Idle)
+        // A child of another machine's agent is its parent's: it ends with it. A pinned root is
+        // the user's to keep open, whatever its dates.
+        .filter(|a| !a.is_child() && !a.pinned && a.state == AgentState::Idle)
     {
         let Some(since) = quiet_since(daemon, root) else {
             continue;

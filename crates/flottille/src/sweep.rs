@@ -3,8 +3,8 @@
 //! children run while nothing happens is told how they are; a child that reported and stays in
 //! its turn is stopped; a led session's integration check that had to wait, or found its work
 //! not integrated yet, runs again; an agent whose request is still unanswered past the delay is
-//! reminded once (`unanswered`); an ended
-//! root's session kept 7 days is forgotten. It never wakes an agent by itself: what it finds is delivered.
+//! reminded once (`unanswered`); a bot's task that has not moved for its days wakes the bot; an
+//! ended root's session kept 7 days is forgotten. It never wakes an agent by itself: what it finds is delivered.
 //!
 //! Every time is read from the store's clock, which a test moves ahead (`test.advance`).
 
@@ -56,6 +56,10 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     crate::memory_corrections::cut(daemon);
     crate::quota::check(daemon);
     crate::routines::check(daemon);
+    crate::bots::bring_back(daemon);
+    crate::bot_sessions::remind_idle(daemon);
+    crate::bot_tasks::watch(daemon);
+    crate::bot_handoff::sweep(daemon);
     crate::unanswered::check(daemon);
     crate::models::check(daemon);
     forget_runs(daemon);
@@ -70,6 +74,10 @@ pub fn sweep(daemon: &Arc<Daemon>) {
             }
             _ => {}
         }
+    }
+    // The bots, which the live agents leave out: their cache's expiry.
+    for bot in crate::compaction::bot::agents(daemon) {
+        crate::compaction::at_rest(daemon, &bot, now);
     }
 }
 
@@ -226,8 +234,9 @@ struct Advance {
 
 /// The `test.*` methods: `test.advance` only when the daemon runs with `FLOTTILLE_TEST_CLOCK`
 /// set, so that a test sees minutes pass without waiting for them (`docs/agents.md`); `test.hold`
+/// and `test.deadlock`
 /// only in a test build run with `FLOTTILLE_TEST_HOLD` set, for the tests of a daemon that does
-/// not answer (`docs/reference/daemon.md`).
+/// not answer (`docs/reference/daemon.md`); `test.restart`, with the clock, a restart to update.
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Value, Failure> {
     if method == "test.hold"
         && cfg!(debug_assertions)
@@ -248,6 +257,17 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         daemon.hold_store(Duration::from_millis(asked.ms));
         return Ok(json!({}));
     }
+    // A lock taken again by the thread that holds it: the daemon waits for itself.
+    if method == "test.deadlock"
+        && cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
+    {
+        // Its `ms` is asked as the other ones' is, unused: sent with none, as the catalogue's test
+        // sends every method, it is refused rather than freezing the daemon.
+        let _: Advance = serde_json::from_value(params)?;
+        daemon.deadlock();
+        return Ok(json!({}));
+    }
     // A request that waits without holding the runtime, as one on outside work does.
     if method == "test.wait"
         && cfg!(debug_assertions)
@@ -260,6 +280,15 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
     // What `agent_launch` will start on another machine (#816), in a test build only.
     if matches!(method, "test.travel" | "test.travel_back") && crate::travel::on() {
         return travel(&daemon, method, params).await;
+    }
+    // A restart to update as Restart now asks it, nothing staged: the daemon starts again from
+    // its own binary, in a test build only.
+    if method == "test.restart"
+        && cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_CLOCK").is_some()
+    {
+        crate::updates::restart(&daemon);
+        return Ok(json!({}));
     }
     if std::env::var_os("FLOTTILLE_TEST_CLOCK").is_none() || method != "test.advance" {
         return Err(Failure::new(

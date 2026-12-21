@@ -10,8 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_design_system::{
-    Button, Field, ListCard, ListRow, RadioChoices, Select, SelectOption, Type, enter, palette,
-    presence, presence_of, space,
+    Button, Field, ListCard, ListRow, Type, enter, palette, presence, presence_of, space,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -469,35 +468,13 @@ impl AddProject {
             })
             .ok();
         };
-        let control = if choices.len() <= gpui_design_system::radio::MAX_RADIO_CHOICES {
-            choices
-                .iter()
-                .fold(
-                    RadioChoices::new("add-project-machine", "On which machine?"),
-                    |radios, choice| {
-                        radios
-                            .choice(choice.key(), choice.title.clone(), choice.line())
-                            .leading(crate::glyphs::device(&choice.icon))
-                            .tint(crate::machines::shade(&choice.colour))
-                    },
-                )
-                .chosen(chosen)
-                .on_choose(choose)
-                .into_any_element()
-        } else {
-            let options = choices
-                .iter()
-                .map(|choice| {
-                    SelectOption::new(choice.key(), choice.title.clone())
-                        .leading(crate::glyphs::device(&choice.icon))
-                        .tint(crate::machines::shade(&choice.colour))
-                        .line(choice.line())
-                })
-                .collect::<Vec<_>>();
-            Select::new("add-project-machine", options, chosen)
-                .on_choose(choose)
-                .into_any_element()
-        };
+        let control = crate::machines::machine_choice(
+            "add-project-machine",
+            "On which machine?",
+            &choices,
+            chosen,
+            Some(Box::new(choose)),
+        );
         div()
             .flex()
             .flex_col()
