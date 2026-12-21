@@ -11774,6 +11774,13 @@ impl SessionRail {
         cx.notify();
     }
 
+    /// Unfolds a bot's Tasks and Agents, as a click on each heading does.
+    pub fn unfold_bot_sections(&mut self, cx: &mut Context<Self>) {
+        self.tasks_open = true;
+        self.agents_open = true;
+        cx.notify();
+    }
+
     /// Whether it is a bot's rail.
     pub fn is_bot(&self) -> bool {
         self.bot.is_some()

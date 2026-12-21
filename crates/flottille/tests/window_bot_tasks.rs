@@ -14,11 +14,10 @@ use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bot_tasks::{
     TASKS_HEADING, card_handoff_id, card_handoff_text_id, card_held_id, card_id,
-    card_launched_by_id, card_pull_id, card_session_id, card_session_link_id,
-    card_session_mark_id, card_session_pill_id, card_session_runs_id, card_sessions_id,
-    card_state_id, card_state_pending_id, card_ticket_id, card_title_fade_id, card_title_id,
-    card_watch_id, task_line_id, task_session_id, task_state_fade_id, task_state_id,
-    task_title_fade_id,
+    card_launched_by_id, card_pull_id, card_session_id, card_session_link_id, card_session_mark_id,
+    card_session_pill_id, card_session_runs_id, card_sessions_id, card_state_id,
+    card_state_pending_id, card_ticket_id, card_title_fade_id, card_title_id, card_watch_id,
+    task_line_id, task_session_id, task_state_fade_id, task_state_id, task_title_fade_id,
 };
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
