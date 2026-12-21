@@ -1384,9 +1384,10 @@ impl Clock {
         self.at - weeks * WEEK - (self.at - monday) / 2
     }
 
-    /// The end of a period that holds the clock's week and no later one.
+    /// The end of a period that holds the clock's week and no later one: a millisecond past the
+    /// clock, so that a turn placed on a clock at Monday 00:00:00.000 is inside it (`until` is not).
     fn until(&self) -> u64 {
-        self.at
+        self.at + 1
     }
 }
 
