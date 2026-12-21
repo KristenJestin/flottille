@@ -13,12 +13,12 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bot_tasks::{
-    LIST_MOST, card_handoff_id, card_handoff_text_id, card_id, card_launched_by_id, card_pull_id,
-    card_session_id, card_session_link_id, card_session_mark_id, card_session_pill_id,
-    card_session_runs_id, card_sessions_id, card_state_id, card_state_pending_id,
-    card_title_fade_id, card_title_id, history_entry_id, history_row_id, list_id, list_scroll_id,
-    task_line_id, task_session_id, task_state_fade_id, task_state_id, task_stuck_fade_id,
-    task_stuck_id, task_title_fade_id,
+    LIST_MOST, card_handoff_id, card_handoff_text_id, card_held_id, card_id, card_launched_by_id,
+    card_pull_id, card_session_id, card_session_link_id, card_session_mark_id,
+    card_session_pill_id, card_session_runs_id, card_sessions_id, card_state_id,
+    card_state_pending_id, card_ticket_id, card_title_fade_id, card_title_id, card_watch_id,
+    history_entry_id, history_row_id, list_id, list_scroll_id, task_line_id, task_session_id,
+    task_state_fade_id, task_state_id, task_stuck_fade_id, task_stuck_id, task_title_fade_id,
 };
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
@@ -981,7 +981,7 @@ fn a_session_s_pull_request_and_the_card_s_are_links_that_open_it(cx: &mut TestA
         opened.lock().unwrap().as_slice(),
         ["https://github.com/acme/api/pull/12"]
     );
-    click(&shell, cx, card_pull_id(id));
+    click(&shell, cx, card_pull_id(id, "#12"));
     assert_eq!(opened.lock().unwrap().len(), 2);
     assert_eq!(
         opened.lock().unwrap()[1],
@@ -1138,4 +1138,111 @@ fn a_stopped_session_s_handoff_unfolds_on_the_card_its_text_only_with_show_its_w
     settle(&shell, cx);
     assert!(!present(cx, card_handoff_text_id(id)));
     assert!(present(cx, card_handoff_id(id)));
+}
+
+#[gpui_kit::test]
+fn a_task_s_card_shows_its_tickets_pull_requests_and_watches(cx: &mut TestAppContext) {
+    let user = with_a_forge();
+    a_pull_request_opens(&user);
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Admin dashboards");
+    update(
+        &mcp,
+        id,
+        json!({"state": "in_progress", "ticket": "#5", "pull": "#12"}),
+    );
+    update(
+        &mcp,
+        id,
+        json!({"ticket": "#6", "pull": "https://github.com/acme/api/pull/13"}),
+    );
+    let (shell, cx) = window(&user, cx);
+    let opened = opener(&shell, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "the card's tickets and pull request", |cx| {
+        present(cx, card_ticket_id(id, "#6")) && present(cx, card_pull_id(id, "#12"))
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, card_ticket_id(id, "#5")).as_deref(),
+        Some("Ticket #5")
+    );
+    assert_eq!(
+        label(cx, card_ticket_id(id, "#6")).as_deref(),
+        Some("Ticket #6")
+    );
+    assert_eq!(label(cx, card_pull_id(id, "#12")).as_deref(), Some("#12"));
+
+    // A watch of the task's comes onto its card, unfolding.
+    let watched = mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "ticket": "#5", "events": ["commented"], "task": id}),
+    );
+    assert!(!watched.error, "{}", watched.text);
+    let watch = user
+        .call("bot.tasks", json!({"bot": user_bot(&user)}))
+        .unwrap()["open"][0]["watches"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let seen = std::cell::RefCell::new(Vec::new());
+    until(&shell, cx, "the watch on the card", |cx| {
+        let drawn = height(cx, card_held_id(id, &format!("watch:{watch}")));
+        seen.borrow_mut().push(drawn);
+        drawn > 0.0
+            && label(cx, card_watch_id(id, &watch))
+                .is_some_and(|said| said.starts_with("Watching "))
+    });
+    let mut heights = seen.into_inner();
+    for _ in 0..20 {
+        heights.push(height(cx, card_held_id(id, &format!("watch:{watch}"))));
+        step(&shell, cx);
+    }
+    let full = height(cx, card_held_id(id, &format!("watch:{watch}")));
+    assert!(
+        heights.iter().any(|h| *h > 0.0 && *h < full),
+        "it unfolds: {heights:?}"
+    );
+    let said = label(cx, card_watch_id(id, &watch)).unwrap();
+    assert!(said.contains("#5"), "{said}");
+
+    // A pull request given by its link opens it.
+    click(
+        &shell,
+        cx,
+        card_pull_id(id, "https://github.com/acme/api/pull/13"),
+    );
+    assert_eq!(
+        opened.lock().unwrap().as_slice(),
+        ["https://github.com/acme/api/pull/13"]
+    );
+
+    // A ticket taken off folds away.
+    let full = height(cx, card_held_id(id, "ticket:#6"));
+    update(&mcp, id, json!({"remove": "#6"}));
+    until(&shell, cx, "the ticket starts to go", |cx| {
+        height(cx, card_held_id(id, "ticket:#6")) < full
+    });
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height(cx, card_held_id(id, "ticket:#6")));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0.0 && *h < full),
+        "it folds away: {heights:?}"
+    );
+    assert!(!present(cx, card_ticket_id(id, "#6")));
+    assert!(present(cx, card_ticket_id(id, "#5")));
+
+    // The task ends: its watch ends with it and leaves its card.
+    update(
+        &mcp,
+        id,
+        json!({"state": "done", "proof": "https://github.com/acme/api/pull/12"}),
+    );
+    until(&shell, cx, "the watch gone from the card", |cx| {
+        !present(cx, card_watch_id(id, &watch))
+    });
+    assert!(present(cx, card_ticket_id(id, "#5")));
 }

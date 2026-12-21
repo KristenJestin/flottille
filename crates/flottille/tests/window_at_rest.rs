@@ -347,6 +347,12 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
         );
         assert!(!added.error, "{}", added.text);
     }
+    // The first holds a ticket and a pull request, a row each on its card.
+    let linked = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": 1, "ticket": "ABC-12", "pull": "#7"}),
+    );
+    assert!(!linked.error, "{}", linked.text);
     // Neither moved for 3 days: each says how long.
     user.call("test.advance", json!({"ms": 3 * 24 * 60 * 60 * 1000}))
         .unwrap();
@@ -361,6 +367,9 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
                     .is_some()
                 && window
                     .try_find(flottille_window::bot_tasks::task_stuck_id(1))
+                    .is_some()
+                && window
+                    .try_find(flottille_window::bot_tasks::card_ticket_id(1, "ABC-12"))
                     .is_some()
         })
     });

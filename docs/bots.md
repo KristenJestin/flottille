@@ -703,8 +703,10 @@ what waits for it waits there; it comes back by itself with its machine.
   page (its mark: a spinner while it works, a check once it ended, a dot while it waits for the
   user, a cross when it failed; its title, then `{project} · {model}`; on the right its pull
   request as a link that opens it in the default browser, else its ticket, and the pill
-  `COMPLETED`, `FAILED` or `NEEDS YOU`, else its state in words), its pull request as a link, its
-  proof or its reason; it updates in place; until the task is read, its state and its count are skeletons. A task's line unfolds
+  `COMPLETED`, `FAILED` or `NEEDS YOU`, else its state in words), a row for each of its tickets
+  (`Ticket ABC-12`), its pull requests (`Pull request #7`, a link when its page is known) and its
+  watches (`Watching ticket #5: commented`), each unfolding as it comes and folding away as it
+  leaves, its proof or its reason; it updates in place; until the task is read, its state and its count are skeletons. A task's line unfolds
   and fades in, its title and its state cross-fade, its sessions fold and unfold
   under it, a task that has not moved says `stuck for 6 days` under its title in the quiet ink
   (the words unfold, cross-fade as the count changes and fold away when it moves), a task done or dropped folds away; the list comes with its first task and leaves with
