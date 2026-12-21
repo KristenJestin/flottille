@@ -637,6 +637,27 @@ internal val VIEW = doubleArrayOf(-2.85, -4.5, 37.7)
 /** The grey a head goes towards (offline), in 0–255 sRGB. */
 internal val NEUTRAL = doubleArrayOf(138.0, 143.0, 152.0)
 
+/**
+ * The band a free colour's lightness (HSL's, 0 to 1) is held in, the palette's own: under it the
+ * dark eyes would sink into the head, over it the white glints would. The window's `FREE_LIGHTNESS`.
+ */
+internal val FREE_LIGHTNESS = doubleArrayOf(0.45, 0.72)
+
+/**
+ * The shade a face takes for a free colour [rgb] (`#rrggbb`, 0–255 sRGB), in every theme: its hue and
+ * saturation kept, its lightness held in [FREE_LIGHTNESS]. The window's `free_shade`.
+ */
+internal fun freeShade(rgb: DoubleArray): DoubleArray {
+    val hi = maxOf(rgb[0], rgb[1], rgb[2]) / 255.0
+    val lo = minOf(rgb[0], rgb[1], rgb[2]) / 255.0
+    val l = (hi + lo) / 2.0
+    val to = l.coerceIn(FREE_LIGHTNESS[0], FREE_LIGHTNESS[1])
+    if (to == l) return rgb.copyOf()
+    val span = 1.0 - abs(2.0 * l - 1.0)
+    val k = if (span > 0.0) (1.0 - abs(2.0 * to - 1.0)) / span else 0.0
+    return DoubleArray(3) { (to + (rgb[it] / 255.0 - l) * k) * 255.0 }
+}
+
 /** The stroke of a closed eye. */
 internal const val CLOSED_WEIGHT = 1.7
 

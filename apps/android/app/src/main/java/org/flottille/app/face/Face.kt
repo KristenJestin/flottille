@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.ceil
+import org.flottille.app.shadeOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
@@ -66,6 +67,20 @@ private fun rgbOf(colour: Color): DoubleArray =
 
 private fun colourOf(rgb: DoubleArray, alpha: Double): Color =
     Color((rgb[0] / 255.0).toFloat(), (rgb[1] / 255.0).toFloat(), (rgb[2] / 255.0).toFloat(), alpha.toFloat().coerceIn(0f, 1f))
+
+/**
+ * The shade of a face's colour as its look says it: a name of the palette in its own shade, any
+ * `#rrggbb` in the shade [freeShade] gives it (the window's `face_shade`).
+ */
+fun faceShadeOf(colour: String): Color {
+    val hex = colour.removePrefix("#")
+    if (colour.startsWith("#") && hex.length == 6 && hex.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
+        val v = hex.toLong(16)
+        val rgb = doubleArrayOf(((v shr 16) and 0xff).toDouble(), ((v shr 8) and 0xff).toDouble(), (v and 0xff).toDouble())
+        return colourOf(freeShade(rgb), 1.0)
+    }
+    return shadeOf(colour)
+}
 
 /**
  * What a face remembers: its life, its time 0 (its first frame), its time now, the sketch on

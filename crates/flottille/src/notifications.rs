@@ -105,13 +105,22 @@ fn status(daemon: &Daemon) -> Value {
 }
 
 fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
-    let (rows, (needs_you, new)) = daemon.read(|store| {
+    let (mut rows, (needs_you, new)) = daemon.read(|store| {
         Ok((
             store.notifications(asked.after, asked.limit.unwrap_or(LAST), asked.unread)?,
             store.unread_notifications()?,
         ))
     })?;
-    Ok(json!({"notifications": rows, "unread": {"needs_you": needs_you, "new": new}}))
+    // As many as fit in one answer (`fits`): the first after `after`, else the newest.
+    let keep = match asked.after {
+        Some(_) => crate::fits::Keep::First,
+        None => crate::fits::Keep::Last,
+    };
+    let more = crate::fits::fit(&mut rows, 0, keep);
+    Ok(
+        json!({"notifications": rows, "unread": {"needs_you": needs_you, "new": new},
+        "more": more}),
+    )
 }
 
 fn read(daemon: &Daemon, asked: Read) -> Result<Value, Failure> {
@@ -370,13 +379,22 @@ fn add(
     title: impl Into<String>,
     excerpt: impl Into<String>,
 ) -> flottille_core::Result<Vec<u64>> {
-    add_while(daemon, event, kind, source, agent, title, excerpt, |_| {
-        Ok(true)
-    })
+    add_while(
+        daemon,
+        event,
+        kind,
+        source,
+        agent,
+        title,
+        excerpt,
+        None,
+        |_| Ok(true),
+    )
 }
 
 /// Keeps one row while `still` holds, read in the same hold of the store as the row is written:
-/// nothing changes between them.
+/// nothing changes between them. With `read_at`, the row is read in that same hold: it is never
+/// unread, not even for an instant a client or the ringing could see.
 #[allow(clippy::too_many_arguments)]
 fn add_while(
     daemon: &Daemon,
@@ -386,6 +404,7 @@ fn add_while(
     agent: Option<&str>,
     title: impl Into<String>,
     excerpt: impl Into<String>,
+    read_at: Option<u64>,
     still: impl FnOnce(&flottille_core::store::Store) -> flottille_core::Result<bool>,
 ) -> flottille_core::Result<Vec<u64>> {
     let (session, project, workspace) = match agent {
@@ -429,7 +448,13 @@ fn add_while(
                 return Err(flottille_core::Error::Refused("the store failed".into()));
             }
             match still(store)? {
-                true => store.add_notification(&new),
+                true => {
+                    let added = store.add_notification(&new)?;
+                    if let (Some(id), Some(at)) = (added, read_at) {
+                        store.read_notifications(Which::Ids(&[id]), at)?;
+                    }
+                    Ok(added)
+                }
                 false => Ok(None),
             }
         })?
@@ -523,6 +548,7 @@ fn note(
                         Some(request.agent.as_str()),
                         format!("Request #{number} waits for you"),
                         notification::excerpt(&notification::asked(&request.tool, &request.shown)),
+                        None,
                         |store| Ok(store.request(number)?.is_some_and(|now| waits(&now))),
                     )?
                 }
@@ -549,7 +575,13 @@ fn note(
                 format!("question:{id}:{}", event.seq),
                 Some(id.as_str()),
                 "Asks you a question",
-                notification::first_line(asked),
+                // Its first line, as words: the options under it are the card's.
+                notification::message(
+                    asked
+                        .lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or_default(),
+                ),
             )?
         }
         "agent.answered" | "agent.replaced" | "agent.resumed" | "agent.ended" | "agent.failed" => {
@@ -578,20 +610,32 @@ fn note(
                 format!("event:{}", event.seq),
                 Some(id.as_str()),
                 "Reported",
-                notification::first_line(data["text"].as_str().unwrap_or_default()),
+                notification::message(data["text"].as_str().unwrap_or_default()),
             )?,
             None => Vec::new(),
         },
         // What a bot tells the user is its message to them: the rest of its turns rings nothing.
-        crate::bot_tell::TOLD => add(
-            daemon,
-            event,
-            "told",
-            format!("event:{}", event.seq),
-            agent,
-            "Tells you",
-            notification::first_line(data["text"].as_str().unwrap_or_default()),
-        )?,
+        // Told while its page is in front in a focused window, it is read as it arrives.
+        crate::bot_tell::TOLD => {
+            let in_front = agent.is_some_and(|bot| {
+                daemon
+                    .presence
+                    .focused()
+                    .iter()
+                    .any(|window| window.session.as_deref() == Some(bot))
+            });
+            add_while(
+                daemon,
+                event,
+                "told",
+                format!("event:{}", event.seq),
+                agent,
+                "Tells you",
+                notification::message(data["text"].as_str().unwrap_or_default()),
+                in_front.then(now_ms),
+                |_| Ok(true),
+            )?
+        }
         "vault.asked" => add(
             daemon,
             event,
@@ -695,7 +739,7 @@ fn note(
                     source,
                     run["session"].as_str(),
                     name,
-                    notification::first_line(summary),
+                    notification::message(summary),
                 )?,
                 flottille_core::routine::GOES_ON if rings => add(
                     daemon,

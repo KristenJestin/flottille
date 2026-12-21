@@ -294,7 +294,10 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     daemon.read(|store| store.requests_reaching(approval::USER, &ids))?
                 }
             };
-            Ok(json!({"requests": requests.iter().map(Request::to_json).collect::<Vec<_>>()}))
+            // The oldest that fit in one answer (`fits`): a tool's input is said whole.
+            let mut requests: Vec<Value> = requests.iter().map(Request::to_json).collect();
+            let more = crate::fits::fit(&mut requests, 0, crate::fits::Keep::First);
+            Ok(json!({"requests": requests, "more": more}))
         }
         "approval.approve" => {
             let asked: Approve = serde_json::from_value(params)?;

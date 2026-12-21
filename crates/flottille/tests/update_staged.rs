@@ -994,10 +994,10 @@ fn an_alpha_build_shows_its_branch_and_offers_stable_or_beta() {
 }
 
 #[test]
-fn the_window_s_choice_of_channel_is_stable_or_beta_only() {
+fn the_window_s_choice_of_channel_is_stable_beta_or_next_only() {
     let user = User::new();
 
-    for channel in ["alpha", "rc", "next", "nightly"] {
+    for channel in ["alpha", "rc", "nightly"] {
         let refused = user.call("update.set", json!({"channel": channel}));
 
         let (code, _) = refused.unwrap_err();
