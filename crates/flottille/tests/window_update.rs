@@ -268,7 +268,9 @@ fn restart_to_update_with_agents_running_asks_first(cx: &mut TestAppContext) {
     shell.update_in(cx, |shell, window, cx| {
         shell.open_settings_at(flottille_window::settings::Reveal::Version, window, cx)
     });
+    // The section unfolds as it shows up: its clock runs, or its last row stays folded away.
     until(&shell, cx, "Restart to update is offered", |cx| {
+        settle(cx);
         visible(cx, "version-restart-button")
     });
 
@@ -328,7 +330,9 @@ fn restart_to_update_asks_while_a_session_only_waits(cx: &mut TestAppContext) {
     shell.update_in(cx, |shell, window, cx| {
         shell.open_settings_at(flottille_window::settings::Reveal::Version, window, cx)
     });
+    // The section unfolds as it shows up: its clock runs, or its last row stays folded away.
     until(&shell, cx, "Restart to update is offered", |cx| {
+        settle(cx);
         visible(cx, "version-restart-button")
     });
 
@@ -379,7 +383,9 @@ fn restart_to_update_with_no_session_offers_restart_now(cx: &mut TestAppContext)
     shell.update_in(cx, |shell, window, cx| {
         shell.open_settings_at(flottille_window::settings::Reveal::Version, window, cx)
     });
+    // The section unfolds as it shows up: its clock runs, or its last row stays folded away.
     until(&shell, cx, "Restart to update is offered", |cx| {
+        settle(cx);
         visible(cx, "version-restart-button")
     });
     settle(cx);
@@ -870,6 +876,67 @@ fn choosing_beta_remembers_it_and_checks_for_an_update(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn the_version_section_offers_next_and_says_what_it_is(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (_shell, cx) = version_open(&user, cx);
+
+    assert!(visible(cx, "version-channel-next"));
+    assert!(!selected(cx, "version-channel-next"));
+    assert_eq!(
+        label(cx, "version-channel-next-line").as_deref(),
+        Some("Next is the version after the stable one, built on every change")
+    );
+}
+
+#[gpui_kit::test]
+fn choosing_next_remembers_it_and_checks_for_an_update(cx: &mut TestAppContext) {
+    let user = User::new();
+    let (shell, cx) = version_open(&user, cx);
+
+    click(cx, "version-channel-next");
+
+    // The same daemon method as Stable and Beta: remembered as `--channel next` keeps it, and
+    // checked at once (nothing listens where the test's releases are: the check fails).
+    until(&shell, cx, "next is chosen and checked", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.version()
+                .read(cx)
+                .shown()
+                .is_some_and(|shown| shown.channel == "next" && shown.failed.is_some())
+        })
+    });
+    assert_eq!(shown(&user)["channel"], "next");
+    let kept = std::fs::read_to_string(user.path("state/flottille/update-channel.json")).unwrap();
+    assert!(kept.contains(r#""channel":"next""#), "{kept}");
+    settle(cx);
+    assert!(selected(cx, "version-channel-next"));
+    assert!(!selected(cx, "version-channel-stable"));
+}
+
+#[gpui_kit::test]
+fn leaving_next_for_an_older_stable_says_the_store_is_not_migrated_down(cx: &mut TestAppContext) {
+    let user = remembering(r#"{"channel":"next"}"#);
+    let (shell, cx) = version_open(&user, cx);
+    assert!(selected(cx, "version-channel-next"));
+
+    say(
+        &shell,
+        flottille_window::version::Shown::of(&json!({"channel": "stable", "ahead_of": "0.6.3"})),
+        cx,
+    );
+    advance(cx, Duration::from_millis(400));
+
+    assert_eq!(
+        label(cx, "version-state-text").as_deref(),
+        Some(
+            "This build is newer than stable 0.6.3: it stays until a newer one is out, as the \
+             store is not migrated down"
+        )
+    );
+    assert!(!visible(cx, "version-download"));
+}
+
+#[gpui_kit::test]
 fn back_to_stable_keeps_a_newer_beta_until_a_stable_passes_it(cx: &mut TestAppContext) {
     let user = User::new();
     let (shell, cx) = version_open(&user, cx);
@@ -884,7 +951,10 @@ fn back_to_stable_keeps_a_newer_beta_until_a_stable_passes_it(cx: &mut TestAppCo
     // Neither an update nor "up to date": the build stays, and the row says why.
     assert_eq!(
         label(cx, "version-state-text").as_deref(),
-        Some("This build is newer than stable 0.4.0: it stays until a newer one is out")
+        Some(
+            "This build is newer than stable 0.4.0: it stays until a newer one is out, as the \
+             store is not migrated down"
+        )
     );
     assert!(!visible(cx, "version-download"));
 
@@ -903,7 +973,7 @@ fn back_to_stable_keeps_a_newer_beta_until_a_stable_passes_it(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn an_alpha_build_shows_its_branch_and_offers_stable_or_beta(cx: &mut TestAppContext) {
+fn an_alpha_build_shows_its_branch_and_offers_stable_beta_or_next(cx: &mut TestAppContext) {
     let user = remembering(r#"{"channel":"alpha","branch":"feat/x"}"#);
     let (shell, cx) = version_open(&user, cx);
     advance(cx, Duration::from_millis(400));
@@ -916,6 +986,7 @@ fn an_alpha_build_shows_its_branch_and_offers_stable_or_beta(cx: &mut TestAppCon
     assert!(!visible(cx, "version-channel"));
     assert!(visible(cx, "version-channel-stable"));
     assert!(visible(cx, "version-channel-beta"));
+    assert!(visible(cx, "version-channel-next"));
 
     click(cx, "version-channel-stable");
     until(&shell, cx, "the way back", |cx| {
