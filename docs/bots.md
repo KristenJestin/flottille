@@ -136,8 +136,10 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
 
 A bot launches real root sessions, the user's own: `agent_launch {"kind": "led", "title",
 "brief", project?, workspace? | new_workspace?, machine?}` (`docs/tools.md`, "Sessions an agent
-starts"), the bot as their pilot (`led_by`). `handed` starts one it then lets go, as any root's;
-`child` is refused (`refused: a bot is the parent of no session: …`): its helpers are its short
+starts"), the bot as their pilot (`led_by`). **A bot leads every session it launches** (#2121):
+`handed` is refused, whatever its role or a reason says (`refused: a bot leads every session it
+launches; the user starts a session of their own from the window`), and neither its tool nor its
+instructions offer it; a session handed before stays the user's. `child` is refused (`refused: a bot is the parent of no session: …`): its helpers are its short
 reads. A session it launches is a root of its project, in the sidebar, the user's to talk to,
 with the same page as any session; it runs on the bot's session model (its settings) unless the
 launch names a model or a provider.
