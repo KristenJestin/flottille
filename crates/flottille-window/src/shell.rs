@@ -10562,8 +10562,9 @@ impl Shell {
             true => &self.bot_row_menus,
             false => &self.bot_menus,
         };
+        // A menu open on screen is kept until it closes: a new count rebuilds it then.
         if let Some((count, menu)) = menus.get(id)
-            && *count == routines
+            && (*count == routines || menu.read(cx).is_open())
         {
             // Another client may have changed it: the switch follows the bot.
             let switch = match row {
@@ -10814,6 +10815,11 @@ impl Shell {
             bot.machine,
             cx,
         );
+    }
+
+    /// How many routines the bot `id` owns, as its menus say.
+    pub fn bot_routines_count(&self, id: &str) -> usize {
+        self.bot_routines.get(id).map_or(0, Vec::len)
     }
 
     /// Opens the Routines showing the bot `id`'s own: those of the project of its first routine,

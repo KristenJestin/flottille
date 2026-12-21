@@ -252,7 +252,7 @@ fn the_bots_menu_counts_its_routines_and_opens_the_routines_showing_its_own(
     cx: &mut TestAppContext,
 ) {
     let user = user();
-    let (_, mcp) = bot(&user);
+    let (bot, mcp) = bot(&user);
     let made = mcp.call(
         "routine",
         json!({"action": "create", "name": "Reviews", "prompt": LIST_REVIEWS,
@@ -269,10 +269,15 @@ fn the_bots_menu_counts_its_routines_and_opens_the_routines_showing_its_own(
     until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(&shell, cx);
 
-    click(&shell, cx, flottille_window::bots::bot_menu_id());
     until(&shell, cx, "its routines counted", |cx| {
-        label(cx, "bot-menu-routines-label").as_deref() == Some("Routines (1)")
+        shell.read_with(cx, |shell, _| shell.bot_routines_count(&bot)) == 1
     });
+    settle(&shell, cx);
+    click(&shell, cx, flottille_window::bots::bot_menu_id());
+    assert_eq!(
+        label(cx, "bot-menu-routines-label").as_deref(),
+        Some("Routines (1)")
+    );
     click(&shell, cx, "bot-menu-routines");
 
     until(&shell, cx, "the Routines showing the bot's", |cx| {
