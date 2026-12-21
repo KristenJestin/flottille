@@ -391,11 +391,17 @@ fn a_bots_agent_is_listed_by_its_title_as_a_sessions_child_and_no_line_is_over_i
     assert!(!present(cx, format!("bot-helper-{child}")));
     assert!(!present(cx, format!("bot-helper-{child}-said")));
 
-    // Its turn ends: it ends, and leaves the list.
+    // Its turn ends: it ends, and its row stays in the conversation's list as a session's ended
+    // child does; the rail's Agents section, which an ended agent leaves, is #2124's.
     std::fs::write(user.path("fake/release"), "").unwrap();
-    until(&shell, cx, "its agent gone from the list", |cx| {
-        listed(cx).is_empty()
+    eventually("its end", || {
+        user.call("agent.show", json!({"agent": child})).unwrap()["agent"]["state"] == "ended"
     });
+    settle(&shell, cx);
+    assert_eq!(
+        listed(cx),
+        [(child.clone(), "Find the CSV writer".to_owned())]
+    );
 }
 
 #[gpui_kit::test]
