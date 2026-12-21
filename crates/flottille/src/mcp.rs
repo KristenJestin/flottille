@@ -978,8 +978,8 @@ const SERVED: [Definition; 43] = [
             (title; to_do). update moves it (state: to_do, in_progress, waiting_for_you, done, \
             dropped), links its pull and its ticket: done only with proof, the link of what \
             proves it (a merged pull request, a green run, a closed ticket); dropped only with \
-            reason, one line said in your conversation. attach adds sessions you work with, \
-            which work for you until detach or the task's end; a session you launch with task \
+            reason, one line said in your conversation. attach adds sessions, which work for \
+            you until detach or the task ends; a session you launch with task \
             is attached by itself. reopen puts a task done or \
             dropped back in the list. Its card is posted in your conversation when work starts \
             and updates by itself. Answered at once.",
@@ -992,7 +992,7 @@ const SERVED: [Definition; 43] = [
                 "task": {"type": "integer", "description": "Except add: the task's id."},
                 "title": {"type": "string", "description": "One line, what the work is."},
                 "state": {"type": "string", "enum": ["to_do", "in_progress", "waiting_for_you", "done", "dropped"]},
-                "sessions": {"type": "array", "items": {"type": "string"}, "description": "attach, detach: session ids."},
+                "sessions": {"type": "array", "items": {"type": "string"}, "description": "Session ids."},
                 "pull": {"type": "string", "description": "Its pull request: a link or a number."},
                 "ticket": {"type": "string", "description": "Its ticket: a key or a link."},
                 "proof": {"type": "string", "description": "done: the link of what proves it."},
