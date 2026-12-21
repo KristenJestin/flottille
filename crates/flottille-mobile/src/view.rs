@@ -343,6 +343,29 @@ pub struct Entry {
     pub work: bool,
 }
 
+/// The file or the folder a `link` entry of a `show_link` shows, which its card opens as a path
+/// of a message opens; none for an address.
+fn shown_file(event: &Value, kind: &str) -> Vec<FileLink> {
+    let data = &event["data"];
+    if kind != "link" || data["kind"] == "url" {
+        return Vec::new();
+    }
+    let target = text(&data["target"]);
+    let name = std::path::Path::new(&target)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file")
+        .to_owned();
+    vec![FileLink {
+        src: target.clone(),
+        shown: event["seq"].as_u64().unwrap_or_default(),
+        name,
+        folder: data["kind"] == "folder",
+        program: data["program"] == true,
+        refused: String::new(),
+    }]
+}
+
 /// A path of a file or a folder a message writes, which the machine of its session serves
 /// (`Core::file`), named by the event that said it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -1996,9 +2019,9 @@ fn entries<'a>(
             // The card of the link is what the user sees of a `web` `show_link`, not the step.
             "agent.tool_call" if data["raw_input"]["action"] == "show_link" => continue,
             "agent.tool_call" if data["update"] != true => ("tool", false),
-            // Only the links of the web and of a dev server open on the phone; a file of the
-            // machine is not on it.
-            "agent.link_shown" if data["kind"] == "url" => ("link", false),
+            // A link of the web or of a dev server opens on the phone; a file of the machine
+            // opens through the copy it sends, as a path of a message does.
+            "agent.link_shown" => ("link", false),
             // A bot's task: its card, drawn from the task as it is now, and the line of a drop.
             "bot.task_card" => ("task", false),
             "bot.task_dropped" => ("dropped", false),
@@ -2009,7 +2032,8 @@ fn entries<'a>(
             "dropped" => text(&data["line"]),
             "link" => Some(text(&data["title"]))
                 .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| text(&data["host"])),
+                .or_else(|| Some(text(&data["host"])).filter(|host| !host.is_empty()))
+                .unwrap_or_else(|| text(&data["shown"])),
             _ => text(&data["text"]),
         };
         let id = data["message_id"].as_str().map(str::to_owned);
@@ -2040,7 +2064,7 @@ fn entries<'a>(
                 },
                 delivery: String::new(),
                 summary: String::new(),
-                files: Vec::new(),
+                files: shown_file(event, kind),
                 task: data["task"]
                     .as_u64()
                     .filter(|_| kind == "task" || kind == "dropped")

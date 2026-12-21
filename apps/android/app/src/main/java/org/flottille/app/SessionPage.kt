@@ -892,7 +892,7 @@ private fun ConversationList(
                             val toggle: () -> Unit = { if (open) unfolded -= line.key else unfolded += line.key }
                             when (line) {
                                 is Block.Message -> when (line.entry.kind) {
-                                    "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening)
+                                    "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening, line.entry.files.firstOrNull())
                                     "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession)
                                     "dropped" -> DroppedLine(line.entry)
                                     else -> MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote)
