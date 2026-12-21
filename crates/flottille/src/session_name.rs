@@ -356,6 +356,22 @@ fn line(agent: &Agent, now: u64) -> String {
     )
 }
 
+/// The bot `name` names, of this machine or listed by another, by its name as it is said: `None`
+/// when no bot is called so.
+fn bot_named(daemon: &Daemon, name: &str) -> Option<String> {
+    let wanted = name.to_lowercase();
+    let here = daemon
+        .read(|store| store.bots())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|bot| bot.name);
+    let away = crate::link::bots_elsewhere(daemon)
+        .into_iter()
+        .filter_map(|bot| bot["name"].as_str().map(str::to_owned));
+    here.chain(away)
+        .find(|bot| !wanted.is_empty() && bot.trim().to_lowercase() == wanted)
+}
+
 #[cfg(test)]
 mod tests {
     use flottille_core::agent::{AgentState, Choices, GateMode};
@@ -431,20 +447,4 @@ mod tests {
 
         assert_eq!(name_of(&session), "(untitled)");
     }
-}
-
-/// The bot `name` names, of this machine or listed by another, by its name as it is said: `None`
-/// when no bot is called so.
-fn bot_named(daemon: &Daemon, name: &str) -> Option<String> {
-    let wanted = name.to_lowercase();
-    let here = daemon
-        .read(|store| store.bots())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|bot| bot.name);
-    let away = crate::link::bots_elsewhere(daemon)
-        .into_iter()
-        .filter_map(|bot| bot["name"].as_str().map(str::to_owned));
-    here.chain(away)
-        .find(|bot| !wanted.is_empty() && bot.trim().to_lowercase() == wanted)
 }
