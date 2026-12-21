@@ -343,6 +343,57 @@ fn what_woke_the_bot_reads_as_words_not_as_a_raw_kind(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_bots_agent_is_listed_by_its_title_as_a_sessions_child_and_no_line_is_over_its_composer(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hello."}]},
+        // Its agent reads as long as the test needs it.
+        {"when": "Read the export code", "times": 1, "do": [{"hold": "release"}]}
+    ]}));
+    let (id, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    read(&shell, &page, cx);
+
+    let asked = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Find the CSV writer",
+            "brief": "Read the export code and say where the CSV is written."}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+    let child = user.call("agent.tree", json!({"agent": id})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["agent"]["id"].as_str().unwrap().to_owned())
+        .find(|agent| *agent != id)
+        .expect("its agent in its tree");
+
+    // Where a session's children show: the list of its sub-agents, by the name the bot gave it.
+    let listed = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, cx| {
+            p.conversation()
+                .read(cx)
+                .rows()
+                .iter()
+                .flat_map(|row| row.read(cx).sub_agents().to_vec())
+                .map(|a| (a.id, a.name))
+                .collect::<Vec<_>>()
+        })
+    };
+    until(&shell, cx, "its agent listed", |cx| {
+        listed(cx) == [(child.clone(), "Find the CSV writer".to_owned())]
+    });
+    assert!(blocks(&page, cx).contains(&Block::SubAgents));
+    // No line of its over the composer.
+    assert!(!present(cx, format!("bot-helper-{child}")));
+    assert!(!present(cx, format!("bot-helper-{child}-said")));
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+#[gpui_kit::test]
 fn the_report_card_names_its_session_by_title_and_opens_it(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);

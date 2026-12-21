@@ -1439,7 +1439,7 @@ pub fn refuses(daemon: &Daemon, agent: &str, tool: &str, args: &Value) -> Option
             Some(action) => format!("{action} "),
             None => String::new(),
         };
-        // A bot's helper has the same flag: said as what it is.
+        // A bot's agent has the same flag: said as what it is.
         let helper = daemon
             .read(|store| store.agent(agent))
             .ok()
@@ -1447,7 +1447,7 @@ pub fn refuses(daemon: &Daemon, agent: &str, tool: &str, args: &Value) -> Option
             .is_some_and(|agent| crate::bots::is_helper(daemon, &agent));
         match helper {
             true => format!(
-                "refused: you are a bot's helper: you read, and write nothing, in every mode \
+                "refused: you are a bot's agent: you read, and write nothing, in every mode \
                  ({tool} {action}writes or acts): say in your report what should change"
             ),
             false => format!(

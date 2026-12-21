@@ -46,7 +46,7 @@ fn waiting_on_parent(number: u64) -> String {
 
 /// Who holds an agent's requests: its parent, or the user for a root, for an agent an extension
 /// launched, whose parent (the session it reads) has no say in what it does, and for a bot's
-/// helper, whose bot answers none of the gate's requests.
+/// agent, whose bot answers none of the gate's requests.
 fn holder(daemon: &Daemon, agent: &str) -> String {
     if crate::extensions::launched(daemon, agent).is_some() {
         return approval::USER.to_owned();

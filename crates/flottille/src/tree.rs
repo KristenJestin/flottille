@@ -2807,24 +2807,19 @@ pub fn tell_parent(daemon: &Arc<Daemon>, child: &Agent, kind: &str, text: &str, 
     if crate::extensions::hidden(daemon, parent, &child.id) {
         return;
     }
-    // A bot's child is its helper, and is told of as one.
-    let whose = match crate::bots::is_bot(daemon, parent) {
-        true => "helper",
-        false => "child",
-    };
     deliveries::deliver(
         daemon,
         parent,
         kind,
         None,
-        &format!("Your {whose} {} {text}", named(child)),
+        &format!("Your child {} {text}", named(child)),
         urgency,
     );
 }
 
-/// Why a bot's helper ended with a turn of no report.
-const ENDED_WITHOUT_REPORT: &str = "ended without a report: its turn ended and a helper does not \
-     wait";
+/// Why a bot's agent ended with a turn of no report.
+const ENDED_WITHOUT_REPORT: &str = "ended without a report: its turn ended and a bot's agent does \
+     not wait";
 
 /// [`stop_tree`], saying whether the agent was still running, and so ended now.
 fn stop_tree_ended(daemon: &Arc<Daemon>, id: &str, reason: &str) -> bool {
@@ -3394,15 +3389,13 @@ pub(crate) struct Known {
     requests: HashMap<String, Vec<Request>>,
     usage: HashMap<String, flottille_core::protocol::Event>,
     facts: HashMap<String, Value>,
-    /// The bots of this machine: a child of one is its helper.
-    bots: std::collections::HashSet<String>,
 }
 
 impl Known {
     /// What [`summary_known`] reads of each of `agents`.
     pub(crate) fn of_summaries(daemon: &Daemon, agents: &[Agent]) -> Result<Known, Failure> {
         let ids: Vec<String> = agents.iter().map(|agent| agent.id.clone()).collect();
-        let (subjects, launches, waits, bots) = daemon.read(|store| {
+        let (subjects, launches, waits) = daemon.read(|store| {
             Ok((
                 store.agent_subjects(&ids)?,
                 store.launches(
@@ -3411,7 +3404,6 @@ impl Known {
                     flottille_core::store::LaunchFilter::Agents(&ids),
                 )?,
                 store.quota_waits()?,
-                store.bots()?,
             ))
         })?;
         let mut first = HashMap::new();
@@ -3439,7 +3431,6 @@ impl Known {
                 .into_iter()
                 .map(|wait| (wait.agent.clone(), wait))
                 .collect(),
-            bots: bots.into_iter().map(|bot| bot.id).collect(),
             ..Known::default()
         })
     }
@@ -3572,12 +3563,6 @@ pub(crate) fn summary_known(
         // The last run its tree followed that ended, a session's root alone keeping one
         // (`forge::followed`): `null` while none ended.
         "run": held["run"],
-        // A bot's helper: the first words of its brief, its line on the bot's page; `null` for
-        // any other agent (`docs/bots.md`, "Its helpers").
-        "helper": agent
-            .parent_here()
-            .filter(|parent| known.bots.contains(*parent))
-            .map(|_| crate::bots::first_words(agent.brief.as_deref().unwrap_or_default())),
         // The browsers open for its session, a root's alone (#1691): its sidebar row's mark. Those
         // its children drive on other machines count as those of a child here (#1716).
         "browsers": match agent.parent_here() {

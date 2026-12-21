@@ -113,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 43] = [
+const SERVED: [Definition; 42] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -1020,27 +1020,6 @@ const SERVED: [Definition; 43] = [
         },
     },
     Definition {
-        name: "helper",
-        title: "Start a helper",
-        description: "Starts a helper of yours for a short, one-shot read: a lookup, a summary, \
-            reading many files. It reads only (every write is refused), in the main checkout of \
-            project, a project of your scope (the only one when your scope has one), on your \
-            helper model unless you name one. Answered at once: its report \
-            comes to you as a message, and it ends with it. For anything long or that writes, \
-            launch a session instead.",
-        read_only: false,
-        idempotent: false,
-        destructive: false,
-        schema: || {
-            json!({"type": "object", "properties": {
-                "brief": {"type": "string", "description": "What to read and what to report: the helper knows nothing else."},
-                "project": {"type": "string", "description": "A project of your scope to read in; required unless your scope has only one."},
-                "model": {"type": "string", "description": "A model of the provider, instead of your helper model."},
-                "effort": {"type": "string", "description": "An effort of that model."}
-            }, "required": ["brief"], "additionalProperties": false})
-        },
-    },
-    Definition {
         name: "bot_create",
         title: "Create a bot",
         description: "Creates a bot of the user's, as the user does with New bot: in their list, \
@@ -1363,19 +1342,21 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): child, a part of your own tas
     chooses its setup steps, as workspace create does. \
     provider, model and effort are yours when left out, and role is worker.";
 
-/// `agent_launch` as a bot has it (`docs/bots.md`, "The sessions it launches"): sessions only, a
-/// led one waking it when its work ends, and `project` a project of its scope, judged in its mode.
+/// `agent_launch` as a bot has it (`docs/bots.md`, "The sessions it launches", "Its agents"):
+/// sessions, a led one waking it when its work ends, and its own agents for a short read, with
+/// `project` a project of its scope, judged in its mode.
 pub const BOT_LAUNCH: Definition = Definition {
     name: "agent_launch",
-    title: "Start a session for the user",
+    title: "Start a session or an agent",
     description: "kind (required): led, a real session of the user's that you pilot, in the \
         sidebar, which asks you its questions and wakes you when it reports, asks, ends or fails, \
         or goes idle without reporting, never at each end of its turns; handed, a session you \
-        start for the user and let go. task (required): the id of the task it serves, which it \
-        is attached to. You start no child: a short read is a helper. Answered at once; never \
-        poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix \
-        login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: another machine. \
-        project: a project of your scope, judged in your mode.",
+        start for the user and let go; child, an agent of yours for a short read, which reads \
+        only and whose report comes to you as a message. task (required for led and handed): \
+        the id of the task it serves, which it is attached to. title: its short name, one line. \
+        Answered at once; never poll. The brief is all it knows. {\"kind\": \"led\", \"task\": \
+        3, \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: \
+        another machine. project: a project of your scope, judged in your mode.",
     read_only: false,
     idempotent: false,
     destructive: false,
@@ -1383,17 +1364,14 @@ pub const BOT_LAUNCH: Definition = Definition {
         let mut schema = (definition("agent_launch")
             .expect("agent_launch is served")
             .schema)();
-        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "handed"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. handed: a session you start for the user and let go."});
+        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "handed", "child"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. handed: a session you start for the user and let go. child: an agent of yours for a short read."});
         schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
         schema["properties"]["workspace"]["description"] = json!(
             "An existing workspace of the project, for the session to work in; main is the project folder."
         );
         schema["properties"]["new_workspace"]["description"] =
             json!("The name of a new workspace to make for the session. Not with workspace.");
-        schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one): it is attached to it."});
-        if let Some(required) = schema["required"].as_array_mut() {
-            required.push(json!("task"));
-        }
+        schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one): it is attached to it. Required for led and handed."});
         schema
     },
 };
@@ -1404,9 +1382,14 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     questions (answer with session_send, or ask the user) and wakes you when it reports, asks, \
     ends or fails, never at each end of its turns; one that goes idle without reporting is \
     reminded once, then wakes you. It never ends with you. handed, a session you start for the \
-    user and let go, of which you hear nothing more unless it writes to you. task (required): \
-    the id of your task it serves (bot_task add makes one), which it is attached to; a launch \
-    without one is refused. You start no child: a short read of your own is a helper. Judged in your mode, in workspace (main is the project \
+    user and let go, of which you hear nothing more unless it writes to you. task (required \
+    for led and handed): the id of your task it serves (bot_task add makes one), which it is \
+    attached to; a launch without one is refused. child: an agent of yours for a short read (a \
+    lookup, a summary, many files): a title, its short name, one line (\"Read the open pull \
+    requests\"), and a brief; it reads only (every write is refused), in main of project, on \
+    your helpers' model unless you name model and effort, counted in the project's children \
+    cap; its report comes to you as a message, and it ends with it; anything long or that \
+    writes is a session. A session is judged in your mode, in workspace (main is the project \
     folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
     never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
     {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
@@ -1602,7 +1585,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 6] = [
+const BOT_ON_DEMAND: [(&str, &str); 5] = [
     (
         "run",
         "Runs one of the project's tasks or one line, without a shell: shell syntax is refused. \
@@ -1622,11 +1605,6 @@ const BOT_ON_DEMAND: [(&str, &str); 6] = [
         "fs_edit",
         "Replaces texts in a file of the place read with fs_read: each old text found exactly \
          once, every edit applied or none.",
-    ),
-    (
-        "helper",
-        "Starts a helper that reads only, for a short read; its report comes to you as a \
-         message. {\"brief\": \"...\", \"project\": \"app\"}.",
     ),
     (
         "history",
@@ -4966,7 +4944,6 @@ async fn performed_once(
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
         crate::bot_tell::TOOL => crate::bot_tell::tool(daemon, grant, args),
         crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
-        crate::bots::HELPER => crate::bots::helper(daemon, grant, args),
         crate::bot_tasks::TOOL => crate::bot_tasks::tool(daemon, grant, args),
         crate::bot_history::TOOL => crate::bot_history::tool(daemon, grant, args),
         crate::bots::CREATE => Box::pin(crate::bots::create_tool(daemon, grant, args)).await,
@@ -4975,6 +4952,10 @@ async fn performed_once(
             crate::extensions::perform(daemon, grant, tool, args, pinned).await
         }
         "vault" => crate::vault::tool(daemon, grant, args),
+        // A bot's own agent: a child of its, read only, in a project of its scope.
+        "agent_launch" if crate::bots::launches_child(daemon, &grant.agent, &args) => {
+            crate::bots::child(daemon, grant, args)
+        }
         tool if tree::TOOLS.contains(&tool) => tree::call(daemon, grant, tool, args).await,
         tool if crate::actions::TOOLS.contains(&tool) => {
             crate::actions::perform(daemon, grant, tool, args).await
@@ -5279,7 +5260,6 @@ mod tests {
                         | "sessions"
                         | "tell"
                         | "notebook"
-                        | "helper"
                         | "bot_task"
                         | "history"
                         | "bot_create"

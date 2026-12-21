@@ -2682,6 +2682,10 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
     if root && !is_root(daemon, grant) {
         return Err(Outcome::Refused(CHILD_ROOTS.into()));
     }
+    // A bot's own agent reads in a project of its scope: what it is refused is said as it is made.
+    if crate::bots::launches_child(daemon, &grant.agent, args) {
+        return Ok(Vec::new());
+    }
     // A bot's launch on another machine names the project whose checkout is copied there.
     let mut checked = args.clone();
     if !args["machine"].is_null()
