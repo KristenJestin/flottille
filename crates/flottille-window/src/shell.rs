@@ -975,16 +975,19 @@ impl Shell {
         let (sender, updates) = unbounded();
         // Every connection the window dials says it is this window's (`timings::dialling`).
         let connect = crate::timings::dialling(connect, crate::timings::window(cx));
+        // Its links write what happens to their connections to the window's log (#2143).
+        let logged = link::Updates::from(sender.clone()).logging(crate::window_log::of(cx));
         // The machines are this machine's to say, and so is the link: the window's list is this
         // machine's, whichever machine a page shows.
         let remote = crate::machines::Remote::spawn(connect.clone(), device, sender.clone());
         let local = connect.clone();
-        let seen = link::spawn_into(local.clone(), sender.clone());
+        let seen = link::spawn_into(local.clone(), logged.clone());
         let follow = Follow {
             connect: local.clone(),
-            updates: sender.clone().into(),
+            updates: logged,
             opener: crate::open::system(),
             ghost: None,
+            heard: Some(seen.clone()),
         };
         // What the window tells of itself goes to this machine's daemon, whichever machine is shown.
         let presence = crate::presence::Presence::spawn(local.clone());
@@ -2365,7 +2368,7 @@ impl Shell {
     /// The connections to `machine` (`None`: this one): its actions, signed with the device key,
     /// and how a page follows a session there.
     fn connections_to(&self, machine: Option<&str>) -> (Actions, Follow) {
-        let updates = link::Updates::from(self.sender.clone());
+        let updates = self.follow.updates.clone();
         match (machine, self.key.clone()) {
             (Some(name), Some(key)) => {
                 let aim = crate::machines::Aim::default();
@@ -2384,6 +2387,8 @@ impl Shell {
                         local: self.local.clone(),
                         machine: name.to_owned(),
                     }),
+                    // The window's own link hears this machine, not that one.
+                    heard: None,
                 };
                 (actions, follow)
             }
@@ -2393,6 +2398,7 @@ impl Shell {
                     updates: updates.clone(),
                     opener: self.follow.opener.clone(),
                     ghost: None,
+                    heard: self.follow.heard.clone(),
                 };
                 let mut actions = Actions::spawn(self.local.clone(), updates);
                 if let Some(sign) = self.sign.clone() {

@@ -245,6 +245,8 @@ pub struct Updates {
     machine: Option<String>,
     /// Set once the one that made them no longer takes them ([`Updates::ending`]).
     ended: Option<Arc<Ending>>,
+    /// Where the links that send them say what happens to their connections (#2143).
+    log: crate::window_log::Log,
 }
 
 /// Whether the updates are taken no more, and the connection of the link that sends them.
@@ -275,7 +277,18 @@ impl Updates {
             sender: self.sender.clone(),
             machine: Some(machine.to_owned()),
             ended: self.ended.clone(),
+            log: self.log.clone(),
         }
+    }
+
+    /// The same updates, whose links write to `log`.
+    pub fn logging(self, log: crate::window_log::Log) -> Updates {
+        Updates { log, ..self }
+    }
+
+    /// Where the links that send them write their log.
+    pub fn log(&self) -> &crate::window_log::Log {
+        &self.log
     }
 
     /// The same updates, taken until the [`End`] given with them is dropped.
@@ -341,6 +354,7 @@ impl From<UnboundedSender<Update>> for Updates {
             sender,
             machine: None,
             ended: None,
+            log: crate::window_log::Log::default(),
         }
     }
 }
@@ -513,6 +527,14 @@ fn watch(asking: &AtomicU64, updates: &Updates, limit: Duration) {
     }
 }
 
+/// How the log names the window's link to a machine: `link`, or `link to <machine>`.
+fn name_of(updates: &Updates) -> String {
+    match &updates.machine {
+        Some(machine) => format!("link to {machine}"),
+        None => "link".into(),
+    }
+}
+
 fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
     let mut retry = FIRST_RETRY;
     let shell = ShellReads::default();
@@ -523,11 +545,23 @@ fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
             // Made while another machine was chosen: made again, for that one.
             Ok(_) if seen.aimed.load(Ordering::SeqCst) != aimed => continue,
             Ok(stream) => {
-                seen.connections.fetch_add(1, Ordering::Relaxed);
+                let made = seen.connections.fetch_add(1, Ordering::Relaxed) + 1;
                 retry = FIRST_RETRY;
+                updates
+                    .log()
+                    .info(format!("{} connection {made}: made", name_of(&updates)));
                 match follow(stream, &connect, &updates, &seen, &shell, &reads) {
-                    Ok(()) => return,
-                    Err(why) => why,
+                    Ok(()) => {
+                        updates.log().info(format!("{}: ended", name_of(&updates)));
+                        return;
+                    }
+                    Err(why) => {
+                        updates.log().info(format!(
+                            "{} connection {made}: lost: {why}",
+                            name_of(&updates)
+                        ));
+                        why
+                    }
                 }
             }
             Err(error)
@@ -546,7 +580,11 @@ fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
                 retry = FIRST_RETRY;
                 continue;
             }
-            Err(error) => format!("cannot reach Flottille: {error}"),
+            Err(error) => {
+                let why = format!("cannot reach Flottille: {error}");
+                updates.log().info(format!("{}: {why}", name_of(&updates)));
+                why
+            }
         };
         if updates
             .unbounded_send(Update::Disconnected(why, aimed))
@@ -579,6 +617,14 @@ fn follow(
         seen.last_seq
             .store(started["after"].as_u64().unwrap_or(0), Ordering::Relaxed);
     }
+    updates.log().info(match after {
+        Some(after) => format!("{}: events resumed after event {after}", name_of(updates)),
+        None => format!(
+            "{}: events followed from event {}",
+            name_of(updates),
+            started["after"].as_u64().unwrap_or(0)
+        ),
+    });
     // Before the first snapshot, so that the nodes of the tree are made unfolded or folded as the
     // user left them. A daemon that cannot say leaves every fold at its default.
     if seen.connections.load(Ordering::Relaxed) == 1
@@ -1546,6 +1592,11 @@ pub(crate) struct Conn {
     asking: Option<Arc<AtomicU64>>,
     /// The recording of the window it serves, as its dial said (`timings::dialling`).
     pub(crate) timings: Option<Arc<crate::timings::Timings>>,
+    /// How long [`Conn::ask`] waits for an answer: past it the connection is broken, which its
+    /// link makes again (a page's link, #2143); `None`, as long as it takes.
+    pub(crate) bound: Option<Duration>,
+    /// Where each request is said, at the log's `debug`.
+    pub(crate) log: crate::window_log::Log,
 }
 
 impl Conn {
@@ -1555,6 +1606,8 @@ impl Conn {
             link: Connection::new(stream),
             asking: None,
             timings: crate::timings::dialled(),
+            bound: None,
+            log: crate::window_log::Log::default(),
         })
     }
 
@@ -1579,7 +1632,7 @@ impl Conn {
         params: Value,
     ) -> Result<std::result::Result<Value, String>> {
         Ok(self
-            .ask_until(method, params, None)?
+            .ask_until(method, params, self.bound)?
             .map_err(|error| error.message))
     }
 
@@ -1647,6 +1700,14 @@ impl Conn {
         };
         if let (Some(asked), Some(timings)) = (asked, &self.timings) {
             timings.round_trip(method, asked.elapsed());
+        }
+        if self.log.says(crate::window_log::Level::Debug) {
+            let said = match &answer {
+                Ok(Ok(_)) => "answered".to_owned(),
+                Ok(Err(error)) => format!("refused: {}", error.message),
+                Err(error) => format!("not answered: {error}"),
+            };
+            self.log.debug(format!("{method}: {said}"));
         }
         match answer {
             Ok(answer) => Ok(answer),

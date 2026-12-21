@@ -395,6 +395,10 @@ enum Command {
         /// Started again from a new build: the window says the update once it is in
         #[arg(long, hide = true)]
         updated: bool,
+        /// How much the window's log says (`$XDG_STATE_HOME/flottille/window.log`): its
+        /// connections and each page's follow, or every request besides
+        #[arg(long, value_parser = ["info", "debug"], default_value = "info")]
+        log_level: String,
     },
     /// Bring the window forward on an agent's session, or start it there
     Open {
@@ -945,7 +949,11 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         } => return codex_bridge::run(&paths),
         Command::ReadPage { .. } => unreachable!("the page's reader returns before the paths"),
         Command::BrowserNetwork => unreachable!("the namespace's holder never returns"),
-        Command::Window { open, updated } => {
+        Command::Window {
+            open,
+            updated,
+            log_level,
+        } => {
             // One window: a second command brings the open one to the front and leaves. When
             // that cannot be told (no runtime folder to hold the place), another window is
             // better than none.
@@ -980,6 +988,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }));
             // The hold on the update connects only: it never starts a daemon that was stopped.
             let socket = paths.socket();
+            let log_folder = paths.state.clone();
             let paths = paths.clone();
             flottille_window::run(
                 // A daemon that migrates its store is not waited for here: the window says it,
@@ -1015,6 +1024,10 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     hold: std::sync::Arc::new(move || {
                         std::os::unix::net::UnixStream::connect(&socket)
                     }),
+                    log: flottille_window::window_log::Log::open(
+                        &log_folder,
+                        flottille_window::window_log::Level::of(&log_level).unwrap_or_default(),
+                    ),
                 },
             );
         }

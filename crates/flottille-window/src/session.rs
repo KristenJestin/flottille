@@ -248,6 +248,9 @@ const REPLY_MAX_ROWS: usize = 10;
 pub const NOT_SENT: &str = "The message was not sent";
 /// What a message says under it from the moment it is sent until the daemon records it.
 pub const SENDING: &str = "Sending…";
+
+/// What a page says while its follow cannot start again though Flottille answers (#2143).
+pub const BEHIND: &str = "This conversation may be behind, trying again";
 /// What a message the daemon refused says before its reason.
 pub const NOT_SENT_LINE: &str = "Not sent";
 /// The button of a refused message that sends it again.
@@ -422,6 +425,9 @@ pub struct Follow {
     /// For a page of another machine: where its sessions' ghosts are read, at once and while
     /// that machine is off (`docs/remote.md`, "Machines are one").
     pub ghost: Option<crate::session_link::Ghosted>,
+    /// What the window's own link heard of this machine: a page's link that stays behind it
+    /// starts again from its last event (#2143).
+    pub heard: Option<Arc<crate::link::Seen>>,
 }
 
 /// What the shell knows of the session when it opens it.
@@ -672,6 +678,9 @@ pub struct SessionPage {
     resuming: bool,
     /// What the daemon said when it refused to resume the session.
     resume_error: Option<SharedString>,
+    /// The page's follow broke and cannot start again while Flottille answers: its conversation
+    /// may be behind, and why (#2143).
+    behind: Option<SharedString>,
     /// A reload of the root's tools was asked and not answered yet.
     reloading: bool,
     /// It was opened by a switch to its machine: its sections enter, one after the other.
@@ -922,6 +931,7 @@ impl SessionPage {
             by_said: (SharedString::default(), "session-started-by"),
             resuming: false,
             resume_error: None,
+            behind: None,
             reloading: false,
             arrived: false,
             renders: 0,
@@ -2051,6 +2061,7 @@ impl SessionPage {
             },
             self.pages,
             self.follow.ghost.clone(),
+            self.follow.heard.clone(),
         ));
         if let Some(link) = &self.link {
             if self.bot.is_some() {
@@ -2773,6 +2784,7 @@ impl SessionPage {
                 | SessionUpdate::Earlier { .. }
                 | SessionUpdate::EarlierFailed(_)
                 | SessionUpdate::HistoryFailed(_)
+                | SessionUpdate::Behind(_)
                 | SessionUpdate::Live(_)
         );
         // While a launch of another machine is shown, its link fills the conversation; it says
@@ -2849,6 +2861,13 @@ impl SessionPage {
             SessionUpdate::EarlierFailed(why) => {
                 self.conversation
                     .update(cx, |view, cx| view.load_failed(why, cx));
+            }
+            SessionUpdate::Behind(why) => {
+                let why = why.map(|why| SharedString::from(format!("{BEHIND}: {why}")));
+                if self.behind != why {
+                    self.behind = why;
+                    cx.notify();
+                }
             }
             SessionUpdate::HistoryFailed(why) => {
                 self.shown_started(true, cx);
@@ -4523,6 +4542,30 @@ impl Render for SessionPage {
                             ),
                     ),
             )
+            // A follow that cannot start again says so once, and the line folds away when it
+            // follows again (#2143).
+            .child(presence_of(
+                "session-behind-line",
+                self.behind.clone(),
+                move |said| {
+                    div()
+                        .id("session-behind")
+                        .flex_none()
+                        .w_full()
+                        .max_w(px(780.))
+                        .mx_auto()
+                        .px(if narrow { space::LG } else { space::XXL })
+                        .pb(space::SM)
+                        .text_size(px(12.5))
+                        .text_color(p.fail)
+                        .aria_label(said.clone())
+                        .child(changing("session-behind-said", said, |said| {
+                            div().child(said).into_any_element()
+                        }))
+                        .test_support()
+                        .into_any_element()
+                },
+            ))
             // A review says what it waits for under its steps, and the line folds away with it.
             .child(presence_of(
                 "session-waiting-checks-line",
