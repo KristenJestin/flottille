@@ -1644,10 +1644,10 @@ $ flottille bot list
 
 ### `flottille bot show <bot>`
 
-Its line, then its mode, its scope (the projects it covers, or `all projects`), the models of
-what it launches, and its role (`(empty)` until written).
+Its line, then its mode, its scope (the projects it covers, or `all projects`), the model it runs
+on (with its effort), the models of what it launches, and its role (`(empty)` until written).
 
-### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--role <text>]`
+### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--role <text>] [--model M] [--effort E]`
 
 Makes a bot. Its look is a colour (the default), an icon of the window's set, a picture, kept
 as a 128 px square and never given to an agent, or a face, `--look face:<head>:<colour>`: one of
@@ -1655,7 +1655,10 @@ the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `e
 `cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
 `purple`), as `face:dome:teal`, with a mouth when `:mouth` ends it, `face:dome:teal:mouth`
 (`docs/bots.md`, "Its face"). Another head or colour is refused with the list. Its role starts empty, its scope all projects,
-its mode the one new sessions start in: `bot set` changes them. It runs in a folder of its own
+its mode the one new sessions start in: `bot set` changes them. `--model` is the model it runs on,
+one its provider offers, the provider's default when left out, and `--effort` that model's
+effort, the model's own when left out; once the provider's models are known, a model or an effort
+it does not offer is refused, naming what it offers. It runs in a folder of its own
 under Flottille's data, in no project (`docs/bots.md`, "Its process").
 
 ### `flottille bot send <bot> <message>`
@@ -1663,11 +1666,12 @@ under Flottille's data, in no project (`docs/bots.md`, "Its process").
 Writes to the bot. Its process starts when it has something to answer; `flottille watch` follows
 its answer, which is its conversation.
 
-### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--mode ask|auto|full] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--default | --not-default]`
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--mode ask|auto|full] [--model M] [--effort E] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--default | --not-default]`
 
 Changes what is given and nothing else. `--default` marks the bot the window opens at start and
 unmarks the one that was. A new role is taken by its next process, on its same
-conversation. `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
+conversation, and so is a new `--model` or `--effort`, the model it runs on and its effort (the
+other models stay), checked as `bot create` checks them. `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
 `all`, which follows the projects as they are registered, or their names, comma-separated, one at
 least, none forced; a project that is not registered is refused. `--stale-days` is
 the days after which a task of the bot's that has not moved wakes it, 1 to 30, 3 until set

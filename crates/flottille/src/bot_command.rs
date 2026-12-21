@@ -42,6 +42,12 @@ pub enum BotAction {
         /// What it may do alone, and what it asks you first
         #[arg(long)]
         role: Option<String>,
+        /// The model it runs on, the provider's default when left out
+        #[arg(long)]
+        model: Option<String>,
+        /// The effort of its model, the model's own when left out
+        #[arg(long)]
+        effort: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -74,6 +80,12 @@ pub enum BotAction {
         /// ask, auto or full
         #[arg(long, value_parser = ["ask", "auto", "full"])]
         mode: Option<String>,
+        /// The model it runs on, taken by its next process
+        #[arg(long)]
+        model: Option<String>,
+        /// The effort of its model
+        #[arg(long)]
+        effort: Option<String>,
         /// The model of the sessions it launches
         #[arg(long)]
         sessions_model: Option<String>,
@@ -174,6 +186,8 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             picture,
             look,
             role,
+            model,
+            effort,
             json,
         } => {
             let (look, picture) = look_of(colour, icon, picture, look)?
@@ -181,6 +195,9 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             let mut params = json!({"name": name, "look": look, "role": role.unwrap_or_default()});
             if let Some(picture) = picture {
                 params["picture"] = picture.into();
+            }
+            if model.is_some() || effort.is_some() {
+                params["models"] = json!({"bot": model, "bot_effort": effort});
             }
             let made = client()?.request("bot.create", params)?;
             say(json, &made, || {
@@ -207,6 +224,8 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             picture,
             look,
             mode,
+            model,
+            effort,
             sessions_model,
             helpers_model,
             scope,
@@ -229,14 +248,17 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
                     params.insert("picture".into(), json!(picture));
                 }
             }
-            if sessions_model.is_some() || helpers_model.is_some() {
+            if [&model, &effort, &sessions_model, &helpers_model]
+                .iter()
+                .any(|given| given.is_some())
+            {
                 let shown = client()?.request("bot.show", json!({"bot": bot}))?;
                 let models = &shown["bot"]["models"];
                 params.insert(
                     "models".into(),
                     json!({
-                        "bot": models["bot"].clone(),
-                        "bot_effort": models["bot_effort"].clone(),
+                        "bot": model.map_or_else(|| models["bot"].clone(), Value::from),
+                        "bot_effort": effort.map_or_else(|| models["bot_effort"].clone(), Value::from),
                         "sessions_effort": models["sessions_effort"].clone(),
                         "helpers_effort": models["helpers_effort"].clone(),
                         "sessions": sessions_model.map_or_else(|| models["sessions"].clone(), Value::from),
@@ -381,8 +403,12 @@ fn shown_text(bot: &Value) -> String {
             .join(", "),
         _ => String::new(),
     };
+    let runs_on = match bot["models"]["bot_effort"].as_str() {
+        Some(effort) => format!("{} ({effort})", model("bot")),
+        None => model("bot"),
+    };
     format!(
-        "{}\nMode: {}\nScope: {scope}\nSessions on: {}\nHelpers on: {}\nRole: {}",
+        "{}\nMode: {}\nScope: {scope}\nRuns on: {runs_on}\nSessions on: {}\nHelpers on: {}\nRole: {}",
         line(bot),
         bot["mode"].as_str().unwrap_or_default(),
         model("sessions"),

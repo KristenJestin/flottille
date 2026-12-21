@@ -1989,7 +1989,9 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   with its state said, its sessions and what each line says, `Sessions · 2 launched · 2 running`,
   and `stuck_days` while it has not moved)
   and `tasks_read`; its entries gain `task` (`bot.task_card`, drawn from the task as it is now) and
-  `dropped` (`bot.task_dropped`'s line). `send_bot` is `bot.send`, with the limits of `send`; an
+  `dropped` (`bot.task_dropped`'s line), what it told (`agent.told`, an `agent` entry of its own)
+  and `work` (#2087): whether the entry is the bot's work, by the window's own rule
+  (`flottille_protocol::work`, which `Conversation::is_work` follows), never on a session's page. `send_bot` is `bot.send`, with the limits of `send`; an
   ask of a bot's is answered with `answer_ask`, its id the agent. Its ⋯ (#2068) calls the
   window's methods on the bot's machine: `bot_settings` (`bot.show`), `set_bot` (`bot.set`, only
   what changed), `bot_notebook` (`bot.notebook`), `bot_memory` (`memory.list` of its entries) and
@@ -2009,11 +2011,14 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   that has not moved says `stuck for 4 days` under its line, as the window's does), its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
   tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send`.
+  Its work (#2087) is drawn only while its **Show its work** is on, as on the window: what it told,
+  the user's messages, its cards and Flottille's lines stay; a request stays where it came.
 - **Its ⋯** (#2068), the window's bot menu, for a controller: **Settings…** (its name, role, scope,
   mode, tasks' days and compaction changed, its look, models and machine read), **Notebook** (read
   only), **Tasks** (its history: done with the proof, dropped with why, from the tasks its page
   read), **Memory** (its own entries, each removed after a confirmation), **Show its work** (a
-  switch, `bot.set`), **Mark as default** and **Remove bot…** (the one confirmation, then the page
+  switch, `bot.set`; its work unfolds and fades in, folds away and fades out, the lines around it
+  sliding), **Mark as default** and **Remove bot…** (the one confirmation, then the page
   gives way). A viewer has no ⋯.
 - **Notifications**: a bot's question is a `question` notice naming the bot's id as its session,
   by its kind and ids only, as the gate's requests are; a tap opens the bot's page.
