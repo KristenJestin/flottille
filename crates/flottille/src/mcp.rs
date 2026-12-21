@@ -125,7 +125,7 @@ const SERVED: [Definition; 43] = [
             later. A page already read and unchanged since is answered in one line, unless again \
             is true. outline: true lists the declarations of a Rust, TypeScript, JavaScript, \
             Python or Go file with their lines and byte offsets, for range.offset: it is not a \
-            read. Refused outside the place and for a folder (use fs_list).",
+            read. Outside the place, it is asked for; refused for a folder (use fs_list).",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -148,7 +148,7 @@ const SERVED: [Definition; 43] = [
         description: "Lists the entries of a folder of the place, sorted, a folder's entries \
             after it down to depth levels (1 to 5, 1 by default): one line each with its kind \
             and size. .git is left out. A long listing stops and says so: list a folder below. \
-            Refused outside the place.",
+            Outside the place, it is asked for.",
         read_only: true,
         idempotent: true,
         destructive: false,

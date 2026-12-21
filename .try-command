@@ -1,0 +1,1 @@
+bash -c cargo\ test\ -p\ flottille\ --test\ group_agents\ bot_reads::\ \&\&\ cargo\ test\ -p\ flottille\ --lib\ --\ roles::\ bots::tests\ \&\&\ cargo\ clippy\ --all-targets\ --\ -D\ warnings 
