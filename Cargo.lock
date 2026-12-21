@@ -3181,7 +3181,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-beta.36#57a34358d58d6767ce8f9b804f9497016d2cc71b"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-alpha.feat-125-scroll-strip.38#7651eddc4afb271be6f46909028233629a6ea1c9"
 dependencies = [
  "gpui-kit",
  "qrcodegen",

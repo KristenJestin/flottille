@@ -1,0 +1,282 @@
+//! The scenarios of #2120 in the window: the attachments of a message are one strip above the
+//! field, scrolled sideways, whatever their number. On GPUI's test platform in front of a real
+//! daemon whose agent is the fake ACP agent, with a throwaway user. No window opens on a screen.
+
+use crate::common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::User;
+use flottille_window::Shell;
+use flottille_window::link::Connect;
+use flottille_window::session::Reply;
+use flottille_window::tree::session_id;
+use gpui_design_system::omarchy::Environment;
+use gpui_kit::base::Root;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    AppContext as _, Bounds, Entity, Image, ImageFormat, Pixels, ScrollDelta, TestAppContext,
+    VisualTestContext, point, px, size,
+};
+use serde_json::json;
+
+/// The most a message carries.
+const MOST: usize = 20;
+const HEIGHT: f32 = 800.;
+
+fn png() -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(8, 8, |x, y| {
+        image::Rgb([(x * 30) as u8, (y * 30) as u8, 90])
+    })
+    .write_to(&mut out, image::ImageFormat::Png)
+    .unwrap();
+    out.into_inner()
+}
+
+/// A user with a session at rest in a throwaway project, whose agent takes images.
+fn user() -> (User, String) {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"images": true, "turns": []}));
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let folder = user.path("work/atlas");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "atlas\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "atlas"}))
+        .unwrap();
+    let answer = user
+        .call(
+            "agent.start",
+            json!({"project": "atlas", "message": "hello"}),
+        )
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] != "idle" {
+        assert!(Instant::now() < deadline, "the first turn never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (user, id)
+}
+
+fn until(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        frame(cx);
+        if check(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// One frame of the window's clock.
+fn frame(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+/// Lets every motion end.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..90 {
+        frame(cx);
+    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// The session's composer, in a window under the kit's root, which moves the focus with Tab as
+/// the real window's does.
+fn composer<'a>(
+    user: &User,
+    lead: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Reply>, &'a mut VisualTestContext) {
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: Connect = Arc::new(user.connector());
+    let mut built = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| Shell::new_polled(connect, window, cx));
+        built = Some(shell.clone());
+        Root::new(shell, window, cx)
+    });
+    let shell = built.unwrap();
+    cx.simulate_resize(size(px(1000.), px(HEIGHT)));
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(lead)).is_some())
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click(session_id(lead), cx));
+    until(&shell, cx, "the session's composer is shown", |cx| {
+        shell.read_with(cx, |s, _| s.reply_of(lead).is_some())
+            && cx.update(|window, _| window.try_find("reply-field").is_some())
+    });
+    settle(cx);
+    let reply = shell.read_with(cx, |s, _| s.reply_of(lead).cloned());
+    (reply.unwrap(), cx)
+}
+
+fn attach(reply: &Entity<Reply>, count: usize, cx: &mut VisualTestContext) {
+    for _ in 0..count {
+        reply.update_in(cx, |reply, _, cx| {
+            reply.attach(Image::from_bytes(ImageFormat::Png, png()), cx)
+        });
+    }
+}
+
+fn attached(reply: &Entity<Reply>, cx: &mut VisualTestContext) -> usize {
+    reply.read_with(cx, |reply, _| reply.attachments().len())
+}
+
+fn bounds(id: &str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.update(|window, _| window.find(id.to_owned()).bounds())
+}
+
+/// The thumbnail `at` is whole inside the strip.
+fn in_sight(at: usize, cx: &mut VisualTestContext) -> bool {
+    let strip = bounds("attachments", cx);
+    let thumb = bounds(&format!("attachment-{at}"), cx);
+    strip.left() <= thumb.left() && thumb.right() <= strip.right()
+}
+
+#[gpui_kit::test]
+fn twenty_attachments_are_one_row_and_the_field_and_send_stay_in_sight(cx: &mut TestAppContext) {
+    let (user, lead) = user();
+    let (reply, cx) = composer(&user, &lead, cx);
+    attach(&reply, 1, cx);
+    settle(cx);
+    let one = bounds("attachments", cx).size.height;
+
+    for count in [9, MOST] {
+        attach(&reply, count - attached(&reply, cx), cx);
+        for _ in 0..30 {
+            frame(cx);
+            assert_eq!(
+                bounds("attachments", cx).size.height,
+                one,
+                "{count} take the row one takes"
+            );
+        }
+        settle(cx);
+        assert_eq!(attached(&reply, cx), count);
+        let row = bounds("attachment-0", cx).top();
+        for at in 0..count {
+            assert_eq!(bounds(&format!("attachment-{at}"), cx).top(), row, "{at}");
+        }
+        let (strip, field) = (bounds("attachments", cx), bounds("reply-field", cx));
+        assert!(strip.bottom() <= field.top(), "above the field");
+        assert!(field.bottom() <= px(HEIGHT), "the field is in sight");
+        assert!(bounds("reply-send", cx).bottom() <= px(HEIGHT));
+    }
+}
+
+#[gpui_kit::test]
+fn the_strip_scrolls_to_what_is_attached_and_the_wheel_brings_the_first_back(
+    cx: &mut TestAppContext,
+) {
+    let (user, lead) = user();
+    let (reply, cx) = composer(&user, &lead, cx);
+    attach(&reply, MOST - 1, cx);
+    settle(cx);
+    assert!(in_sight(MOST - 2, cx), "the last attached is in sight");
+    assert!(!in_sight(0, cx), "the first is scrolled away");
+
+    // Scrolled back, then one more: the strip glides to it.
+    let wheel = |by: f32, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.scroll(
+                "attachments",
+                ScrollDelta::Pixels(point(px(0.), px(by))),
+                cx,
+            )
+        });
+        settle(cx);
+    };
+    wheel(3000., cx);
+    assert!(in_sight(0, cx), "a mouse's wheel reaches the first");
+    let before = bounds("attachment-0", cx).left();
+    attach(&reply, 1, cx);
+    let mut lefts = Vec::new();
+    for _ in 0..40 {
+        frame(cx);
+        lefts.push(bounds("attachment-0", cx).left());
+    }
+    settle(cx);
+    let after = bounds("attachment-0", cx).left();
+    assert!(in_sight(MOST - 1, cx), "the new one is scrolled to");
+    assert!(
+        lefts.iter().any(|&left| after < left && left < before),
+        "it glides: {before:?} to {after:?} by {lefts:?}"
+    );
+    wheel(3000., cx);
+    wheel(-3000., cx);
+    assert!(in_sight(MOST - 1, cx), "and the wheel reaches the last");
+}
+
+#[gpui_kit::test]
+fn removing_an_attachment_slides_the_others(cx: &mut TestAppContext) {
+    let (user, lead) = user();
+    let (reply, cx) = composer(&user, &lead, cx);
+    attach(&reply, 3, cx);
+    settle(cx);
+    let (first, second) = (
+        bounds("attachment-0", cx).left(),
+        bounds("attachment-1", cx).left(),
+    );
+    cx.update(|window, cx| window.click("attachment-remove-0", cx));
+    let mut lefts = Vec::new();
+    for _ in 0..30 {
+        frame(cx);
+        lefts.push(bounds("attachment-0", cx).left());
+    }
+    assert!(
+        lefts.iter().any(|&left| first < left && left < second),
+        "it slides: {second:?} to {first:?} by {lefts:?}"
+    );
+    settle(cx);
+    assert_eq!(bounds("attachment-0", cx).left(), first);
+    assert_eq!(attached(&reply, cx), 2);
+}
+
+#[gpui_kit::test]
+fn the_keys_reach_open_and_remove_every_attachment(cx: &mut TestAppContext) {
+    let (user, lead) = user();
+    let (reply, cx) = composer(&user, &lead, cx);
+    attach(&reply, MOST, cx);
+    settle(cx);
+    cx.update(|window, cx| window.click("reply-field", cx));
+
+    // From the field, back over the strip: the last one first.
+    let press = |key: &str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.press(key, cx));
+        settle(cx);
+    };
+    press("shift-tab", cx);
+    press("delete", cx);
+    assert_eq!(attached(&reply, cx), MOST - 1, "Delete removes it");
+    // The focus is on the one before it: each step back shows the next, to the first.
+    for at in (0..MOST - 2).rev() {
+        press("shift-tab", cx);
+        assert!(in_sight(at, cx), "{at} is brought into sight");
+    }
+    assert!(cx.update(|window, _| window.try_find("picture-modal").is_none()));
+    press("enter", cx);
+    assert!(
+        cx.update(|window, _| window.try_find("picture-modal").is_some()),
+        "Enter opens it large"
+    );
+}

@@ -18,18 +18,18 @@ use std::sync::Arc;
 
 use flottille_core::images::{MAX_IMAGE_BYTES, MAX_IMAGES};
 use gpui_design_system::color::mix;
-use gpui_design_system::motion::PANEL;
+use gpui_design_system::motion::{HOVER, PANEL};
 use gpui_design_system::{
-    Badge, Button, Icon, Listing, Piece, Skeleton, Toast, Token, TokenEvent, TokenField, TokenLook,
-    enter, fade, hoverable, icon, palette, presence, space, toast,
+    Badge, Button, Icon, Listing, Piece, ScrollStrip, Skeleton, Toast, Token, TokenEvent,
+    TokenField, TokenLook, enter, fade, hoverable, icon, palette, presence, space, toast,
 };
 use gpui_kit::Action as _;
 use gpui_kit::base::input::Paste;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
-    TestSupportExt as _, Window, div, px,
+    AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage as _, TestSupportExt as _, Window, div, px,
 };
 
 use crate::actions::{Pasted, Picture};
@@ -150,6 +150,15 @@ pub struct Attachments {
     scaled: u64,
     /// The number each thumbnail last showed, by its key: one that folds away keeps it.
     numbers: std::collections::HashMap<String, usize>,
+    /// Where the strip is scrolled.
+    scroll: ScrollHandle,
+    /// The tile the strip brings into sight, by its key, and the count of such requests.
+    reveal: (u64, String),
+    /// The pictures ever scaled down when the strip was last drawn: more, and one just came.
+    scaled_seen: u64,
+    /// The focus of each thumbnail, by its key, and the one that had it when last drawn.
+    focuses: std::collections::HashMap<String, FocusHandle>,
+    focused: Option<String>,
     /// A thumbnail opened large; made when the strip is first drawn.
     viewer: Option<Entity<PictureViewer>>,
 }
@@ -844,9 +853,16 @@ impl Attachments {
             )
     }
 
-    /// The strip of thumbnails above the field. A picture unfolds into it as it is attached and
-    /// folds away as it leaves: the gone ones stay in the listing until they have. `detach` is
-    /// what the owner does when the remove button of the picture `at` is pressed.
+    /// Asks the strip to bring the tile `key` into sight.
+    fn reveal(&mut self, key: &str) {
+        self.reveal = (self.reveal.0 + 1, key.to_owned());
+    }
+
+    /// The strip of thumbnails above the field: one row whatever their number, scrolled sideways
+    /// (#2120). A picture unfolds into it as it is attached, scrolled to, and folds away as it
+    /// leaves: the gone ones stay in the listing until they have. Tab reaches each thumbnail:
+    /// Enter opens it, Delete removes it. `detach` is what the owner does when the picture `at`
+    /// is removed.
     pub fn strip<T: 'static>(
         &mut self,
         window: &mut Window,
@@ -888,6 +904,50 @@ impl Attachments {
             .rows()
             .map(|row| (row.key.to_owned(), row.placement.is_gone()))
             .collect();
+        self.focuses.retain(|key, _| {
+            listed
+                .iter()
+                .any(|(listed, _, gone)| listed == key && !gone)
+        });
+        for (key, _, gone) in &listed {
+            if !gone && !self.numbers.contains_key(key) {
+                self.reveal(key);
+            }
+            if !gone && !self.focuses.contains_key(key) {
+                let focus = cx.focus_handle().tab_stop(true);
+                self.focuses.insert(key.clone(), focus);
+            }
+        }
+        if self.scaled != std::mem::replace(&mut self.scaled_seen, self.scaled)
+            && let Some(id) = self.scaling.last()
+        {
+            self.reveal(&format!("scaling-{id}"));
+        }
+        let focused = self
+            .focuses
+            .iter()
+            .find(|(_, focus)| focus.is_focused(window))
+            .map(|(key, _)| key.clone());
+        if focused != self.focused {
+            if let Some(key) = &focused {
+                self.reveal(key);
+            }
+            self.focused = focused;
+        }
+        let tiles = listed.iter().map(|(key, ..)| key);
+        let shown_at = tiles
+            .chain(places.iter().map(|(key, _)| key))
+            .position(|key| *key == self.reveal.1);
+        // Where the focus goes once the picture `at` is removed from the keyboard: the next one,
+        // the one before the last, else the field.
+        let stops: Vec<FocusHandle> = listed
+            .iter()
+            .filter_map(|(key, ..)| self.focuses.get(key).cloned())
+            .collect();
+        let field = self
+            .field
+            .as_ref()
+            .map(|field| field.read(cx).input().focus_handle(cx));
         let mut live = 0;
         let thumbs: Vec<AnyElement> = listed
             .into_iter()
@@ -948,6 +1008,10 @@ impl Attachments {
                                 .justify_center()
                                 .cursor_pointer()
                                 .aria_label("Remove the picture")
+                                // The field keeps the focus, as under the thumbnail's own press.
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
                                 // Removing is not opening: the click stays with the button.
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
@@ -967,12 +1031,51 @@ impl Attachments {
                     thumb.test_support().into_any_element()
                 } else {
                     let (viewer, attached) = (viewer.clone(), attached.clone());
+                    let focus = self.focuses[&key].clone();
+                    let ring = fade(
+                        ElementId::Name(format!("attachment-focus-{key}").into()),
+                        focus.is_focused(window),
+                        HOVER,
+                        window,
+                        cx,
+                    );
+                    let next = stops
+                        .get(at + 1)
+                        .or_else(|| at.checked_sub(1).and_then(|before| stops.get(before)))
+                        .or(field.as_ref())
+                        .cloned();
                     // A click opens it large; its border fades in on the hover.
                     hoverable(
-                        thumb.cursor_pointer().on_click(move |_, _, cx| {
-                            viewer.update(cx, |viewer, cx| viewer.show(attached.clone(), at, cx));
-                        }),
-                        move |d, t| d.border_color(mix(p.line2, p.mute, t)),
+                        thumb
+                            .aria_label(SharedString::from(format!("Open image {}", at + 1)))
+                            .track_focus(&focus)
+                            // A press opens it and leaves the focus in the field: only the keys
+                            // bring it here.
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_key_down(cx.listener(
+                                move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                                    let keys = &event.keystroke;
+                                    if matches!(keys.key.as_str(), "delete" | "backspace")
+                                        && !keys.modifiers.modified()
+                                    {
+                                        cx.stop_propagation();
+                                        detach(this, at, window, cx);
+                                        if let Some(next) = &next {
+                                            window.focus(next, cx);
+                                        }
+                                    }
+                                },
+                            ))
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                viewer
+                                    .update(cx, |viewer, cx| viewer.show(attached.clone(), at, cx));
+                            }),
+                        move |d, t| {
+                            d.border_color(mix(mix(p.line2, p.mute, t), p.focus_ring, ring))
+                        },
                     )
                     .into_any_element()
                 };
@@ -980,6 +1083,7 @@ impl Attachments {
                 let slot = div()
                     .flex_none()
                     .w(px(68. * shown))
+                    .pt(space::SM)
                     .pr(space::MD)
                     .pb(space::SM)
                     .opacity(shown)
@@ -1014,6 +1118,7 @@ impl Attachments {
                 let slot = div()
                     .flex_none()
                     .w(px(68. * shown))
+                    .pt(space::SM)
                     .pr(space::MD)
                     .pb(space::SM)
                     .opacity(shown)
@@ -1027,18 +1132,22 @@ impl Attachments {
                 .into_any_element()
             })
             .collect();
+        let mut strip = ScrollStrip::new("attachments-strip", &self.scroll);
+        if let Some(at) = shown_at {
+            strip = strip.reveal(self.reveal.0, at);
+        }
+        // Each tile keeps its width: the row scrolls, it does not squeeze them.
+        let strip = strip.children(
+            thumbs
+                .into_iter()
+                .chain(places)
+                .map(|tile| div().flex_none().child(tile).into_any_element()),
+        );
         div()
             .child(presence(
                 "attachments",
                 !self.images.is_empty() || !self.places.is_empty(),
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .px(space::SM)
-                    .pt(space::SM)
-                    .pb(space::SM)
-                    .children(thumbs)
-                    .children(places),
+                div().px(space::SM).pb(space::SM).child(strip),
             ))
             .child(viewer)
             .into_any_element()
