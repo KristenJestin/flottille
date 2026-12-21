@@ -96,6 +96,9 @@ struct Bridge {
 
 /// The user's `codex`, running one thread.
 struct Codex {
+    program: PathBuf,
+    /// The switches of its bare mode it said it ignores.
+    ignored: Vec<String>,
     child: Child,
     stdin: Option<ChildStdin>,
     /// Its thread, the ACP session, once started or resumed.
@@ -290,8 +293,9 @@ impl Bridge {
                 "`codex` is not on PATH: install Codex and sign in with it first".into(),
             )
         })?;
+        codex::prepare(&self.paths, &program).map_err(|e| (INTERNAL, e))?;
         let mut child = Command::new(&program)
-            .args(codex::arguments())
+            .args(codex::ARGUMENTS)
             .envs(codex::environment(&self.paths))
             .current_dir(cwd)
             .stdin(Stdio::piped())
@@ -320,6 +324,8 @@ impl Bridge {
             }
         });
         self.codex = Some(Codex {
+            program,
+            ignored: Vec::new(),
             child,
             stdin: Some(stdin),
             thread: String::new(),
@@ -555,6 +561,13 @@ impl Bridge {
                 .await;
             }
             "turn/completed" => self.turn_completed(&params["turn"]).await,
+            "configWarning" => {
+                let ignored = codex::ignored(params);
+                if let Some(codex) = self.codex.as_mut().filter(|_| !ignored.is_empty()) {
+                    codex.ignored.extend(ignored);
+                    codex::keep_ignored(&self.paths, &codex.program, &codex.ignored);
+                }
+            }
             _ => {}
         }
     }
@@ -810,6 +823,10 @@ impl Bridge {
                     .await;
             }
             Waiting::Account(opening) => {
+                // Codex says what it ignores as it starts: this one ignores nothing.
+                if let Some(codex) = self.codex.as_ref().filter(|c| c.ignored.is_empty()) {
+                    codex::keep_ignored(&self.paths, &codex.program, &[]);
+                }
                 let account = &result["account"];
                 if account.is_null() && result["requiresOpenaiAuth"] == true {
                     // Tagged as a turn's login gone is: the daemon reads the code, never the text.
@@ -946,6 +963,7 @@ pub fn list_models(
         server.request(1, "initialize", initialize_params())?;
         server.write(json!({"method": "initialized"}))?;
         let read = server.request(2, "account/read", json!({}))?;
+        codex::keep_ignored(paths, program, &server.ignored);
         if read["account"].is_null() && read["requiresOpenaiAuth"] == true {
             // What a session's refused login says, not the bridge's own words.
             return Err(crate::turn_failures::CODEX_LOGIN.to_owned());
@@ -979,20 +997,19 @@ struct Server {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
     answers: std::sync::mpsc::Receiver<Value>,
+    /// The switches of its bare mode it said it ignores.
+    ignored: Vec<String>,
     deadline: std::time::Instant,
 }
 
 impl Server {
     fn start(program: &std::path::Path, paths: &Paths, limit: Duration) -> Result<Server, String> {
         use std::io::BufRead;
+        codex::prepare(paths, program)?;
         let mut command = std::process::Command::new(program);
-        for (name, _) in std::env::vars_os() {
-            if name.to_str().is_some_and(codex::withheld) {
-                command.env_remove(name);
-            }
-        }
+        codex::withhold(&mut command);
         let mut child = command
-            .args(codex::arguments())
+            .args(codex::ARGUMENTS)
             .envs(codex::environment(paths))
             .current_dir(codex::folder(paths).join("home"))
             .stdin(Stdio::piped())
@@ -1017,6 +1034,7 @@ impl Server {
             child,
             stdin: Some(stdin),
             answers,
+            ignored: Vec::new(),
             deadline: std::time::Instant::now() + limit,
         })
     }
@@ -1040,6 +1058,9 @@ impl Server {
                 .answers
                 .recv_timeout(left)
                 .map_err(|_| "codex did not answer in time".to_owned())?;
+            if message["method"] == "configWarning" {
+                self.ignored.extend(codex::ignored(&message["params"]));
+            }
             if message["id"] == id && message.get("method").is_none() {
                 return match message["error"]["message"].as_str() {
                     Some(error) => Err(error.to_owned()),

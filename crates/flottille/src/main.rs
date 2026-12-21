@@ -36,6 +36,7 @@ mod claude_import;
 mod client;
 mod codex;
 mod codex_bridge;
+mod codex_catalogue;
 mod command_command;
 mod commands;
 mod commit_checks;

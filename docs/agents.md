@@ -296,9 +296,8 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   (signing in or out with `opencode auth login`), OpenCode's model catalogue (fetched from
   `models.dev`, `core/src/models-dev.ts`) and its own state, and such a change shows only at the
   next session.
-  **No prompt is ever sent to list them.** Codex's `model/list` reads its catalogue (bundled,
-  cached, and a `/models` request of the catalogue, not of a model:
-  `models-manager/src/manager.rs`) and needs no thread: the daemon starts `codex app-server` bare,
+  **No prompt is ever sent to list them.** Codex's `model/list` reads the catalogue Flottille
+  gives it ("Bare mode for Codex", below) and needs no thread: the daemon starts `codex app-server` bare,
   as for a thread's deletion, sends `initialize`, `account/read` (a Codex not signed in is a
   failure saying what a session's refused login says, "Codex's login expired: sign in again") and
   `model/list`, and ends it; no thread is started. A listing refused for no login is said to the
@@ -679,7 +678,8 @@ after.
 
 Codex has no ACP mode and no allowlist of tools: its agent is Flottille's bridge in front of
 `codex app-server` on stdio ("The Codex bridge", below), and its bare mode is a set of switches,
-each shutting one thing, on the command line, in the environment and in each thread. It was
+each shutting one thing, in its configuration, in the environment and in each thread, and a
+model catalogue in which no model has a tool of Codex's own. It was
 qualified against Codex 0.162.0 by reading its source (tag `rust-v0.162.0`; the places below are
 under `codex-rs/`), without running an agent: the run that proves it comes after. 0.162.1 differs
 from it only in its terminal interface (`tui/`), a test and its version number (`git diff --stat
@@ -687,11 +687,16 @@ rust-v0.162.0 rust-v0.162.1`), so it is qualified too. A version of
 Codex can add a tool that is on by default, which is why another version is refused unless the
 user allows it (`allow_unqualified_version`), and why the bridge watches every turn.
 
-**The command line** (`codex::arguments`, table-tested): `codex -c <key>=<value> … app-server
---listen stdio://`, each `-c` an override of the configuration that comes after the files Codex
-reads (`app-server/src/config_manager.rs:446-466`):
+**The configuration** (`codex::configuration`, table-tested): the `config.toml` of Flottille's own
+`CODEX_HOME`, written again before each start of `codex app-server --listen stdio://`, whatever
+Codex wrote there since. Nothing goes on the command line: a `-c` key that Codex does not know
+stops 0.179.0 at its start, where the same key in `config.toml` is ignored and named in a
+`configWarning`. A switch Codex says it ignores is said in the log, and by `flottille doctor` and
+the provider's row in Settings, until a start ignores none or the program changes. A project's
+`.codex/config.toml` comes after this file, but Codex loads it only in a project it was told to
+trust, and it is never told so (below):
 
-| Override | What it shuts |
+| Switch | What it shuts |
 |---|---|
 | `approval_policy="never"`, `sandbox_mode="read-only"` | No approval asked of anyone, and nothing Codex runs may write (`protocol/src/protocol.rs:1002-1042`). Read-only also keeps `thread/start` from marking the project trusted in Codex's configuration (`app-server/src/request_processors/thread_processor.rs:1349-1380`), which would load its `.codex/config.toml`, hooks and rules (`config/src/loader/mod.rs:1093-1111`): a project Codex was not told to trust loads none of them. |
 | `web_search="disabled"` | The hosted web search (`core/src/tools/hosted_spec.rs:19`). |
@@ -705,7 +710,28 @@ reads (`app-server/src/config_manager.rs:446-466`):
 | `features.view_image=false`, `features.image_generation=false`, `features.goals=false`, `features.sleep_tool=false`, `features.memories=false` | Each the tool of its name (`core/src/tools/spec_plan.rs:1253-1358`, `app-server/src/extensions.rs:76-88`). |
 | `features.apps=false`, `features.plugins=false`, `features.remote_plugin=false`, `features.tool_suggest=false`, `features.skill_mcp_dependency_install=false` | Apps and plugins, whose tools and MCP servers they bring, `codex_apps` among them (`codex-mcp/src/mcp/mod.rs:344-346`), the plugins' Git sync at start (`core-plugins/src/startup_sync.rs:30,77-106`), and installs. |
 | `features.hooks=false` | Hooks of any configuration (`hooks/src/engine/discovery.rs:128-186`). |
-| `features.stable_environment_tools=false`, `features.code_mode=false`, `features.code_mode_only=false` | Tools offered without an environment (`core/src/tools/spec_plan.rs:1155-1156`), and code mode, as far as a switch goes (below). |
+| `features.stable_environment_tools=false`, `features.code_mode=false`, `features.code_mode_only=false` | Tools offered without an environment (`core/src/tools/spec_plan.rs:1155-1156`), and code mode, as far as a switch goes (the catalogue does the rest, below). |
+| `model_catalog_json="<data>/agents/codex/models.json"` | The tools the catalogue gives the models (below). |
+
+**The model catalogue** (`codex_catalogue.rs`) decides which tools of its own Codex offers a model
+whatever the switches say, and OpenAI's server can change it with no new version of Codex. So
+Codex reads a copy of its own catalogue (`codex debug models`) in which every model has:
+
+| Field | Value | What it takes away |
+|---|---|---|
+| `tool_mode` | `"direct"` | Code mode: `exec` and `wait`, and what is called from inside `exec`. |
+| `apply_patch_tool_type` | `null` | `apply_patch`, which has no switch and needs no environment to be offered. |
+| `experimental_supported_tools` | `[]` | The clock, `request_user_input_async`, `send_message_to_user_async` and the like. |
+| `supports_search_tool` | `false` | The search for tools. |
+
+Given a catalogue, Codex fetches none, so Flottille reads the copy again, before a start of Codex:
+when the `codex` program is another file, and when the copy is 6 hours old. It asks in a
+`CODEX_HOME` of its own (`<data>/agents/codex/catalogue`, the same switches, its `auth.json` a link
+to the agents' one), since the agents' would answer with the edited copy. **A reading that fails
+keeps the last copy**, and is tried again after 10 minutes. `codex debug models` does not say that
+it failed to reach the server: it gives the catalogue it ships (`--bundled`) and succeeds. So a
+catalogue equal to that one never replaces a copy the server gave, unless the program changed. With
+no copy at all and none to read, the session is refused: Codex would offer its own tools.
 
 **The environment** (`codex::environment`, table-tested), set on `codex` by the bridge:
 
@@ -733,9 +759,12 @@ default environment (`core/src/thread_manager.rs:2148-2154`) until a turn gives 
 }}}
 ```
 
-- **No environment, no built-in tool**: without one, Codex offers no command, no file patch, no
-  image view and no permission request (`app-server-protocol/src/protocol/v2/thread.rs:136-144`,
-  `core/src/tools/spec_plan.rs:1155-1358`).
+- **What the model is offered**: Flottille's tools given to the agent, and the three resource tools
+  below, nothing else. Seen on 0.179.0 in the requests it sends, for each model it lists, in a new
+  thread and in a resumed one. A command, an image view and a permission request need an
+  environment, which no turn has (`app-server-protocol/src/protocol/v2/thread.rs:136-144`,
+  `core/src/tools/spec_plan.rs:1155-1358`); `apply_patch` does not in 0.179.0, and only the
+  catalogue removes it.
 - **MCP**: Flottille's server alone, given with the thread through Codex's input, its token never
   on a command line; only the agent's tools (`enabled_tools`), named `mcp__flottille__<tool>` for
   the model (`codex-mcp/src/tools.rs:22,227-233`), listed upfront rather than searched for
@@ -745,21 +774,7 @@ default environment (`core/src/thread_manager.rs:2148-2154`) until a turn gives 
 - **What stays, and reaches only Flottille's tools**: Codex adds `list_mcp_resources`,
   `list_mcp_resource_templates` and `read_mcp_resource` whenever a thread has an MCP server, with
   no switch (`core/src/tools/spec_plan.rs:1202-1216`): they read the resources of Codex's MCP
-  servers, here Flottille's only, which has none. Most models of Codex's catalogue run in code
-  mode whatever the switches say (`core/src/tools/mod.rs:75-85`): they get `exec` and `wait`, a
-  JavaScript sandbox (V8, no file, network or process: `code-mode-runtime/`) whose only reach is
-  the thread's other tools, and Flottille's tools are kept out of it (`omit_tools_from`), so the
-  model calls them directly. A root thread also gets `request_user_input_async` when the model's
-  catalogue lists it, as `gpt-6-luna`'s does, with no switch: it is decided by the catalogue
-  (`experimental_supported_tools`) and the session being a root one
-  (`core/src/tools/spec_plan.rs:1253-1275`); only replacing Codex's whole catalogue
-  (`model_catalog_json`) would remove it. It waits for no one: Codex answers the model
-  `{"accepted":true}` at once and reports the questions as a reply of its own, an `agentMessage`
-  item with `delivery: "async"`, never streamed
-  (`core/src/tools/handlers/request_user_input_async.rs:98-145`). The bridge passes that reply on
-  whole, so the question lands in the conversation, and the answer, if any, is the next prompt.
-  `send_message_to_user_async` does the same with a plain message, when the catalogue lists it
-  (its feature is off by default, `features/src/lib.rs:1750-1755`).
+  servers, here Flottille's only, which has none.
 - **What Flottille refuses**: the machine's own Codex settings, `/etc/codex` (its
   `config.toml`, `requirements.toml`, `managed_config.toml`, rules, skills and hooks), are loaded
   by every `codex app-server` before Flottille's switches and some after them, with no way to
@@ -912,7 +927,8 @@ holds the agent's `instructions` and its `tools`, as Codex names them, and nothi
 servers are Flottille's HTTP one alone). One bridge runs one session.
 
 - **`codex` is started** without a shell, in the session's `cwd`, with the bridge's environment and
-  the bare one ("Bare mode for Codex", above), and the bare command line.
+  the bare one ("Bare mode for Codex", above), once its configuration and its catalogue are
+  written.
 - **The session opens** in order: `initialize` (the client `flottille`, with the experimental
   API, which `environments` needs), `initialized`, `account/read` (not signed in, or signed in to a
   workspace's plan: the open fails, saying why; with no account it carries `data.code`
@@ -922,7 +938,7 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
   rollout found" fails it with "resource not found" (`-32002`).
 - **What `codex` says**, mapped to ACP updates: `item/agentMessage/delta` becomes
   `agent_message_chunk`, as does the text of an `agentMessage` item that completes without a
-  delta (a question of `request_user_input_async`, above), each with the id of its item as
+  delta (a question of `request_user_input_async`, which the catalogue takes away), each with the id of its item as
   `messageId`; `item/reasoning/summaryTextDelta` and `item/reasoning/textDelta`
   `agent_thought_chunk`; a call of Flottille's server (`mcpToolCall`) a `tool_call` (`in_progress`,
   `mcp__flottille__<tool>` as its title, or the resource tool's own name, its arguments as

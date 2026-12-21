@@ -202,19 +202,22 @@ fn the_bridge_starts_codex_bare_and_its_thread_with_no_environment_and_flottille
     );
 
     let started = &starts(&user)[0];
-    let argv: Vec<&str> = started["argv"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a.as_str().unwrap())
-        .collect();
-    assert_eq!(argv[..2], ["-c", "approval_policy=\"never\""]);
+    // No switch on the command line: one Codex does not know would stop it there.
     assert_eq!(
-        argv[argv.len() - 3..],
-        ["app-server", "--listen", "stdio://"]
+        started["argv"],
+        json!(["app-server", "--listen", "stdio://"])
     );
-    assert!(argv.contains(&"features.shell_tool=false"));
-    assert!(argv.contains(&"agents.enabled=false"));
+    let configuration =
+        std::fs::read_to_string(user.path("data/flottille/agents/codex/codex/config.toml"))
+            .unwrap();
+    for switch in [
+        "approval_policy=\"never\"",
+        "sandbox_mode=\"read-only\"",
+        "features.shell_tool=false",
+        "agents.enabled=false",
+    ] {
+        assert!(configuration.lines().any(|l| l == switch), "{switch}");
+    }
     assert_eq!(started["cwd"], user.path("work").to_str().unwrap());
     let data = user.path("data/flottille/agents/codex");
     let env = &started["env"];
@@ -908,4 +911,207 @@ fn a_prompt_says_the_context_in_use_while_the_turn_runs_at_most_once_a_second() 
         json!({"sessionUpdate": "usage_update", "used": 45000, "size": 272000})
     );
     assert_eq!(updates[3]["used"], 1300);
+}
+
+/// The requests the model got: each its model and the tools it was offered.
+fn requests(user: &User) -> Vec<(String, Vec<String>)> {
+    user.codex_received()
+        .into_iter()
+        .filter_map(|e| e.get("request").cloned())
+        .map(|r| {
+            let tools = serde_json::from_value(r["tools"].clone()).unwrap();
+            (r["model"].as_str().unwrap().to_owned(), tools)
+        })
+        .collect()
+}
+
+/// Flottille's tools given to the session, and the three Codex adds for any MCP server.
+const BARE_TOOLS: [&str; 5] = [
+    "mcp__flottille__fs_read",
+    "mcp__flottille__report",
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "read_mcp_resource",
+];
+
+/// How often `codex debug models` was asked for the server's catalogue.
+fn catalogue_reads(user: &User) -> usize {
+    user.codex_received()
+        .iter()
+        .filter(|e| e["debug"]["argv"] == json!(["debug", "models"]))
+        .count()
+}
+
+/// The models of the catalogue Codex runs on.
+fn catalogue(user: &User) -> Vec<String> {
+    let file = user.path("data/flottille/agents/codex/models.json");
+    let read: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let models = read["models"].as_array().unwrap();
+    models
+        .iter()
+        .map(|m| m["slug"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A catalogue of that one model, as OpenAI's server gives it, with tools of Codex's own.
+fn served(model: &str) -> Value {
+    json!({"models": [{"slug": model, "visibility": "list", "tool_mode": "code_mode_only",
+        "apply_patch_tool_type": "freeform", "supports_search_tool": true,
+        "experimental_supported_tools": ["clock", "send_message_to_user_async"]}]})
+}
+
+/// The catalogue was last read a day ago.
+fn a_day_later(user: &User) {
+    let file = user.path("data/flottille/agents/codex/models-read.json");
+    let mut stamp: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    stamp["at"] = (stamp["at"].as_u64().unwrap() - 24 * 60 * 60).into();
+    std::fs::write(file, stamp.to_string()).unwrap();
+}
+
+fn open_and_close(user: &User) {
+    let mut bridge = Bridge::start(user);
+    bridge.open(user, &["mcp__flottille__report"]);
+    assert_eq!(bridge.close(), Some(0));
+}
+
+#[test]
+fn a_codex_request_holds_only_flottilles_tools() {
+    let user = User::with_fake_codex();
+    let mut bridge = Bridge::start(&user);
+    let (session, opened) = bridge.open(&user, &BARE_TOOLS[..2]);
+    let models = offered(&opened, "model").unwrap();
+    assert!(models.len() > 1, "{models:?}");
+
+    for model in &models {
+        let option = json!({"sessionId": session, "configId": "model", "value": model});
+        bridge
+            .request("session/set_config_option", option)
+            .0
+            .unwrap();
+        bridge.prompt(&session, "hello").0.unwrap();
+    }
+
+    let requests = requests(&user);
+    assert_eq!(requests.len(), models.len());
+    for ((asked, tools), model) in requests.iter().zip(&models) {
+        assert_eq!(asked, model);
+        assert_eq!(tools, &BARE_TOOLS, "{model}");
+    }
+}
+
+#[test]
+fn a_resumed_codex_session_keeps_the_edited_catalogue() {
+    let user = User::with_fake_codex();
+    let mut first = Bridge::start(&user);
+    let (session, _) = first.open(&user, &BARE_TOOLS[..2]);
+    first.prompt(&session, "hello").0.unwrap();
+    assert_eq!(first.close(), Some(0));
+
+    let mut second = Bridge::start(&user);
+    let mut params = new_session(&user, &BARE_TOOLS[..2]);
+    params["sessionId"] = session.clone().into();
+    second.request("session/resume", params).0.unwrap();
+    second.prompt(&session, "hello").0.unwrap();
+
+    let requests = requests(&user);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].1, BARE_TOOLS);
+    assert_eq!(requests[0], requests[1]);
+}
+
+#[test]
+fn a_switch_codex_does_not_know_does_not_stop_it() {
+    let user = User::with_fake_codex();
+    user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    let warned = || {
+        let output = user.command(&["doctor", "--json"]).output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let warnings = report["warnings"].as_array().unwrap().clone();
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|w| w.starts_with("Codex ignores"))
+            .map(str::to_owned)
+    };
+    user.codex_script(json!({"unknown": ["features.goals"]}));
+
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &BARE_TOOLS[..2]);
+    bridge.prompt(&session, "hello").0.unwrap();
+    assert_eq!(bridge.close(), Some(0));
+
+    // Named, and nothing else is.
+    let warning = warned().expect("doctor names the switch");
+    assert!(warning.ends_with(": features.goals"), "{warning}");
+
+    // A Codex that knows them all takes the warning away.
+    user.codex_script(json!({}));
+    open_and_close(&user);
+    assert_eq!(warned(), None);
+}
+
+#[test]
+fn a_catalogue_refresh_that_fails_keeps_the_last_one() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"catalogue": served("gpt-served")}));
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-served"]);
+
+    // `codex debug models` fails.
+    a_day_later(&user);
+    user.codex_script(json!({"catalogue": "broken"}));
+    open_and_close(&user);
+    assert_eq!(catalogue_reads(&user), 2);
+    assert_eq!(catalogue(&user), ["gpt-served"]);
+
+    // The server is not reached: Codex says nothing of it and gives the catalogue it ships.
+    a_day_later(&user);
+    user.codex_script(json!({}));
+    open_and_close(&user);
+    assert_eq!(catalogue_reads(&user), 3);
+    assert_eq!(catalogue(&user), ["gpt-served"]);
+}
+
+#[test]
+fn a_catalogue_is_read_again_when_codex_changes_and_regularly() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"catalogue": served("gpt-one")}));
+    open_and_close(&user);
+    user.codex_script(json!({"catalogue": served("gpt-two")}));
+    open_and_close(&user);
+    assert_eq!(catalogue_reads(&user), 1, "the copy is recent");
+    assert_eq!(catalogue(&user), ["gpt-one"]);
+
+    a_day_later(&user);
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-two"]);
+
+    user.codex_script(json!({"catalogue": served("gpt-three")}));
+    user.codex_of_version("0.162.1");
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-three"]);
+
+    // It is asked for apart from the agents' folder, whose catalogue is the edited copy.
+    let apart = user.path("data/flottille/agents/codex/catalogue");
+    for entry in user.codex_received() {
+        if let Some(debug) = entry.get("debug") {
+            assert_eq!(debug["codex_home"], apart.to_str().unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_codex_whose_catalogue_was_never_read_opens_no_session() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"catalogue": "broken"}));
+    let mut bridge = Bridge::start(&user);
+
+    let (refused, _) = bridge.request(
+        "session/new",
+        new_session(&user, &["mcp__flottille__report"]),
+    );
+
+    let why = refused.unwrap_err()["message"].as_str().unwrap().to_owned();
+    assert!(why.contains("cannot read Codex's model catalogue"), "{why}");
+    assert!(starts(&user).is_empty());
 }

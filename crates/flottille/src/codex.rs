@@ -1,6 +1,6 @@
 //! Codex through Flottille's own bridge, `flottille bridge codex` (`docs/agents.md`, "Bare mode
-//! for Codex"): how the daemon starts the bridge, the bare command line, environment and thread
-//! that leave Codex nothing but Flottille's tools, and what `flottille doctor` checks.
+//! for Codex"): how the daemon starts the bridge, the bare configuration, environment and
+//! thread that leave Codex nothing but Flottille's tools, and what `flottille doctor` checks.
 //!
 //! Codex has no ACP mode of its own: the bridge drives `codex app-server` on stdio. Codex has no
 //! allowlist of tools either: its bare mode is the switches below, each with the place in
@@ -8,6 +8,7 @@
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use flottille_core::agent::Agent;
 use flottille_core::paths::{Paths, ensure_private_dir};
@@ -131,7 +132,7 @@ fn env(paths: &Paths, _agent: &Agent) -> Result<Env, String> {
 }
 
 /// `link` names `login`. A file that is not a link is a login made there, and stays.
-fn link_login(link: &Path, login: &Path) -> std::io::Result<()> {
+pub fn link_login(link: &Path, login: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(link) {
         Ok(metadata) if !metadata.file_type().is_symlink() => return Ok(()),
         Ok(_) if std::fs::read_link(link)? == login => return Ok(()),
@@ -207,53 +208,157 @@ pub fn breached(paths: &Paths, session: &str) -> bool {
 
 fn forget_agent(_paths: &Paths, _agent: &str) {}
 
-/// `codex`'s arguments: its app server on stdio, every switch of the bare mode before it, as
-/// overrides of the configuration that come after the files Codex reads.
-pub fn arguments() -> Vec<String> {
-    const SWITCHES: [&str; 32] = [
-        // Nothing runs without Flottille's gate: no approval to ask, nothing written by Codex.
-        "approval_policy=\"never\"",
-        "sandbox_mode=\"read-only\"",
-        "web_search=\"disabled\"",
-        // No `AGENTS.md` of the project's.
-        "project_doc_max_bytes=0",
-        "allow_login_shell=false",
-        "include_permissions_instructions=false",
-        "include_apps_instructions=false",
-        "analytics.enabled=false",
-        "feedback.enabled=false",
-        // No sub-agent.
-        "agents.enabled=false",
-        "tools.experimental_request_user_input.enabled=false",
-        "skills.include_instructions=false",
-        "skills.bundled.enabled=false",
-        "features.shell_tool=false",
-        "features.shell_snapshot=false",
-        "features.view_image=false",
-        "features.image_generation=false",
-        "features.goals=false",
-        "features.apps=false",
-        "features.plugins=false",
-        "features.remote_plugin=false",
-        "features.tool_suggest=false",
-        "features.sleep_tool=false",
-        "features.memories=false",
-        "features.hooks=false",
-        "features.skill_mcp_dependency_install=false",
-        "features.skip_host_skill_discovery=true",
-        "features.stable_environment_tools=false",
-        "features.code_mode=false",
-        "features.code_mode_only=false",
-        "features.multi_agent=false",
-        "features.multi_agent_v2=false",
-    ];
-    let mut args = Vec::new();
+/// `codex`'s arguments: its app server on stdio. No switch goes there: one Codex does not know
+/// stops it at its start, where the same one in its configuration is ignored, and named.
+pub const ARGUMENTS: [&str; 3] = ["app-server", "--listen", "stdio://"];
+
+/// The switches of the bare mode, each a line of the configuration of Flottille's Codex.
+const SWITCHES: [&str; 32] = [
+    // Nothing runs without Flottille's gate: no approval to ask, nothing written by Codex.
+    "approval_policy=\"never\"",
+    "sandbox_mode=\"read-only\"",
+    "web_search=\"disabled\"",
+    // No `AGENTS.md` of the project's.
+    "project_doc_max_bytes=0",
+    "allow_login_shell=false",
+    "include_permissions_instructions=false",
+    "include_apps_instructions=false",
+    "analytics.enabled=false",
+    "feedback.enabled=false",
+    // No sub-agent.
+    "agents.enabled=false",
+    "tools.experimental_request_user_input.enabled=false",
+    "skills.include_instructions=false",
+    "skills.bundled.enabled=false",
+    "features.shell_tool=false",
+    "features.shell_snapshot=false",
+    "features.view_image=false",
+    "features.image_generation=false",
+    "features.goals=false",
+    "features.apps=false",
+    "features.plugins=false",
+    "features.remote_plugin=false",
+    "features.tool_suggest=false",
+    "features.sleep_tool=false",
+    "features.memories=false",
+    "features.hooks=false",
+    "features.skill_mcp_dependency_install=false",
+    "features.skip_host_skill_discovery=true",
+    "features.stable_environment_tools=false",
+    "features.code_mode=false",
+    "features.code_mode_only=false",
+    "features.multi_agent=false",
+    "features.multi_agent_v2=false",
+];
+
+/// The setting that names the catalogue Codex reads in place of its own.
+const CATALOGUE: &str = "model_catalog_json";
+
+/// The `config.toml` of Flottille's Codex: every switch of the bare mode, and the edited catalogue
+/// (`codex_catalogue.rs`).
+pub fn configuration(catalogue: Option<&Path>) -> String {
+    let mut text = String::from("# Written by Flottille at each start of its Codex.\n");
     for switch in SWITCHES {
-        args.push("-c".to_owned());
-        args.push(switch.to_owned());
+        text.push_str(switch);
+        text.push('\n');
     }
-    args.extend(["app-server", "--listen", "stdio://"].map(str::to_owned));
-    args
+    if let Some(catalogue) = catalogue {
+        let file = toml_edit::Value::from(catalogue.to_string_lossy().into_owned());
+        text.push_str(&format!("{CATALOGUE}={file}\n"));
+    }
+    text
+}
+
+/// Before each start of `codex app-server`: its folders, the catalogue without its own tools and
+/// the configuration that names it, whatever Codex wrote there since.
+pub fn prepare(paths: &Paths, program: &Path) -> Result<(), String> {
+    let root = folder(paths);
+    for sub in ["codex", "home"] {
+        ensure_private_dir(&root.join(sub)).map_err(|e| e.to_string())?;
+    }
+    let catalogue = crate::codex_catalogue::refreshed(paths, program)?;
+    replace(
+        &root.join("codex/config.toml"),
+        &configuration(Some(&catalogue)),
+    )
+}
+
+/// `file` holds `text`, whole at any moment: another `codex` may be reading it.
+pub fn replace(file: &Path, text: &str) -> Result<(), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if std::fs::read(file).is_ok_and(|now| now == text.as_bytes()) {
+        return Ok(());
+    }
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let beside = file.with_extension(format!("{}-{next}.new", std::process::id()));
+    std::fs::write(&beside, text)
+        .and_then(|()| std::fs::rename(&beside, file))
+        .map_err(|e| format!("cannot write {}: {e}", file.display()))
+}
+
+/// The switches a `configWarning` of Codex says it ignores. Codex names the table of one whose
+/// table it does not know.
+pub fn ignored(warning: &Value) -> Vec<String> {
+    let text = ["summary", "details"].map(|part| warning[part].as_str().unwrap_or_default());
+    let text = text.join("\n");
+    if !text.contains("ignor") {
+        return Vec::new();
+    }
+    let ours = |name: &str| {
+        SWITCHES.iter().chain([&CATALOGUE]).any(|switch| {
+            let key = switch.split('=').next().unwrap_or_default();
+            key.strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+    };
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|name| !name.is_empty() && ours(name))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn ignored_file(paths: &Paths) -> PathBuf {
+    folder(paths).join("ignored-switches.json")
+}
+
+/// Keeps the switches `program` said it ignores, for `flottille doctor`, and says them in the log.
+pub fn keep_ignored(paths: &Paths, program: &Path, ignored: &[String]) {
+    let file = ignored_file(paths);
+    if ignored.is_empty() {
+        let _ = std::fs::remove_file(file);
+        return;
+    }
+    eprintln!("flottille: {}", ignored_words(ignored));
+    let kept = json!({"program": crate::codex_catalogue::identity(program), "switches": ignored});
+    if let Err(error) = replace(&file, &kept.to_string()) {
+        eprintln!("flottille: {error}");
+    }
+}
+
+fn ignored_words(switches: &[String]) -> String {
+    format!(
+        "Codex ignores these switches of its bare mode, which it does not know: {}",
+        switches.join(", ")
+    )
+}
+
+/// The warning of the switches `program` ignored at its last start.
+pub fn ignored_warning(paths: &Paths, program: &Path) -> Option<String> {
+    let kept: Value =
+        serde_json::from_str(&std::fs::read_to_string(ignored_file(paths)).ok()?).ok()?;
+    let switches: Vec<String> = serde_json::from_value(kept["switches"].clone()).ok()?;
+    (kept["program"] == crate::codex_catalogue::identity(program)).then(|| ignored_words(&switches))
+}
+
+/// Takes what `withheld` names out of a command's environment.
+pub fn withhold(command: &mut std::process::Command) {
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(withheld) {
+            command.env_remove(name);
+        }
+    }
 }
 
 /// The variables set on `codex`: Flottille's own Codex folder and an empty home, so that none of
@@ -340,19 +445,19 @@ mod tests {
     }
 
     #[test]
-    fn codex_s_bare_command_line_environment_and_thread_are_exactly_these() {
-        let args = arguments();
-        let (switches, rest) = args.split_at(args.len() - 3);
-        assert_eq!(rest, ["app-server", "--listen", "stdio://"]);
-        let pairs: Vec<&str> = switches
-            .chunks(2)
-            .map(|pair| {
-                assert_eq!(pair[0], "-c");
-                pair[1].as_str()
-            })
-            .collect();
+    fn codex_s_bare_configuration_environment_and_thread_are_exactly_these() {
+        assert_eq!(ARGUMENTS, ["app-server", "--listen", "stdio://"]);
+        let text = configuration(Some(Path::new("/data/a \"b\"/models.json")));
+        let read: toml_edit::DocumentMut = text.parse().unwrap();
         assert_eq!(
-            pairs,
+            read["model_catalog_json"].as_str(),
+            Some("/data/a \"b\"/models.json")
+        );
+        assert_eq!(read["features"]["shell_tool"].as_bool(), Some(false));
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(configuration(None).lines().count(), lines.len());
+        assert_eq!(
+            lines[..lines.len() - 1],
             [
                 "approval_policy=\"never\"",
                 "sandbox_mode=\"read-only\"",
@@ -433,6 +538,23 @@ mod tests {
                 }}},
             })
         );
+    }
+
+    #[test]
+    fn the_switches_codex_ignores_are_read_from_its_warning() {
+        // As Codex 0.179.0 says it; the last two are none of Flottille's.
+        let warning = json!({"details": null, "summary": "Codex is ignoring 4 unrecognized \
+            configuration settings. Check for typos or deprecated settings.\n  \
+            user (/d/config.toml): `features.goals` is ignored.\n  \
+            user (/d/config.toml): `tools.experimental_request_user_input` is ignored.\n  \
+            user (/d/config.toml): `feat` is ignored.\n  \
+            user (/d/config.toml): `invented` is ignored."});
+        assert_eq!(
+            ignored(&warning),
+            ["features.goals", "tools.experimental_request_user_input"]
+        );
+        let other = json!({"summary": "`features.goals` is deprecated.", "details": null});
+        assert!(ignored(&other).is_empty());
     }
 
     #[test]

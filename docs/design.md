@@ -171,7 +171,7 @@ the session's Flottille tools, a custom system prompt, and the two MCP timeouts 
 OpenCode, set in its environment: every tool denied but Flottille's, its own agents disabled,
 its prompt the agent's instructions, and no configuration of the user's or the project's. For
 Codex, set by the bridge on `codex app-server`: its own folder, a list of switches that turn its
-tools off, no environment in any thread, the agent's instructions in place of Codex's, and
+tools off, a model catalogue that gives no model any, no environment in any thread, the agent's instructions in place of Codex's, and
 Flottille's server alone; Codex has no allowlist, so the bridge also fails a turn in which a tool
 of Codex's own starts.
 
