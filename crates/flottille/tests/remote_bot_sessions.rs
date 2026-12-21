@@ -752,3 +752,127 @@ fn a_ci_ending_there_after_its_bot_stopped_the_session_reaches_the_bot_about_its
     assert!(news[0].contains(&about), "{news:?}");
     assert!(news[0].contains("pull request #12"), "{news:?}");
 }
+
+// What a stopped task leaves the bot across machines survives their stops (#2084): what waits for
+// the bot's machine is kept on the session's, through a stop of its daemon, and sent once the link
+// is back; and the task's subscriptions follow its next session wherever it runs.
+
+/// GitHub's pull request #12 of `acme/app` on `branch`, its checks `rollup`, as of `at`.
+fn pull_on(branch: &str, rollup: serde_json::Value, at: &str) -> serde_json::Value {
+    json!({"pulls": {"acme/app": {branch: {
+        "number": 12, "title": "Export the report", "state": "OPEN", "isDraft": false,
+        "headRefName": branch, "baseRefName": "main",
+        "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+        "url": "https://github.com/acme/app/pull/12", "statusCheckRollup": rollup,
+        "comments": [], "reviews": [], "updatedAt": at
+    }}}})
+}
+
+/// The checks of the pull request: one, `status`, ended with `conclusion`.
+fn checks(status: &str, conclusion: &str) -> serde_json::Value {
+    json!([{"__typename": "CheckRun", "name": "test", "status": status,
+        "conclusion": conclusion,
+        "detailsUrl": "https://github.com/acme/app/actions/runs/900/job/456"}])
+}
+
+/// The forge of `machine` reads `pull` in its next round of the items, run now.
+fn forge_says(machine: &Machine, pull: serde_json::Value) {
+    machine.user.gh_script(pull);
+    machine
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+}
+
+/// What the subscriptions delivered to `agent` on `machine`.
+fn subscription_news(machine: &Machine, agent: &str) -> Vec<String> {
+    Store::open_read_only(&machine.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == "subscription")
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+/// The session `session` of `server`, whose agent's MCP session is the one opened after `opened`,
+/// waits on the checks of its pull request, in progress.
+fn waiting_on_checks(server: &Machine, session: &str, opened: usize) -> String {
+    let branch = pull_request_there(server, session);
+    forge_says(
+        server,
+        pull_on(&branch, checks("IN_PROGRESS", ""), "2999-02-01T00:00:03Z"),
+    );
+    let (url, authorization) = server_of(&server.user, opened);
+    let there = Mcp::initialize(&url, &authorization);
+    let subscribed = there.call(
+        "forge",
+        json!({"action": "subscribe", "events": ["checks"]}),
+    );
+    assert!(!subscribed.error, "{}", subscribed.text);
+    branch
+}
+
+#[test]
+fn a_handoff_and_a_ci_ending_waiting_for_the_bot_s_machine_survive_a_stop_of_the_session_s() {
+    use crate::remote_deliveries::{off, on};
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()).with_fake_gh(), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"hold": "release"},
+                {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}}
+            ]},
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}
+        ]),
+    );
+    let opened = server.user.received_requests("session/new").len();
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    let branch = waiting_on_checks(&server, &session, opened);
+    let task = the_task(&pc, &bot)["id"].as_u64().unwrap();
+    done(&mcp.call("agent_stop", json!({"agent_id": session})));
+    prompted(&server, "Write your handoff");
+    eventually("the handoff asked, said here", || {
+        the_task(&pc, &bot)["handoff"]["state"] == "asked"
+    });
+
+    // The bot's machine goes off; the session's daemon stops while the session writes its
+    // handoff, which it is let finish, and starts again.
+    off(&pc);
+    let release = server.user.path("fake/release");
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::fs::write(release, "").unwrap();
+    });
+    crate::remote_launch::restarted(&server);
+    releasing.join().unwrap();
+    eventually("the session's end there", || {
+        server.agent(&session)["state"] == "ended"
+    });
+    // Its checks end while the bot's machine is still off.
+    forge_says(
+        &server,
+        pull_on(
+            &branch,
+            checks("COMPLETED", "FAILURE"),
+            "2999-02-01T00:00:04Z",
+        ),
+    );
+    a_while();
+    on(&pc);
+    pc.wait_for("server");
+
+    eventually("the handoff kept here", || {
+        the_task(&pc, &bot)["handoff"]["state"] == "written"
+    });
+    assert_eq!(the_task(&pc, &bot)["handoff"]["text"], HANDOFF);
+    let about = format!("About your task {task} \"Finish the export\"");
+    eventually("the checks' end here, for the bot", || {
+        !subscription_news(&pc, &bot).is_empty()
+    });
+    let news = subscription_news(&pc, &bot);
+    assert!(news[0].contains(&about), "{news:?}");
+    assert!(news[0].contains("pull request #12"), "{news:?}");
+}
