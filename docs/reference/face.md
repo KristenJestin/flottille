@@ -29,6 +29,7 @@ port.
 | `#` | A comment: how the file was made. Skipped. |
 | `h` | The heads a bot's look names, in order: `h squircle dome pill …`. Their place in this list is a head's number. |
 | `c` | The palette a face's colour is taken from, each as `<name>:<rrggbb>`, the window's shade of it: `c grey:8b8f98 red:e5534b …`. |
+| `f` | A few free colours and the shade the rule gives each (below), as `<rrggbb>:<r>,<g>,<b>`: `f 7b4fd6:123,79,214 12ab34:21.857…,207.642…,63.142… …` (a colour inside the band is its own shade). |
 | `n` | One number or table of the model, by name: `n <key> <value>…`. |
 | `s` | A scenario: `s <name> <field>=<value>…`, followed by its frames. |
 | `d` | One frame of the scenario above: `d <scenario> <k> <value>…`, `k` counting from 0. |
@@ -83,6 +84,7 @@ A scenario's fields:
 | `pre` | Frames drawn every 0.2 s from 0 before the change, not written. |
 | `fine`, `coarse` | Frames drawn after the change, `fine` every 0.05 s then `coarse` every 0.4 s, each written. |
 | `head2`, `colour2`, `mouth2` | When given: the head, the colour (`r,g,b`) and the mouth (`1`, `0`) it changes to at the same time. |
+| `free2` | When given: a free colour (`rrggbb`) it changes to at the same time, in the rule's shade. |
 
 Each face starts in teal (57, 197, 187). A frame's values, in order: the head's tilt, the face's
 opacity, the blink, the head's colour (three); four points of the head where it is drawn (its
@@ -91,11 +93,21 @@ and its number of points; the number of glints, the first one's first point and 
 0`); the number of shimmer slices, the first one's first point and share (or `0 0 0`); the mouth's
 number of points and opacity, then its first and middle points (or `0 0 0 0`).
 
+## A free colour
+
+A face's colour is a name of the palette (`c`), drawn in its shade, or any `#rrggbb`, drawn in the
+shade one rule gives it, the same in every theme (`free_shade` in `face/model.rs`): its HSL
+lightness `l` is held in the band `FREE_LIGHTNESS` (an `n` line), `l'` the nearest point of the
+band to `l`. When `l'` is `l`, the shade is the colour itself. Otherwise each channel `v` (0–255)
+becomes `(l' + (v / 255 − l) · k) · 255`, where `k` is `(1 − |2l' − 1|) / (1 − |2l − 1|)`, and 0
+for a grey of lightness 0 or 1, so that the hue and the saturation stay.
+
 ## Checking a port
 
 A port reads the fixture of the version it talks to and:
 
-1. compares its heads and palette with `h` and `c`;
+1. compares its heads and palette with `h` and `c`, and its shade of each free colour of `f`
+   within `1e-9`;
 2. compares each of its numbers with the `n` line of the same key, within `1e-9` of the larger of
    the value and 1, and fails on a constant of its own that has no line;
 3. plays each `s` line as the window does (`play` in `face/phone.rs`): a face of that seed, head,

@@ -600,8 +600,9 @@ fn bot_set_look_gives_a_bot_a_face_of_a_head_and_a_colour_of_the_palette() {
         "the list says it as the bot does"
     );
 
-    // A head that is not one of the ten, a free colour: refused, with the reason, unchanged.
-    for refused in ["face:star:teal", "face:dome:#39c5bb", "face:dome"] {
+    // A head that is not one of the ten, a colour that is not one: refused, with the reason,
+    // unchanged.
+    for refused in ["face:star:teal", "face:dome:#39c5b", "face:dome"] {
         let set = user.run(&["bot", "set", "Ada", "--look", refused]);
         assert!(!set.status.success(), "{refused} is refused");
         assert!(
@@ -623,6 +624,46 @@ fn bot_set_look_gives_a_bot_a_face_of_a_head_and_a_colour_of_the_palette() {
         shown["bot"]["look"],
         json!({"face": {"head": "cloud", "colour": "purple"}})
     );
+}
+
+#[test]
+fn bot_set_look_gives_a_face_any_hex_colour_from_the_cli_and_the_daemon() {
+    let user = user();
+    project(&user, "app");
+    let made = user.run(&[
+        "bot",
+        "create",
+        "Ada",
+        "--look",
+        "face:egg:#12AB34",
+        "--json",
+    ]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let made: Value = serde_json::from_slice(&made.stdout).unwrap();
+    assert_eq!(
+        made["bot"]["look"],
+        json!({"face": {"head": "egg", "colour": "#12ab34"}})
+    );
+    user.call(
+        "bot.set",
+        json!({"bot": "Ada", "look": {"face": {"head": "dome", "colour": "#a0c4ff", "mouth": true}}}),
+    )
+    .unwrap();
+    let shown = user.call("bot.show", json!({"bot": "Ada"})).unwrap();
+    assert_eq!(
+        shown["bot"]["look"],
+        json!({"face": {"head": "dome", "colour": "#a0c4ff", "mouth": true}})
+    );
+    for refused in ["face:egg:#12ab3", "face:egg:pink"] {
+        let set = user.run(&["bot", "set", "Ada", "--look", refused]);
+        assert!(!set.status.success(), "{refused} is refused");
+        let said = String::from_utf8_lossy(&set.stderr);
+        assert!(said.contains("#rrggbb"), "{refused}: {said}");
+    }
 }
 
 #[test]

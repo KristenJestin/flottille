@@ -1,8 +1,11 @@
 //! A bot speaks to the user only through `tell` (#2048): its page shows what it told, Markdown
 //! whole, and the user's messages; its work (its steps, the text it ends a turn with, what woke it)
 //! is hidden until "Show its work" in its ⋯ is on, which unfolds it, folds it away again, and is
-//! remembered for the bot. On GPUI's test platform in front of a real daemon whose agent is the
-//! fake ACP agent, with a throwaway user. No window opens on a screen.
+//! remembered for the bot. A bot of another machine, its long conversation read there, shows the
+//! same on the user's machine: what it tells, live and once opened again, its notification, its
+//! work (#2105). On GPUI's test platform in front of real daemons whose agent is the fake ACP agent,
+//! with throwaway users and, for two machines, a hub served in the test. No window opens on a
+//! screen.
 
 use crate::common;
 
@@ -26,6 +29,13 @@ const TOLD: &str = "## Where things stand\n\n| Task | State |\n|---|---|\n| Expo
 const WORK: &str = "Told the user where things stand.";
 
 fn user() -> User {
+    let user = telling();
+    add_app(&user);
+    user
+}
+
+/// A user whose fake bot answers `status` with `tell`, its daemon not started yet.
+fn telling() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
         {"when": "status", "do": [
@@ -33,6 +43,10 @@ fn user() -> User {
             {"say": WORK}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user
+}
+
+fn add_app(user: &User) {
     let folder = user.path("work/app");
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -40,7 +54,6 @@ fn user() -> User {
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
-    user
 }
 
 fn eventually(what: &str, check: impl Fn() -> bool) {
@@ -418,4 +431,210 @@ fn its_messages_to_sessions_and_the_reports_it_reads_are_hidden_by_default_and_s
         "its message to the session"
     );
     assert!(present(cx, format!("row-{report}-report")), "the report");
+}
+
+/// A server where the bot Ada, the default one, answers `status` with `tell`, and the pc paired
+/// with it, each with the project `app`: the bot's id.
+fn a_bot_on_the_server() -> (
+    crate::remote::TestHub,
+    crate::remote::Machine,
+    crate::remote::Machine,
+    String,
+) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (hub, pc, server) = pc_and_server_on(Machine::of(telling()), telling());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
+                "default": true}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    (hub, pc, server, id)
+}
+
+/// Gives the bot `id` of `machine` the long conversation of a bot that has worked for weeks (a
+/// bot never ends): its last page is a megabyte of what it read, as long tool outputs make it.
+fn a_long_conversation(machine: &crate::remote::Machine, id: &str) {
+    let store =
+        rusqlite::Connection::open(machine.user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(5)).unwrap();
+    let read =
+        "a line of what it read, long enough to weigh what a real output weighs. ".repeat(14);
+    for n in 0..990u64 {
+        let data = json!({"agent": id, "text": read, "message_id": format!("read-{n}")});
+        store
+            .execute(
+                "INSERT INTO events (at, name, data) VALUES (?1, 'agent.message', ?2)",
+                rusqlite::params![1_790_000_000_000u64 + n, data.to_string()],
+            )
+            .unwrap();
+        store
+            .execute(
+                "INSERT INTO agent_events (seq, agent, name) VALUES (last_insert_rowid(), ?1, \
+                 'agent.message')",
+                rusqlite::params![id],
+            )
+            .unwrap();
+    }
+}
+
+/// Whether `machine` has what the bot `id` told the user.
+fn told_on(machine: &crate::remote::Machine, id: &str) -> bool {
+    // Its newest page: a long conversation does not fit in one.
+    let shown = machine
+        .user
+        .call("agent.show", json!({"agent": id, "before": u64::MAX / 2}))
+        .unwrap();
+    shown["agent"]["state"] == "idle"
+        && shown["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["name"] == "agent.told")
+}
+
+/// The window of the pc, signing as its device, with the server's bot `id` open.
+fn its_page_on_the_pc<'a>(
+    pc: &crate::remote::Machine,
+    id: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    &'a mut VisualTestContext,
+    Entity<SessionPage>,
+) {
+    let (shell, cx) = window_signing(pc, cx);
+    until(&shell, cx, "the server's bot", |cx| {
+        shell.read_with(cx, |shell, _| {
+            shell
+                .snapshot()
+                .bots
+                .iter()
+                .any(|bot| bot.id == id && bot.machine.as_deref() == Some("server"))
+        })
+    });
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(id, window, cx));
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    let page = shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap();
+    until(&shell, cx, "its conversation, on the pc", |cx| {
+        !blocks(&page, cx).is_empty()
+    });
+    settle(&shell, cx);
+    (shell, cx, page)
+}
+
+#[gpui_kit::test]
+fn a_bot_of_another_machine_shows_what_it_tells_live_and_rings(cx: &mut TestAppContext) {
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    a_long_conversation(&server, &id);
+    let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
+
+    // Written from the pc's window: it reaches the bot there, which answers with `tell`.
+    let row = flottille_window::model::elsewhere_id("server", &id);
+    let reply = shell
+        .read_with(cx, |shell, _| shell.reply_of(&row).cloned())
+        .expect("the page's composer");
+    let field = reply.read_with(cx, |reply, _| reply.field().clone());
+    field.update_in(cx, |field, window, cx| {
+        field.set_value("status", window, cx)
+    });
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+    eventually("its answer on the server", || told_on(&server, &id));
+
+    // On the pc, as on its own machine: its message in place, live, its work hidden.
+    until(&shell, cx, "what it told, on the pc", |cx| {
+        told_at(&page, cx).is_some()
+    });
+    settle(&shell, cx);
+    let at = told_at(&page, cx).unwrap();
+    assert!(present(cx, format!("row-{at}-text")), "its message");
+    let work = work_at(&page, cx);
+    assert!(!present(cx, format!("row-{work}-text")), "its work hidden");
+
+    // And its notification, in the pc's bell as every machine's is.
+    until(&shell, cx, "its notification, on the pc", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .bell_list()
+                .read(cx)
+                .said()
+                .iter()
+                .any(|(_, detail, _)| detail.contains("Where things stand"))
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_bot_of_another_machine_shows_what_it_told_when_its_page_is_opened_again(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    a_long_conversation(&server, &id);
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "status"}))
+        .unwrap();
+    eventually("its answer on the server", || told_on(&server, &id));
+
+    // Its page opened on the pc after: read from its history.
+    let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
+    until(&shell, cx, "what it told, on the pc", |cx| {
+        told_at(&page, cx).is_some()
+    });
+    settle(&shell, cx);
+    let at = told_at(&page, cx).unwrap();
+    assert!(present(cx, format!("row-{at}-text")), "its message");
+    let work = work_at(&page, cx);
+    assert!(!present(cx, format!("row-{work}-text")), "its work hidden");
+
+    // Show its work, on the pc: the same work as on the server.
+    click(&shell, cx, flottille_window::bots::bot_menu_id());
+    cx.update(|window, cx| window.click(flottille_window::bots::bot_work_entry_id(), cx));
+    settle(&shell, cx);
+    assert!(present(cx, format!("row-{work}-text")), "its work shown");
+}
+
+/// The window of the machine `machine`, signing as its device, for what it asks another machine.
+fn window_signing<'a>(
+    machine: &crate::remote::Machine,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let user = &machine.user;
+    let env = gpui_design_system::omarchy::Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: flottille_window::link::Connect = Arc::new(user.connector());
+    let device = Some(flottille_window::device::Device::in_folder(
+        user.path("state/flottille/remote"),
+    ));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    let folder = machine.folder();
+    let sign: flottille_window::link::Sign = Arc::new(move |target, request| {
+        let key = flottille_link::DeviceKey::load(&crate::remote::NoKeyring, &folder)
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .ok_or_else(|| std::io::Error::other("no device key"))?;
+        let signed = flottille_link::Request::sign(
+            &key,
+            &request.id,
+            target,
+            &request.method,
+            &request.params,
+            std::time::SystemTime::now(),
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        serde_json::to_value(signed).map_err(std::io::Error::other)
+    });
+    shell.update(cx, |shell, _| shell.sign_with(sign));
+    (shell, cx)
 }

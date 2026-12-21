@@ -123,7 +123,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     .unwrap_or_default()
             };
             bots.extend(elsewhere);
-            Ok(json!({"bots": bots}))
+            // This machine's first, as many as fit in one answer (`fits`).
+            let more = crate::fits::fit(&mut bots, 0, crate::fits::Keep::First);
+            Ok(json!({"bots": bots, "more": more}))
         }
         "bot.show" => {
             let asked: Named = serde_json::from_value(params)?;
