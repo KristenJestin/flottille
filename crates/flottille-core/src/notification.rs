@@ -281,6 +281,27 @@ pub fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// The kinds whose excerpt is an agent's own text, Markdown as it wrote it: a bot's message, a
+/// report, a question, a routine's summary, what was posted to a pull request or a ticket. A
+/// request's excerpt is a call, said as it is: never reduced.
+pub const AGENT_TEXT: &[&str] = &[
+    "told",
+    "report",
+    "question",
+    "routine",
+    "pull_request",
+    "ticket",
+];
+
+/// What a client shows of an excerpt of `kind`: an agent's text reduced to its plain words (no
+/// mark of Markdown, never the raw `**` or backticks), any other as it is.
+pub fn shown(kind: &str, excerpt: &str) -> String {
+    match AGENT_TEXT.contains(&kind) {
+        true => plain(&preview(excerpt)),
+        false => excerpt.to_owned(),
+    }
+}
+
 /// What the centre shows of a Markdown message (a bot's `tell`, a report): its preview as plain
 /// text on one line, cut at a word within `EXCERPT` characters.
 pub fn message(text: &str) -> String {
@@ -731,5 +752,15 @@ mod tests {
         let said = message(&long);
         assert!(said.chars().count() <= EXCERPT, "{said}");
         assert!(said.ends_with("word…"), "{said}");
+    }
+
+    #[test]
+    fn an_agents_text_is_shown_plain_and_a_call_as_it_is() {
+        assert_eq!(
+            shown("question", "Merge **ABC-12** with `main`?"),
+            "Merge ABC-12 with main?"
+        );
+        assert_eq!(shown("told", "Done."), "Done.");
+        assert_eq!(shown("request", "Run ls *.rs **/x"), "Run ls *.rs **/x");
     }
 }

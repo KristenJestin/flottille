@@ -1379,8 +1379,11 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   A message a bot tells while its page is in front in a focused window is read as it arrives, and
   rings nothing. The panel draws what waits first, then the three read groups that heard last, and
   **Show earlier** for the rest, a page of lines at a time: what fits and a little more, never the
-  whole centre at once, so that it opens at once however many it keeps. An excerpt is plain text:
-  a message's Markdown reduced to its words. With several machines, the bell holds each machine's centre, a session of
+  whole centre at once, so that it opens at once however many it keeps. An excerpt that is an
+  agent's text (a bot's message, a report, a question, a routine's summary, what was posted to a
+  pull request or a ticket) is plain text, its Markdown reduced to its words, in the bell and in a
+  toast alike: never the raw `**` or backticks; a request's call is said as it is. A bot's
+  message's toast is titled by the bot, and its click opens the bot's page. With several machines, the bell holds each machine's centre, a session of
   another machine headed `· on server`, its click opening that machine's page and marking it read
   there (`docs/remote.md`, "The bell and Ended hold every machine's"). The bell's badge counts
   what is unread, and the panel says it apart, what needs

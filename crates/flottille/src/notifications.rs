@@ -566,7 +566,7 @@ fn note(
                 format!("question:{id}:{}", event.seq),
                 Some(id.as_str()),
                 "Asks you a question",
-                notification::first_line(asked),
+                notification::message(asked),
             )?
         }
         "agent.answered" | "agent.replaced" | "agent.resumed" | "agent.ended" | "agent.failed" => {
@@ -724,7 +724,7 @@ fn note(
                     source,
                     run["session"].as_str(),
                     name,
-                    notification::first_line(summary),
+                    notification::message(summary),
                 )?,
                 flottille_core::routine::GOES_ON if rings => add(
                     daemon,

@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 /// A message as a bot writes one: bold, a trailing colon, a list, code.
 const TOLD: &str = "**ABC-12 – Export ready:**\n\n- the `csv` file\n- *its* columns named\n";
 
+/// A question a bot asks, in Markdown.
+const QUESTION: &str = "Merge **ABC-12** into `main` now?";
+
 fn user() -> User {
     let user = User::with_fake_agent();
     let tell = |text: String| json!({"mcp": {"tool": "tell", "arguments": {"text": text}}});
@@ -30,7 +33,10 @@ fn user() -> User {
     ten.push(json!({"say": "Told the user."}));
     user.fake_script(json!({"turns": [
         {"when": "ten steps", "do": ten},
-        {"when": "status", "do": [tell(TOLD.into()), {"say": "Told the user."}]}
+        {"when": "status", "do": [tell(TOLD.into()), {"say": "Told the user."}]},
+        {"when": "which branch", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": QUESTION}}},
+            {"say": "Asked the user."}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
@@ -361,4 +367,75 @@ fn opening_the_centre_with_500_notifications_stays_under_the_bound(cx: &mut Test
         took < Duration::from_secs(2),
         "the bell took {took:?} to open"
     );
+}
+
+/// The window, focused on the bot's page or on none, once the daemon knows it.
+fn focused<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let (shell, cx) = window(user, cx);
+    cx.update(|window, _| window.activate_window());
+    until(&shell, cx, "the daemon knows the window is focused", |_| {
+        user.call("notifications.status", json!({})).unwrap()["window"]["focused"] == true
+    });
+    settle(cx);
+    (shell, cx)
+}
+
+#[gpui_kit::test]
+fn a_told_message_s_toast_is_titled_by_the_bot_and_says_its_words_without_markdown(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let bot = bot(&user, false);
+    let (shell, cx) = focused(&user, cx);
+
+    user.call("bot.send", json!({"bot": bot, "message": "status"}))
+        .unwrap();
+
+    until(&shell, cx, "the toast", |cx| has("toast-1", cx));
+    let said = label("toast-1", cx).unwrap_or_default();
+    assert_eq!(
+        said, "Ada ABC-12 – Export ready: the csv file its columns named",
+        "the bot's name, then its words"
+    );
+    assert!(!said.contains('*') && !said.contains('`'), "{said}");
+
+    // Its click opens the bot's page.
+    cx.update(|window, cx| window.click("toast-1-open", cx));
+    until(&shell, cx, "the bot's page", |cx| {
+        shell.read_with(cx, |shell, _| {
+            shell.selected() == Some(&flottille_window::shell::Selection::Bot(bot.clone()))
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_bots_question_in_markdown_is_toasted_and_listed_as_plain_words(cx: &mut TestAppContext) {
+    let user = user();
+    let bot = bot(&user, false);
+    let (shell, cx) = focused(&user, cx);
+
+    user.call("bot.send", json!({"bot": bot, "message": "which branch"}))
+        .unwrap();
+
+    until(&shell, cx, "the toast", |cx| has("toast-1", cx));
+    assert_eq!(
+        label("toast-1", cx).as_deref(),
+        Some("Asks you a question Merge ABC-12 into main now?")
+    );
+    let line = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            s.snapshot()
+                .bell
+                .iter()
+                .find(|item| item.kind == "question")
+                .map(|item| item.detail.clone())
+        })
+    };
+    until(&shell, cx, "the bell has the question", |cx| {
+        line(cx).is_some()
+    });
+    assert_eq!(line(cx).as_deref(), Some("Merge ABC-12 into main now?"));
 }

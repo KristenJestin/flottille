@@ -7607,7 +7607,15 @@ impl Shell {
             return;
         }
         let key = format!("notification-{}", rang.id);
-        let mut toast = gpui_design_system::Toast::notice(rang.title.clone()).keyed(key);
+        // A bot's message: its session is the bot's own on this machine, whose daemon rang it, so
+        // its click opens the bot's page even before the bots were read; titled by the bot (the
+        // daemon names it too).
+        let bot = rang.session.clone().filter(|_| rang.kind == "told");
+        let title = bot
+            .as_deref()
+            .and_then(|id| self.snapshot.bot(id))
+            .map_or(rang.title.clone(), |bot| bot.name.clone());
+        let mut toast = gpui_design_system::Toast::notice(title).keyed(key);
         if let Some(detail) = rang.detail() {
             toast = toast.detail(detail);
         }
@@ -7634,11 +7642,13 @@ impl Shell {
         }
         if let Some(session) = rang.session {
             let shell = cx.entity().downgrade();
+            let opens = match bot {
+                Some(bot) => Selection::Bot(bot),
+                None => Selection::Session(session),
+            };
             toast = toast.on_open(move |window, cx| {
                 shell
-                    .update(cx, |shell, cx| {
-                        shell.open(Selection::Session(session.clone()), window, cx)
-                    })
+                    .update(cx, |shell, cx| shell.open(opens.clone(), window, cx))
                     .ok();
             });
         }
