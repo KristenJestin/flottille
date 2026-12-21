@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 
 /// The end of a link still arriving. Its address is not one to open
-/// (`tunnels::open_markdown_link` ignores it), whatever of the real one has come.
+/// (`tunnels::open_markdown_link` says it is still written), whatever of the real one has come.
 const COMING: &str = "](#)";
 
 /// What is written between an opener and its closer: emphasis, strike or a link's text.

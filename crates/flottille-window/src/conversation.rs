@@ -441,8 +441,12 @@ pub struct ShownPath {
     /// `whence` is its path in the place, `target` where it really is.
     pub link: ShownLink,
     pub folder: bool,
+    /// A file a desktop would run: a click opens its folder with it selected.
+    pub program: bool,
     /// The line it points at, when it says one.
     pub line: Option<u32>,
+    /// Why a Markdown link to it opens nothing, when it does not: a click says it.
+    pub refused: Option<String>,
 }
 
 impl ShownPath {
@@ -450,10 +454,14 @@ impl ShownPath {
     pub fn of(event: &Event) -> Vec<(String, ShownPath)> {
         let data = &event.data;
         let text = |field: &str| data[field].as_str().map(str::to_owned);
-        let (Some(target), Some(whence), Some(agent)) =
-            (text("target"), text("shown"), text("agent"))
-        else {
+        let refused = text("refused");
+        let Some(agent) = text("agent") else {
             return Vec::new();
+        };
+        let (target, whence) = match (text("target"), text("shown"), &refused) {
+            (Some(target), Some(whence), None) => (target, whence),
+            (_, _, Some(_)) => (String::new(), text("src").unwrap_or_default()),
+            _ => return Vec::new(),
         };
         let path = ShownPath {
             link: ShownLink {
@@ -464,9 +472,11 @@ impl ShownPath {
                 seq: event.seq,
             },
             folder: data["kind"] == "folder",
+            program: data["program"] == true,
             line: data["line"]
                 .as_u64()
                 .and_then(|line| u32::try_from(line).ok()),
+            refused,
         };
         data["sources"]
             .as_array()

@@ -219,13 +219,31 @@ pub fn open_address_on(machine: Option<String>, url: &str, cx: &mut App) {
 
 /// Opens a link written in a Markdown text (a reply, a description): only a web address whose
 /// authority names no user (`flottille_core::address::web_authority`) opens, through
-/// [`open_address`] so another machine's `localhost` goes through its tunnel. Any other scheme, or
-/// an address that reads as another place than it goes to, opens nothing.
+/// [`open_address`] so another machine's `localhost` goes through its tunnel. A link to a path the
+/// agent's message was checked for is drawn by `crate::inline_paths`, never here. Anything else
+/// opens nothing, and a toast says why: a click is never dead.
 pub fn open_markdown_link(url: &str, cx: &mut App) {
     if flottille_core::address::web_authority(url).is_none() {
+        failed(&not_opened(url), cx);
         return;
     }
     open_address(None, url, cx);
+}
+
+/// Why a link of a Markdown text that is no web address opens nothing.
+fn not_opened(url: &str) -> String {
+    if url == "#" {
+        // The end of a link still arriving (`stream_markdown`).
+        return "the agent is still writing this link".into();
+    }
+    let local = url.starts_with('/') || url.starts_with("~/") || url.starts_with("file:");
+    match local {
+        true => format!("{url} is no file this agent showed"),
+        false if url.contains("://") || url.starts_with("mailto:") => {
+            format!("{url} is no web address this window opens")
+        }
+        false => format!("{url} is no web address nor a file this agent showed"),
+    }
 }
 
 /// Opens what an agent showed, after the checks Open makes (`Shell::open_shown`).

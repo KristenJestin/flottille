@@ -984,6 +984,7 @@ impl Shell {
             connect: local.clone(),
             updates: sender.clone().into(),
             opener: crate::open::system(),
+            reveal: crate::open::system_reveal(),
             ghost: None,
         };
         // What the window tells of itself goes to this machine's daemon, whichever machine is shown.
@@ -2380,6 +2381,7 @@ impl Shell {
                     connect,
                     updates,
                     opener: self.follow.opener.clone(),
+                    reveal: self.follow.reveal.clone(),
                     ghost: Some(crate::session_link::Ghosted {
                         local: self.local.clone(),
                         machine: name.to_owned(),
@@ -2392,6 +2394,7 @@ impl Shell {
                     connect: self.local.clone(),
                     updates: updates.clone(),
                     opener: self.follow.opener.clone(),
+                    reveal: self.follow.reveal.clone(),
                     ghost: None,
                 };
                 let mut actions = Actions::spawn(self.local.clone(), updates);
@@ -3219,10 +3222,27 @@ impl Shell {
     }
 
     /// What opens a folder in the user's editor, for the session pages opened from now on.
+    /// A program is then shown by opening its folder with it (until [`Shell::set_reveal`]), so
+    /// that nothing given an opener of its own reaches the system's file manager.
     pub fn set_opener(&mut self, opener: Opener) {
         self.follow.opener = opener.clone();
         for pages in self.sides.values_mut() {
             pages.follow.opener = opener.clone();
+        }
+        let folder = opener.clone();
+        self.set_reveal(std::sync::Arc::new(move |file: &std::path::Path| {
+            if let Some(parent) = file.parent() {
+                folder(parent)
+            }
+        }));
+    }
+
+    /// What shows a file in its folder, selected, for the session pages opened from now on: a
+    /// program an agent showed, which a click never runs.
+    pub fn set_reveal(&mut self, reveal: Opener) {
+        self.follow.reveal = reveal.clone();
+        for pages in self.sides.values_mut() {
+            pages.follow.reveal = reveal.clone();
         }
     }
 
@@ -3307,7 +3327,7 @@ impl Shell {
     /// it is; of another, through [`Shell::open_address`].
     pub fn open_shown(&mut self, target: &str, cx: &mut Context<Self>) {
         match self.front.clone() {
-            None => crate::open::shown(&self.follow.opener, target, cx),
+            None => crate::open::shown(&self.follow.opener, &self.follow.reveal, target, cx),
             Some(_) => self.open_address(None, target, cx),
         }
     }
