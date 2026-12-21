@@ -927,3 +927,66 @@ fn a_stopped_task_s_subscriptions_follow_its_next_session_on_another_machine() {
     assert!(!news[0].contains("About your task"), "{news:?}");
     assert!(subscription_news(&pc, &bot).is_empty());
 }
+
+#[test]
+fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_on_another() {
+    let pc_user = runner_user().with_fake_gh();
+    sign_in(&pc_user);
+    let (_hub, pc, server) =
+        pc_and_server_with("runner", pc_user, server_user(allowing()), Some(""));
+    script(
+        &pc,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}}
+            ]},
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}
+        ]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (bot, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Finish the export");
+    // The task's first session runs on the bot's own machine, waiting on its checks.
+    let opened = pc.user.received_requests("session/new").len();
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "project": "app", "new_workspace": "export", "task": task,
+            "title": "Finish the export", "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&pc, "Finish the export.");
+    let branch = waiting_on_checks(&pc, &session, opened);
+    done(&mcp.call("agent_stop", json!({"agent_id": session})));
+    eventually("the session's end", || {
+        pc.agent(&session)["state"] == "ended"
+    });
+    eventually("the handoff kept", || {
+        the_task(&pc, &bot)["handoff"]["state"] == "written"
+    });
+
+    // The bot takes the task up with a new session on the server.
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "machine": "server", "task": task, "title": "Finish the export",
+            "brief": "Take the export up."}),
+    );
+    let next = id_in(done(&answer));
+    prompted(&server, "Take the export up.");
+    a_while();
+    forge_says(
+        &pc,
+        pull_on(
+            &branch,
+            checks("COMPLETED", "FAILURE"),
+            "2999-02-01T00:00:04Z",
+        ),
+    );
+
+    eventually("the checks' end, for the new session there", || {
+        !subscription_news(&server, &next).is_empty()
+    });
+    let news = subscription_news(&server, &next);
+    assert!(news[0].contains("pull request #12"), "{news:?}");
+    assert!(!news[0].contains("About your task"), "{news:?}");
+    assert!(subscription_news(&pc, &bot).is_empty());
+}
