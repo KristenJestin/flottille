@@ -3,7 +3,9 @@ package org.flottille.app
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -101,22 +103,81 @@ class BotsTest {
 
         rule.onNodeWithTag("bots").assertIsDisplayed()
         rule.onNodeWithTag("bot:server:b1").assertIsDisplayed()
-        rule.onNodeWithTag("bot-state:b1", useUnmergedTree = true).assertTextContains("at rest")
-        // A bot whose machine is off is said offline, and still listed.
-        rule.onNodeWithTag("bot-state:b2", useUnmergedTree = true).assertTextContains("offline")
+        // A bot whose machine is off is still listed, its ring saying so.
+        rule.onNodeWithTag("bot:laptop:b2").assertIsDisplayed()
+        rule.onNodeWithTag("bot-off:b2", useUnmergedTree = true).assertIsDisplayed()
         val bots = rule.onNodeWithTag("bots").getBoundsInRoot()
         val session = rule.onNodeWithTag("session:server:s1").getBoundsInRoot()
         assertTrue("the Bots section heads the list", bots.top < session.top)
 
-        // Its state changes on its row; a question waiting is counted.
+        // Its state changes on its row: a question waiting is its dot.
         phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(default = false, state = "working", waiting = 1), bea))
         rule.waitForIdle()
-        rule.onNodeWithTag("bot-state:b1", useUnmergedTree = true).assertTextContains("in a turn · 1 waiting")
+        rule.onNodeWithTag("bot-mark:b1", useUnmergedTree = true).assertContentDescriptionEquals("Needs you")
 
         // A tap opens its page.
         rule.onNodeWithTag("bot:server:b1").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("page-title").assertTextContains("Ada")
+    }
+
+    /** How many nodes of the screen, merged or not, carry [tag]. */
+    private fun count(tag: String) = rule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().size
+
+    /** Its state said once (#2112): a face says it alone; the row's mark says what a face cannot. */
+    @Test
+    fun a_face_bot_s_state_is_said_by_its_face_its_row_s_dot_and_its_ring_only() {
+        val face = ada.copy(default = false, colour = "", faceHead = "dome", faceColour = "teal")
+        val phone = phone(bots = listOf(face.copy(state = "working")))
+        start(phone)
+        rule.onNodeWithTag("tab:sessions").performClick()
+        rule.waitForIdle()
+
+        // Working: no spinner and no words on its row.
+        assertEquals("no state in words", 0, count("bot-state:b1"))
+        assertEquals("no spinner", 0, count("bot-mark:b1"))
+
+        // A question waits: the dot, once.
+        phone.state.value = phone.state.value.copy(bots = listOf(face.copy(state = "working", waiting = 1)))
+        rule.waitForIdle()
+        assertEquals(1, count("bot-mark:b1"))
+        rule.onNodeWithTag("bot-mark:b1", useUnmergedTree = true).assertContentDescriptionEquals("Needs you")
+
+        // Its page's header says nothing of its state.
+        rule.onNodeWithTag("bot:server:b1").performClick()
+        rule.waitForIdle()
+        assertEquals(0, count("bot-state"))
+    }
+
+    @Test
+    fun a_colour_bot_working_has_the_spinner_once_and_no_word() {
+        val phone = phone(bots = listOf(ada.copy(default = false, state = "working")))
+        start(phone)
+        rule.onNodeWithTag("tab:sessions").performClick()
+        rule.waitForIdle()
+
+        assertEquals("the spinner, once", 1, count("bot-mark:b1"))
+        rule.onNodeWithTag("bot-mark:b1", useUnmergedTree = true).assertContentDescriptionEquals("Running")
+        assertEquals("no state in words", 0, count("bot-state:b1"))
+        rule.onNodeWithTag("bot:server:b1").performClick()
+        rule.waitForIdle()
+        assertEquals("nothing more in its header", 0, count("bot-state"))
+    }
+
+    @Test
+    fun a_bot_whose_machine_is_off_names_it_once_in_its_header() {
+        val phone = phone(bots = listOf(bea))
+        phone.pages["b2"] = adaPage().copy(machine = "laptop", agent = "b2", title = "Bea")
+        start(phone)
+        rule.onNodeWithTag("tab:sessions").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("bot-off:b2", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals("no words on its row", 0, count("bot-state:b2"))
+
+        rule.onNodeWithTag("bot:laptop:b2").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("bot-state", useUnmergedTree = true).assertTextEquals("laptop is off")
+        assertEquals(1, count("bot-state"))
     }
 
     @Test
@@ -125,7 +186,7 @@ class BotsTest {
         start(phone)
 
         rule.onNodeWithTag("page-title").assertTextContains("Ada")
-        rule.onNodeWithTag("bot-state").assertTextContains("at rest")
+        rule.onNodeWithTag("bot-state").assertDoesNotExist()
         rule.onNodeWithTag("bot-avatar:b1").assertIsDisplayed()
         assertEquals(listOf("server" to "b1"), phone.follows)
         // A bot's page has no mode, no tree and no session menu: they are its settings' business.
