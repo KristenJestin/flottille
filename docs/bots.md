@@ -684,9 +684,10 @@ what waits for it waits there; it comes back by itself with its machine.
   unfolds and folds away at once.
 - **Its work in one line** (#2124), with Show its work off: between two of its messages, a stretch
   of its work is one quiet line, `Worked 2 min · woken by «Fix the login», which failed ›` (how
-  long since what woke it, to the message that follows; what woke it, when a wake did), and a
-  click unfolds that stretch alone in place, its chevron turning, and folds it again. Its work
-  answering the user's own message has no line. With Show its work on, the lines fold away and
+  long since what woke it, to the message that follows; what woke it), and a
+  click unfolds that stretch alone in place, its chevron turning, and folds it again. A line
+  stands where something woke it (a wake, a routine, a report): its work answering the user's own
+  message, cards between, has none. With Show its work on, the lines fold away and
   every stretch is there.
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or

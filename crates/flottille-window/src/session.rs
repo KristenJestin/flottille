@@ -6769,8 +6769,9 @@ impl ConversationView {
     }
 
     /// The stretch of a bot's work that holds the segment `segment`, as segments, when it has a
-    /// quiet line: a run of its work between two of the rows that stay in sight, unless it is
-    /// the bot answering the user's message just before it (#2124).
+    /// quiet line: a run of its work between two of the rows that stay in sight, which something
+    /// woke it for (a wake, a routine, a report). Its work answering the user's message, cards
+    /// between, has none (#2124).
     fn stretch_of(&self, segment: usize) -> Option<std::ops::Range<usize>> {
         if !self.model.is_bot() || !self.segment_is_work(segment) {
             return None;
@@ -6783,13 +6784,39 @@ impl ConversationView {
         while self.segment_is_work(end) {
             end += 1;
         }
-        let answers = start
-            .checked_sub(1)
-            .and_then(|before| self.first_row(before))
-            .is_some_and(|at| {
-                matches!(&self.model.blocks()[at], Block::Message { from, .. } if from == USER)
-            });
-        (!answers).then_some(start..end)
+        let stretch = start..end;
+        self.woken_in(&stretch).map(|_| stretch)
+    }
+
+    /// The rows of a stretch, from its first to its last.
+    fn rows_of(&self, stretch: &std::ops::Range<usize>) -> std::ops::RangeInclusive<usize> {
+        let first = self.first_row(stretch.start).unwrap_or_default();
+        let last = match self.segments.get(stretch.end - 1) {
+            Some(Segment::Group(group)) => group.rows.end.saturating_sub(1),
+            Some(Segment::Row(at)) => *at,
+            None => first,
+        };
+        first..=last
+    }
+
+    /// The last time the bot was woken in a stretch: its row, and what woke it in words
+    /// (`woken · «Login» failed`).
+    fn woken_in(&self, stretch: &std::ops::Range<usize>) -> Option<(usize, String)> {
+        self.rows_of(stretch)
+            .rev()
+            .find_map(|at| match self.model.blocks().get(at)? {
+                Block::Notice { kind, text } if kind == WAKE_KIND || kind == ROUTINE_KIND => {
+                    Some((at, text.lines().next().unwrap_or_default().to_owned()))
+                }
+                Block::Report { from, .. } => Some((
+                    at,
+                    match from.starts_with('«') {
+                        true => format!("woken · {from} reported"),
+                        false => format!("woken · «{from}» reported"),
+                    },
+                )),
+                _ => None,
+            })
     }
 
     /// The key of the stretch that starts at the segment `start`: stable while rows come and
@@ -6810,21 +6837,10 @@ impl ConversationView {
     /// woken in it (the stretch also holds the end of the turn before, which a wake follows),
     /// up to the row that follows it, and what woke it.
     fn stretch_said(&self, stretch: &std::ops::Range<usize>) -> String {
-        let first = self.first_row(stretch.start).unwrap_or_default();
-        let last = match self.segments.get(stretch.end - 1) {
-            Some(Segment::Group(group)) => group.rows.end.saturating_sub(1),
-            Some(Segment::Row(at)) => *at,
-            None => first,
-        };
-        let woken = (first..=last)
-            .rev()
-            .find_map(|at| match &self.model.blocks().get(at)? {
-                Block::Notice { kind, text } if kind == WAKE_KIND || kind == ROUTINE_KIND => {
-                    Some((at, text.lines().next().unwrap_or_default()))
-                }
-                _ => None,
-            });
-        let from = woken.map_or(first, |(at, _)| at);
+        let rows = self.rows_of(stretch);
+        let (first, last) = (*rows.start(), *rows.end());
+        let woken = self.woken_in(stretch);
+        let from = woken.as_ref().map_or(first, |(at, _)| *at);
         let ended = self
             .first_row(stretch.end)
             .or(Some(last))
@@ -6833,7 +6849,7 @@ impl ConversationView {
             (Some(from), Some(to)) => to.saturating_sub(from),
             _ => 0,
         };
-        flottille_protocol::words::worked_said(took, woken.map(|(_, said)| said))
+        flottille_protocol::words::worked_said(took, woken.as_ref().map(|(_, said)| said.as_str()))
     }
 
     /// The quiet line of the stretch of a bot's work that holds the row `at`, while its work is
@@ -6893,7 +6909,7 @@ impl ConversationView {
                 .mono(12.5)
                 .child(said)
                 .child(icon(Icon::Chevron).size(px(11.)).with_transformation(
-                    Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * (1.0 - turn))),
+                    Transformation::rotate(radians(std::f32::consts::FRAC_PI_2 * turn)),
                 ))
                 .on_click(move |_, _, cx| {
                     this.update(cx, |view, cx| view.toggle_stretch(key.clone(), cx))
