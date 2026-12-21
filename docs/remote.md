@@ -1867,8 +1867,10 @@ recreated.
   folded under it until a tap. What replays the conversation after a compaction is left out.
 - **Writing**: the composer sends text, pictures and quotes (`send`: `agent.send` with `images`
   and `quotes`). **Quote** puts the passage selected in a message (the agent's, the user's own)
-  above the composer as a chip, its first words and a × that folds it away; a tap opens the field
-  of its answer (`Your answer to this (optional)`). Several passages can be quoted before sending,
+  in the composer's field as a chip under its words, as the window does (#2122): `Quote 1`, the
+  passage's first words between guillemets and a × that folds it away, as Backspace right after
+  it does; the keyboard opens right after the chip, and what is typed there is its answer.
+  Several passages can be quoted before sending, numbered in their order,
   each sent in order with its answer and where it was written (`{agent, seq}`), as the window
   sends them (#1933): the agent reads each as a block quote, its answer under it, then the text. Pictures
   come from the gallery (the system's photo picker, no storage permission), the camera (it writes one
