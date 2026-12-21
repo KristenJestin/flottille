@@ -269,7 +269,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                     Entry(
                         entry.seq.toLong(), entry.kind, entry.text, entry.images, entry.link, entry.delivery, entry.summary,
                         entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder) },
-                        entry.task.toLong(),
+                        entry.task.toLong(), entry.work,
                     )
                 },
                 children = page.children.map { Child(it.agent, it.title, it.doing, it.role, it.depth.toInt()) },
