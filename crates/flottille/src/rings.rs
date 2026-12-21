@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use flottille_core::notification::Notification;
+use flottille_core::notification::{self, Notification};
 use flottille_core::notification_settings::Level;
 use flottille_core::secrets;
 use flottille_protocol::Event;
@@ -223,12 +223,26 @@ async fn to_the_desktop(
     waited: usize,
 ) {
     let allows = whole.is_some() && !bus_reachable_by_runs();
-    let outgoing = Outgoing {
-        summary: masked(&notification.title),
-        body: waited_line(body_of(daemon, notification, whole.as_deref()), waited),
-        allows,
-        denies: request.is_some(),
-        stays: notification.needs_you,
+    let outgoing = match told_of(daemon, notification) {
+        // A bot's message: its name, the start of what it said, its face.
+        Some(told) => Outgoing {
+            summary: told.name,
+            body: waited_line(notification::plain(&told.preview), waited),
+            marked: Some(waited_line(notification::markup(&told.preview), waited)),
+            image: told.image,
+            allows: false,
+            denies: false,
+            stays: false,
+        },
+        None => Outgoing {
+            summary: masked(&notification.title),
+            body: waited_line(body_of(daemon, notification, whole.as_deref()), waited),
+            marked: None,
+            image: None,
+            allows,
+            denies: request.is_some(),
+            stays: notification.needs_you,
+        },
     };
     if let Some(shown) = daemon.rings.desktop.notify(hears, &outgoing).await {
         daemon.rings.shown.lock().unwrap().insert(
@@ -242,6 +256,67 @@ async fn to_the_desktop(
             },
         );
     }
+}
+
+/// What the desktop says of a bot's message: the bot's name, the start of its message, its face.
+struct Told {
+    name: String,
+    preview: Vec<notification::Run>,
+    image: Option<std::path::PathBuf>,
+}
+
+/// A bot's message (`told`), as the desktop says it: `None` for any other notification, or one
+/// whose bot or event is gone.
+fn told_of(daemon: &Arc<Daemon>, notification: &Notification) -> Option<Told> {
+    if notification.kind != "told" {
+        return None;
+    }
+    let bot = notification.session.as_deref()?;
+    let seq = notification.event?;
+    let (bot, event) = daemon
+        .read(|store| {
+            Ok((
+                store.bot(bot)?,
+                store
+                    .events_after(seq.saturating_sub(1), 1)?
+                    .into_iter()
+                    .find(|event| event.seq == seq),
+            ))
+        })
+        .ok()?;
+    let (bot, event) = (bot?, event?);
+    let text = masked(event.data["text"].as_str().unwrap_or_default());
+    Some(Told {
+        image: face_of(daemon, &bot),
+        name: bot.name,
+        preview: notification::cut(&notification::preview(&text), notification::BODY),
+    })
+}
+
+/// The side, in pixels, of the bot's face a notification shows.
+const FACE_SIDE: u32 = 96;
+
+/// The bot's face at rest, or its picture, as a file of the daemon's runtime folder the desktop
+/// reads: `None` for a colour or an icon, which the desktop has no file of.
+fn face_of(daemon: &Daemon, bot: &flottille_core::bot::Bot) -> Option<std::path::PathBuf> {
+    use flottille_core::bot::Look;
+    let bytes = match &bot.look {
+        Look::Face {
+            head,
+            colour,
+            mouth,
+        } => flottille_window::face::Still::named(head, colour, "awake", FACE_SIDE, *mouth)
+            .ok()?
+            .png()
+            .ok()?,
+        Look::Picture(true) => daemon.read(|store| store.bot_picture(&bot.id)).ok()??,
+        _ => return None,
+    };
+    let folder = daemon.paths.runtime.join("faces");
+    std::fs::create_dir_all(&folder).ok()?;
+    let file = folder.join(format!("{}.png", bot.id));
+    std::fs::write(&file, bytes).ok()?;
+    Some(file)
 }
 
 /// Whether a confined command may reach the session bus: the kernel gives no private mount
@@ -341,12 +416,13 @@ fn body_of(daemon: &Arc<Daemon>, notification: &Notification, whole: Option<&str
                 .or(agent.brief)
                 .map(|text| flottille_core::notification::first_line(&text))
         });
-    let place = match (&notification.project, session) {
-        (Some(project), Some(session)) => format!("{project} · {session}"),
-        (Some(project), None) => project.clone(),
-        (None, Some(session)) => session,
-        (None, None) => String::new(),
-    };
+    // A part with no words says nothing: no lone ` · ` line.
+    let place = [notification.project.clone(), session]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     let excerpt = match &notification.link {
         Some(link) => format!("{}\n{link}", notification.excerpt),
         None => notification.excerpt.clone(),
@@ -429,6 +505,8 @@ async fn refused(daemon: &Arc<Daemon>, number: u64, why: &str) {
     let outgoing = Outgoing {
         summary: format!("Request #{number} was not answered"),
         body: why,
+        marked: None,
+        image: None,
         allows: false,
         denies: false,
         stays: false,
@@ -484,6 +562,7 @@ mod tests {
             needs_you,
             request: None,
             link: None,
+            event: None,
         }
     }
 
