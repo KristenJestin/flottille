@@ -306,6 +306,16 @@ fn the_bell_shows_what_waits_then_a_few_read_groups_and_the_rest_on_show_earlier
     );
     assert!(has("bell-earlier", cx), "Show earlier");
 
+    // At the foot of the panel, which scrolls to it.
+    let list = cx.update(|window, _| window.find("bell-list").bounds());
+    for _ in 0..4 {
+        cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: list.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        settle(cx);
+    }
     cx.update(|window, cx| window.click("bell-earlier", cx));
     settle(cx);
 
