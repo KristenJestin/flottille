@@ -722,9 +722,17 @@ private fun Header(
                 )
             }
             if (bot != null) {
-                // Its state: in a turn, at rest, offline; the words cross-fade as it changes.
-                Crossfade(botStateSaid(bot.state), animationSpec = Motion.spec(Motion.HOVER), label = "bot state") {
-                    BasicText(it, Modifier.testTag("bot-state"), style = Type.Small.copy(color = palette.faint), maxLines = 1)
+                // Its state is its face's or its row's to say (#2112): the header names its machine
+                // only while it is off, the line unfolding and folding away.
+                val off = bot.state == "offline"
+                var machine by remember { mutableStateOf(bot.machine) }
+                if (off) machine = bot.machine
+                AnimatedVisibility(
+                    visible = off,
+                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.PANEL)),
+                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+                ) {
+                    BasicText("$machine is off", Modifier.testTag("bot-state"), style = Type.Small.copy(color = palette.faint), maxLines = 1)
                 }
             } else {
                 BasicText(

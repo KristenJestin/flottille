@@ -35,6 +35,8 @@ mod window_bot_dialogs;
 mod window_bot_face;
 #[path = "../window_bot_sessions.rs"]
 mod window_bot_sessions;
+#[path = "../window_bot_state_once.rs"]
+mod window_bot_state_once;
 #[path = "../window_bots.rs"]
 mod window_bots;
 #[path = "../window_bots_section.rs"]
@@ -155,6 +157,8 @@ mod window_this_machine_behind;
 mod window_timings;
 #[path = "../window_title_rule.rs"]
 mod window_title_rule;
+#[path = "../window_told_centre.rs"]
+mod window_told_centre;
 #[path = "../window_tunnels.rs"]
 mod window_tunnels;
 #[path = "../window_unconfigured.rs"]

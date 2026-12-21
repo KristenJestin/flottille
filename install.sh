@@ -2,6 +2,7 @@
 # Installs Flottille from a release, into ~/.local/bin, without root (docs/releases.md):
 #   curl -fsSL https://raw.githubusercontent.com/KristenJestin/flottille/main/install.sh | sh
 #   … | sh -s -- --channel beta
+#   … | sh -s -- --channel next
 #   … | sh -s -- --channel alpha --branch feat/46-packages
 #   … | sh -s -- --version 0.3.0-beta.12
 # The archive's SHA-256 sum is checked before anything is installed; `flot` is a link to
@@ -50,6 +51,37 @@ published() {
 latest_published() {
   published "$1" | awk '$3 ~ /\/download\/v[0-9.]*-beta\.[0-9]*\// { print }' |
     sort -k 1,1 -k 2,2V | tail -n 1 | cut -d ' ' -f 3
+}
+
+# The next channel in a list of releases of the API, one line: `L <url>`, the build published last
+# of the highest next line still open (ties going to the higher version), else `C <version>`, what
+# closed the highest line (dev's beta or a stable of its version or above, published last), else
+# nothing when no next was ever published. A line is closed once that beta or stable is out: its
+# last next would be a step back from it.
+next_of() {
+  published "$1" | awk '
+    function core(v) { sub(/-.*/, "", v); return v }
+    function ge(a, b,  x, y, i) {
+      split(a, x, "."); split(b, y, ".")
+      for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) return x[i] + 0 > y[i] + 0
+      return 1
+    }
+    { at[NR] = $1; v[NR] = $2; u[NR] = $3 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        if (v[i] !~ /^[0-9]+\.[0-9]+\.[0-9]+-next\.[0-9]+$/) continue
+        by = ""; byat = ""
+        for (j = 1; j <= NR; j++)
+          if ((v[j] ~ /^[0-9.]+$/ || v[j] ~ /-beta\.[0-9]+$/) && ge(core(v[j]), core(v[i])) && at[j] >= byat) {
+            by = v[j]; byat = at[j]
+          }
+        line = core(v[i]); sub(/\.[0-9]+$/, "", line)
+        if (by == "") print "L", line, at[i], v[i], u[i]
+        else print "C", line, "-", core(v[i]), by
+      }
+    }' | sort -k 1,1r -k 2,2V -k 3,3 -k 4,4V | awk '
+      $1 == "L" { open = $5 } $1 == "C" { closed = $5 }
+      END { if (open != "") print "L", open; else if (closed != "") print "C", closed }'
 }
 
 # The version of the release an archive's address is of, without its pre-release: `0.4.4` for
@@ -264,6 +296,34 @@ main() {
         fi
         url=$(highest_of "$url" "$stable")
         ;;
+      next)
+        # Up to the page that holds a next build: alphas and betas can fill the first ones, and
+        # what closes its line is newer, so above it.
+        : >"$answer"
+        page=1
+        while [ "$page" -le 10 ]; do
+          address="$api/releases?per_page=100"
+          [ "$page" = 1 ] || address="$address&page=$page"
+          read_api "$address" "$work/page.json" || break
+          archives "$work/page.json" | grep -q -- '-next\.[0-9]*-x86_64-linux\.tar\.gz$' && found=1 || found=
+          [ -s "$work/page.json" ] && [ "$(tr -d '[:space:]' <"$work/page.json")" != "[]" ] || break
+          cat "$work/page.json" >>"$answer"
+          [ -z "$found" ] || break
+          page=$((page + 1))
+        done
+        found=$(next_of "$answer")
+        url=
+        case "$found" in
+          L\ *) url=${found#L } ;;
+          C\ *)
+            closed=${found#C }
+            case "$closed" in
+              *-*) fail "there is no next version right now (its line is in beta $closed)" ;;
+              *) fail "there is no next version right now (its line is released as $closed)" ;;
+            esac
+            ;;
+        esac
+        ;;
       alpha)
         [ -n "$branch" ] || fail "the alpha channel needs --branch <name>"
         # Each byte but ASCII letters, digits and dashes is a dash, as CI names the alpha.
@@ -273,7 +333,7 @@ main() {
         url=$(highest_alpha "$answer" "$slug")
         [ -n "$url" ] || fail "there is no alpha release for $branch"
         ;;
-      *) fail "the channel is stable, beta or alpha" ;;
+      *) fail "the channel is stable, beta, alpha or next" ;;
     esac
   fi
   [ -n "$url" ] || fail "there is no $channel release for Linux x86_64"
