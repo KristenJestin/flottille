@@ -578,20 +578,34 @@ fn note(
                 format!("event:{}", event.seq),
                 Some(id.as_str()),
                 "Reported",
-                notification::first_line(data["text"].as_str().unwrap_or_default()),
+                notification::message(data["text"].as_str().unwrap_or_default()),
             )?,
             None => Vec::new(),
         },
         // What a bot tells the user is its message to them: the rest of its turns rings nothing.
-        crate::bot_tell::TOLD => add(
-            daemon,
-            event,
-            "told",
-            format!("event:{}", event.seq),
-            agent,
-            "Tells you",
-            notification::first_line(data["text"].as_str().unwrap_or_default()),
-        )?,
+        // Told while its page is in front in a focused window, it is read as it arrives.
+        crate::bot_tell::TOLD => {
+            let added = add(
+                daemon,
+                event,
+                "told",
+                format!("event:{}", event.seq),
+                agent,
+                "Tells you",
+                notification::message(data["text"].as_str().unwrap_or_default()),
+            )?;
+            let in_front = agent.is_some_and(|bot| {
+                daemon
+                    .presence
+                    .focused()
+                    .iter()
+                    .any(|window| window.session.as_deref() == Some(bot))
+            });
+            if in_front && !added.is_empty() {
+                daemon.read(|store| store.read_notifications(Which::Ids(&added), now_ms()))?;
+            }
+            added
+        }
         "vault.asked" => add(
             daemon,
             event,

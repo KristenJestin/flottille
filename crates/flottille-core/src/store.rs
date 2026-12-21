@@ -7032,13 +7032,15 @@ impl Store {
         Ok(found)
     }
 
-    /// Forgets the notifications older than 30 days, then all but the newest 1,000: how many
-    /// went.
+    /// Forgets the notifications older than 30 days and those read older than a day, then all but
+    /// the newest 1,000: how many went.
     pub fn prune_notifications(&self, now: u64) -> Result<usize> {
         let oldest = now.saturating_sub(notification::KEPT_DAYS * 24 * 3_600_000);
-        let old = self
-            .connection
-            .execute("DELETE FROM notifications WHERE at < ?1", [oldest])?;
+        let read = now.saturating_sub(notification::READ_KEPT_MS);
+        let old = self.connection.execute(
+            "DELETE FROM notifications WHERE at < ?1 OR (read_at IS NOT NULL AND at < ?2)",
+            [oldest, read],
+        )?;
         let many = self.connection.execute(
             "DELETE FROM notifications WHERE id NOT IN \
              (SELECT id FROM notifications ORDER BY id DESC LIMIT ?1)",
@@ -7220,10 +7222,12 @@ impl Store {
     /// writes nothing.
     pub fn prunable_notifications(&self, now: u64) -> Result<bool> {
         let oldest = now.saturating_sub(notification::KEPT_DAYS * 24 * 3_600_000);
+        let read = now.saturating_sub(notification::READ_KEPT_MS);
         Ok(self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM notifications WHERE at < ?1) \
+            "SELECT EXISTS (SELECT 1 FROM notifications WHERE at < ?1 \
+             OR (read_at IS NOT NULL AND at < ?3)) \
              OR (SELECT count(*) FROM notifications) > ?2",
-            params![oldest, notification::KEPT_ROWS as i64],
+            params![oldest, notification::KEPT_ROWS as i64, read],
             |row| row.get(0),
         )?)
     }
@@ -7647,6 +7651,7 @@ fn exception_row(agent: &str, row: &rusqlite::Row) -> rusqlite::Result<Exception
 fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
     let kind: String = row.get(2)?;
     let source: String = row.get(10)?;
+    let kind_told = kind == "told";
     Ok(Notification {
         id: row.get(0)?,
         at: row.get(1)?,
@@ -7665,6 +7670,12 @@ fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
         link: source
             .strip_prefix(notification::INCIDENT)
             .map(str::to_owned),
+        event: match kind_told {
+            true => source
+                .strip_prefix("event:")
+                .and_then(|seq| seq.parse().ok()),
+            false => None,
+        },
     })
 }
 
@@ -8240,6 +8251,44 @@ mod tests {
         assert_eq!(kept.len(), notification::KEPT_ROWS);
         // The newest are the ones kept.
         assert_eq!(kept.last().unwrap().id, 1102);
+    }
+
+    #[test]
+    fn read_notifications_older_than_a_day_leave_the_centre_and_unread_ones_stay() {
+        let store = Store::open_in_memory().unwrap();
+        let day = 24 * 3_600_000;
+        let now = 100 * day;
+        let read_old = noted(&store, "event:1", now - 2 * day, "s1", "told");
+        let unread_old = noted(&store, "event:2", now - 2 * day, "s1", "told");
+        let read_new = noted(&store, "event:3", now - day / 2, "s1", "told");
+        store
+            .read_notifications(notification::Which::Ids(&[read_old, read_new]), now)
+            .unwrap();
+        assert!(store.prunable_notifications(now).unwrap());
+        assert_eq!(store.prune_notifications(now).unwrap(), 1);
+        let kept: Vec<u64> = store
+            .notifications(None, 10, false)
+            .unwrap()
+            .iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(kept, [unread_old, read_new]);
+        assert!(!store.prunable_notifications(now).unwrap());
+    }
+
+    #[test]
+    fn a_bot_s_message_names_its_event_and_another_row_names_none() {
+        let store = Store::open_in_memory().unwrap();
+        noted(&store, "event:12", 10, "b1", "told");
+        noted(&store, "event:13", 11, "s1", "report");
+        let listed = store.notifications(None, 10, false).unwrap();
+        assert_eq!(
+            listed.iter().map(|row| row.event).collect::<Vec<_>>(),
+            [Some(12), None]
+        );
+        let shown = serde_json::to_value(&listed).unwrap();
+        assert_eq!(shown[0]["event"], 12);
+        assert!(shown[1].get("event").is_none());
     }
 
     #[test]
