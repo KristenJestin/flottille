@@ -1374,7 +1374,16 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   session's title and project once and its notifications under it, the sessions with something
   unread first and under each its unread notifications first; a click opens the session and marks
   its notifications read; **Mark all read** marks every one; an empty state says "No
-  notifications." With several machines, the bell holds each machine's centre, a session of
+  notifications." A bot's messages are **one line** under its heading, `3 messages` (those unread, or all once
+  read), its newest's words and time: a click opens the bot's page at the oldest message unread.
+  A message a bot tells while its page is in front in a focused window is read as it arrives, and
+  rings nothing. The panel draws what waits first, then the three read groups that heard last, and
+  **Show earlier** for the rest, a page of lines at a time: what fits and a little more, never the
+  whole centre at once, so that it opens at once however many it keeps. An excerpt that is an
+  agent's text (a bot's message, a report, a question, a routine's summary, what was posted to a
+  pull request or a ticket) is plain text, its Markdown reduced to its words, in the bell and in a
+  toast alike: never the raw `**` or backticks; a request's call is said as it is. A bot's
+  message's toast is titled by the bot, and its click opens the bot's page. With several machines, the bell holds each machine's centre, a session of
   another machine headed `· on server`, its click opening that machine's page and marking it read
   there (`docs/remote.md`, "The bell and Ended hold every machine's"). The bell's badge counts
   what is unread, and the panel says it apart, what needs
@@ -1385,7 +1394,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   check; a request or a question answered anywhere (the window, the command line,
   an agent that holds it) is resolved, and so read. A row read or unread fades between its two
   looks, a row arriving unfolds and one forgotten folds away. The centre keeps 30 days, or 1,000,
-  whichever is less; a second window shows the same list and the same marks, following
+  whichever is less, and what was read leaves once it is a day old; a second window shows the
+  same list and the same marks, following
   `notifications.changed`. What a session changes while its page is open is in sight, and rings
   nothing. **Do not disturb** is at the foot of the panel: a switch with "Until you turn it off",
   "For 1 hour" and "Until tomorrow" beside it, and a line that says until when (`Until 14:30`); the
@@ -1955,7 +1965,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   workspaces go"). Then **Hidden projects** and **Projects from other machines**, whose folder is
   said on the page with **Change**, its dialog, and Use the data folder. Then **Check
   Flottille**, then **Version** (`releases.md`, "Updating"): the build, the **Channel** as a
-  Stable or Beta choice that acts at once (an alpha said with its branch and a way back), the
+  Stable, Beta or Next choice that acts at once, the line saying what Next is under it (an alpha
+  said with its branch and a way back), the
   update and its actions. Last, under the version and the update, **Developer mode**, with no
   sentence: a switch, "Log what Flottille decides" ("Why each call was allowed, held or refused,
   one JSON line each, secrets masked. For working on Flottille."), off by default
@@ -2379,7 +2390,12 @@ window is closed.
 - **Content.** The title (`Request #3 waits for you`), the project and the session, the excerpt:
   masked with the daemon's secrets too, never a secret. For a request whose call can be said
   whole, the call and why the gate held it instead (`notification::whole`), on lines of their
-  own. The app name is Flottille, its icon and its launcher
+  own. A bot's message is titled by the bot, its face (or its picture) as the notification's
+  picture where the server shows one, and says the start of the message in a line or two, cut at
+  a word with "…": its Markdown reduced to its words (no list marker, no code fence, the
+  whitespace folded), bold and italics in the server's markup (`<b>`, `<i>`, the rest escaped)
+  when it says `body-markup`, plain text otherwise; no line of a place it does not have. Every
+  other body is escaped for a server that reads markup. The app name is Flottille, its icon and its launcher
   entry those of `docs/releases.md`, "The launcher entry".
 - **Actions**, where the server supports them (the `actions` capability): a request has Deny,
   answered as the window would, through the gate's methods; every notification's default action
