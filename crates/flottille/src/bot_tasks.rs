@@ -154,6 +154,7 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
                 reason: None,
                 carded: false,
                 woken_at: None,
+                handoff: None,
                 seen: Default::default(),
                 created_at: now_ms(),
                 updated_at: now_ms(),
@@ -368,7 +369,7 @@ fn keep(daemon: &Daemon, mut task: BotTask, was: Option<&BotTask>) -> Result<Bot
 }
 
 /// Tells the window a task changed: the task as `bot.tasks` gives it.
-fn changed(daemon: &Daemon, task: &BotTask) {
+pub fn changed(daemon: &Daemon, task: &BotTask) {
     let shown = shown(daemon, task, &mut Drawn::default());
     // `agent` is the bot's, so that its page's link hears it among its conversation's events.
     let _ = daemon.emit(
@@ -413,6 +414,10 @@ pub fn launched(daemon: &Daemon, bot: &str, task: u64, session: &str) {
     kept.sessions.push(session.to_owned());
     if let Err(error) = keep(daemon, kept, Some(&was)) {
         eprintln!("flottille daemon: task {task}: {error}");
+    }
+    // What the bot held for the task since its last session was stopped is the new one's (#2077).
+    if matches!(daemon.read(|store| store.agent(session)), Ok(Some(_))) {
+        crate::subscriptions::hand_to_session(daemon, bot, task, session);
     }
 }
 
@@ -531,6 +536,7 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         "ticket": task.ticket,
         "proof": task.proof,
         "reason": task.reason,
+        "handoff": task.handoff,
         "stuck_days": stuck_days(daemon, task, drawn),
         "created_at": task.created_at,
         "updated_at": task.updated_at,

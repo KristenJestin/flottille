@@ -270,10 +270,26 @@ pub struct BotScope {
     /// The projects it covers, when not all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<String>,
+    /// With an `agent_stop`, the bot's open tasks the session it ends serves: the session writes
+    /// its handoff for them before it ends (#2077). Left out otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<BotTaskRef>,
+}
+
+/// A bot's task, as a call names it: its id on the bot's machine and its title.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotTaskRef {
+    pub id: u64,
+    pub title: String,
 }
 
 /// The most projects a bot's scope carried in a call names.
 pub const MOST_SCOPE_PROJECTS: usize = 256;
+
+/// The most tasks a bot's call names, and the longest title of one, in characters.
+pub const MOST_TASKS: usize = 64;
+pub const TASK_TITLE_LIMIT: usize = 120;
 
 impl BotScope {
     /// Whether another machine's bot scope is one to take: within bounds, each name one line.
@@ -290,6 +306,15 @@ impl BotScope {
             return Err(format!(
                 "a bot's scope names {MOST_SCOPE_PROJECTS} projects at most, each by one line of \
                  64 characters at most"
+            ));
+        }
+        let title = |title: &str| {
+            title.chars().count() <= TASK_TITLE_LIMIT && !title.contains(char::is_control)
+        };
+        if self.tasks.len() > MOST_TASKS || !self.tasks.iter().all(|task| title(&task.title)) {
+            return Err(format!(
+                "a bot's call names {MOST_TASKS} tasks at most, each titled by one line of \
+                 {TASK_TITLE_LIMIT} characters at most"
             ));
         }
         Ok(())
@@ -364,6 +389,10 @@ pub struct LaunchAsk {
     /// wakes it as one of its machine's does. Left out for any other caller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<BotScope>,
+    /// The bot's task the session serves, by its id on the bot's machine: what the bot held for
+    /// that task since its last session was stopped goes to it (#2077). Left out otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<u64>,
 }
 
 fn is_zero(depth: &u32) -> bool {

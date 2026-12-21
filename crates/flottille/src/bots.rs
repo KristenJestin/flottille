@@ -543,6 +543,7 @@ pub fn carried(daemon: &Daemon, caller: &str) -> Option<flottille_link::BotScope
             Scope::All => Vec::new(),
             Scope::Projects(projects) => projects,
         },
+        tasks: Vec::new(),
     })
 }
 

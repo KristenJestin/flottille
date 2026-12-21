@@ -1858,6 +1858,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE bots ADD COLUMN ceiling INTEGER NOT NULL DEFAULT 120000;
 "#,
     ),
+    (
+        "bot_task_handoff",
+        r#"
+    -- A stopped task's handoff (#2077): a JSON object, what the last session its bot stopped
+    -- before its work was done wrote in its last turn, or why it wrote none.
+    ALTER TABLE bot_tasks ADD COLUMN handoff TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

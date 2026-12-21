@@ -375,6 +375,7 @@ fn forged(caller: &str, night: &str, tool: &str, args: Value, bot: bool) -> Mach
             home_of_before: String::new(),
             all: true,
             projects: Vec::new(),
+            tasks: Vec::new(),
         }),
     }))
 }
@@ -608,6 +609,7 @@ fn forged_create_as(caller: &str, night: &str, args: Value, bot: bool) -> Machin
             home_of_before: String::new(),
             all: false,
             projects: vec!["app".into()],
+            tasks: Vec::new(),
         }),
     }))
 }
