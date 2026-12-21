@@ -328,6 +328,12 @@ private fun AnnotatedString.Builder.inline(node: Node, palette: Palette, actions
             // Handed to the page, never to Compose's own handler, which would open any scheme.
             is Link -> {
                 val url = child.destination.orEmpty()
+                // A link to a path its machine said is that file's link, opened or saying why not.
+                val file = actions.files.firstOrNull { it.src == url.trim() }
+                if (file != null) {
+                    fileLink(file, palette, actions) { inline(child, palette, actions) }
+                    continue
+                }
                 withLink(
                     LinkAnnotation.Url(
                         url,

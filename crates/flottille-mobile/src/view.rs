@@ -332,8 +332,8 @@ pub struct Entry {
     /// the delivery's body, folded under `summary`, its one line. Empty for the rest.
     pub delivery: String,
     pub summary: String,
-    /// The paths of files an `agent` entry writes that the daemon said lead to a file or a folder
-    /// of the session's place (`agent.path_shown`): the page makes them links.
+    /// The paths of files an `agent` entry writes that the daemon said (`agent.path_shown`): the
+    /// page makes them links, a Markdown link it refused saying why on a tap.
     pub files: Vec<FileLink>,
     /// The task a bot's `task` entry (its card, drawn from the task as it is now) or `dropped`
     /// entry (the line that says why, its `text`) is of; 0 for the rest.
@@ -354,6 +354,10 @@ pub struct FileLink {
     /// Its name, for the copy written on the phone.
     pub name: String,
     pub folder: bool,
+    /// A file a desktop would run: never copied here, nor opened.
+    pub program: bool,
+    /// Why a Markdown link to it opens nothing, which a tap says; empty when it opens.
+    pub refused: String,
 }
 
 /// An agent of the session's tree, as `agent.tree` gives it.
@@ -1969,6 +1973,8 @@ fn entries<'a>(
                         shown: event["seq"].as_u64().unwrap_or_default(),
                         name: name.clone(),
                         folder: data["kind"] == "folder",
+                        program: data["program"] == true,
+                        refused: data["refused"].as_str().unwrap_or_default().to_owned(),
                     });
                 }
             }

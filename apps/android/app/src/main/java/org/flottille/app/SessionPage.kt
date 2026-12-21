@@ -369,6 +369,14 @@ fun SessionPage(
         // A path of a message: its machine sends a copy into the app's cache, which the phone's own
         // handler is given. A folder is not copied.
         file = file@{ link ->
+            if (link.refused.isNotEmpty()) {
+                onToast("Not opened: ${link.refused}")
+                return@file
+            }
+            if (link.program) {
+                onToast("Not opened: ${link.src} is a program of ${key.machine}, which a tap never runs")
+                return@file
+            }
             if (link.folder) {
                 onToast("Not opened: ${link.src} is a folder of ${key.machine}, and only a file is copied here")
                 return@file
@@ -933,7 +941,14 @@ private fun MessageView(
     val palette = LocalPalette.current
     // A link of the message opens as a link card's Open: the machine's own through a tunnel, a page
     // of the web in the user's browser, any other scheme not at all.
-    val onLink: (String) -> Unit = { url -> opening.open("message:$id", null, url, false) }
+    val onLink: (String) -> Unit = { url ->
+        // A link to a path the machine did not say is no file of the session's: a tap says so.
+        if (url.startsWith("/") || url.startsWith("~/") || url.startsWith("file:")) {
+            opening.file(FileLink(url, 0, "", false, refused = "$url is no file this agent showed"))
+        } else {
+            opening.open("message:$id", null, url, false)
+        }
+    }
     val quote = onQuote?.let { add -> { passage: String -> add(entry, passage) } }
     if (entry.kind != "user") {
         Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id"), onCopied, onLink, entry.files, opening.file, quote)

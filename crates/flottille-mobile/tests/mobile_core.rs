@@ -4809,7 +4809,69 @@ async fn a_path_written_in_a_message_is_a_link_of_its_entry() {
             shown,
             name: "report.html".to_owned(),
             folder: false,
+            program: false,
+            refused: String::new(),
         }]
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_markdown_link_the_daemon_refused_is_a_link_that_says_why() {
+    let place = Place::new().await;
+    let runner = &place.runner;
+    runner.emit(
+        "agent.message",
+        json!({"agent": "a1", "text": "See [the brief](/w/brief.md) and [the tool](/w/tool)."}),
+    );
+    let refused = runner.emit(
+        "agent.path_shown",
+        json!({"agent": "a1", "src": "/w/brief.md", "sources": ["/w/brief.md"],
+            "refused": "/w/brief.md is outside what this agent may show", "line": null}),
+    );
+    let program = runner.emit(
+        "agent.path_shown",
+        json!({"agent": "a1", "src": "/w/tool", "sources": ["/w/tool"], "kind": "file",
+            "target": "/w/tool", "shown": "tool", "program": true, "line": null}),
+    );
+    runner.show(a1("auto", "idle"), None);
+    runner.answer(
+        "agent.tree",
+        tree_of(json!([{"agent": a1("auto", "idle"), "doing": "idle",
+        "waiting_on": null, "needs_user": false, "questions": []}])),
+    );
+    let (phone, _taken) = place.linked().await;
+    phone
+        .follow("server".to_owned(), "a1".to_owned())
+        .await
+        .unwrap();
+    let view = phone.view();
+    let page = the_page(&view);
+    let reply = page
+        .entries
+        .iter()
+        .find(|entry| entry.kind == "agent")
+        .expect("the reply is an entry");
+    assert_eq!(
+        reply.files,
+        [
+            flottille_mobile::FileLink {
+                src: "/w/brief.md".to_owned(),
+                shown: refused,
+                name: "file".to_owned(),
+                folder: false,
+                program: false,
+                refused: "/w/brief.md is outside what this agent may show".to_owned(),
+            },
+            flottille_mobile::FileLink {
+                src: "/w/tool".to_owned(),
+                shown: program,
+                name: "tool".to_owned(),
+                folder: false,
+                program: true,
+                refused: String::new(),
+            }
+        ]
     );
     place.served.stop().await;
 }

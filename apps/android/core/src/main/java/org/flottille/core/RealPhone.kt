@@ -268,7 +268,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 entries = page.entries.map { entry ->
                     Entry(
                         entry.seq.toLong(), entry.kind, entry.text, entry.images, entry.link, entry.delivery, entry.summary,
-                        entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder) },
+                        entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused) },
                         entry.task.toLong(), entry.work,
                     )
                 },
