@@ -84,17 +84,11 @@ pub fn page_face_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-page-face-{id}").into())
 }
 
-/// What a bot's face says: awake at rest (a bot is always on, its face lives), thinking in a
-/// turn, asking while a question of its waits for the user, offline; loading while its state is
-/// not read. Its compaction is not seen. No state of a bot says asleep.
+/// What a bot's face says for its state, and whether a question of its waits: the core's mapping
+/// (`flottille_core::bot::face_expression`), which the daemon says to every client too.
 pub fn face_expression(state: &str, waiting: bool) -> Expression {
-    match state {
-        "offline" => Expression::Offline,
-        _ if waiting => Expression::Asking,
-        "working" => Expression::Thinking,
-        "at_rest" => Expression::Awake,
-        _ => Expression::Loading,
-    }
+    Expression::named(flottille_core::bot::face_expression(state, waiting))
+        .unwrap_or(Expression::Loading)
 }
 
 /// The head named `name`, a squircle for a name it does not know.
@@ -144,24 +138,6 @@ pub fn face(
     .mouth(*mouth)
     .view(window, cx);
     Some(face)
-}
-
-/// The face's size for an avatar of `size` px: the slot's own (14, 16, 22, 28, 40), else the
-/// next one up.
-fn face_size(size: f32) -> FaceSize {
-    if size <= 14. {
-        FaceSize::Mini
-    } else if size <= 16. {
-        FaceSize::Tiny
-    } else if size <= 22. {
-        FaceSize::Small
-    } else if size <= 28. {
-        FaceSize::Row
-    } else if size <= 40. {
-        FaceSize::Medium
-    } else {
-        FaceSize::Large
-    }
 }
 
 /// The face of the bot `id` where its avatar is drawn (a bell's group, a session's row).
@@ -311,7 +287,7 @@ pub fn avatar(
     cx: &mut App,
 ) -> AnyElement {
     let id = avatar_face_id(&bot.id);
-    if let Some(face) = face(bot, id, face_size(size), false, window, cx) {
+    if let Some(face) = face(bot, id, FaceSize::of_side(size), false, window, cx) {
         return face;
     }
     let p = palette(cx);

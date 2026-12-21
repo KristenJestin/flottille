@@ -70,6 +70,27 @@ pub const FACE_COLOURS: [&str; 8] = [
     "grey", "red", "orange", "yellow", "green", "teal", "blue", "purple",
 ];
 
+/// The expressions a face shows, by the name the window and its clients give them.
+pub const FACE_EXPRESSIONS: [&str; 10] = [
+    "asleep", "thinking", "busy", "asking", "offline", "loading", "done", "error", "blocked",
+    "awake",
+];
+
+/// What a bot's face says, of [`FACE_EXPRESSIONS`], for its state ([`BotState::as_str`]) and
+/// whether a question of its waits for the user: awake at rest (a bot is always on, its face
+/// lives), thinking in a turn, asking while its question waits, offline; loading while its state
+/// is not read. Its compaction is not seen. No state of a bot says asleep. The window draws it,
+/// and the daemon says it (`expression` of a bot, `bot.state`): one mapping for both.
+pub fn face_expression(state: &str, waiting: bool) -> &'static str {
+    match state {
+        "offline" => "offline",
+        _ if waiting => "asking",
+        "working" => "thinking",
+        "at_rest" => "awake",
+        _ => "loading",
+    }
+}
+
 /// A bot's avatar: a colour, an icon of the kit, the user's picture, kept apart (a 128 px square
 /// PNG) and never sent to an agent, or a face Flottille draws.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +162,26 @@ pub fn is_hex(colour: &str) -> bool {
 }
 
 impl Look {
+    /// The look as a client draws it, its kind first and nothing left to a default:
+    /// `{"kind": "face", "head", "colour", "mouth"}`, `{"kind": "icon", "icon", "colour"}` (no
+    /// colour for an icon kept before it had one), `{"kind": "colour", "colour"}`, or
+    /// `{"kind": "picture"}`.
+    pub fn appearance(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Look::Colour(colour) => json!({"kind": "colour", "colour": colour}),
+            Look::Icon(Icon { name, colour }) => {
+                json!({"kind": "icon", "icon": name, "colour": colour})
+            }
+            Look::Picture(_) => json!({"kind": "picture"}),
+            Look::Face {
+                head,
+                colour,
+                mouth,
+            } => json!({"kind": "face", "head": head, "colour": colour, "mouth": mouth}),
+        }
+    }
+
     /// What is wrong with the look, when something is.
     pub fn refusal(&self) -> Option<String> {
         match self {
@@ -477,6 +518,44 @@ impl Bot {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_bots_face_is_awake_at_rest_thinking_in_a_turn_asking_while_it_waits_and_offline() {
+        assert_eq!(face_expression("at_rest", false), "awake");
+        assert_eq!(face_expression("working", false), "thinking");
+        assert_eq!(face_expression("at_rest", true), "asking");
+        assert_eq!(face_expression("working", true), "asking");
+        assert_eq!(face_expression("offline", false), "offline");
+        assert_eq!(face_expression("offline", true), "offline");
+        assert_eq!(face_expression("", false), "loading");
+        for state in [BotState::Working, BotState::AtRest, BotState::Offline] {
+            for waiting in [false, true] {
+                assert!(FACE_EXPRESSIONS.contains(&face_expression(state.as_str(), waiting)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_looks_appearance_says_its_kind_and_all_it_is_made_of() {
+        let face = Look::Face {
+            head: "dome".into(),
+            colour: "teal".into(),
+            mouth: false,
+        };
+        assert_eq!(
+            face.appearance(),
+            json!({"kind": "face", "head": "dome", "colour": "teal", "mouth": false})
+        );
+        assert_eq!(Look::Picture(true).appearance(), json!({"kind": "picture"}));
+        assert_eq!(
+            Look::Icon(Icon {
+                name: "key".into(),
+                colour: Some("blue".into())
+            })
+            .appearance(),
+            json!({"kind": "icon", "icon": "key", "colour": "blue"})
+        );
+    }
 
     #[test]
     fn a_look_is_a_colour_an_icon_or_a_picture() {

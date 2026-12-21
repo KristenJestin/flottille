@@ -241,11 +241,26 @@ fn list(daemon: &Daemon) -> Result<Vec<Value>, Failure> {
     Ok(bots.iter().map(|bot| shown(daemon, bot)).collect())
 }
 
-/// The bot as the protocol shows it: its settings and its state.
+/// The bot as the protocol shows it: its settings, its state, its look as a client draws it, and
+/// the expression the window draws its face with.
 pub fn shown(daemon: &Daemon, bot: &Bot) -> Value {
     let mut shown = bot.to_json();
-    shown["state"] = state(daemon, &bot.id).as_str().into();
+    let state = state(daemon, &bot.id);
+    shown["state"] = state.as_str().into();
+    shown["expression"] = expression(daemon, &bot.id, state).into();
+    shown["appearance"] = bot.look.appearance();
     shown
+}
+
+/// What the bot's face shows in its `state`: the window's mapping, its question waiting as the
+/// bell says it (`tree::asks_the_user`).
+fn expression(daemon: &Daemon, id: &str, state: BotState) -> &'static str {
+    let waiting = daemon
+        .read(|store| store.agent(id))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| crate::tree::asks_the_user(daemon, &agent));
+    flottille_core::bot::face_expression(state.as_str(), waiting)
 }
 
 /// What the bot is doing, read from its agent record: `offline` while its process is dead and not
@@ -1142,19 +1157,41 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     }
 }
 
-/// The agent about to start a process, its instructions ending with its notebook when it is a
-/// bot's with one: after the cache boundary, in its own part, given at each start only (a restart,
-/// the new session of a compaction). `None` when nothing is added.
-pub fn with_notebook(daemon: &Daemon, agent: &Agent) -> Option<Agent> {
+/// The kind of the delivery that gives a bot its notebook as its process starts.
+pub const NOTEBOOK_KIND: &str = "notebook";
+
+/// The bot's notebook as its process starts (a restart, the new session of a compaction), taken
+/// as a prompt to go first in the one that woke it: never in its instructions, which stay the
+/// same at every start so that its prompt cache holds. Given again, it is no news to the
+/// conversation (a replay). `None` when the agent is no bot's or its notebook is empty.
+pub fn notebook_given(daemon: &Daemon, agent: &Agent) -> Option<crate::deliveries::Prompt> {
     let notebook = daemon
         .read(|store| store.bot_notebook(&agent.id))
         .ok()
         .flatten()
         .filter(|notebook| !notebook.trim().is_empty())?;
-    Some(Agent {
-        instructions: roles::with_notebook(&agent.instructions, &notebook),
-        ..agent.clone()
-    })
+    let own = format!("{NOTEBOOK_KIND}-{}-", agent.id);
+    // One given back by a process that never took it (its turn failed) is this one, older.
+    let _ = daemon.write(|store| Ok(((), store.supersede_like(&agent.id, &[&own])?)));
+    let id = flottille_core::prompt::replay_id(&format!(
+        "{own}{}",
+        flottille_core::agent::new_id().ok()?
+    ));
+    crate::deliveries::queue(
+        daemon,
+        &agent.id,
+        NOTEBOOK_KIND,
+        Some(id),
+        &roles::notebook_given(&notebook),
+    )?;
+    // The prompt that woke the process says whether its turn is quiet: the notebook given with
+    // it, a replay, changes nothing of that.
+    let quiet = crate::compaction::bot::is_quiet(daemon, &agent.id);
+    let given = crate::deliveries::pump(daemon, &agent.id);
+    if !quiet {
+        crate::compaction::bot::not_quiet(daemon, &agent.id);
+    }
+    given
 }
 
 // Its helpers.
@@ -1348,8 +1385,8 @@ fn updated(daemon: &Daemon, bot: Option<&Bot>) {
 pub struct Bots {
     /// The bots whose process died and has not started again, with when.
     dead: std::sync::Mutex<HashMap<String, u64>>,
-    /// The state each bot was last said to be in.
-    said: std::sync::Mutex<HashMap<String, BotState>>,
+    /// The state and the expression each bot was last said to be in.
+    said: std::sync::Mutex<HashMap<String, (BotState, &'static str)>>,
     /// The stand-ins of the bots of other machines that called here, with the scope their last
     /// call carried (`stood_in`).
     stand_ins: std::sync::Mutex<HashMap<String, Scope>>,
@@ -1402,11 +1439,17 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
     }
 }
 
+/// Says the bot's state when it or its face's expression changed: a question that comes or is
+/// answered changes the face alone.
 fn say_state(daemon: &Daemon, id: &str) {
-    let now = state(daemon, id);
+    let state = state(daemon, id);
+    let now = (state, expression(daemon, id, state));
     let was = daemon.bots.said.lock().unwrap().insert(id.to_owned(), now);
     if was != Some(now) {
-        let _ = daemon.emit("bot.state", json!({"bot": id, "state": now.as_str()}));
+        let _ = daemon.emit(
+            "bot.state",
+            json!({"bot": id, "state": state.as_str(), "expression": now.1}),
+        );
     }
 }
 

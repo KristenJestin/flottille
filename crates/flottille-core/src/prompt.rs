@@ -85,13 +85,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_brief_and_the_resume_of_a_compaction_are_a_replay() {
+    fn only_the_brief_and_the_resume_of_a_compaction_and_a_bots_notebook_are_a_replay() {
         assert!(is_replay("brief-a1-2-replay"));
         assert!(is_replay("resume-a1-2-replay"));
         assert!(is_replay("brief-a1-2-replay-1700"));
         assert!(!is_replay("brief-a1-2"));
         assert!(!is_replay("resume-a1-0"));
         assert!(!is_replay("d-replay"));
+        assert!(is_replay("notebook-b1-7-replay"));
     }
 
     #[test]

@@ -424,6 +424,44 @@ fn a_session_the_bot_did_not_launch_in_its_scope_never_wakes_it() {
 }
 
 #[test]
+fn a_led_session_restarted_gets_a_byte_identical_system_prompt() {
+    let user = user().with_env("FLOTTILLE_IDLE_RELEASE_MS", "300");
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]},
+        {"when": "Go on.", "do": [{"say": "Going on."}]}
+    ]}));
+    project(&user, "app");
+    let (_, mcp) = bot(&user, "Ada", "full");
+    let bots_folder = user.received_requests("session/new")[0]["params"]["cwd"].clone();
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its release", || {
+        !store(&user)
+            .last_agent_events(&session, "agent.released", 10)
+            .unwrap()
+            .is_empty()
+    });
+
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("its second turn", || turns(&user, &session) == 2);
+
+    let opened: Vec<String> = user
+        .received()
+        .into_iter()
+        .map(|entry| entry["received"].clone())
+        .filter(|request| {
+            matches!(
+                request["method"].as_str(),
+                Some("session/new" | "session/resume" | "session/load")
+            ) && request["params"]["cwd"] != bots_folder
+        })
+        .map(|request| request["params"]["_meta"].to_string())
+        .collect();
+    assert_eq!(opened.len(), 2, "{opened:#?}");
+    assert_eq!(opened[0], opened[1]);
+}
+
+#[test]
 fn two_bots_write_to_one_session_in_order_and_each_reads_the_other_s_framed_as_its() {
     let user = user();
     user.fake_script(json!({"turns": [

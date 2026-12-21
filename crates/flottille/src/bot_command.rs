@@ -109,6 +109,23 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
+    /// Write a bot's face at rest, drawn as the window draws it, as an SVG or a PNG
+    Face {
+        /// Its name or its id
+        bot: String,
+        /// Its side, in pixels
+        #[arg(long, default_value_t = 128)]
+        size: u32,
+        /// The expression drawn: the bot's own now unless given
+        #[arg(long)]
+        expression: Option<String>,
+        /// An SVG on the standard output (the default)
+        #[arg(long, conflicts_with = "png")]
+        svg: bool,
+        /// A PNG on the standard output
+        #[arg(long)]
+        png: bool,
+    },
     /// Remove a bot, its conversation and its settings
     Remove {
         /// Its name or its id
@@ -264,12 +281,62 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             let set = client()?.request("bot.set", Value::Object(params))?;
             say(json, &set, || format!("Set.\n{}", line(&set["bot"])));
         }
+        BotAction::Face {
+            bot,
+            size,
+            expression,
+            svg: _,
+            png,
+        } => {
+            let shown = client()?.request("bot.show", json!({"bot": bot}))?;
+            let still = still_of(&shown["bot"], expression.as_deref(), size)?;
+            let mut out = std::io::stdout().lock();
+            if png {
+                std::io::Write::write_all(&mut out, &still.png()?)?;
+            } else {
+                std::io::Write::write_all(&mut out, still.svg().as_bytes())?;
+            }
+            std::io::Write::flush(&mut out)?;
+        }
         BotAction::Remove { bot, json } => {
             let removed = client()?.request("bot.remove", json!({"bot": bot}))?;
             say(json, &removed, || "Removed.".into());
         }
     }
     Ok(())
+}
+
+/// The bot's face at rest, `side` px, showing `expression` or the bot's own now: drawn by the
+/// window's code, never a copy of it.
+fn still_of(
+    bot: &Value,
+    expression: Option<&str>,
+    side: u32,
+) -> Result<flottille_window::face::Still> {
+    let name = bot["name"].as_str().unwrap_or_default();
+    let Some(face) = bot["look"]["face"].as_object() else {
+        let kind = bot["look"]
+            .as_object()
+            .and_then(|look| look.keys().next().cloned())
+            .unwrap_or_default();
+        return Err(format!(
+            "{name} has no face: its look is a {kind}; `flottille bot set {name} --look \
+             face:<head>:<colour>` gives it one"
+        )
+        .into());
+    };
+    let text = |key: &str| face.get(key).and_then(Value::as_str).unwrap_or_default();
+    let expression = expression
+        .or_else(|| bot["expression"].as_str())
+        .unwrap_or("awake");
+    let mouth = face.get("mouth").and_then(Value::as_bool).unwrap_or(false);
+    Ok(flottille_window::face::Still::named(
+        text("head"),
+        text("colour"),
+        expression,
+        side,
+        mouth,
+    )?)
 }
 
 /// The scope as `bot.set` takes it: `all`, or the list of the projects named.

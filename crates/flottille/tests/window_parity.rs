@@ -207,6 +207,10 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("bot send", Window(&["bot.send"])),
     ("bot set", Window(&["bot.set"])),
     ("bot remove", Window(&["bot.remove"])),
+    (
+        "bot face",
+        Script("draws a bot's face as an image for another program: the window draws it live"),
+    ),
     // ── Routines: the Routines tab of a project ──────────────────────────────────────────────
     ("routine add", Window(&["routine.add"])),
     ("routine list", Window(&["routine.list"])),
@@ -385,7 +389,7 @@ fn every_cli_command_has_its_place_in_the_window() {
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        scripts <= 12,
+        scripts <= 13,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }

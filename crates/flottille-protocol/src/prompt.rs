@@ -5,9 +5,11 @@
 /// the summary and the latest messages (`brief-<agent>-<epoch>-replay`).
 pub const REPLAY: &str = "-replay";
 
-/// Whether a delivery of that id only replays the conversation to a new session.
+/// Whether a delivery of that id only replays the conversation to a new session, or gives a bot
+/// its notebook again as its process starts (`notebook-<agent>-<n>-replay`).
 pub fn is_replay(id: &str) -> bool {
-    (id.starts_with("brief-") || id.starts_with("resume-")) && id.contains(REPLAY)
+    (id.starts_with("brief-") || id.starts_with("resume-") || id.starts_with("notebook-"))
+        && id.contains(REPLAY)
 }
 
 /// The deliveries of a prompt, each `(kind, body)`: the daemon starts each with a line

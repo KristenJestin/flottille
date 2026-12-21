@@ -141,18 +141,24 @@ private sealed interface Block {
     val id: String
     val key: String
 
+    /** A bot's work ([Entry.work]): drawn only with its "Show its work" on. */
+    val work: Boolean
+
     data class Message(val entry: Entry, override val id: String) : Block {
         override val key get() = "m:$id"
+        override val work get() = entry.work
     }
 
     /** Something Flottille sent the agent (a subscription's news, a child's report…): one line, its body folded. */
     data class Delivery(val entry: Entry, override val id: String) : Block {
         override val key get() = "d:$id"
+        override val work get() = entry.work
     }
 
     data class Steps(val steps: List<Entry>) : Block {
         override val id get() = "${steps.first().seq}"
         override val key get() = "s:$id"
+        override val work get() = steps.all { it.work }
     }
 }
 
@@ -466,7 +472,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, bot?.showWork == true, opening, requests, records, requestCard, onCopied = { onToast(COPIED) }, onQuote = onQuote, onOpenSession = onOpenSession, onOlder = {
                         scope.launch {
                             try {
                                 phone.older(key.machine, key.agent)
@@ -768,6 +774,8 @@ private fun ConversationList(
     phone: Phone,
     key: SessionKey,
     page: Conversation,
+    /** A bot's "Show its work": its work ([Entry.work]) is drawn only when it is on. */
+    showWork: Boolean,
     opening: Opening,
     requests: List<Request>,
     records: List<Pair<Request, Boolean>>,
@@ -779,16 +787,24 @@ private fun ConversationList(
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
-    val lines = toLines(page.entries)
+    // Every line, hidden ones too: what names a line and where a request sits never change with the switch.
+    val every = toLines(page.entries)
+    val lines = every.filter { showWork || !it.work }
     // It opens on its end: the last line, or the last request after it.
     val state = rememberLazyListState(initialFirstVisibleItemIndex = lines.size + requests.size)
     // What was there when the page opened is simply there; what arrives after unfolds and fades in.
-    val initial = remember(key) { (lines.map { "m-${it.key}" } + requests.map { "r-${it.number}" }).toSet() }
+    val initial = remember(key) { (lines.map { "m-${it.key}" } + requests.map { "r-${it.number}" }).toMutableSet() }
     val appeared = remember(key) { mutableStateListOf<String>() }
+    // A line that left (a bot's work hidden) unfolds again when it comes back.
+    val drawn = lines.map { "m-${it.key}" }.toSet()
+    LaunchedEffect(drawn) {
+        initial.retainAll { !it.startsWith("m-") || it in drawn }
+        appeared.retainAll { !it.startsWith("m-") || it in drawn }
+    }
     val unfolded = remember(key) { mutableStateListOf<String>() }
     // A request sits after the line that was the last when it came, its record once answered too.
     val anchors = remember(key) { mutableMapOf<Long, String?>() }
-    val lastLine = lines.lastOrNull()?.key
+    val lastLine = every.lastOrNull()?.key
     for (request in requests) anchors.getOrPut(request.number) { lastLine }
     for ((request, _) in records) anchors.getOrPut(request.number) { lastLine }
     val rows = buildList<Item> {
@@ -797,8 +813,8 @@ private fun ConversationList(
             records.filter { anchors[it.first.number] == after }.forEach { (request, allowed) -> add(Item.Record(request, allowed)) }
         }
         asked(null)
-        for (line in lines) {
-            add(Item.Line(line))
+        for (line in every) {
+            if (showWork || !line.work) add(Item.Line(line))
             asked(line.key)
         }
     }

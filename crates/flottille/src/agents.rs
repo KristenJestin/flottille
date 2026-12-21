@@ -1952,9 +1952,6 @@ async fn process(
     // them.
     let refreshed = mcp::refresh(daemon, agent);
     let agent = refreshed.as_ref().unwrap_or(agent);
-    // A bot's notebook is given back as its process starts, and only then.
-    let noted = crate::bots::with_notebook(daemon, agent);
-    let agent = noted.as_ref().unwrap_or(agent);
     let launch = providers::launch(provider, &daemon.paths, agent)?;
     // A token of this process's own, which revokes the last one.
     let grant = mcp::grant_of(daemon, agent)?;
@@ -1966,6 +1963,15 @@ async fn process(
     {
         woke.text = format!("{}\n\n{}", woke.text, more.text);
         woke.images.extend(more.images);
+    }
+    // A bot's notebook as it is now goes first in the prompt that woke the process, and only at a
+    // start: its instructions stay the same at every start, so that its cache holds (#2074).
+    if let Some(woke) = turns.queued.pop_front() {
+        let woke = match crate::bots::notebook_given(daemon, agent) {
+            Some(notebook) => notebook.then(woke),
+            None => woke,
+        };
+        turns.queued.push_front(woke);
     }
     let mut command = Command::new(&launch.program);
     // The daemon's environment, less what the agent has no business with; what Flottille sets

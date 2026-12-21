@@ -1,8 +1,8 @@
 //! The scenarios of a bot's notebook (`docs/bots.md`, "Its notebook"): its own free-text working
-//! state, one text of at most 8,000 characters, written and read with `notebook`, given back in its
-//! own part of its context only when its process starts, and read by the user with `bot.notebook`
-//! alone. The agents are fake ACP agents (`crates/flottille-fake-agent`), in throwaway
-//! repositories and temporary XDG folders.
+//! state, one text of at most 8,000 characters, written and read with `notebook`, given back in the
+//! first prompt after its process starts (never in its system prompt, which stays the same), and
+//! read by the user with `bot.notebook` alone. The agents are fake ACP agents
+//! (`crates/flottille-fake-agent`), in throwaway repositories and temporary XDG folders.
 
 use crate::common;
 
@@ -11,9 +11,6 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use serde_json::{Value, json};
-
-/// What the boundary between the shared part of the instructions and the agent's own is.
-const BOUNDARY: &str = "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__";
 
 /// A value of the daemon's environment, which every text an agent stores is masked of.
 const SECRET: &str = "s3cr3t-notebook-value-5150";
@@ -113,13 +110,6 @@ fn talked_to(user: &User, id: &str) -> Mcp {
     Mcp::initialize(&url, &authorization)
 }
 
-/// The part after the boundary of the system prompt a session was opened or resumed with.
-fn own_part(opened: &Value) -> String {
-    let prompt = &opened["params"]["_meta"]["claudeCode"]["options"]["systemPrompt"]["prompt"];
-    assert_eq!(prompt[1], BOUNDARY, "{opened:#}");
-    prompt[2].as_str().unwrap_or_default().to_owned()
-}
-
 /// Every session the fake agent opened, new or resumed, oldest first.
 fn opened(user: &User) -> Vec<Value> {
     user.received()
@@ -206,17 +196,10 @@ fn after_a_write_the_bots_next_prompt_does_not_repeat_the_notebook() {
     assert!(!last.contains("zebra migration"), "{last}");
 }
 
-#[test]
-fn the_bots_process_restarted_holds_the_notebook_after_the_cache_boundary() {
-    let user = user();
-    let id = bot(&user);
-    let mcp = talked_to(&user, &id);
-    // Its first process opened with an empty notebook: nothing of one is in it.
-    assert!(!own_part(&opened(&user)[0]).contains("<notebook>"));
-    let written = mcp.call(
-        "notebook",
-        json!({"action": "write", "text": "Remember the zebra migration."}),
-    );
+/// The bot `id`, which wrote `text` to its notebook through `mcp`, restarted (its process killed)
+/// and sent "again": the sessions it opened, oldest first.
+fn restarted_after_writing(user: &User, id: &str, mcp: &Mcp, text: &str) -> Vec<Value> {
+    let written = mcp.call("notebook", json!({"action": "write", "text": text}));
     assert!(!written.error, "{}", written.text);
     let pid = user
         .received()
@@ -227,25 +210,44 @@ fn the_bots_process_restarted_holds_the_notebook_after_the_cache_boundary() {
         .unwrap();
 
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-    eventually("the bot offline", || state(&user, &id) == "offline");
-    eventually("the bot back", || state(&user, &id) == "at_rest");
+    eventually("the bot offline", || state(user, id) == "offline");
+    eventually("the bot back", || state(user, id) == "at_rest");
     user.call("bot.send", json!({"bot": id, "message": "again"}))
         .unwrap();
-    eventually("its answer", || said(&user, &id).contains("Here again."));
+    eventually("its answer", || said(user, id).contains("Here again."));
+    opened(user)
+}
 
-    let sessions = opened(&user);
+#[test]
+fn a_bot_whose_notebook_changed_between_two_starts_gets_a_byte_identical_system_prompt() {
+    let user = user();
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+
+    let sessions = restarted_after_writing(&user, &id, &mcp, "Remember the zebra migration.");
+
     assert_eq!(sessions.len(), 2, "{sessions:#?}");
-    let opened = &sessions[1];
-    let prompt = &opened["params"]["_meta"]["claudeCode"]["options"]["systemPrompt"]["prompt"];
+    let meta = |opened: &Value| opened["params"]["_meta"].to_string();
+    assert_eq!(meta(&sessions[0]), meta(&sessions[1]));
+    assert!(!meta(&sessions[1]).contains("zebra migration"));
+}
+
+#[test]
+fn the_bots_first_prompt_after_a_restart_carries_its_current_notebook() {
+    let user = user();
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+
+    restarted_after_writing(&user, &id, &mcp, "Remember the zebra migration.");
+
+    let last = prompts(&user).pop().unwrap();
+    assert!(last.contains("<notebook>"), "{last}");
+    assert!(last.contains("Remember the zebra migration."), "{last}");
+    // The notebook goes before what woke the process.
     assert!(
-        !prompt[0]
-            .as_str()
-            .unwrap()
-            .contains("Remember the zebra migration."),
-        "the shared part holds no notebook"
+        last.find("</notebook>") < last.find("[flottille:user]"),
+        "{last}"
     );
-    let own = own_part(opened);
-    assert!(own.contains("Remember the zebra migration."), "{own}");
 }
 
 #[test]
@@ -344,7 +346,8 @@ fn the_size_in_a_writes_answer_is_counted_after_masking() {
 }
 
 #[test]
-fn after_a_compaction_the_bots_new_process_opens_with_its_notebook_after_the_boundary() {
+fn after_a_compaction_the_bots_first_prompt_carries_its_notebook_and_its_system_prompt_is_unchanged()
+ {
     let user = user();
     let id = bot(&user);
     let mcp = talked_to(&user, &id);
@@ -368,17 +371,13 @@ fn after_a_compaction_the_bots_new_process_opens_with_its_notebook_after_the_bou
 
     let sessions = opened(&user);
     assert_eq!(sessions.len(), 2, "{sessions:#?}");
-    let after = &sessions[1];
-    assert_eq!(after["method"], "session/new", "{after:#}");
-    let prompt = &after["params"]["_meta"]["claudeCode"]["options"]["systemPrompt"]["prompt"];
-    assert!(
-        !prompt[0]
-            .as_str()
-            .unwrap()
-            .contains("Remember the zebra migration."),
-        "the shared part holds no notebook"
-    );
-    let own = own_part(after);
-    assert!(own.contains("<notebook>"), "{own}");
-    assert!(own.contains("Remember the zebra migration."), "{own}");
+    assert_eq!(sessions[1]["method"], "session/new", "{:#}", sessions[1]);
+    let meta = |opened: &Value| opened["params"]["_meta"].to_string();
+    assert_eq!(meta(&sessions[0]), meta(&sessions[1]));
+    let first = prompts(&user)
+        .into_iter()
+        .find(|prompt| prompt.contains("<checkpoint>"))
+        .unwrap();
+    assert!(first.contains("<notebook>"), "{first}");
+    assert!(first.contains("Remember the zebra migration."), "{first}");
 }
