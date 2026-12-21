@@ -1142,6 +1142,8 @@ fn a_task_in_the_rail_says_its_tickets_and_unfolds_to_what_it_watches(cx: &mut T
         "its line with its ticket and pull request",
         |cx| label(cx, flottille_window::bot_tasks::task_refs_id(id)).as_deref() == Some("#5, #12"),
     );
+    // The line done unfolding into the rail before it is clicked.
+    settle(&shell, cx);
     let row = flottille_window::bot_tasks::task_watch_id(id, &watch);
     assert!(!present(cx, row.clone()), "folded under its line");
 
