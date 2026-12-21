@@ -2013,7 +2013,10 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   avatar, its name and its state said once, as in the window (`docs/bots.md`, "In the window",
   #2112): a face says it alone, with the pulsing dot while it needs the user and the dashed ring
   while its machine is off; another look by its mark (a spinner, the dot, the ring); no state in
-  words. A tap opens its page, an offline bot's too.
+  words. A tap opens its page, an offline bot's too. Each row ends with the mark of the machine
+  the bot runs on, and its page's header has it too (#2101): the mark a session's row has, its
+  colours moving over `PANEL`; the phone runs nothing, so every bot is another machine's to it.
+  The phone hides no bot, as it hides no project: hiding is a window's view of its own machine.
 - **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
   "Its face"), still in its row and alive in its page's header, its expression following its
   state (awake, thinking, asking, offline, loading). The phone's face and the window's are held
@@ -2549,7 +2552,7 @@ kit's `Field::trailing` and `SetHere::tag`): the label is cut before it, never d
 the line is one line high, so that the mark pushes nothing; a field changed there is that machine's
 own: its edge takes the colour of what waits (`wait`), its mark says `This machine` (or the
 machine's name) and **Use all machines' value** beside it drops it. The section does not say it again in a sentence. A section that
-belongs to the machine alone (Providers, Forges, Vault, Hidden projects, the folder of travelled
+belongs to the machine alone (Providers, Forges, Vault, Hidden, the folder of travelled
 projects, Developer mode, Check) says so with a tag of the same kind at the right of its heading,
 `This machine only`. Each of these moves: a block's line unfolds and
 folds with its gap, a mark fades in and out and fades to its other word (the kit's `Tag`), the way back
