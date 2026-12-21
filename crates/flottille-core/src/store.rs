@@ -1851,6 +1851,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "bot_ceiling",
+        r#"
+    -- A bot compacts at a ceiling of its own (`docs/bots.md`, "Its compaction"): the size of its
+    -- context, in tokens, past which it compacts at rest, whatever its window.
+    ALTER TABLE bots ADD COLUMN ceiling INTEGER NOT NULL DEFAULT 120000;
+"#,
+    ),
+    (
         "bot_task_handoff",
         r#"
     -- A stopped task's handoff (#2077): a JSON object, what the last session its bot stopped

@@ -158,12 +158,12 @@ fn user() -> User {
     user
 }
 
-/// Writes a turn of `input` tokens and `cache_read` cache reads in `workspace`, an hour ago, as
-/// the daemon records one.
+/// Writes a turn of `input` tokens and `cache_read` cache reads in `workspace`, this week, as the
+/// daemon records one.
 fn turn(user: &User, workspace: Option<&str>, model: &str, input: u64, cache_read: u64) {
     let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
     store.busy_timeout(Duration::from_secs(10)).unwrap();
-    let at = now() - 3_600_000;
+    let at = this_week();
     store
         .execute(
             "INSERT INTO turn_usage (agent, session, project, workspace, provider, role, model, \
@@ -174,13 +174,13 @@ fn turn(user: &User, workspace: Option<&str>, model: &str, input: u64, cache_rea
         .unwrap();
 }
 
-/// A turn of the session `session` titled `title`, for `purpose` at `effort`, in `login`, an hour
-/// ago: `review` names the pilot of the review a turn of a review is of. Its cache writes are not
+/// A turn of the session `session` titled `title`, for `purpose` at `effort`, in `login`, this
+/// week: `review` names the pilot of the review a turn of a review is of. Its cache writes are not
 /// said, so that nothing of it reads as too short to cache.
 fn work(user: &User, session: &str, title: &str, purpose: &str, review: Option<&str>, input: u64) {
     let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
     store.busy_timeout(Duration::from_secs(10)).unwrap();
-    let at = now() - 3_600_000;
+    let at = this_week();
     let agent = review.map_or(session.to_owned(), |pilot| format!("{pilot}-{input}"));
     store
         .execute(
@@ -441,6 +441,25 @@ fn week_ago(weeks: i64) -> (String, u64) {
     )
 }
 
+/// An instant of this week, in the machine's time zone as the daemon reads it (#2082): halfway
+/// between its Monday and now, so in this week whatever the day and hour, never in the last.
+fn this_week() -> u64 {
+    let now = now();
+    let zone = jiff::tz::TimeZone::system();
+    let today = jiff::Timestamp::from_millisecond(now as i64)
+        .unwrap()
+        .to_zoned(zone.clone())
+        .date();
+    let monday = today
+        .checked_sub(jiff::Span::new().days(today.weekday().to_monday_zero_offset()))
+        .unwrap()
+        .to_zoned(zone)
+        .unwrap()
+        .timestamp()
+        .as_millisecond() as u64;
+    monday + (now - monday) / 2
+}
+
 #[gpui_kit::test]
 fn the_usage_tab_counts_refused_calls_per_week(cx: &mut TestAppContext) {
     let user = user();
@@ -580,7 +599,7 @@ fn an_alias_whose_model_is_not_known_is_said(cx: &mut TestAppContext) {
     turn(&user, Some("login"), "claude-opus-5-5", 100, 0);
     // An agent of its own whose rows never say what `opus` stood for.
     let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
-    let at = now() - 3_600_000;
+    let at = this_week();
     store
         .execute(
             "INSERT INTO turn_usage (agent, session, project, provider, role, model, started_at, \

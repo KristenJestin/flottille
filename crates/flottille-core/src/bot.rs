@@ -18,6 +18,12 @@ pub const STALE_DAYS: u32 = 3;
 /// The most days a bot's setting takes: a task is blocked a few days at most, never months.
 pub const STALE_DAYS_MAX: u32 = 30;
 
+/// The size of its context, in tokens, past which a bot at rest compacts, whatever its window,
+/// until its settings say another (`docs/bots.md`, "Its compaction").
+pub const CEILING: u64 = 120_000;
+/// The smallest ceiling a bot takes: the sessions' smallest maximum size (`docs/design.md` §5.8).
+pub const CEILING_MIN: u64 = 20_000;
+
 /// A bot as the store keeps it and the protocol shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bot {
@@ -46,6 +52,9 @@ pub struct Bot {
     /// tells the user: off until the user turns it on, remembered per bot.
     #[serde(default)]
     pub show_work: bool,
+    /// The size of its context, in tokens, past which it compacts at rest, whatever its window.
+    #[serde(default = "ceiling")]
+    pub ceiling: u64,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -321,6 +330,16 @@ pub fn stale_days_refusal(days: u32) -> Option<String> {
     (!(1..=STALE_DAYS_MAX).contains(&days)).then(|| {
         format!("a task counts as not moving after 1 to {STALE_DAYS_MAX} days, not {days}")
     })
+}
+
+fn ceiling() -> u64 {
+    CEILING
+}
+
+/// What is wrong with a bot's ceiling, when something is.
+pub fn ceiling_refusal(tokens: u64) -> Option<String> {
+    (tokens < CEILING_MIN)
+        .then(|| format!("a bot's ceiling is a number of tokens from {CEILING_MIN}, not {tokens}"))
 }
 
 /// What is wrong with a bot's name, when something is.

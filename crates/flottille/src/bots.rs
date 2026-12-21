@@ -96,6 +96,8 @@ struct Set {
     #[serde(default)]
     show_work: Option<bool>,
     #[serde(default)]
+    ceiling: Option<u64>,
+    #[serde(default)]
     default: Option<bool>,
 }
 
@@ -456,11 +458,6 @@ pub fn bot_tools(
     bot: &Bot,
     tools: &mut Vec<String>,
 ) {
-    tools.retain(|tool| {
-        provider
-            .tool_of(tool)
-            .is_none_or(|t| !LEFT_OUT.contains(&t))
-    });
     // Read without the projects' lock, which a project's change holds while it gives the bots
     // their tools.
     let covered: Vec<Project> = flottille_core::registry::Registry::new(&daemon.paths)
@@ -474,6 +471,21 @@ pub fn bot_tools(
         .iter()
         .any(|project| project.repositories.iter().any(|r| r.forge.is_some()));
     let tracker = covered.iter().any(|project| project.tracker.is_some());
+    with_bot_tools(provider, forge, tracker, tools);
+}
+
+/// A root's `tools` as a bot has them, its scope declaring a forge or a tracker or not.
+fn with_bot_tools(
+    provider: &crate::providers::Provider,
+    forge: bool,
+    tracker: bool,
+    tools: &mut Vec<String>,
+) {
+    tools.retain(|tool| {
+        provider
+            .tool_of(tool)
+            .is_none_or(|t| !LEFT_OUT.contains(&t))
+    });
     for (given, tool) in [
         (forge, "forge"),
         (tracker, "tickets"),
@@ -881,6 +893,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         default: asked.default,
         stale_days: bot::STALE_DAYS,
         show_work: false,
+        ceiling: bot::CEILING,
         created_at: now,
         updated_at: now,
     };
@@ -950,6 +963,12 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     }
     if let Some(shown) = asked.show_work {
         bot.show_work = shown;
+    }
+    if let Some(tokens) = asked.ceiling {
+        if let Some(why) = bot::ceiling_refusal(tokens) {
+            return Err(Failure::new("invalid-params", why));
+        }
+        bot.ceiling = tokens;
     }
     if let Some(default) = asked.default {
         bot.default = default;
@@ -1631,4 +1650,42 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
          or removes it.",
     );
     Outcome::Done(said)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bots_instructions_stay_under_their_bound() {
+        // What a bot carries into every call besides its conversation (#2078): its instructions,
+        // its tools as it is listed them (the most: a forge, a tracker, the vault and the
+        // memory), its notebook full and its digest at its most. Measured on 2026-12-20: 13,527
+        // characters of instructions and 51,081 of tools, 78,608 in all (about 20k tokens at 4
+        // characters a token); since, the tools a bot uses at the margin or now and then are read
+        // on demand, and the gate's lists on a command or a write are in their guides: 11,500 and
+        // 47,219, 72,719 in all. A change that grows them past the bound is
+        // seen here: weigh what it adds against what every call of every bot pays for it.
+        const BOUND: usize = 73_000;
+        let provider = &crate::claude::PROVIDER;
+        let mut tools = provider.tools(true, false, true, true, true);
+        tools.push(format!("{}memory", provider.tool_prefix));
+        with_bot_tools(provider, true, true, &mut tools);
+        let names: Vec<&str> = tools.iter().filter_map(|t| provider.tool_of(t)).collect();
+        let rules = crate::rules::Rules {
+            shared: crate::rules::DEFAULT.to_owned(),
+            ..Default::default()
+        };
+        let about = crate::about::About::default();
+        let folder = std::path::Path::new("/data/flottille/bots/b1");
+        let instructions = roles::bot_instructions(&rules, &about, folder, "").len();
+        let listed = crate::mcp::bot_listed_chars(&names);
+        let digest = crate::memory::digest::SIZE_MAX as usize * 4;
+        let total = instructions + listed + NOTEBOOK_CHARS + digest;
+        assert!(
+            total <= BOUND,
+            "a bot carries {total} characters into every call ({instructions} of instructions, \
+             {listed} of tools, {NOTEBOOK_CHARS} of notebook, {digest} of digest), at most {BOUND}"
+        );
+    }
 }

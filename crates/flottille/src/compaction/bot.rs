@@ -74,6 +74,16 @@ pub fn remembering(daemon: &Daemon, agent: &str) -> bool {
     daemon.compactions.phases.lock().unwrap().get(agent) == Some(&Phase::Remembering)
 }
 
+/// The compaction's settings as the bot compacts by them: its ceiling is a maximum size of its
+/// own, under the one every agent has (`docs/bots.md`, "Its compaction"), whatever its window.
+fn of_bot(daemon: &Daemon, agent: &str, settings: &Settings) -> Settings {
+    let mut settings = settings.clone();
+    if let Some(bot) = crate::bots::of_record(daemon, agent) {
+        settings.maximum = Some(settings.maximum.map_or(bot.ceiling, |m| m.min(bot.ceiling)));
+    }
+    settings
+}
+
 /// Whether the bot reads at rest though a turn runs or its session starts: its compaction's.
 pub fn at_rest_meanwhile(daemon: &Daemon, agent: &str) -> bool {
     let compacting = matches!(
@@ -122,6 +132,7 @@ pub(super) fn turn_ended(daemon: &Arc<Daemon>, agent: &str) {
 /// compacts it, and grown by the margin of §5.8 past where its session started and its last
 /// compaction failed.
 fn worth_it(daemon: &Daemon, agent: &str, settings: &Settings) -> bool {
+    let settings = &of_bot(daemon, agent, settings);
     if !settings.automatic {
         return false;
     }
@@ -341,6 +352,7 @@ fn due(daemon: &Daemon, agent: &str) -> bool {
     let Ok(settings) = Settings::load(&daemon.paths) else {
         return false;
     };
+    let settings = of_bot(daemon, agent, &settings);
     if !settings.automatic {
         return false;
     }
@@ -800,7 +812,7 @@ fn budget(daemon: &Daemon, agent: &str) -> u64 {
     let share = window.map_or(MESSAGES_TOKENS, |size| size * MESSAGES_PERCENT / 100);
     let compacts_at = Settings::load(&daemon.paths)
         .ok()
-        .and_then(|settings| compacts_at(window, &settings));
+        .and_then(|settings| compacts_at(window, &of_bot(daemon, agent, &settings)));
     compacts_at.map_or(share, |at| share.min(at / 4))
 }
 

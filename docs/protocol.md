@@ -3754,7 +3754,7 @@ result:
 {"id": "3f9a1c2b7d04", "name": "Ada", "role": "", "look": {"colour": "#4f8cf7"},
  "mode": "ask", "models": {"sessions": null, "helpers": null},
  "scope": ["app", "site"], "machine": null, "default": false, "stale_days": 3,
- "show_work": false, "state": "at_rest", "created_at": 1794900000000, "updated_at": 1794900000000}
+ "show_work": false, "ceiling": 120000, "state": "at_rest", "created_at": 1794900000000, "updated_at": 1794900000000}
 ```
 
 - `scope`: the projects the bot covers, its leave (`docs/bots.md`, "Its scope"): `"all"`, which
@@ -3764,6 +3764,8 @@ result:
   again at each such period (`docs/bots.md`, "Tasks that do not move"); 3 until set.
 - `show_work`: whether its page shows its work beside what it tells the user (`docs/bots.md`,
   "What the user sees"); `false` until set.
+- `ceiling`: the size of its context, in tokens, past which it compacts at rest, whatever its
+  window (`docs/bots.md`, "Its compaction"); 120000 until set.
 
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
   a colour of the palette below; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
@@ -3843,8 +3845,8 @@ message, delivered as a session's is; its process starts in its own folder.
 #### `bot.set`
 
 `{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "scope"?,
-"stale_days"?, "show_work"?, "default"?}` → `{"bot"}`. Only what is given changes. `stale_days` is 1 to 30
-(`invalid-params` otherwise). `default: true` unmarks the bot that was. A
+"stale_days"?, "show_work"?, "ceiling"?, "default"?}` → `{"bot"}`. Only what is given changes. `stale_days` is 1 to 30
+and `ceiling` 20000 at least (`invalid-params` otherwise). `default: true` unmarks the bot that was. A
 new role is taken by its next process, on the same conversation. `scope` is `"all"` or a list of
 one or more projects registered on one of the user's machines (one that is not is `not-found`, an
 empty list `invalid-params`); the tools it brings (the forge or the tracker of a project it

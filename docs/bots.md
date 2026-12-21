@@ -388,7 +388,8 @@ session's ways of compacting applies to it (no compactor, no handoff, no cut tur
 session resumed after its cache expired**).
 
 - **When**: at rest, at the end of a turn, while its cache is warm, never in a turn: once its
-  context passes the threshold or the maximum size of §5.8 (with **Automatic** on) and grew past
+  context passes **its ceiling** (with **Automatic** on), or the threshold or the maximum size of
+  §5.8 when one is smaller, and grew past
   where its session started and its last failed compaction, with nothing waiting for it. A
   question of its waiting for the user does not hold it back: its open questions are kept, and its
   new session waits on them, their cards and notifications still open, the answer its next prompt
@@ -412,11 +413,27 @@ session resumed after its cache expired**).
     never "already running".
 
   **Worth it** is one rule for both: its context passed **a third** of the size that compacts it
-  (the threshold's share of its window, or the maximum size), and grew past where its session
+  (its ceiling, the threshold's share of its window or the maximum size, the smallest), and grew past where its session
   started and its last failed compaction as above. A third, because a bot past it reads at least
   that again cold, where its new session starts from a small part of it (its instructions, its
   checkpoint, a few messages); below it, a compaction would cost about what it saves, and a bot
   just started or just compacted is left as it is.
+- **Its ceiling** is a size of its own, in tokens, whatever its window: **120,000** until the user
+  says another (Settings of the bot, `flottille bot set --ceiling`, `bot.set`'s `ceiling`), 20,000
+  at least, the bounds of the maximum size of §5.8. A bot manages and does not need its whole
+  history in context: its memory, its notebook and its tasks hold what lasts. With a window of a
+  million tokens and the threshold alone, a bot carried 300,000 to 500,000 tokens into every call,
+  cached but twice the price of a session's (measured on 12-20). 120,000 leaves a bot the room of
+  a day's managing above what it starts each session from (its instructions, tools, notebook and
+  digest, about 18,000 tokens at most, and its checkpoint and messages kept), and is under 70 % of
+  a 200,000 window, so that it compacts first on every window. A session's threshold is not
+  changed by it.
+- **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
+  `run_status`, `fs_write`, `fs_edit`) or now and then (`helper`, `history`) are
+  listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
+  always holds or refuses on a command or a write is in their guides rather than in its
+  instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
+  digest at its most.
 - **Memory first**: a message of Flottille's, its next prompt alone, asks it to file what should
   last (`memory note`), bring its notebook and its tasks up to date, then answer with its
   checkpoint; it is given its previous checkpoint, to update rather than start over, and what
@@ -508,6 +525,8 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Scope**: All projects, or a list of one or more of them, none forced ("Its scope").
 - **Tasks that do not move**: after how many days a task counts as not moving, 3 by default
   ("Tasks that do not move").
+- **Compaction**: its ceiling, the size of its context past which it compacts at rest, 120,000
+  tokens by default ("Its compaction").
 - **Default**: the bot the window opens at start; one at most.
 
 ## Its face

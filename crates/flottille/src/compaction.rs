@@ -74,8 +74,8 @@ pub const MARGINS: std::ops::RangeInclusive<u64> = 1..=30;
 pub const MINIMUM: u64 = 50_000;
 /// The most the minimum size may be, in tokens.
 pub const MINIMUM_MAX: u64 = 1_000_000;
-/// The smallest maximum size, in tokens.
-pub const MAXIMUM_MIN: u64 = 20_000;
+/// The smallest maximum size, in tokens: a bot's ceiling has the same.
+pub const MAXIMUM_MIN: u64 = flottille_core::bot::CEILING_MIN;
 /// The margin, a share of the window in percent, by which the context must grow past the size a
 /// session started at, or the size at a failed compaction, before Flottille compacts by itself
 /// again: without it a session that starts past the threshold, or a compactor that fails, would

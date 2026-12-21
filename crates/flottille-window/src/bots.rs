@@ -1796,6 +1796,8 @@ pub struct BotSettings {
     mode: usize,
     /// The days after which a task that has not moved wakes the bot.
     stale_days: u32,
+    /// The size of its context, in tokens, past which it compacts at rest.
+    ceiling: u64,
     /// "All projects" is ticked: the scope follows the projects as they are registered.
     scope_all: bool,
     /// The projects of its scope while it is not all.
@@ -1822,6 +1824,19 @@ const STALE_DAYS: [u32; 7] = [1, 2, 3, 5, 7, 14, 30];
 /// value set elsewhere is shown as itself).
 fn stale_days_offered(kept: u32) -> Vec<u32> {
     let mut offered = STALE_DAYS.to_vec();
+    if !offered.contains(&kept) {
+        offered.push(kept);
+        offered.sort_unstable();
+    }
+    offered
+}
+
+/// The ceilings the select offers, in tokens: a short list, from the smallest the daemon takes.
+const CEILINGS: [u64; 6] = [20_000, 60_000, 80_000, 120_000, 200_000, 400_000];
+
+/// The ceilings the select offers: the short list, and `kept` in its place when it is another.
+fn ceilings_offered(kept: u64) -> Vec<u64> {
+    let mut offered = CEILINGS.to_vec();
     if !offered.contains(&kept) {
         offered.push(kept);
         offered.sort_unstable();
@@ -1866,6 +1881,7 @@ impl BotSettings {
             helpers_model: (None, None),
             mode: 1,
             stale_days: flottille_core::bot::STALE_DAYS,
+            ceiling: flottille_core::bot::CEILING,
             scope_all: false,
             scope: Vec::new(),
             scope_projects: Vec::new(),
@@ -2036,6 +2052,7 @@ impl BotSettings {
             .unwrap_or(1);
         self.look = LookChoice::of(&bot.look);
         self.stale_days = bot.stale_days;
+        self.ceiling = bot.ceiling;
         self.scope_all = bot.scope.is_none();
         self.scope = bot.scope.clone().unwrap_or_default();
         self.scope_projects = projects.clone();
@@ -2105,6 +2122,9 @@ impl BotSettings {
         }
         if self.stale_days != bot.stale_days {
             changes.insert("stale_days".into(), self.stale_days.into());
+        }
+        if self.ceiling != bot.ceiling {
+            changes.insert("ceiling".into(), self.ceiling.into());
         }
         // The scope, as a set: the order of its projects changes nothing.
         let scope = self.chosen_scope();
@@ -2320,6 +2340,31 @@ impl Render for BotSettings {
                 })
                 .ok();
         });
+        let ceiling_of = cx.entity().downgrade();
+        let ceilings = ceilings_offered(self.ceiling);
+        let chosen = ceilings
+            .iter()
+            .position(|tokens| *tokens == self.ceiling)
+            .unwrap_or_default();
+        let ceiling = Select::new(
+            "bot-settings-ceiling",
+            ceilings.iter().map(|tokens| {
+                SelectOption::new(
+                    tokens.to_string(),
+                    format!("{} tokens", crate::settings::grouped(*tokens as usize)),
+                )
+            }),
+            chosen,
+        )
+        .on_choose(move |at, _, cx| {
+            let tokens = ceilings[at];
+            ceiling_of
+                .update(cx, |this, cx| {
+                    this.ceiling = tokens;
+                    cx.notify();
+                })
+                .ok();
+        });
         let scope = scope_fields(
             "bot-settings",
             self.scope_all,
@@ -2474,6 +2519,16 @@ impl Render for BotSettings {
                         days,
                     )
                     .into_any_element(),
+                ],
+                cx,
+            ),
+            section(
+                "bot-settings-compaction-section".into(),
+                "Compaction",
+                "Past this size, at rest, it files what lasts and starts afresh.",
+                vec![
+                    Field::new("bot-settings-ceiling-field", "Compacts past", ceiling)
+                        .into_any_element(),
                 ],
                 cx,
             ),
