@@ -19,6 +19,8 @@ mod agent_runs_on;
 mod agents;
 #[path = "../approvals.rs"]
 mod approvals;
+#[path = "../bot_agents.rs"]
+mod bot_agents;
 #[path = "../bot_ceiling.rs"]
 mod bot_ceiling;
 #[path = "../bot_compaction.rs"]
@@ -29,8 +31,6 @@ mod bot_create;
 mod bot_face;
 #[path = "../bot_handoff.rs"]
 mod bot_handoff;
-#[path = "../bot_helpers.rs"]
-mod bot_helpers;
 #[path = "../bot_memory.rs"]
 mod bot_memory;
 #[path = "../bot_memory_cli.rs"]

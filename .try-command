@@ -1,0 +1,1 @@
+cargo test -p flottille --test group_window_session window_bot_conversation::a_bots_agent 
