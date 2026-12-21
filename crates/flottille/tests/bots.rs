@@ -694,3 +694,68 @@ fn a_bot_keeps_the_effort_of_its_own_model() {
     let agent = user.call("agent.show", json!({"agent": id})).unwrap();
     assert_eq!(agent["agent"]["chosen"]["effort"], "high", "{agent:#}");
 }
+
+#[test]
+fn bot_create_and_bot_set_give_the_bot_its_own_model_and_effort() {
+    let user = user();
+    user.fake_script(
+        json!({"models": ["fake-small", "fake-large"], "efforts": ["low", "high"],
+        "turns": [{"when": "hello", "do": [{"say": "Hello from the bot."}]}]}),
+    );
+    project(&user, "app");
+    let made = user.run(&[
+        "bot",
+        "create",
+        "Ada",
+        "--model",
+        "fake-large",
+        "--effort",
+        "high",
+        "--json",
+    ]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let made: Value = serde_json::from_slice(&made.stdout).unwrap();
+    assert_eq!(made["bot"]["models"]["bot"], "fake-large", "{made:#}");
+    assert_eq!(made["bot"]["models"]["bot_effort"], "high", "{made:#}");
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let agent = user.call("agent.show", json!({"agent": id})).unwrap();
+    assert_eq!(agent["agent"]["chosen"]["model"], "fake-large", "{agent:#}");
+    assert_eq!(agent["agent"]["chosen"]["effort"], "high", "{agent:#}");
+
+    // Its sessions' model set first stays when its own model changes, and the other way round.
+    let set = user.run(&["bot", "set", "Ada", "--sessions-model", "fake-large"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let set = user.run(&[
+        "bot",
+        "set",
+        "Ada",
+        "--model",
+        "fake-small",
+        "--effort",
+        "low",
+    ]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let shown = user.call("bot.show", json!({"bot": id})).unwrap();
+    let models = &shown["bot"]["models"];
+    assert_eq!(models["bot"], "fake-small", "{shown:#}");
+    assert_eq!(models["bot_effort"], "low", "{shown:#}");
+    assert_eq!(models["sessions"], "fake-large", "{shown:#}");
+    let agent = user.call("agent.show", json!({"agent": id})).unwrap();
+    assert_eq!(agent["agent"]["chosen"]["model"], "fake-small", "{agent:#}");
+
+    let shown = user.run(&["bot", "show", "Ada"]);
+    let text = String::from_utf8_lossy(&shown.stdout);
+    assert!(text.contains("Runs on: fake-small (low)"), "{text}");
+}
