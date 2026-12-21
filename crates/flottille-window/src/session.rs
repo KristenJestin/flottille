@@ -6909,7 +6909,7 @@ impl ConversationView {
                 .mono(12.5)
                 .child(said)
                 .child(icon(Icon::Chevron).size(px(11.)).with_transformation(
-                    Transformation::rotate(radians(std::f32::consts::FRAC_PI_2 * turn)),
+                    Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * turn)),
                 ))
                 .on_click(move |_, _, cx| {
                     this.update(cx, |view, cx| view.toggle_stretch(key.clone(), cx))

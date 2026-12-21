@@ -921,7 +921,7 @@ impl Render for TaskList {
                         .flex_none()
                         .text_color(p.faint)
                         .with_transformation(Transformation::rotate(radians(
-                            std::f32::consts::FRAC_PI_2 * turn,
+                            -std::f32::consts::FRAC_PI_2 * turn,
                         ))),
                 )
                 .on_click(move |_, _, cx| {
