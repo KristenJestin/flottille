@@ -876,3 +876,54 @@ fn a_handoff_and_a_ci_ending_waiting_for_the_bot_s_machine_survive_a_stop_of_the
     assert!(news[0].contains(&about), "{news:?}");
     assert!(news[0].contains("pull request #12"), "{news:?}");
 }
+
+#[test]
+fn a_stopped_task_s_subscriptions_follow_its_next_session_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()).with_fake_gh(), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}}
+            ]},
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}
+        ]),
+    );
+    let opened = server.user.received_requests("session/new").len();
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    let branch = waiting_on_checks(&server, &session, opened);
+    let task = the_task(&pc, &bot)["id"].as_u64().unwrap();
+    done(&mcp.call("agent_stop", json!({"agent_id": session})));
+    eventually("the session's end there", || {
+        server.agent(&session)["state"] == "ended"
+    });
+    eventually("the handoff kept here", || {
+        the_task(&pc, &bot)["handoff"]["state"] == "written"
+    });
+
+    // The bot takes the task up with a new session on its own machine.
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "project": "app", "task": task, "title": "Finish the export",
+            "brief": "Take the export up."}),
+    );
+    let next = id_in(done(&answer));
+    prompted(&pc, "Take the export up.");
+    a_while();
+    forge_says(
+        &server,
+        pull_on(
+            &branch,
+            checks("COMPLETED", "FAILURE"),
+            "2999-02-01T00:00:04Z",
+        ),
+    );
+
+    eventually("the checks' end, for the new session", || {
+        !subscription_news(&pc, &next).is_empty()
+    });
+    let news = subscription_news(&pc, &next);
+    assert!(news[0].contains("pull request #12"), "{news:?}");
+    assert!(!news[0].contains("About your task"), "{news:?}");
+    assert!(subscription_news(&pc, &bot).is_empty());
+}

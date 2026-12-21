@@ -1855,7 +1855,7 @@ pub(crate) async fn serve_call(
         Err(refused) => Err(refused),
         // No agent's call: whether its pilot still follows a session it leads here, and the close
         // of the tree of what its agent started here, which its end ends.
-        Ok(daemon) if call.tool == FOLLOWING || closes(&call) => {
+        Ok(daemon) if call.tool == FOLLOWING || call.tool == TASK_TAKEN || closes(&call) => {
             called(&daemon, &remote, &from, *call)
         }
         // What a led session's workspace holds that is not saved, for its pilot's End
@@ -1968,6 +1968,24 @@ fn called(
     if call.tool == FOLLOWING {
         return following_said(daemon, &launch, &agent, &caller, &name, &args)
             .map(|text| json!({"text": text}));
+    }
+    if call.tool == TASK_TAKEN {
+        let task = args["task"]
+            .as_u64()
+            .ok_or_else(|| "a task is named by its id".to_owned())?;
+        let session = args["session"]
+            .as_str()
+            .filter(|id| an_id(id) && !is_stand_in(id))
+            .ok_or_else(|| "a session is named by its id".to_owned())?;
+        // Where the session runs: the calling machine, or the one its key names.
+        let machine = match args["machine"].as_str() {
+            None => hex(from.as_bytes()),
+            Some(key) if key_of(key).is_some() => key.to_owned(),
+            Some(_) => return Err("a machine is named by its key".to_owned().into()),
+        };
+        let holder = format!("{}@{}", launch.caller, launch.machine);
+        taken_by(daemon, &holder, task, session, Some(&machine));
+        return Ok(json!({"text": format!("Task {task} is the session {session}'s now.")}));
     }
     let child = launch.kind == "child";
     let text = if agent.state.is_final() {
@@ -2101,6 +2119,103 @@ pub(crate) fn following(daemon: &Arc<Daemon>, caller: &str, session: &str, state
     };
     let args = json!({"state": state});
     keep_call(daemon, &launch, FOLLOWING, &args).is_ok()
+}
+
+/// The tool a bot's machine calls on each machine that ran an earlier session of a task of its
+/// when a new session takes that task: what the bot's stand-in there held for the task goes to the
+/// new session (#2084). No agent's tool, its daemon's.
+const TASK_TAKEN: &str = "task-taken";
+
+/// The bot `bot` of this machine launched `session` for its task `task`, here or on the machine of
+/// key `elsewhere`: what the bot held for the task since its last session was stopped
+/// (`subscriptions::hand_to_bot`) goes to it, wherever each runs. Here by `taken_by`; on each other
+/// machine that ran one of the task's `earlier` sessions by the same code there, told by a call
+/// kept until that machine takes it. The machine the new session runs on hands what it held as it
+/// starts it (`launches::with_agent`).
+pub(crate) fn task_taken(
+    daemon: &Arc<Daemon>,
+    bot: &str,
+    task: u64,
+    earlier: &[String],
+    session: &str,
+    elsewhere: Option<&str>,
+) {
+    taken_by(daemon, bot, task, session, elsewhere);
+    let mut told: Vec<String> = Vec::new();
+    for id in earlier {
+        let Some(launch) = led_by_ever(daemon, bot, id) else {
+            continue;
+        };
+        if Some(launch.machine.as_str()) == elsewhere || told.contains(&launch.machine) {
+            continue;
+        }
+        told.push(launch.machine.clone());
+        let args = json!({"task": task, "session": session, "machine": elsewhere});
+        if let Err(why) = keep_call(daemon, &launch, TASK_TAKEN, &args) {
+            eprintln!(
+                "flottille daemon: task {task}: what it waited for on {} stays there: {why}",
+                machine_name(daemon, &launch)
+            );
+        }
+    }
+}
+
+/// The launch `bot` made of the session `session` it leads on another machine, ended or not.
+fn led_by_ever(daemon: &Daemon, bot: &str, session: &str) -> Option<Launch> {
+    daemon
+        .read(|store| store.launches("out", None, LaunchFilter::Agent(session)))
+        .ok()?
+        .into_iter()
+        .find(|launch| launch.caller == bot && launch.kind == "led" && launch.state != "refused")
+}
+
+/// What `holder` (a bot of this machine, or the stand-in here of one of another) held for its task
+/// `task` goes to its session `session`: of this machine when `machine` is `None`, otherwise of the
+/// machine of that key, reached through its stand-in here as any agent of another machine is.
+fn taken_by(daemon: &Daemon, holder: &str, task: u64, session: &str, machine: Option<&str>) {
+    let Some(machine) = machine else {
+        if matches!(daemon.read(|store| store.agent(session)), Ok(Some(_))) {
+            crate::subscriptions::hand_to_session(daemon, holder, task, session);
+        }
+        return;
+    };
+    if crate::subscriptions::held_for(daemon, holder, task).is_empty() {
+        return;
+    }
+    let id = format!("{session}@{machine}");
+    let stand_in = match daemon.read(|store| store.agent(&id)) {
+        Ok(Some(kept)) => kept.id,
+        _ => {
+            let Ok(Some(held_by)) = daemon.read(|store| store.agent(holder)) else {
+                return;
+            };
+            let name = crate::link::remote_of(daemon)
+                .ok()
+                .zip(key_of(machine))
+                .and_then(|(remote, key)| remote.name_of(&key))
+                .unwrap_or_else(|| "another machine".to_owned());
+            let agent = stand_in_agent(
+                daemon,
+                id,
+                &held_by.project,
+                "",
+                &name,
+                held_by.gate_mode,
+                &[],
+            );
+            match keep_stand_in(daemon, &agent, &name) {
+                Ok(kept) => kept.id,
+                Err(Refused::Never(why) | Refused::Now(why)) => {
+                    eprintln!(
+                        "flottille daemon: task {task}: what it waited for stays with its bot: \
+                         {why}"
+                    );
+                    return;
+                }
+            }
+        }
+    };
+    crate::subscriptions::hand_to_session(daemon, holder, task, &stand_in);
 }
 
 /// The bot `bot` of this machine is removed: each machine that runs a session it leads is told,
