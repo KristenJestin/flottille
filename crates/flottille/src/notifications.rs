@@ -105,13 +105,22 @@ fn status(daemon: &Daemon) -> Value {
 }
 
 fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
-    let (rows, (needs_you, new)) = daemon.read(|store| {
+    let (mut rows, (needs_you, new)) = daemon.read(|store| {
         Ok((
             store.notifications(asked.after, asked.limit.unwrap_or(LAST), asked.unread)?,
             store.unread_notifications()?,
         ))
     })?;
-    Ok(json!({"notifications": rows, "unread": {"needs_you": needs_you, "new": new}}))
+    // As many as fit in one answer (`fits`): the first after `after`, else the newest.
+    let keep = match asked.after {
+        Some(_) => crate::fits::Keep::First,
+        None => crate::fits::Keep::Last,
+    };
+    let more = crate::fits::fit(&mut rows, 0, keep);
+    Ok(
+        json!({"notifications": rows, "unread": {"needs_you": needs_you, "new": new},
+        "more": more}),
+    )
 }
 
 fn read(daemon: &Daemon, asked: Read) -> Result<Value, Failure> {

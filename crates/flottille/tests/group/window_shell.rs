@@ -21,6 +21,8 @@ mod window_all_machines_settings;
 mod window_all_settings;
 #[path = "../window_allow_files.rs"]
 mod window_allow_files;
+#[path = "../window_another_build.rs"]
+mod window_another_build;
 #[path = "../window_any_machine.rs"]
 mod window_any_machine;
 #[path = "../window_appearance.rs"]
@@ -73,6 +75,8 @@ mod window_hidden_projects;
 mod window_instance;
 #[path = "../window_link.rs"]
 mod window_link;
+#[path = "../window_long_history.rs"]
+mod window_long_history;
 #[path = "../window_machines.rs"]
 mod window_machines;
 #[path = "../window_memory_settings.rs"]

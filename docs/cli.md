@@ -2154,7 +2154,7 @@ Opens the window, one more client of the daemon (`docs/design.md` §10): your pr
 work happens (`main`, the project folder, and its workspaces), the sessions in each place, and a
 bell counting what waits for you. It starts the daemon like any command when nobody listens, and
 when the daemon goes away it connects again and catches up with the events it missed. While the
-daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting…", and
+daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
 while it finishes before it goes (its bots compacting), "Restarting in a moment…".
 
 There is **one window**: a second `flottille window` while one is open does not open another. The

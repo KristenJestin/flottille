@@ -626,8 +626,9 @@ its agent's own session, which its provider keeps on the machine it ran on, cann
 
 Every machine lists every bot (`bot.list`), as a session of another machine is shown: a runner
 tells the machines it links to its bots, light (name, look, state, mode, default), never its
-conversation, its role or its picture, which are read from its machine when they are shown. Its
-methods go to its machine. While its machine is off, it is `offline` everywhere it is shown, and
+conversation, its role or its picture, which are read from its machine when they are shown; the
+list each machine keeps of them stays until that machine says it again, whatever else it says
+meanwhile (its sessions, its projects) (#2105). Its methods go to its machine. While its machine is off, it is `offline` everywhere it is shown, and
 what waits for it waits there; it comes back by itself with its machine.
 
 ## In the window
