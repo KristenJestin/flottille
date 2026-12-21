@@ -34,8 +34,12 @@ impl Still {
     /// The face of `head` in `rgb` showing `expression`, `side` px, with a mouth or not: tuned
     /// for its size as the window's avatar of that size is.
     pub fn new(head: Head, rgb: [u8; 3], expression: Expression, side: u32, mouth: bool) -> Self {
+        Self::of_rgb(head, rgb.map(f64::from), expression, side, mouth)
+    }
+
+    fn of_rgb(head: Head, rgb: [f64; 3], expression: Expression, side: u32, mouth: bool) -> Self {
         let size = FaceSize::of_side(side as f32);
-        let mut life = Life::new(seed_of("still"), expression, head, rgb.map(f64::from), size);
+        let mut life = Life::new(seed_of("still"), expression, head, rgb, size);
         life.set_mouth(mouth, 0.0, true);
         let sketch = life.sketch(0.0, true, false);
         let d = life.build(&sketch);
@@ -56,13 +60,14 @@ impl Still {
                 .collect(),
             mouth: placed(&d.mouth),
             mouth_alpha: d.mouth_alpha,
-            rgb,
+            rgb: rgb.map(|v| v.round() as u8),
             alpha: d.alpha,
         }
     }
 
-    /// The face of a bot's look, by the names it keeps (`head`, `colour` of the palette,
-    /// `expression`): what is not one of them is refused, with the names it takes.
+    /// The face of a bot's look, by the names it keeps (`head`, `colour` of the palette or any
+    /// `#rrggbb`, drawn in the rule's shade, `expression`): what is not one of them is refused,
+    /// with the names it takes.
     pub fn named(
         head: &str,
         colour: &str,
@@ -81,13 +86,17 @@ impl Still {
                 list(&Expression::ALL.map(Expression::name))
             )
         })?;
+        let free = flottille_core::bot::is_hex(colour)
+            .then(|| u32::from_str_radix(&colour[1..], 16).ok())
+            .flatten();
         let hex = crate::machines::COLOURS
             .iter()
             .find(|(key, _, _)| *key == colour)
             .map(|(_, _, hex)| *hex)
+            .or(free)
             .ok_or_else(|| {
                 format!(
-                    "no colour {colour}: {}",
+                    "no colour {colour}: {} or #rrggbb",
                     list(&crate::machines::COLOURS.map(|(key, _, _)| key))
                 )
             })?;
@@ -99,7 +108,13 @@ impl Still {
             ));
         }
         let [_, r, g, b] = hex.to_be_bytes();
-        Ok(Self::new(head, [r, g, b], expression, side, mouth))
+        let rgb = [r, g, b].map(f64::from);
+        let rgb = if free.is_some() {
+            model::free_shade(rgb)
+        } else {
+            rgb
+        };
+        Ok(Self::of_rgb(head, rgb, expression, side, mouth))
     }
 
     /// The face as an SVG, `side` px square.
@@ -254,6 +269,18 @@ mod tests {
             .unwrap();
         let picture = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
         assert_eq!((picture.width(), picture.height()), (48, 48));
+    }
+
+    #[test]
+    fn a_free_colour_is_drawn_in_the_rules_shade() {
+        let free = Still::named("egg", "#1a1a2e", "awake", 40, false).unwrap();
+        assert_eq!(
+            free.rgb,
+            model::free_shade([26.0, 26.0, 46.0]).map(|v| v.round() as u8)
+        );
+        assert!(Still::named("egg", "#1a1a2", "awake", 40, false).is_err());
+        let teal = Still::named("egg", "teal", "awake", 40, false).unwrap();
+        assert_eq!(teal.rgb, [57, 197, 187], "a name keeps its shade");
     }
 
     #[test]

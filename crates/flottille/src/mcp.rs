@@ -1060,7 +1060,7 @@ const SERVED: [Definition; 43] = [
                 "model": {"type": "string", "description": "A model of the provider it runs on; the provider's default when left out."},
                 "effort": {"type": "string"},
                 "look": {"type": "object", "description": format!(
-                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {}; \"mouth\": true gives it a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
+                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {} or any \"#rrggbb\"; \"mouth\": true gives it a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
                     flottille_core::bot::FACE_HEADS.join(", "),
                     flottille_core::bot::FACE_COLOURS.join(", ")
                 )},

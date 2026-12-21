@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import org.flottille.app.face.Expression
 import org.flottille.app.face.Face
 import org.flottille.app.face.FaceSize
+import org.flottille.app.face.faceShadeOf
 import org.flottille.app.face.Head
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
@@ -110,7 +111,7 @@ internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modi
             Face(
                 id = "bot-${if (alive) "page" else "row"}-face-${bot.machine}-${bot.bot}",
                 head = Head.of(bot.faceHead),
-                colour = shadeOf(bot.faceColour),
+                colour = faceShadeOf(bot.faceColour),
                 expression = faceExpression(bot.state, bot.waiting > 0),
                 modifier = Modifier.testTag("bot-face:${bot.bot}"),
                 size = FaceSize.of(size.value),

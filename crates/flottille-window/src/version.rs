@@ -11,7 +11,7 @@
 //! fade), the message of a failure or a refusal unfolds and folds away (`presence_of`), the
 //! What's new link's ink fades over `HOVER` (`hoverable`), the buttons are the kit's (their
 //! hover and press fade), the update's choice (Check only, Install when idle, Never) and the
-//! channel's (Stable or Beta, acting at once) are the kit's `Segmented`, which slides its
+//! channel's (Stable, Beta or Next, acting at once) are the kit's `Segmented`, which slides its
 //! highlight; a channel the command line chose (an
 //! alpha) is a line with two buttons that fades into the choice when one is taken (`changing`),
 //! the sentence of a build newer than its channel fades in the state line like any state, and
@@ -45,6 +45,12 @@ pub const READY: &str = "Ready: applied at the next start";
 
 const DOWNLOADING: &str = "Downloading…";
 
+/// The channels the window chooses, as `update.set` takes them, and their words.
+const CHANNELS: [(&str, &str); 3] = [("stable", "Stable"), ("beta", "Beta"), ("next", "Next")];
+
+/// What the Next channel is, under the choice: no one picks a channel they cannot read.
+const NEXT_IS: &str = "Next is the version after the stable one, built on every change";
+
 /// What `update.show` says.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shown {
@@ -68,6 +74,8 @@ pub struct Shown {
     /// The channel's latest build, when this build is newer than it (a beta kept above the
     /// latest stable): it stays until a newer one is out.
     pub ahead_of: Option<String>,
+    /// Why the next channel has no build now: its line was merged into dev, and no other is open.
+    pub no_next: Option<String>,
     /// Why the last check failed.
     pub failed: Option<String>,
     pub checking: bool,
@@ -99,6 +107,7 @@ impl Shown {
             install: value["check"] == "install",
             latest: text("latest"),
             ahead_of: text("ahead_of"),
+            no_next: text("no_next"),
             failed: text("failed"),
             checking: value["checking"] == true,
             staged: text("staged").or_else(|| text("installed")),
@@ -152,11 +161,20 @@ impl Shown {
         if self.failed.is_some() {
             return "Could not check for an update".to_owned();
         }
+        // Going down is refused, as `flottille update` refuses it without `--force`: say why.
         if let Some(ahead) = &self.ahead_of {
             return format!(
-                "This build is newer than {} {ahead}: it stays until a newer one is out",
+                "This build is newer than {} {ahead}: it stays until a newer one is out, as the \
+                 store is not migrated down",
                 self.channel
             );
+        }
+        if let Some(none) = &self.no_next {
+            let mut said = none.chars();
+            return said
+                .next()
+                .map(|first| first.to_uppercase().chain(said).collect())
+                .unwrap_or_default();
         }
         "Up to date".to_owned()
     }
@@ -179,14 +197,10 @@ impl Shown {
         }
     }
 
-    /// Which of the two choices of the window the channel is: none for an alpha, an rc or a next,
-    /// which the command line chose.
+    /// Which of the choices of the window the channel is: none for an alpha or an rc, which the
+    /// command line chose.
     pub fn choice(&self) -> Option<usize> {
-        match self.channel.as_str() {
-            "stable" => Some(0),
-            "beta" => Some(1),
-            _ => None,
-        }
+        CHANNELS.iter().position(|(key, _)| *key == self.channel)
     }
 
     /// The amount a download has read, beside its bar: `69.7 MB of 93.1 MB`, or the bytes alone
@@ -498,7 +512,7 @@ impl VersionSection {
         self.ask("update.cancel", json!({}), cx);
     }
 
-    /// Chooses the channel, stable or beta: the daemon remembers it and checks it at once.
+    /// Chooses the channel, stable, beta or next: the daemon remembers it and checks it at once.
     pub fn set_channel(&mut self, channel: &'static str, cx: &mut Context<Self>) {
         self.ask("update.set", json!({"channel": channel}), cx);
     }
@@ -655,32 +669,28 @@ impl VersionSection {
 }
 
 impl VersionSection {
-    /// The value of the Channel row: Stable or Beta as a choice that acts at once, as Appearance
-    /// and the update's choice do; a channel the command line chose (an alpha with its branch)
-    /// is said, with a way back to either. The swap between the two fades.
+    /// The value of the Channel row: Stable, Beta or Next as a choice that acts at once, as
+    /// Appearance and the update's choice do, and what Next is under it; a channel the command
+    /// line chose (an alpha with its branch) is said, with a way back to each. The swap between
+    /// the two fades.
     fn channel_choice(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let busy = self.asking;
-        match shown.choice() {
+        let p = palette(cx);
+        let choice = match shown.choice() {
             Some(chosen) => changing("version-channel-value", "choice", move |_| {
-                Segmented::new(
-                    "version-channel",
-                    "Update channel",
-                    [("stable", "Stable"), ("beta", "Beta")],
-                    chosen,
-                )
-                .disabled(busy)
-                .on_choose(move |index, _, cx| {
-                    let channel = if index == 0 { "stable" } else { "beta" };
-                    this.update(cx, |this, cx| this.set_channel(channel, cx))
-                        .ok();
-                })
-                .into_any_element()
+                Segmented::new("version-channel", "Update channel", CHANNELS, chosen)
+                    .disabled(busy)
+                    .on_choose(move |index, _, cx| {
+                        let channel = CHANNELS[index].0;
+                        this.update(cx, |this, cx| this.set_channel(channel, cx))
+                            .ok();
+                    })
+                    .into_any_element()
             })
             .into_any_element(),
             None => {
                 let line = SharedString::from(shown.channel_line());
-                let (stable, beta) = (this.clone(), this);
                 changing("version-channel-value", line.clone(), move |_| {
                     div()
                         .flex()
@@ -693,28 +703,38 @@ impl VersionSection {
                                 .child(line)
                                 .test_support(),
                         )
-                        .child(
-                            Button::secondary("version-channel-stable", "Use Stable")
-                                .disabled(busy)
-                                .on_click(move |_, _, cx| {
-                                    stable
-                                        .update(cx, |this, cx| this.set_channel("stable", cx))
-                                        .ok();
-                                }),
-                        )
-                        .child(
-                            Button::secondary("version-channel-beta", "Use Beta")
-                                .disabled(busy)
-                                .on_click(move |_, _, cx| {
-                                    beta.update(cx, |this, cx| this.set_channel("beta", cx))
-                                        .ok();
-                                }),
-                        )
+                        .children(CHANNELS.map(|(channel, words)| {
+                            let this = this.clone();
+                            Button::secondary(
+                                SharedString::from(format!("version-channel-{channel}")),
+                                SharedString::from(format!("Use {words}")),
+                            )
+                            .disabled(busy)
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.set_channel(channel, cx))
+                                    .ok();
+                            })
+                        }))
                         .into_any_element()
                 })
                 .into_any_element()
             }
-        }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .child(choice)
+            .child(
+                div()
+                    .id("version-channel-next-line")
+                    .aria_label(NEXT_IS)
+                    .text_size(px(12.5))
+                    .text_color(p.mute)
+                    .child(NEXT_IS)
+                    .test_support(),
+            )
+            .into_any_element()
     }
 
     /// The row of a download: its bar, the amount received in the quiet ink, and Cancel, in the

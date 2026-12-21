@@ -58,8 +58,10 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
 
 - **A `tell` is its message**: an event of its conversation (`agent.told`, `docs/events.md`),
   rendered as any agent message is (Markdown whole: headings, lists, tables, code, Mermaid,
-  links), with a row of the notification centre (`told`, ringing as a report does). Nothing else
-  of the bot notifies: a turn that ends with text and no `tell` rings nothing.
+  links), with a row of the notification centre (`told`, ringing as a report does), read as it
+  arrives when the bot's page is in front in a focused window; the bell, the desktop and the
+  phone say the bot's messages as one (`docs/design.md`, §10 and §11). Nothing else of the bot
+  notifies: a turn that ends with text and no `tell` rings nothing.
 - **Everything else is its work**: its steps and tool calls, its thoughts, the text it ends a turn
   with, what woke it (a session's report, a helper's, a task that does not move) and the messages
   it sends to sessions. They are kept in its conversation's record, and its page hides them unless
@@ -522,11 +524,13 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 ## Its settings
 
 - **Name**, one line of 40 characters at most.
-- **Look**: a colour, an icon of the window's set on that colour, a picture, kept as a 128 px square PNG and
+- **Look**: a colour (one of the palette's or any, `#rrggbb`), an icon of the window's set on that colour, a picture, kept as a 128 px square PNG and
   never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
   bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
-  teal, blue, purple; no free colour), with a mouth or not (none by default), drawn by the window
-  ("Its face").
+  teal, blue, purple) or any colour, `#rrggbb`, with a mouth or not (none by default), drawn by
+  the window ("Its face"). The dialogs offer any colour in a last, custom swatch after the
+  palette's, which opens a colour picker; the colour picked stays on it while a colour of the
+  palette is chosen.
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
 - **Models**: its own (the model it runs on; a new one is taken by its next process), of the
@@ -571,9 +575,17 @@ is in no layer, and a page with a composer is such a view only while its `/` lis
 list is drawn over the page, deferred, only while it is open or folds away), so a face alive there
 would build the whole page on every frame the list is open. Still, a blink or a glance of a face
 redraws that face alone: neither the page nor the shell around it. With reduced motion an expression is a still and a change jumps. New bot and its
-settings choose the head in a picker, the colour in the palette's swatches and the mouth with a
+settings choose the head in a picker, the colour in the palette's swatches or the custom one after them and the mouth with a
 switch beside the head (it unfolds with a face), the face chosen shown beside them, still too: a
 dialog is drawn in a layer, around which GPUI never draws from the last frame.
+
+A colour of the palette is drawn in its own shade, the same in every theme. Any other colour
+(`#rrggbb`) is drawn by one rule, the face model's `free_shade`, which the phone's follows: its
+hue and saturation kept, its lightness (HSL's) held between 0.45 and 0.72, the band every shade
+of the palette is in (`FREE_LIGHTNESS`). Darker, the near-black eyes would sink into the head;
+lighter, the white glints would. As the palette's, the shade is one for every theme; an icon on a
+free colour takes the same shade, light enough for its dark glyph. The look keeps the colour as
+picked.
 
 With a mouth, each expression has its own, with its own motion (the prototype v8's): asleep, a
 small "o" breathing with the head (still, it opens with the slow breath); thinking, a short slanted line pushed to the side, following
@@ -598,7 +610,7 @@ too, by its look and expression as data, a still the window's code draws (`flott
 or a port of its own held to the fixture of its version, which each release carries
 (`docs/reference/face.md`). It is still in the Bots
 section's rows (22 dp) and alive on the bot's page (its header, 30 dp); its expression follows the
-bot's state as in the window, and a screen reader hears the state once, in the words beside it.
+bot's state as in the window, and a screen reader hears the state once, in its row's description.
 What a frame costs: a frame of a face draws its own layer again and recomposes nothing around it.
 A face keeps its drawing and its paths while what they are built from does not change, so a still
 face between its blinks and glances builds nothing and asks for no frame. An alive face moves on every frame, so it builds
@@ -618,8 +630,9 @@ its agent's own session, which its provider keeps on the machine it ran on, cann
 
 Every machine lists every bot (`bot.list`), as a session of another machine is shown: a runner
 tells the machines it links to its bots, light (name, look, state, mode, default), never its
-conversation, its role or its picture, which are read from its machine when they are shown. Its
-methods go to its machine. While its machine is off, it is `offline` everywhere it is shown, and
+conversation, its role or its picture, which are read from its machine when they are shown; the
+list each machine keeps of them stays until that machine says it again, whatever else it says
+meanwhile (its sessions, its projects) (#2105). Its methods go to its machine. While its machine is off, it is `offline` everywhere it is shown, and
 what waits for it waits there; it comes back by itself with its machine.
 
 ## In the window
@@ -628,21 +641,30 @@ what waits for it waits there; it comes back by itself with its machine.
   (`BOTS`, the same label), with a "+" at its right, New bot; it does not fold, as Projects does
   not. While there is no bot, a quiet line under it says `No bot yet.`, which folds away when the
   first comes. One row per bot, two lines: its avatar at 28 px (a face tuned for that size), its
-  name, then `{state} · N sessions`, the sessions it launched that are open (`idle · 2 sessions`,
-  the count left out at none), its mark on the right (a spinner while it works, the pulsing dot
-  while it needs the user, the dashed ring while its machine is off, nothing idle). A right click
-  on the row opens the same menu as its page's "⋯", from the same code (#2042).
-- **Its state** is said in the prototype's words, on its row and its page's header: `Working` (its
-  own turn, or a session it launched works), `Idle`, `Needs you` (a question or a held request of
-  its waits for the user, or a session it launched needs them), and `server is off` while its
-  machine is.
+  name, then how many of the sessions it launched are open (`2 sessions`; the line folds away at
+  none), its mark on the right. A right click on the row opens the same menu as its page's "⋯",
+  from the same code (#2042).
+- **Its state is said once** (#2112, the window's rule): working (its own turn, or a session it
+  launched works), at rest, needing the user (a question or a held request of its waits for the
+  user, or a session it launched needs them), its machine off. A bot whose look is a face says it
+  by its face alone: no spinner and no word on its row or in its header while it works or rests.
+  What a face cannot say is said by its row's mark only: the pulsing dot while it needs the user,
+  the dashed ring while its machine is off. A bot whose look is a colour, an icon or a picture says
+  its state by its row's mark (a spinner while it works, the pulsing dot, the dashed ring, nothing
+  at rest). Its header says no state, but `server is off` while its machine is, where there is
+  room for the machine's name. Each mark unfolds and fades in, and folds away and fades out, one
+  taking the other's place.
+- **Its unread mark**: from the moment it tells a message the user has not seen (its page not in
+  front in a focused window) until its page is seen, its row shows the small dot a session's row
+  shows for something new, when no other mark takes its place. It is the notification centre's
+  unread, counted once: seeing its page reads both.
 - **New bot** asks a name, a look (a colour, an icon, a face, or a picture of the user's) and the role, an
   empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
   the machine it runs on, when the user has more than one that runs agents. A picture chosen is
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
-- **Its page is its conversation**: the header says its avatar at 40 px, its name and its state,
-  then a Settings button and its "⋯"; the
+- **Its page is its conversation**: the header says its avatar at 40 px, its name (and
+  `server is off` while its machine is), then a Settings button and its "⋯"; the
   messages; the composer, whose placeholder is `Write to Ada…`. Before anything is said, the page
   says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
   them, and writes here when one lands or needs you.`), which folds away at the first message
@@ -658,8 +680,8 @@ what waits for it waits there; it comes back by itself with its machine.
   not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
   page (another machine's session by its id there), and is read whole.
-- **While its machine is off**, its header and its row say `server is off` with a dashed ring for
-  its mark, and a quiet line over its composer says `Ada runs on server, which is off: what
+- **While its machine is off**, its header says `server is off` and its row has the dashed ring
+  for its mark, and a quiet line over its composer says `Ada runs on server, which is off: what
   you write waits for it there.`; it unfolds as the machine goes off and folds away once it is
   back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
   22:14` where it was written, and reaches the bot once its machine is back, as a message to any
@@ -683,7 +705,8 @@ what waits for it waits there; it comes back by itself with its machine.
   chips, each of which can be removed: none is forced. The list unfolds when "All projects" is unticked and folds away when it is ticked.
 - **Its questions** are the real ask card in its conversation: its options, several questions,
   "Something else…". The bell gathers them with every other notification, grouped under the
-  bot's avatar and name, and a click opens its page; its row and its header say `Needs you`.
+  bot's avatar and name, and a click opens its page; its row's pulsing dot says it needs the
+  user.
 - **Its tasks on its page**: above the messages, the light list of its open tasks, one line each
   (its title, its state), its sessions folded under it (each with its state and its pull request,
   a link to its page, its whole title wrapped); past 240 px it scrolls in its own frame, never over
