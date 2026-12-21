@@ -700,6 +700,10 @@ pub struct SessionPage {
     /// here, as a press on Quote clears the selection before its click arrives.
     quote_at: Option<gpui_kit::Point<Pixels>>,
     quote_passage: Option<(u64, String)>,
+    /// A press begun while Quote stood is still down: the press cleared the selection, but Quote
+    /// stays until the press is released, so that a click on it held longer than its fade still
+    /// lands (#2108).
+    quote_held: bool,
 }
 
 /// What a bot's page header draws.
@@ -931,6 +935,7 @@ impl SessionPage {
             quoted_wanted: None,
             quote_at: None,
             quote_passage: None,
+            quote_held: false,
             opened,
             blocked: None,
             subject: None,
@@ -4115,8 +4120,9 @@ impl Render for SessionPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         // The selection Quote stood by went (a click elsewhere, a copy that cleared it): so does
-        // Quote.
-        if self.quote_at.is_some() && !TextSelection::has_selection(window, cx) {
+        // Quote, once the press that cleared it is released.
+        if self.quote_at.is_some() && !self.quote_held && !TextSelection::has_selection(window, cx)
+        {
             self.quote_at = None;
         }
         if !self.memory_started {
@@ -4505,6 +4511,7 @@ impl Render for SessionPage {
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::selection_begun))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::selection_released))
                     .child(self.conversation.clone())
+                    .child(quote_hold(cx.entity().downgrade()))
                     .children(self.starting.clone())
                     .child(self.room.watch(crate::ask_dock::Part::Conversation))
                     .child(
@@ -8120,6 +8127,36 @@ fn quoted_blocks(
                 .into_any_element()
         })
         .collect()
+}
+
+/// Follows each press of the window, caught on the way down before the text selection clears on
+/// it: one begun while Quote stands holds it until it is released (`quote_held`).
+fn quote_hold(page: WeakEntity<SessionPage>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let down = page.clone();
+            window.on_mouse_event(move |event: &gpui_kit::MouseDownEvent, phase, _, cx| {
+                if phase == gpui_kit::DispatchPhase::Capture && event.button == MouseButton::Left {
+                    down.update(cx, |page, _| page.quote_held = page.quote_at.is_some())
+                        .ok();
+                }
+            });
+            let up = page.clone();
+            window.on_mouse_event(move |event: &gpui_kit::MouseUpEvent, phase, _, cx| {
+                if phase == gpui_kit::DispatchPhase::Capture && event.button == MouseButton::Left {
+                    up.update(cx, |page, cx| {
+                        if std::mem::take(&mut page.quote_held) {
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 /// The button that stands by a selection in the conversation: `quote-selection`, its button

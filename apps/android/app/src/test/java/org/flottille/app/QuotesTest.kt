@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import java.time.Instant
 import java.time.ZoneOffset
+import org.flottille.core.Bot
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
 import org.flottille.core.Machine
@@ -176,6 +177,41 @@ class QuotesTest {
         // The composer is empty again: the chips folded away.
         rule.onNodeWithTag("quote:0").assertDoesNotExist()
         rule.onNodeWithTag("quote:1").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_passage_a_bot_told_is_quoted_and_sent_to_the_bot() {
+        // A bot's page, open at start as the default one: what it told is its message (#2108).
+        val phone = FakePhone(
+            PhoneView(
+                role = "controller",
+                name = "pixel",
+                machines = listOf(Machine("server", MachineState.Online, Instant.parse("2026-12-21T09:00:00Z").toEpochMilli())),
+                bots = listOf(Bot("server", "b1", "Ada", colour = "#4f8cf7", default = true)),
+            ),
+        )
+        phone.pages["b1"] = Conversation(
+            "server", "b1", "Ada", "ask", false, child = false, ended = false, more = false,
+            entries = listOf(Entry(1, "user", "Where is the export"), Entry(2, "agent", "Merged this morning.")),
+            children = emptyList(), bot = true,
+        )
+        rule.setContent {
+            context = androidx.compose.ui.platform.LocalContext.current
+            CompositionLocalProvider(LocalMenuPresenter provides menus) {
+                FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, pictures = FakePictures(), shared = emptyList())
+            }
+        }
+        rule.waitForIdle()
+
+        select(2, "Merged this morning.")
+        assertEquals(listOf(COPY, QUOTE, SELECT_ALL), menus.titles)
+        menus.choose(QUOTE)
+        rule.waitForIdle()
+        rule.onNode(hasText("Merged") and hasAnyAncestor(hasTestTag("quote:0"))).assertExists()
+        send()
+
+        assertEquals(listOf(Quote("Merged", "", "b1", 2)), phone.sentToBots.single().quotes)
+        assertEquals(0, phone.sent.size)
     }
 
     @Test

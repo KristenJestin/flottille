@@ -2103,8 +2103,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the conversation shows the chip, and a click opens the text in the large modal, read-only. The
   same holds in the project page's composer. A passage of a message of the conversation (the
   agent's, the user's own, a led session's) is answered in place (#1933): selecting it shows a
-  **Quote** button by the end of the selection, fading in and away (`Ctrl+Shift+Q` does the
-  same), and Quote puts it above the field as a chip (its first words, a × that removes it), the
+  **Quote** button by the end of the selection, fading in and away, and standing while it is
+  pressed however long (`Ctrl+Shift+Q` does the same), and Quote puts it above the field as a chip (its first words, a × that removes it), the
   selection cleared and the caret left in the field. Each chip opens into a small field for its
   answer, which may stay empty; several passages, of one message or several, can be quoted
   before sending, and the message's own text stays free. The agent receives plain Markdown, each
