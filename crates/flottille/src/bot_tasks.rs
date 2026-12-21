@@ -402,8 +402,15 @@ pub fn launch_refusal(daemon: &Daemon, bot: &str, args: &Value) -> Option<String
     }
 }
 
-/// The session a bot launched for its task `task` is attached to it.
-pub fn launched(daemon: &Daemon, bot: &str, task: u64, session: &str) {
+/// The session a bot launched for its task `task` is attached to it; `elsewhere`, the key of its
+/// machine when it runs on another.
+pub fn launched(
+    daemon: &Arc<Daemon>,
+    bot: &str,
+    task: u64,
+    session: &str,
+    elsewhere: Option<&str>,
+) {
     let Ok(Some(mut kept)) = daemon.read(|store| store.bot_task(task)) else {
         return;
     };
@@ -415,10 +422,9 @@ pub fn launched(daemon: &Daemon, bot: &str, task: u64, session: &str) {
     if let Err(error) = keep(daemon, kept, Some(&was)) {
         eprintln!("flottille daemon: task {task}: {error}");
     }
-    // What the bot held for the task since its last session was stopped is the new one's (#2077).
-    if matches!(daemon.read(|store| store.agent(session)), Ok(Some(_))) {
-        crate::subscriptions::hand_to_session(daemon, bot, task, session);
-    }
+    // What the bot held for the task since its last session was stopped is the new one's (#2077),
+    // wherever each runs (#2084).
+    crate::across::task_taken(daemon, bot, task, &was.sessions, session, elsewhere);
 }
 
 /// What is known of the sessions read once for a list of tasks.

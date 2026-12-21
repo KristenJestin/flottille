@@ -1184,14 +1184,9 @@ pub fn notebook_given(daemon: &Daemon, agent: &Agent) -> Option<crate::deliverie
         Some(id),
         &roles::notebook_given(&notebook),
     )?;
-    // The prompt that woke the process says whether its turn is quiet: the notebook given with
-    // it, a replay, changes nothing of that.
-    let quiet = crate::compaction::bot::is_quiet(daemon, &agent.id);
-    let given = crate::deliveries::pump(daemon, &agent.id);
-    if !quiet {
-        crate::compaction::bot::not_quiet(daemon, &agent.id);
-    }
-    given
+    // The notebook alone: what else waits goes after the prompt that woke the process, which
+    // says whether its turn is quiet.
+    crate::deliveries::pump_joining(daemon, &agent.id, &[], Some(NOTEBOOK_KIND))
 }
 
 // Its helpers.
