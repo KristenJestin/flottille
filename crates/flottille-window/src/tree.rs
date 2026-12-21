@@ -1166,30 +1166,24 @@ impl Render for Sidebar {
                     .flex_col()
                     // The Bots section heads the sidebar, above the projects.
                     .children(bots)
-                    .child(
+                    .child(section_heading(
+                        "projects-heading",
+                        "Projects",
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .pr(space::XS)
-                            .child(section_label("Projects", cx))
+                            .gap(space::XS)
+                            .when_some(arrange, |d, menu| d.child(menu))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::XS)
-                                    .when_some(arrange, |d, menu| d.child(menu))
-                                    .child(
-                                        Button::icon("add-project", Icon::Plus, "Add a project")
-                                            .on_click(move |_, window, cx| {
-                                                adds.update(cx, |shell, cx| {
-                                                    shell.add_project(window, cx)
-                                                })
-                                                .ok();
-                                            }),
-                                    ),
+                                Button::icon("add-project", Icon::Plus, "Add a project").on_click(
+                                    move |_, window, cx| {
+                                        adds.update(cx, |shell, cx| shell.add_project(window, cx))
+                                            .ok();
+                                    },
+                                ),
                             ),
-                    )
+                        cx,
+                    ))
                     .child(presence(
                         "sidebar-loading",
                         self.loading && !self.has_rows(),
@@ -2161,11 +2155,6 @@ pub struct SessionRow {
     detach: Option<SharedString>,
     /// The user keeps it open: a pin follows its title, and its menu's switch is on.
     pinned: bool,
-    /// The bot that leads it, with its picture when its look is one: its avatar follows its title
-    /// (`docs/bots.md`, "The sessions it launches"). The last one, which stays drawn while it
-    /// fades out.
-    bot: Option<RowBot>,
-    bot_shown: Option<RowBot>,
     menu: Option<(Entity<Menu>, Subscription)>,
     /// The state of the session itself, which the mark shows.
     own: Option<AgentState>,
@@ -2230,8 +2219,6 @@ impl SessionRow {
             actions: Actions::None,
             detach: None,
             pinned: false,
-            bot: None,
-            bot_shown: None,
             menu: None,
             own: None,
             elsewhere: None,
@@ -2556,23 +2543,6 @@ impl SessionRow {
         cx.notify();
     }
 
-    /// The bot that leads it, as its avatar draws it.
-    pub fn bot(&self) -> Option<&RowBot> {
-        self.bot.as_ref()
-    }
-
-    /// The bot that leads it, or none: its avatar fades in or out, and takes a picture once read.
-    pub fn set_bot(&mut self, bot: Option<RowBot>, cx: &mut Context<Self>) {
-        if self.bot == bot {
-            return;
-        }
-        if bot.is_some() {
-            self.bot_shown = bot.clone();
-        }
-        self.bot = bot;
-        cx.notify();
-    }
-
     /// Whether the user keeps it open.
     pub fn pinned(&self) -> bool {
         self.pinned
@@ -2883,89 +2853,41 @@ impl Render for SessionRow {
             cx,
         );
         let pin = self.pin(window, cx);
-        let bot = self.bot_avatar(window, cx);
         div().relative().opacity(1.0 - GREYED * greyed).child(
-            row.trailing(
-                div()
-                    .flex()
-                    .items_center()
-                    .children(bot)
-                    .children(pin)
-                    .child(trailing(id, self.commands, last, cx)),
-            ),
+            row.trailing(div().flex().items_center().children(pin).child(trailing(
+                id,
+                self.commands,
+                last,
+                cx,
+            ))),
         )
     }
+}
+
+/// A heading of the sidebar (Bots, Projects): its label as the kit draws it, what it offers on its
+/// right (its "+").
+pub fn section_heading(
+    id: impl Into<ElementId>,
+    label: &str,
+    actions: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .justify_between()
+        .pr(space::XS)
+        .aria_label(SharedString::from(label.to_uppercase()))
+        .child(section_label(label, cx))
+        .child(actions)
+        .test_support()
 }
 
 /// How wide the pin after a pinned session's title is.
 const PIN_WIDTH: f32 = 12.;
-/// How wide the avatar of the bot that leads a session is, on its row.
-const BOT_WIDTH: f32 = 14.;
-
-/// The bot that leads a session, as its row draws it: its look, and its picture once read.
-#[derive(Clone)]
-pub struct RowBot {
-    pub bot: crate::model::Bot,
-    pub picture: Option<std::sync::Arc<gpui_kit::Image>>,
-}
-
-impl PartialEq for RowBot {
-    fn eq(&self, other: &Self) -> bool {
-        self.bot.id == other.bot.id
-            && self.bot.name == other.bot.name
-            && self.bot.look == other.bot.look
-            // A face follows its bot's state.
-            && self.bot.state == other.bot.state
-            && match (&self.picture, &other.picture) {
-                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
-    }
-}
-
-/// The element id of the avatar of the bot that leads a session, on its row.
-pub fn session_bot_id(id: &str) -> ElementId {
-    ElementId::Name(format!("session-bot-{id}").into())
-}
 
 impl SessionRow {
-    /// The avatar of the bot that leads the session, its only mark: drawn with the row, so that it
-    /// fades in as the row does; it folds away and fades out, its gap with it, if the bot goes.
-    fn bot_avatar(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::AnyElement> {
-        let t = fade(
-            ElementId::Name(format!("session-bot-fade-{}", self.id).into()),
-            self.bot.is_some(),
-            PANEL,
-            window,
-            cx,
-        );
-        let shown = self.bot_shown.as_ref().filter(|_| t > 0.0)?;
-        Some(
-            div()
-                .id(session_bot_id(&self.id))
-                .flex_none()
-                .overflow_hidden()
-                .w(px(BOT_WIDTH * t))
-                .mr(space::SM * t)
-                .opacity(t)
-                .aria_label(SharedString::from(shown.bot.name.clone()))
-                .child(crate::bots::avatar(
-                    &shown.bot,
-                    BOT_WIDTH,
-                    shown.picture.clone(),
-                    window,
-                    cx,
-                ))
-                .test_support()
-                .into_any_element(),
-        )
-    }
-
     /// The pin after a pinned session's title: it unfolds and fades in as the session is pinned,
     /// folds away and fades out as it is unpinned, over `PANEL`, its gap with it, the title
     /// sliding as it does.

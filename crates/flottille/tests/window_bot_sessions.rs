@@ -1,7 +1,7 @@
 //! The sessions a bot launches, in the window (`docs/bots.md`, "The sessions it launches"): a
-//! real session with the same page as any, in the sidebar, its only mark the bot's avatar on its
-//! row, which comes with the row and folds away if the bot goes. Nothing in its header says who
-//! leads it, and its menu has no Detach. On GPUI's test platform in front of a real daemon whose
+//! real session with the same page as any, in the sidebar, nothing on its row saying who launched
+//! it (#2042); the bot's row counts those that are open. Nothing in its header says who leads it,
+//! and its menu has no Detach. On GPUI's test platform in front of a real daemon whose
 //! agents are the fake ACP agent, with a throwaway user. No window opens on a screen.
 
 use crate::common;
@@ -13,7 +13,7 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
-use flottille_window::tree::{session_bot_id, session_detach_id, session_id, session_pin_id};
+use flottille_window::tree::{session_detach_id, session_id, session_pin_id};
 use gpui_kit::test::{ClickOptions, TestWindowExt};
 use gpui_kit::{Entity, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 use serde_json::json;
@@ -146,15 +146,6 @@ fn present(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> bo
     cx.update(|window, _| window.try_find(id).is_some())
 }
 
-fn width(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> f32 {
-    let id = id.into();
-    cx.update(|window, _| {
-        window
-            .try_find(id)
-            .map_or(0., |found| f32::from(found.bounds().size.width))
-    })
-}
-
 fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
     let id = id.into();
     cx.update(|window, _| {
@@ -165,19 +156,39 @@ fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Opti
 }
 
 #[gpui_kit::test]
-fn a_bot_s_session_sits_in_the_sidebar_with_the_bot_s_avatar_on_its_row(cx: &mut TestAppContext) {
+fn a_row_of_a_session_a_bot_launched_has_no_avatar(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     let (_, mcp) = bot(&user);
 
     let session = launched(&user, &mcp);
 
-    until(&shell, cx, "its row with the bot's avatar", |cx| {
-        present(cx, session_id(&session)) && present(cx, session_bot_id(&session))
+    until(&shell, cx, "its row", |cx| {
+        present(cx, session_id(&session))
     });
     settle(&shell, cx);
-    assert_eq!(label(cx, session_bot_id(&session)).as_deref(), Some("Ada"));
-    assert!(width(cx, session_bot_id(&session)) > 0.0);
+    assert!(!present(cx, format!("session-bot-{session}")), "no avatar");
+}
+
+#[gpui_kit::test]
+fn the_bots_row_says_its_state_and_how_many_sessions_it_launched_are_open(cx: &mut TestAppContext) {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    let line = gpui_kit::ElementId::Name(format!("bot-row-line-{bot}").into());
+    until(&shell, cx, "its row's second line", |cx| {
+        label(cx, line.clone()).as_deref() == Some("idle")
+    });
+
+    let session = launched(&user, &mcp);
+
+    until(&shell, cx, "a session counted", |cx| {
+        label(cx, line.clone()).as_deref() == Some("idle · 1 session")
+    });
+    user.call("agent.stop", json!({"agent": session})).unwrap();
+    until(&shell, cx, "none open", |cx| {
+        label(cx, line.clone()).as_deref() == Some("idle")
+    });
 }
 
 #[gpui_kit::test]
@@ -220,39 +231,6 @@ fn a_bot_s_session_page_says_nothing_of_who_leads_it_and_its_menu_has_no_detach(
     assert!(present(cx, session_pin_id(&session)), "the menu is open");
     assert!(!present(cx, session_detach_id(&session)));
 }
-
-#[gpui_kit::test]
-fn the_bot_s_avatar_folds_away_from_the_row_when_the_bot_is_removed(cx: &mut TestAppContext) {
-    let user = user();
-    let (bot, mcp) = bot(&user);
-    let session = launched(&user, &mcp);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the avatar", |cx| {
-        present(cx, session_bot_id(&session))
-    });
-    settle(&shell, cx);
-    let full = width(cx, session_bot_id(&session));
-    assert!(full > 0.0);
-
-    user.call("bot.remove", json!({"bot": bot})).unwrap();
-
-    until(&shell, cx, "the avatar starts to go", |cx| {
-        width(cx, session_bot_id(&session)) < full
-    });
-    let mut widths = Vec::new();
-    for _ in 0..40 {
-        widths.push(width(cx, session_bot_id(&session)));
-        step(&shell, cx);
-    }
-    assert!(
-        widths.iter().any(|w| *w > 0. && *w < full),
-        "it folds through its width: {widths:?}"
-    );
-    assert_eq!(widths.last(), Some(&0.), "it ends folded: {widths:?}");
-    // The session's row stays: it is the user's.
-    assert!(present(cx, session_id(&session)));
-}
-
 #[gpui_kit::test]
 fn the_bot_s_message_in_its_session_reads_from_the_bot(cx: &mut TestAppContext) {
     let user = user();

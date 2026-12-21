@@ -242,6 +242,14 @@ const QUOTE_KEYS: Modifiers = Modifiers {
     function: false,
 };
 
+/// A bot's status as its marks show it: the state they follow, the icon of its row and the one
+/// of its page's header.
+struct BotMarks {
+    status: Entity<Status>,
+    row: Entity<crate::state::StateIcon>,
+    page: Entity<crate::state::StateIcon>,
+}
+
 pub struct Shell {
     /// How many times it was rendered: a scenario counts what a face that lives costs.
     renders: usize,
@@ -438,8 +446,18 @@ pub struct Shell {
     /// Each bot's state, as its page reads it, and its picture once read.
     bot_statuses: HashMap<String, Entity<Status>>,
     bot_pictures: HashMap<String, Arc<gpui_kit::Image>>,
-    /// The ⋯ menu of each bot's page.
-    bot_menus: HashMap<String, Entity<gpui_design_system::Menu>>,
+    /// The ⋯ menu of each bot's page, and the menu of its row, each with the count of routines
+    /// it says: a new count builds it again.
+    bot_menus: HashMap<String, (usize, Entity<gpui_design_system::Menu>)>,
+    bot_row_menus: HashMap<String, (usize, Entity<gpui_design_system::Menu>)>,
+    /// The projects of each bot's routines, as its machine listed them: their count is its
+    /// menus' (#2042).
+    bot_routines: HashMap<String, Vec<String>>,
+    /// Each bot's status as its row and its page's header mark it, and their two icons.
+    bot_marks: HashMap<String, BotMarks>,
+    /// Each removal asked, by the bot's id: its name and what opens after it, taken as it was
+    /// asked, so that a read of the bots in between changes neither.
+    bot_removals: HashMap<String, (String, Option<Selection>)>,
     /// Whether the default bot was opened, as the window opens: once.
     default_bot_opened: bool,
     /// The bots whose picture was asked for.
@@ -1251,6 +1269,10 @@ impl Shell {
             bot_statuses: HashMap::new(),
             bot_pictures: HashMap::new(),
             bot_menus: HashMap::new(),
+            bot_row_menus: HashMap::new(),
+            bot_routines: HashMap::new(),
+            bot_marks: HashMap::new(),
+            bot_removals: HashMap::new(),
             default_bot_opened: false,
             bot_pictures_asked: HashSet::new(),
             bot_to_open: None,
@@ -6854,7 +6876,7 @@ impl Shell {
     fn session_rows<'a>(
         &mut self,
         listed: impl Iterator<Item = &'a crate::model::Session>,
-        (homes, bots): (&[crate::model::Home], &[crate::model::Bot]),
+        homes: &[crate::model::Home],
         rows: &mut HashMap<String, Entity<SessionRow>>,
         marks: &mut Vec<AgentState>,
         now: u64,
@@ -6946,17 +6968,6 @@ impl Shell {
                 );
                 row.set_pinned(session.pinned, cx);
             });
-            let bot = session
-                .bot
-                .as_deref()
-                .and_then(|id| bots.iter().find(|bot| bot.id == id))
-                .map(|bot| crate::tree::RowBot {
-                    bot: bot.clone(),
-                    picture: self.bot_pictures.get(&bot.id).cloned(),
-                });
-            if row.read(cx).bot() != bot.as_ref() {
-                row.update(cx, |row, cx| row.set_bot(bot, cx));
-            }
             marks.extend(session.mark);
             shown.push(row.clone());
             rows.insert(session.id.clone(), row);
@@ -6988,7 +6999,7 @@ impl Shell {
                 .collect();
             let rows = self.session_rows(
                 live.iter().copied(),
-                (&snapshot.homes, &snapshot.bots),
+                &snapshot.homes,
                 sessions,
                 &mut marks,
                 now,
@@ -7077,7 +7088,7 @@ impl Shell {
                         .collect();
                     let rows = self.session_rows(
                         live.iter().copied(),
-                        (&snapshot.homes, &snapshot.bots),
+                        &snapshot.homes,
                         &mut sessions,
                         &mut marks,
                         now,
@@ -7174,7 +7185,7 @@ impl Shell {
                 let live = snapshot.level_sessions(&project.name, false);
                 let rows = self.session_rows(
                     live.iter().copied(),
-                    (&snapshot.homes, &snapshot.bots),
+                    &snapshot.homes,
                     &mut sessions,
                     &mut marks,
                     now,
@@ -7253,7 +7264,7 @@ impl Shell {
         let mut marks = Vec::new();
         let rows = self.session_rows(
             ended.iter().copied(),
-            (&snapshot.homes, &snapshot.bots),
+            &snapshot.homes,
             &mut sessions,
             &mut marks,
             now,
@@ -7288,7 +7299,7 @@ impl Shell {
         let mut unshown = Vec::new();
         self.session_rows(
             launched.into_iter(),
-            (&snapshot.homes, &snapshot.bots),
+            &snapshot.homes,
             &mut sessions,
             &mut unshown,
             now,
@@ -7711,12 +7722,14 @@ impl Shell {
                 }
             })
             .collect();
-        // Each bot's row says how many of its questions wait, every machine's bell read.
+        // Each bot needs the user while one of its questions or held requests waits for them,
+        // every machine's bell read: its row and its header say it, its face asks.
         let mut questions: std::collections::HashMap<String, usize> = Default::default();
-        for row in rows
-            .iter()
-            .filter(|row| row.item.kind == "question" && !row.item.resolved && row.bot.is_some())
-        {
+        for row in rows.iter().filter(|row| {
+            flottille_core::notification::NEEDS_YOU.contains(&row.item.kind.as_str())
+                && !row.item.resolved
+                && row.bot.is_some()
+        }) {
             if let Some(bot) = &row.bot {
                 *questions.entry(bot.id.clone()).or_default() += 1;
             }
@@ -7754,6 +7767,8 @@ impl Shell {
         }
         // What arrives in the session that is open stays unread: the window may be open with
         // nobody looking. Opening the session, its row or "Mark all read" reads it.
+        // What waits for the user changes the bots' status.
+        self.mark_bots(cx);
     }
 
     /// The session a bot's conversation is told by, on whichever machine it runs.
@@ -8681,6 +8696,13 @@ impl Shell {
                 row.update(cx, |row, cx| row.set_selected(selected, cx));
             }
         }
+        // A bot's row as soon as its page opens, not at the next read of the bots.
+        let bot = match &self.selected {
+            Some(Selection::Bot(id)) => Some(id.clone()),
+            _ => None,
+        };
+        self.bots_section
+            .update(cx, |section, cx| section.set_selected(bot, cx));
     }
 
     fn show_selection(
@@ -10450,6 +10472,18 @@ impl Shell {
                     self.bot_statuses.insert(bot.id.clone(), status);
                 }
             }
+            // How many routines it owns, which its menus say: read once as it is first listed,
+            // and again as its page opens.
+            if !self.bot_routines.contains_key(&bot.id) {
+                self.bot_routines.insert(bot.id.clone(), Vec::new());
+                self.ask_bot(
+                    "routine.list",
+                    serde_json::json!({}),
+                    crate::bots::Then::Owned(bot.id.clone()),
+                    bot.machine.clone(),
+                    cx,
+                );
+            }
             if bot.look == crate::model::BotLook::Picture
                 && self.bot_pictures_asked.insert(bot.id.clone())
             {
@@ -10471,23 +10505,7 @@ impl Shell {
         self.bots_section.update(cx, |section, cx| {
             section.set(listed, selected, pictures, cx)
         });
-        // The rows of the sessions a bot leads draw its avatar: a picture read since takes its place.
-        let rows: Vec<Entity<SessionRow>> = self.sessions.values().cloned().collect();
-        for row in rows {
-            let Some(id) = row.read(cx).bot().map(|shown| shown.bot.id.clone()) else {
-                continue;
-            };
-            let bot = bots
-                .iter()
-                .find(|bot| bot.id == id)
-                .map(|bot| crate::tree::RowBot {
-                    bot: bot.clone(),
-                    picture: self.bot_pictures.get(&bot.id).cloned(),
-                });
-            if row.read(cx).bot() != bot.as_ref() {
-                row.update(cx, |row, cx| row.set_bot(bot, cx));
-            }
-        }
+        self.mark_bots(cx);
         if let Some(page) = self.session_page.clone() {
             let id = page.read(cx).id().to_owned();
             if let Some(bot) = bots.iter().find(|bot| bot.id == id) {
@@ -10513,24 +10531,120 @@ impl Shell {
     fn bot_head(
         &mut self,
         bot: &crate::model::Bot,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) -> crate::session::BotHead {
-        let shell = cx.entity().downgrade();
-        let menu = self
-            .bot_menus
-            .entry(bot.id.clone())
-            .or_insert_with(|| crate::bots::page_menu(shell, &bot.id, bot.show_work, window, cx))
-            .clone();
-        // Another client may have changed it: the switch follows the bot.
-        menu.update(cx, |menu, cx| {
-            menu.set_switch(&crate::bots::bot_work_entry_id(), bot.show_work, cx)
-        });
+        let menu = self.bot_menu(&bot.id, false, cx);
+        let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
+        let status = bot.status(waiting, self.snapshot.launched_by_bot(&bot.id));
+        let icon = self.bot_marks_of(&bot.id, &status, cx).page.clone();
         crate::session::BotHead {
             bot: bot.clone(),
             picture: self.bot_pictures.get(&bot.id).cloned(),
             menu,
-            waiting: self.bots_section.read(cx).waiting(&bot.id) > 0,
+            waiting,
+            status,
+            icon,
+        }
+    }
+
+    /// The menu of the bot `id`, its page's ⋯ or its row's, built again when the count of its
+    /// routines changed.
+    fn bot_menu(
+        &mut self,
+        id: &str,
+        row: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<gpui_design_system::Menu> {
+        let routines = self.bot_routines.get(id).map_or(0, Vec::len);
+        let show_work = self.snapshot.bot(id).is_some_and(|bot| bot.show_work);
+        let menus = match row {
+            true => &self.bot_row_menus,
+            false => &self.bot_menus,
+        };
+        // A menu open on screen is kept until it closes: a new count rebuilds it then.
+        if let Some((count, menu)) = menus.get(id)
+            && (*count == routines || menu.read(cx).is_open())
+        {
+            // Another client may have changed it: the switch follows the bot.
+            let switch = match row {
+                true => crate::bots::bot_row_work_entry_id(id),
+                false => crate::bots::bot_work_entry_id(),
+            };
+            let menu = menu.clone();
+            menu.update(cx, |menu, cx| menu.set_switch(&switch, show_work, cx));
+            return menu;
+        }
+        let shell = cx.entity().downgrade();
+        let menu = crate::bots::menu(shell, id, routines, show_work, row, cx);
+        let menus = match row {
+            true => &mut self.bot_row_menus,
+            false => &mut self.bot_menus,
+        };
+        menus.insert(id.to_owned(), (routines, menu.clone()));
+        menu
+    }
+
+    /// The marks of the bot `id`, following `status`: its state as an agent's (working runs,
+    /// needing the user waits for them, off failed), made the first time.
+    fn bot_marks_of(
+        &mut self,
+        id: &str,
+        status: &crate::model::BotStatus,
+        cx: &mut Context<Self>,
+    ) -> &BotMarks {
+        use crate::model::BotStatus;
+        let state = match status {
+            BotStatus::Working => AgentState::Running,
+            BotStatus::NeedsYou => AgentState::NeedsYou,
+            BotStatus::Off(_) => AgentState::Failed,
+            BotStatus::Idle => AgentState::Idle,
+        };
+        if let Some(marks) = self.bot_marks.get(id) {
+            marks.status.update(cx, |status, cx| status.set(state, cx));
+        } else {
+            let status = cx.new(|_| Status::new(state));
+            let row = cx.new(|cx| crate::state::StateIcon::new(status.clone(), cx));
+            let page = cx.new(|cx| crate::state::StateIcon::new(status.clone(), cx));
+            self.bot_marks
+                .insert(id.to_owned(), BotMarks { status, row, page });
+        }
+        &self.bot_marks[id]
+    }
+
+    /// Each bot's status, from what waits for the user and the sessions it launched, on its row
+    /// and on its page's header when it is open.
+    fn mark_bots(&mut self, cx: &mut Context<Self>) {
+        let bots = self.snapshot.bots.clone();
+        self.bot_marks
+            .retain(|id, _| bots.iter().any(|bot| &bot.id == id));
+        let mut shown = HashMap::new();
+        for bot in &bots {
+            let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
+            let launched = self.snapshot.launched_by_bot(&bot.id);
+            let status = bot.status(waiting, launched);
+            let icon = self.bot_marks_of(&bot.id, &status, cx).row.clone();
+            let menu = self.bot_menu(&bot.id, true, cx);
+            shown.insert(
+                bot.id.clone(),
+                crate::bots::Shown {
+                    status,
+                    launched,
+                    icon,
+                    menu,
+                },
+            );
+        }
+        self.bots_section
+            .update(cx, |section, cx| section.set_shown(shown, cx));
+        if let Some(page) = self.session_page.clone() {
+            let id = page.read(cx).id().to_owned();
+            if let Some(bot) = bots.iter().find(|bot| bot.id == id) {
+                let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
+                let status = bot.status(waiting, self.snapshot.launched_by_bot(&bot.id));
+                let menu = self.bot_menu(&bot.id, false, cx);
+                page.update(cx, |page, cx| page.set_bot_status(status, menu, cx));
+            }
         }
     }
 
@@ -10589,6 +10703,14 @@ impl Shell {
                 cx,
             )
         });
+        // How many routines it owns, read again as its page opens: its ⋯ says it.
+        self.ask_bot(
+            "routine.list",
+            serde_json::json!({}),
+            crate::bots::Then::Owned(bot.id.clone()),
+            bot.machine.clone(),
+            cx,
+        );
         let head = self.bot_head(&bot, window, cx);
         let providers = self.providers.clone();
         page.update(cx, |page, cx| {
@@ -10695,6 +10817,34 @@ impl Shell {
         );
     }
 
+    /// How many routines the bot `id` owns, as its menus say.
+    pub fn bot_routines_count(&self, id: &str) -> usize {
+        self.bot_routines.get(id).map_or(0, Vec::len)
+    }
+
+    /// Opens the Routines showing the bot `id`'s own: those of the project of its first routine,
+    /// else of the first project of its scope, else of the first project.
+    pub fn open_bot_routines(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        let Some(project) = self
+            .bot_routines
+            .get(id)
+            .and_then(|projects| projects.first().cloned())
+            .or_else(|| bot.scope.as_ref().and_then(|scope| scope.first().cloned()))
+            .or_else(|| self.project_names().into_iter().next())
+        else {
+            return;
+        };
+        self.open_routines(&project, window, cx);
+        if let Some(page) = self.main.read(cx).project_page().cloned()
+            && page.read(cx).name() == project
+        {
+            page.update(cx, |page, cx| page.show_routines_of(&bot.id, &bot.name, cx));
+        }
+    }
+
     pub fn mark_default_bot(&mut self, id: &str, cx: &mut Context<Self>) {
         let machine = self.snapshot.bot(id).and_then(|bot| bot.machine.clone());
         self.ask_bot(
@@ -10702,6 +10852,27 @@ impl Shell {
             serde_json::json!({"bot": id, "default": true}),
             crate::bots::Then::Set(id.to_owned()),
             machine,
+            cx,
+        );
+    }
+
+    /// Asks its machine to remove `bot`: its name and what opens after it (the next bot's page,
+    /// the one before it for the last) are taken now; with no other bot, the first project's opens.
+    pub fn remove_bot(&mut self, bot: &crate::model::Bot, cx: &mut Context<Self>) {
+        let bots = &self.snapshot.bots;
+        let at = bots.iter().position(|listed| listed.id == bot.id);
+        let next = at.and_then(|at| {
+            bots.get(at + 1)
+                .or_else(|| at.checked_sub(1).and_then(|before| bots.get(before)))
+        });
+        let then = next.map(|next| Selection::Bot(next.id.clone()));
+        self.bot_removals
+            .insert(bot.id.clone(), (bot.name.clone(), then));
+        self.ask_bot(
+            "bot.remove",
+            serde_json::json!({"bot": bot.id}),
+            crate::bots::Then::Removed(bot.id.clone()),
+            bot.machine.clone(),
             cx,
         );
     }
@@ -10728,9 +10899,14 @@ impl Shell {
         if let Some(bot) = self.snapshot.bots.iter_mut().find(|bot| bot.id == id) {
             bot.show_work = shown;
         }
-        if let Some(menu) = self.bot_menus.get(id) {
+        if let Some((_, menu)) = self.bot_menus.get(id) {
             menu.update(cx, |menu, cx| {
                 menu.set_switch(&crate::bots::bot_work_entry_id(), shown, cx)
+            });
+        }
+        if let Some((_, menu)) = self.bot_row_menus.get(id) {
+            menu.update(cx, |menu, cx| {
+                menu.set_switch(&crate::bots::bot_row_work_entry_id(id), shown, cx)
             });
         }
         if let Some(page) = self.session_page.clone()
@@ -10765,7 +10941,8 @@ impl Shell {
                     && let Some(id) = made["bot"]["id"].as_str()
                 {
                     self.bot_to_open = Some(id.to_owned());
-                    toast(Toast::success("Bot made"), cx);
+                    let name = made["bot"]["name"].as_str().unwrap_or("The bot");
+                    toast(Toast::success(format!("{name} created.")), cx);
                     self.sync_bots(window, cx);
                 }
             }
@@ -10780,8 +10957,15 @@ impl Shell {
                     );
                 }
             }
-            crate::bots::Then::Set(_) => {
+            crate::bots::Then::Set(id) => {
                 let open = self.bot_settings.read(cx).is_open();
+                // Its name as it was saved: a rename says the new one.
+                let name = answer
+                    .as_ref()
+                    .ok()
+                    .and_then(|set| set["bot"]["name"].as_str().map(str::to_owned))
+                    .or_else(|| self.snapshot.bot(&id).map(|bot| bot.name.clone()))
+                    .unwrap_or_else(|| "The bot".to_owned());
                 self.bot_settings
                     .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
                 match refused {
@@ -10789,20 +10973,32 @@ impl Shell {
                         toast(Toast::failure("The bot was not changed").detail(why), cx)
                     }
                     Some(_) => {}
-                    None => toast(Toast::success("Bot saved"), cx),
+                    None => toast(Toast::success(format!("{name} saved.")), cx),
                 }
             }
             crate::bots::Then::Removed(id) => {
                 self.bot_settings
                     .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+                let asked = self.bot_removals.remove(&id);
                 if refused.is_none() {
-                    toast(Toast::success("Bot removed"), cx);
-                    // Its page gives way to the first project's.
+                    let (name, then) = asked.unwrap_or_else(|| ("The bot".to_owned(), None));
+                    toast(
+                        Toast::success(format!("{name} removed. Its sessions stay yours.")),
+                        cx,
+                    );
+                    // Its page gives way to the next bot's, else to the first project's.
                     if self.selected == Some(Selection::Bot(id.clone())) {
-                        let next = self.first_shown();
-                        self.show_next(next, window, cx);
+                        match then {
+                            Some(then) => self.open(then, window, cx),
+                            None => {
+                                let next = self.first_shown();
+                                self.show_next(next, window, cx);
+                            }
+                        }
                     }
                     self.bot_menus.remove(&id);
+                    self.bot_row_menus.remove(&id);
+                    self.bot_routines.remove(&id);
                 }
             }
             crate::bots::Then::Settings(id) => {
@@ -10901,6 +11097,24 @@ impl Shell {
                 {
                     self.bot_settings
                         .update(cx, |settings, cx| settings.set_routines(&listed, cx));
+                }
+            }
+            crate::bots::Then::Owned(id) => {
+                // The projects of the routines it owns, in the order listed: its menus count them.
+                if let Ok(listed) = answer
+                    && self.snapshot.bot(&id).is_some()
+                {
+                    let projects: Vec<String> = listed["routines"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|routine| routine["bot"]["id"].as_str() == Some(id.as_str()))
+                        .filter_map(|routine| routine["project"].as_str().map(str::to_owned))
+                        .collect();
+                    if self.bot_routines.get(&id) != Some(&projects) {
+                        self.bot_routines.insert(id, projects);
+                        self.mark_bots(cx);
+                    }
                 }
             }
             crate::bots::Then::Shown(id) => {

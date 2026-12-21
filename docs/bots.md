@@ -582,14 +582,25 @@ what waits for it waits there; it comes back by itself with its machine.
 
 ## In the window
 
-- A **"Bots" section heads the sidebar**, above the projects: one row per bot, its avatar and name
-  and its state (in a turn, at rest, offline); "New bot" at its end. It folds as the others do.
+- A **"Bots" section heads the sidebar**, above the projects. Its heading is the Projects heading
+  (`BOTS`, the same label), with a "+" at its right, New bot; it does not fold, as Projects does
+  not. While there is no bot, a quiet line under it says `No bot yet.`, which folds away when the
+  first comes. One row per bot, two lines: its avatar at 28 px (a face tuned for that size), its
+  name, then `{state} · N sessions`, the sessions it launched that are open (`idle · 2 sessions`,
+  the count left out at none), its mark on the right (a spinner while it works, the pulsing dot
+  while it needs the user, the dashed ring while its machine is off, nothing idle). A right click
+  on the row opens the same menu as its page's "⋯", from the same code (#2042).
+- **Its state** is said in the prototype's words, on its row and its page's header: `Working` (its
+  own turn, or a session it launched works), `Idle`, `Needs you` (a question or a held request of
+  its waits for the user, or a session it launched needs them), and `server is off` while its
+  machine is.
 - **New bot** asks a name, a look (a colour, an icon, a face, or a picture of the user's) and the role, an
   empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
   the machine it runs on, when the user has more than one that runs agents. A picture chosen is
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
-- **Its page is its conversation**: the header says its avatar, its name and its state; the
+- **Its page is its conversation**: the header says its avatar at 40 px, its name and its state,
+  then a Settings button and its "⋯"; the
   messages; the composer, whose placeholder is `Write to Ada…`. Before anything is said, the page
   says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
   them, and writes here when one lands or needs you.`), which folds away at the first message
@@ -605,28 +616,32 @@ what waits for it waits there; it comes back by itself with its machine.
   not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
   page (another machine's session by its id there), and is read whole.
-- **While its machine is off**, its header and its row say `server is off` with a dashed ring in
-  place of its dot, and a quiet line over its composer says `Ada runs on server, which is off: what
+- **While its machine is off**, its header and its row say `server is off` with a dashed ring for
+  its mark, and a quiet line over its composer says `Ada runs on server, which is off: what
   you write waits for it there.`; it unfolds as the machine goes off and folds away once it is
   back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
   22:14` where it was written, and reaches the bot once its machine is back, as a message to any
   session of that machine does (`docs/remote.md`, "Machines are one").
-- **Its "⋯"**: Settings… (name, role, mode, models, after how many days a task
+- **Its "⋯"** (and its row's menu): Settings… (name, role, mode, models, after how many days a task
   counts as not moving, scope, look, and the machine it
   runs on; its scope offers the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
   nothing of it is on its page), Tasks (its task history: each task done with its proof, each
-  dropped with its reason, the latest first, read from its machine), Memory (its own memory, read
+  dropped with its reason, the latest first, read from its machine), `Routines (n)` (how many
+  routines it owns: it opens the Routines of their project, showing its own with `Show all`; they
+  stay in its settings too), Memory (its own memory, read
   from its machine: the list and actions of a project's Memory tab, its entries alone), Show its
   work (a check that shows its work beside what it tells, "What the user sees"), Mark as
-  default, Remove bot… (the one confirmation, which says that its conversation, its settings and
-  its own memory go with it, and that what it noted in a project's memory and the sessions it
-  launched stay). No Stop, no Start. Save sends only what
-  changed.
+  default, and Remove bot…, the danger entry after a line (the one confirmation, which says that
+  its conversation, its settings and its own memory go with it, and that what it noted in a
+  project's memory and the sessions it launched stay). No Stop, no Start. Save sends only what
+  changed. What it does is said by a toast that names it: `Ada created.`, `Ada saved.`, `Ada
+  removed. Its sessions stay yours.`; after a removal the next bot's page opens, else the first
+  project's.
 - **Its scope in its settings**: "All projects", or, switched off, the projects it covers as
   chips, each of which can be removed: none is forced. The list unfolds when "All projects" is unticked and folds away when it is ticked.
 - **Its questions** are the real ask card in its conversation: its options, several questions,
   "Something else…". The bell gathers them with every other notification, grouped under the
-  bot's avatar and name, and a click opens its page; its row in the section says how many wait.
+  bot's avatar and name, and a click opens its page; its row and its header say `Needs you`.
 - **Its tasks on its page**: above the messages, the light list of its open tasks, one line each
   (its title, its state), its sessions folded under it (each with its state and its pull request,
   a link to its page, its whole title wrapped); past 240 px it scrolls in its own frame, never over
@@ -647,8 +662,9 @@ what waits for it waits there; it comes back by itself with its machine.
   `Created by Ada`; the line unfolds and fades in with the conversation, as every line of it does.
 - **Its page has no mode, model or compaction control**: they are its settings' business.
 - **A session it launches** has the same page as any session, in the sidebar among its project's.
-  Its only mark is the bot's avatar after its title on its row, which comes with the row and folds
-  away if the bot is removed; its header says nothing of who leads it, and its menus have no Detach.
+  Nothing marks it: no avatar on its row, which would read as if the bot were the one working
+  (#2042); who launched it stays in the session itself. Its header says nothing of who leads it,
+  and its menus have no Detach.
 - **The default bot opens at start**; with no bot, the window opens as it did.
 
 ## In the Usage tab

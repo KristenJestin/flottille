@@ -171,6 +171,9 @@ pub enum FaceSize {
     Tiny,
     /// 22 px, the main size: a row of a list.
     Small,
+    /// 28 px, a bot's row of the sidebar (#2042): the features of 22 px, its strokes and its
+    /// glint fitted to 28.
+    Row,
     /// 40 px: a second glint.
     Medium,
     /// 128 px: a page's header.
@@ -183,6 +186,7 @@ impl FaceSize {
             Self::Mini => 14.,
             Self::Tiny => 16.,
             Self::Small => 22.,
+            Self::Row => 28.,
             Self::Medium => 40.,
             Self::Large => 128.,
         }

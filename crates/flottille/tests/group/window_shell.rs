@@ -35,6 +35,8 @@ mod window_bot_face;
 mod window_bot_sessions;
 #[path = "../window_bots.rs"]
 mod window_bots;
+#[path = "../window_bots_section.rs"]
+mod window_bots_section;
 #[path = "../window_centre.rs"]
 mod window_centre;
 #[path = "../window_clicks.rs"]

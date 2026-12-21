@@ -51,6 +51,8 @@ pub struct Routine {
     pub edited_by: Option<String>,
     /// The bot that owns it, by its name; none for the user's own.
     pub bot: Option<String>,
+    /// The id of the bot that owns it.
+    pub bot_id: Option<String>,
 }
 
 /// The event a routine runs on: its kind, and the fields of its kind (`docs/protocol.md`).
@@ -439,6 +441,7 @@ impl Routine {
             bot: value["bot"]["id"]
                 .as_str()
                 .map(|id| plain(&value["bot"]["name"]).unwrap_or_else(|| format!("bot {id}"))),
+            bot_id: value["bot"]["id"].as_str().map(str::to_owned),
         })
     }
 
