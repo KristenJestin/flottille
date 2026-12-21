@@ -665,3 +665,32 @@ fn every_constant_of_the_model_is_in_the_fixture() {
     }
     assert!(seen > 70, "{seen}");
 }
+
+#[test]
+fn the_windows_expressions_are_the_cores() {
+    assert_eq!(
+        Expression::ALL.map(Expression::name),
+        flottille_core::bot::FACE_EXPRESSIONS,
+        "the window's expressions, in the core's order"
+    );
+}
+
+/// `docs/reference/face.md` says what each kind of line of the fixture is: an outside client
+/// ports the face from it, against the fixture of its version.
+#[test]
+fn every_line_kind_of_the_fixture_is_documented() {
+    let doc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/face.md");
+    let doc = std::fs::read_to_string(&doc).unwrap_or_else(|e| panic!("{}: {e}", doc.display()));
+    let made = made();
+    let kinds: std::collections::BTreeSet<&str> = made
+        .lines()
+        .map(|line| line.split(' ').next().unwrap_or(""))
+        .collect();
+    assert!(kinds.len() >= 6, "{kinds:?}");
+    for kind in kinds {
+        assert!(
+            doc.contains(&format!("| `{kind}` |")),
+            "docs/reference/face.md does not document the lines of kind `{kind}` of {FIXTURE}"
+        );
+    }
+}

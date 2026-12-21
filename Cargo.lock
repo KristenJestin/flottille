@@ -2606,6 +2606,7 @@ dependencies = [
  "markdown",
  "merman",
  "merman-render",
+ "resvg 0.46.0",
  "serde_json",
  "syn 2.0.119",
  "tempfile",
