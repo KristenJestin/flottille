@@ -550,6 +550,15 @@ pub fn covers(daemon: &Daemon, caller: &str, project: &str) -> bool {
     scope_of(daemon, caller).is_some_and(|scope| scope.covers(project))
 }
 
+/// The projects the bot `caller` covers, every one known for a scope of all; none for a session.
+pub fn covered(daemon: &Daemon, caller: &str) -> Vec<String> {
+    match scope_of(daemon, caller) {
+        Some(Scope::All) => known_projects(daemon),
+        Some(Scope::Projects(projects)) => projects,
+        None => Vec::new(),
+    }
+}
+
 /// The scope of the bot `caller`, as its calls to another machine carry it; `None` for a session.
 pub fn carried(daemon: &Daemon, caller: &str) -> Option<flottille_link::BotScope> {
     let bot = of_record(daemon, caller)?;

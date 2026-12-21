@@ -2883,20 +2883,27 @@ agent never drives the user's desktop through a program (`run` has no graphical 
   address or a pull request).
 - **What may be shown**: an `http` or `https` URL with a host (no `file:`, `javascript:`, `ftp:`,
   `mailto:`; at most 2,000 characters; one that holds what the masking takes for a secret is
-  refused), or a file inside the agent's place, its workspace or checkout, where it really leads
-  once `..` and links are followed: a path outside is refused saying so (`refused: … is not inside
-  your place …; nothing was shown`). A shown file is only ever a document, since the system's
-  default handler runs a program it is given and an agent writes files in its place: it is a
-  regular file (no folder, device, fifo or socket), with no execute bit at all (owner, group or
-  others), and its extension, compared without case, is none a desktop runs or installs
-  (`.desktop`, `.sh`, `.bash`, `.zsh`, `.fish`, `.py`, `.pl`, `.rb`, `.js`, `.AppImage`, `.run`,
-  `.bin`, `.jar`, `.exe`, `.msi`, `.bat`, `.cmd`, `.ps1`, `.command`, `.app`, `.deb`, `.rpm`,
-  `.flatpakref`, `.flatpak`, `.snap`, `.jnlp`, `.php`, `.lua`, `.vbs`, `.scr`, `.com`, `.lnk`, `.pkg`, `.dmg`). Each refusal says why (`refused: run.sh: a .sh file is one a desktop runs, and
-  opening it would run it; show_link shows a document, never a program`). The URL and the path are
-  exclusive, and a title is at most 120 characters. The tool's own address check is not `web
-  read`'s: a link is for the user's eyes, so `localhost` (a dev server) is allowed.
-- **The gate lets it through in every mode**, with no card: like a read it changes nothing, and
-  the user decides by clicking. A link that fails the checks above is refused in every mode.
+  refused), or any path the agent may read, a file or a folder, where it really leads once `..`
+  and links are followed (#2137): inside its place, its project, any workspace of the project,
+  and for a bot every project of its scope with its workspaces, or anywhere else on the machine.
+  A path is never refused for where it lies: what lies outside those folders is judged by the
+  gate as the agent's read of it would be (below). It must lead to a regular file or a folder
+  (`refused: …: it is not a file; nothing was shown` for what does not exist, a device, a fifo or
+  a socket). A folder opens in the file manager. **A click never runs a program**, since the
+  system's default handler runs one it is given and an agent writes files in its place: a file a
+  desktop would run, with an execute bit (owner, group or others) or an extension, compared
+  without case, that a desktop runs or installs (`.desktop`, `.sh`, `.bash`, `.zsh`, `.fish`,
+  `.py`, `.pl`, `.rb`, `.js`, `.AppImage`, `.run`, `.bin`, `.jar`, `.exe`, `.msi`, `.bat`, `.cmd`,
+  `.ps1`, `.command`, `.app`, `.deb`, `.rpm`, `.flatpakref`, `.flatpak`, `.snap`, `.jnlp`, `.php`,
+  `.lua`, `.vbs`, `.scr`, `.com`, `.lnk`, `.pkg`, `.dmg`), is shown, and its Open shows it
+  selected in its folder in the file manager instead (the desktop's `FileManager1`, `open -R` on
+  macOS, the folder alone when neither answers); the answer tells the agent so. The URL and the
+  path are exclusive, and a title is at most 120 characters. The tool's own address check is not
+  `web read`'s: a link is for the user's eyes, so `localhost` (a dev server) is allowed.
+- **The gate lets an address, and a path inside the folders above, through in every mode**, with
+  no card: like a read it changes nothing, and the user decides by clicking. A path outside them
+  is judged as an `fs_read` of it: a card in Ask, the judge in Auto, through in Full, a sensitive
+  place held as its read is. A link that fails the checks above is refused in every mode.
 - **In the window**: the links an agent shows one after the other, with nothing between them but
   its thoughts (one turn, consecutive calls), are **one** card in its conversation: `3 links`
   above one line each (title, host or path, **Open**); a single link is the same card without the
@@ -2933,9 +2940,9 @@ agent never drives the user's desktop through a program (`run` has no graphical 
   the window fetches nothing from the network. A picture that cannot be read (removed, too
   large, not a picture, made a program) keeps its plain line.
 - **Open checks the file again** right before it opens it, by the same rules, since it may have
-  changed between the call and the click: if it no longer passes (made executable, replaced by a
-  link or a folder, removed), nothing opens and a failure toast says why (`Not opened: it is
-  executable, and opening it would run it`). An address opens unchanged.
+  changed between the call and the click: a file made a program since shows in its folder,
+  selected, instead; one replaced by a link, or removed, opens nothing and a failure toast says
+  why (`Not opened: it is not a file`). An address opens unchanged.
 - **A picture cannot be masked.** Masking finds secrets in characters (`docs/design.md`), and a
   picture of a terminal or of an `.env` file shows them as pixels. This is accepted, as it is for
   a picture in the message (below): a picture is only ever a file of the agent's place, which the
@@ -2991,37 +2998,46 @@ link that opens the file, whatever machine the session runs on and whatever devi
 
 - **What is a path**: a `file://` address of this machine (`file:///…`, `file://localhost/…`,
   its `%xx` decoded) or an absolute path (`/…`, `~/…`), with an optional `:line` (`:12`, `:12:3`),
-  in a line of text or as a whole code span. A path in a block of code, a link or a picture, an
-  address of another host, a relative path: none is read. Nothing is guessed and nothing is
-  fetched.
+  in a line of text, as a whole code span, or as the destination of a Markdown link
+  (`[the mock-up](/w/design/mock-up.html)`, #2137). A path in a block of code, a picture or a
+  link's label, an address of another host, a relative path: none is read. Nothing is guessed and
+  nothing is fetched.
 - **When the message ends**, the daemon reads its paths with the parser the window's Markdown
   view uses (`flottille_core::written_paths`), on the blocking thread that checks its pictures,
   before the turn's end; at most 50 paths of a message are checked, the rest stay text. A path is
-  said only when it leads, once links and `..` are followed, inside the session's place: its own
-  folder, the project's folder or any workspace of the project. There it must be a folder, or a
-  file that passes the checks of `show_link` on a file (a regular file opened without following
-  a link, no execute bit, no extension a desktop runs). A file of secrets (`.env`, `.env.*`) and
-  anything through a `.git` folder are never offered, as written and where they lead, and
-  `agent.file` refuses them again. A path that leads nowhere or out of the
-  place says nothing and stays text: no event, no refusal. Each one is said in an
-  `agent.path_shown` event (`docs/events.md`), the file's place and never its bytes; a file written
-  several ways (`/w/a.html`, `file:///w/a.html`) is one event with every source.
+  checked as `show_link` checks one (above: a file or a folder, where it really leads once links
+  and `..` are followed, a program shown in its folder): inside the session's place, the project,
+  any workspace of the project, and for a bot every project of its scope, it is said; anywhere
+  else the gate's word on its read is needed, and a message asks none: it is said only when the
+  read would pass with no word (in Full, or what the gate lets through). A file of secrets
+  (`.env`, `.env.*`) and anything through a `.git` folder are never offered, as written and where
+  they lead, and `agent.file` refuses them again. A path written alone that leads nowhere or
+  that may not be shown says nothing and stays text: no event, no refusal. **A Markdown link is
+  never dead**: one that does not pass is said all the same, with why (`refused`), and a click
+  on it says so in a toast (`Not opened: ~/brief.md is outside what this agent may show`); the
+  agent shows it with `show_link`, which asks. Each one is said in an `agent.path_shown` event
+  (`docs/events.md`), the file's place and never its bytes; a file written several ways
+  (`/w/a.html`, `file:///w/a.html`) is one event with every source.
 - **Every client finds them again** in the message with the same reading, and makes a link of each
   source the daemon said, nothing else: the window and the phone alike. The text of a message is
   masked before it is recorded, so a secret in a path was masked before it was read.
 - **A click opens it** with the system's default handler, as a link opens: a file of this machine
-  after the checks Open makes, a folder in the file manager. A file of another machine opens
+  after the checks Open makes, a folder in the file manager, a program selected in its folder.
+  A link to a local path no event said (one still written, a relative path) opens nothing and
+  says why in a toast, as any link of the message that is no web address does. A file of another machine opens
   through the copy that machine sends with `agent.file`, named by the event (`docs/remote.md`, "A
   file an agent showed"), the very way a picture of it opens; an HTML file opens as it is, its
   sibling files (its CSS, its pictures) not fetched. A folder of another machine opens in that
-  machine's folder picker (the one adding a project uses, `project.folders`), listed there. The line a path names is not given to the handler, which takes none.
+  machine's folder picker (the one adding a project uses, `project.folders`), listed there, and
+  so does the folder of a program of it. The line a path names is not given to the handler, which takes none.
 - **In the window**, the link is drawn in the accent, a code span keeping its code font; its ink
   fades to the text's on hover (`HOVER`), it dims on press (`PRESS`), and while the copy of a file
   of another machine is fetched it fades to half its ink and back once the copy opens (`PANEL`).
   Only a piece of a reply that writes a path the daemon said is given the plugin of paths, and
   copying a link gives back what the agent wrote.
 - **On the phone**, the link is in the message too; a tap writes the copy into the app's cache
-  and hands it, read only, to the phone's handler for its type.
+  and hands it, read only, to the phone's handler for its type. A link that opens nothing there
+  (refused, a program, a folder, a path no event said) says why in a toast.
 
 ## An outside service's incident
 

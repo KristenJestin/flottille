@@ -62,26 +62,43 @@ fn check(meta: &std::fs::Metadata, path: &Path) -> Result<(), String> {
     if !meta.file_type().is_file() {
         return Err("it is not a file".into());
     }
+    match program(meta, path) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
+}
+
+/// Why the regular file at `path` is one a desktop would run rather than show: its execute bit,
+/// or an extension a desktop runs or installs; `None` for a document.
+pub fn program(meta: &std::fs::Metadata, path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o111 != 0 {
-            return Err("it is executable, and opening it would run it".into());
+            return Some("it is executable, and opening it would run it".into());
         }
     }
     let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase());
-    if let Some(extension) = extension.filter(|e| RUN_EXTENSIONS.contains(&e.as_str())) {
-        return Err(format!(
-            "a .{extension} file is one a desktop runs, and opening it would run it"
-        ));
-    }
-    Ok(())
+    extension
+        .filter(|e| RUN_EXTENSIONS.contains(&e.as_str()))
+        .map(|extension| {
+            format!("a .{extension} file is one a desktop runs, and opening it would run it")
+        })
 }
 
 /// The file at `path`, opened once to be read, on the checks of [`document`] made on the opened
 /// file itself: a link is not followed (so one put in its place after a check is refused, not
 /// read), and opening a fifo or a device never waits. The caller bounds what it reads.
 pub fn open_document(path: &Path) -> Result<std::fs::File, String> {
+    let file = open_regular(path)?;
+    let meta = file.metadata().map_err(|_| "it is not a file".to_owned())?;
+    check(&meta, path)?;
+    Ok(file)
+}
+
+/// The regular file at `path`, opened as [`open_document`] opens one, a program as well as a
+/// document: what tells one from the other is [`program`], on the file opened.
+pub fn open_regular(path: &Path) -> Result<std::fs::File, String> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -93,8 +110,41 @@ pub fn open_document(path: &Path) -> Result<std::fs::File, String> {
         .open(path)
         .map_err(|_| "it is not a file".to_owned())?;
     let meta = file.metadata().map_err(|_| "it is not a file".to_owned())?;
-    check(&meta, path)?;
+    if !meta.file_type().is_file() {
+        return Err("it is not a file".into());
+    }
     Ok(file)
+}
+
+/// What a click on something an agent showed does with it: a document or an address opens with
+/// the system's default handler, a folder opens in the file manager, and a program is never run:
+/// its folder opens with it selected (`docs/tools.md`, "Showing a link").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opening {
+    Open,
+    Folder,
+    /// A file a desktop would run, and why it is one.
+    Reveal(String),
+}
+
+/// What a click on `target` does, checked right before it: the path is taken as it is, a link
+/// not followed, so a file that became one opens nothing.
+pub fn opening(target: &str) -> Result<Opening, String> {
+    if target.starts_with("https://") || target.starts_with("http://") {
+        return Ok(Opening::Open);
+    }
+    let path = Path::new(target);
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "it is not a file".to_owned())?;
+    if meta.is_dir() {
+        return Ok(Opening::Folder);
+    }
+    if !meta.file_type().is_file() {
+        return Err("it is not a file".into());
+    }
+    Ok(match program(&meta, path) {
+        Some(why) => Opening::Reveal(why),
+        None => Opening::Open,
+    })
 }
 
 /// Whether what a shown link opens may be opened: an http(s) address, or a document.
@@ -165,5 +215,36 @@ mod tests {
         let script = folder.path().join("run.sh");
         std::fs::write(&script, "x").unwrap();
         assert!(open_document(&script).unwrap_err().contains(".sh"));
+    }
+}
+
+#[cfg(test)]
+mod opening {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+
+    #[test]
+    fn a_click_opens_a_document_and_a_folder_and_reveals_a_program() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name).display().to_string();
+        std::fs::write(at("report.html"), "<p>").unwrap();
+        std::fs::write(at("build.sh"), "x").unwrap();
+        std::fs::write(at("tool"), "x").unwrap();
+        std::fs::set_permissions(at("tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir(at("docs")).unwrap();
+        symlink(at("report.html"), at("linked.html")).unwrap();
+
+        assert_eq!(opening(&at("report.html")), Ok(Opening::Open));
+        assert_eq!(opening("https://example.org"), Ok(Opening::Open));
+        assert_eq!(opening(&at("docs")), Ok(Opening::Folder));
+        assert!(
+            matches!(opening(&at("build.sh")), Ok(Opening::Reveal(why)) if why.contains(".sh"))
+        );
+        assert!(
+            matches!(opening(&at("tool")), Ok(Opening::Reveal(why)) if why.contains("executable"))
+        );
+        assert!(opening(&at("linked.html")).is_err(), "no link is followed");
+        assert!(opening(&at("gone.html")).is_err());
     }
 }

@@ -781,8 +781,9 @@ const SERVED: [Definition; 43] = [
             address. An API: read with entry (a vault entry's name: Flottille signs in on its \
             host, you never see the secret), method, body, headers: the status, type and body \
             as they came; a write is judged. show_link {url or path, title?}: puts a link in \
-            front of the user, who opens it with a click (an http(s) URL, or a file of your \
-            place); use it instead of xdg-open, open or start, which show nothing here.",
+            front of the user, who opens it with a click (an http(s) URL, or a file or a \
+            folder you may read); use it instead of xdg-open, open or start, which show nothing \
+            here.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -797,7 +798,7 @@ const SERVED: [Definition; 43] = [
                 "body": {"type": "string", "description": "read: what POST, PUT, PATCH or DELETE sends (JSON as a string)."},
                 "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "read: your own; never Authorization, Cookie nor Proxy-Authorization."},
                 "auth": {"type": "string", "enum": ["basic", "bearer"], "description": "read: how entry signs in, when the guess is wrong."},
-                "path": {"type": "string", "description": "show_link: a file inside your place."},
+                "path": {"type": "string", "description": "show_link: a file or a folder you may read."},
                 "title": {"type": "string", "description": "show_link: a few words naming the link."}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -4003,7 +4004,7 @@ fn verdict_of(
         return verdict;
     }
     if tool == "web" && crate::show::is(args) {
-        return crate::show::verdict(&grant.place, args);
+        return crate::show::verdict(daemon, grant, args);
     }
     // A finding about Flottille itself changes nothing: harmless in every mode.
     if tool == "services" && crate::findings::is(args) {
@@ -4203,6 +4204,14 @@ fn launch_elsewhere_verdict(
         }
         (_, verdict) => verdict,
     }
+}
+
+/// The gate's verdict on a read of `path` by `grant`: what showing it is judged as
+/// (`crate::show`), the user's exceptions lifted as on the read itself.
+pub(crate) fn read_verdict(daemon: &Daemon, grant: &Grant, path: &str) -> gate::Verdict {
+    let args = json!({"path": path});
+    let verdict = classified(daemon, grant, "fs_read", &args);
+    crate::exceptions::lifted(daemon, grant, "fs_read", &args, verdict)
 }
 
 fn classified(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> gate::Verdict {

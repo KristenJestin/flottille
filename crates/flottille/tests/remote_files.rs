@@ -418,3 +418,65 @@ fn a_file_that_is_a_hard_link_or_another_file_than_the_one_shown_is_not_served()
     );
     assert!(!answer.to_string().contains("either"), "{answer}");
 }
+
+#[test]
+fn a_bot_s_file_link_opens_on_another_machine_as_a_shown_file() {
+    let (_hub, pc, server, _agent) = machines();
+    // The project `site` of the server, with a mock-up, in the scope of its bot Ada.
+    let site = server.user.path("work/site");
+    server.user.git_init(&site);
+    std::fs::write(site.join("README.md"), "site\n").unwrap();
+    server.user.git(&site, &["add", "."]);
+    server
+        .user
+        .git(&site, &["commit", "--quiet", "-m", "start"]);
+    server
+        .user
+        .call("project.add", json!({"folder": site, "name": "site"}))
+        .unwrap();
+    std::fs::write(site.join("mock-up.html"), "<p>mock-up</p>").unwrap();
+    let mut turns = script();
+    turns["turns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"when": "SHOW THE MOCK-UP",
+        "do": [{"say": format!("Here is [the mock-up]({}/mock-up.html).", site.display())}]}));
+    server.user.fake_script(turns);
+    let bot = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "auto"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server
+        .user
+        .call("bot.set", json!({"bot": bot, "scope": ["site"]}))
+        .unwrap();
+    server
+        .user
+        .call(
+            "bot.send",
+            json!({"bot": bot, "message": "SHOW THE MOCK-UP"}),
+        )
+        .unwrap();
+
+    let deadline = Instant::now() + WAIT;
+    let said = loop {
+        if let Some(event) = events(&server).into_iter().find(|event| {
+            event["name"] == "agent.path_shown" && event["data"]["agent"] == bot.as_str()
+        }) {
+            break event;
+        }
+        assert!(Instant::now() < deadline, "the bot's link was never said");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(said["data"]["kind"], "file", "{said}");
+
+    // The very path a file of its message takes from another machine: `agent.file`.
+    let answer = ask(&pc, json!({"agent": bot, "shown": said["seq"]}));
+    assert_eq!(bytes_of(&answer), b"<p>mock-up</p>", "{answer}");
+}

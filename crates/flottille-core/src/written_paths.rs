@@ -19,6 +19,9 @@ pub struct Written {
     pub path: String,
     /// The line it points at, when it says one (`:12`).
     pub line: Option<u32>,
+    /// For a Markdown link to a path (`[the mock-up](/w/a.html)`), what of the text is its label,
+    /// as written; `None` for a path written alone. Its `range` is then the link whole.
+    pub label: Option<Range<usize>>,
 }
 
 /// What the kit's Markdown view parses a reply with: the paths found are in the nodes it draws.
@@ -29,8 +32,8 @@ fn parse_options() -> markdown::ParseOptions {
     options
 }
 
-/// The paths `text` writes, in their order: in its lines of text and its code spans, never in a
-/// block of code, a link or a picture.
+/// The paths `text` writes, in their order: in its lines of text, its code spans and as the
+/// destination of its Markdown links, never in a block of code, a picture or a link's label.
 pub fn written(text: &str) -> Vec<Written> {
     use markdown::mdast::Node;
     fn walk(node: &Node, text: &str, found: &mut Vec<Written>) {
@@ -38,8 +41,28 @@ pub fn written(text: &str) -> Vec<Written> {
             .position()
             .map(|position| position.start.offset..position.end.offset);
         match node {
-            Node::Link(_)
-            | Node::LinkReference(_)
+            Node::Link(link) => {
+                if let Some(range) = span
+                    && let Some((path, line)) = named(link.url.trim())
+                {
+                    let label = match (link.children.first(), link.children.last()) {
+                        (Some(first), Some(last)) => first
+                            .position()
+                            .zip(last.position())
+                            .map(|(first, last)| first.start.offset..last.end.offset),
+                        _ => Some(range.start + 1..range.start + 1),
+                    };
+                    found.push(Written {
+                        range,
+                        code: false,
+                        source: link.url.trim().to_owned(),
+                        path,
+                        line,
+                        label,
+                    });
+                }
+            }
+            Node::LinkReference(_)
             | Node::Image(_)
             | Node::ImageReference(_)
             | Node::Code(_)
@@ -55,6 +78,7 @@ pub fn written(text: &str) -> Vec<Written> {
                         source: code.value.trim().to_owned(),
                         path,
                         line,
+                        label: None,
                     });
                 }
             }
@@ -109,6 +133,7 @@ fn in_line(source: &str, at: usize, found: &mut Vec<Written>) {
             source: token.to_owned(),
             path,
             line,
+            label: None,
         });
     }
 }
@@ -201,6 +226,7 @@ mod tests {
     fn paths(text: &str) -> Vec<(String, Option<u32>, bool)> {
         written(text)
             .into_iter()
+            .filter(|w| w.label.is_none())
             .map(|w| {
                 assert_eq!(
                     if w.code {
@@ -306,6 +332,49 @@ mod tests {
                 .is_empty()
         );
         assert!(paths("```\n/w/in/a/block.md\n```").is_empty());
-        assert!(paths("[the report](/w/out/report.html) ![shot](/w/shot.png)").is_empty());
+        assert!(paths("![shot](/w/shot.png) [a page](https://example.org)").is_empty());
+        assert!(
+            written("[the site](relative/a.md) [/w/in/label.md](https://example.org)").is_empty()
+        );
+    }
+
+    #[test]
+    fn a_markdown_link_to_a_path_is_a_path_with_its_label() {
+        let text = "See [the *mock-up*](/w/out/mock-up.html), [notes](<file:///w/my%20notes.md:4>) \
+                    and [](~/logos).";
+        let found = written(text);
+        let said: Vec<_> = found
+            .iter()
+            .map(|w| {
+                (
+                    w.source.as_str(),
+                    w.path.as_str(),
+                    w.line,
+                    &text[w.label.clone().unwrap()],
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "/w/out/mock-up.html",
+                    "/w/out/mock-up.html",
+                    None,
+                    "the *mock-up*"
+                ),
+                (
+                    "file:///w/my%20notes.md:4",
+                    "/w/my notes.md",
+                    Some(4),
+                    "notes"
+                ),
+                ("~/logos", "~/logos", None, ""),
+            ]
+        );
+        assert_eq!(
+            &text[found[0].range.clone()],
+            "[the *mock-up*](/w/out/mock-up.html)"
+        );
     }
 }
