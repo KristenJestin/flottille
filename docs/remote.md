@@ -2102,7 +2102,10 @@ never told, and with no session to the hub nothing is told and nothing is kept f
   refused, on both sides: no title, excerpt, path or command can ride in it. The hub takes it from a
   runner's machine only (`only a runner's machine tells the phones`, otherwise) and keeps it, in
   memory, for the sessions to come (#1817): the newest 256, each a day at most, a `dismissed` taking
-  the place of the notice it dismisses (the same machine and `notification`).
+  the place of the notice it dismisses (the same machine and `notification`). A bot's message
+  (`told`) is told as a `report`, which it rings as (a kind a hub of before it does not know would
+  end the runner's session to it), and a bot's messages stand as one notice: its newest, the one
+  told before dismissed; the phone titles it with the bot's name.
 - **What the phone listens to** (#828): on its session to the hub, `{"notice": {"from": <the
   runner's machine key>, "notice": N}}`, `Pushed::Notice { from, notice }` in the core. The hub
   sends it to every open session of a member that asked for the notices (`{"kind": "about",
