@@ -4,7 +4,7 @@
 //! requests and the questions that wait for the user, and this device's role. The screens draw it
 //! as it is: they compute nothing of their own.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,6 +12,7 @@ use flottille_link::{Members, PeerState, PublicKey, Role};
 use flottille_protocol::prompt::{is_replay, sections};
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
+use flottille_protocol::work::{self, Row};
 
 use crate::tunnel::{TunnelEnd, TunnelView};
 use serde_json::Value;
@@ -337,6 +338,9 @@ pub struct Entry {
     /// The task a bot's `task` entry (its card, drawn from the task as it is now) or `dropped`
     /// entry (the line that says why, its `text`) is of; 0 for the rest.
     pub task: u64,
+    /// Whether it is a bot's work, which its page shows only with "Show its work" on: as the
+    /// window decides it (`flottille_protocol::work`). Never on a session's page.
+    pub work: bool,
 }
 
 /// A path of a file or a folder a message writes, which the machine of its session serves
@@ -1651,6 +1655,7 @@ impl View {
                         followed.events.values(),
                         !followed.info["parent"].is_null(),
                         &followed.children,
+                        followed.bot,
                     ),
                     children: followed.children.clone(),
                     runs: runs(followed.events.values()),
@@ -1926,14 +1931,18 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
 
 /// The entries of a conversation's events, oldest first: the pieces of one reply (or one thought)
 /// are one entry, and a prompt is one entry per delivery it holds (`child`: the page is a child's,
-/// whose brief is its parent's words). `children` names the children a report comes from.
+/// whose brief is its parent's words). `children` names the children a report comes from; `bot`
+/// marks a bot's work.
 fn entries<'a>(
     events: impl Iterator<Item = &'a Value>,
     child: bool,
     children: &[ChildView],
+    bot: bool,
 ) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut message: Option<String> = None;
+    // The entries of what a bot told the user (`agent.told`): its messages, never its work.
+    let mut told = HashSet::new();
     for event in events {
         let data = &event["data"];
         if event["name"] == "agent.prompted" {
@@ -1968,6 +1977,8 @@ fn entries<'a>(
         let (kind, piece) = match event["name"].as_str().unwrap_or_default() {
             "agent.user_message" => ("user", false),
             "agent.message" => ("agent", true),
+            // A message of a bot's to the user: its own entry, never a piece of the text around.
+            "agent.told" => ("agent", false),
             "agent.thought" => ("thought", true),
             // The card of the link is what the user sees of a `web` `show_link`, not the step.
             "agent.tool_call" if data["raw_input"]["action"] == "show_link" => continue,
@@ -1990,8 +2001,13 @@ fn entries<'a>(
         };
         let id = data["message_id"].as_str().map(str::to_owned);
         let goes_on = piece
-            && entries.last().is_some_and(|last| last.kind == kind)
+            && entries
+                .last()
+                .is_some_and(|last| last.kind == kind && !told.contains(&last.seq))
             && (id.is_none() || id == message);
+        if event["name"] == "agent.told" {
+            told.insert(event["seq"].as_u64().unwrap_or_default());
+        }
         match entries.last_mut() {
             Some(last) if goes_on => last.text.push_str(&text),
             _ => entries.push(Entry {
@@ -2016,11 +2032,35 @@ fn entries<'a>(
                     .as_u64()
                     .filter(|_| kind == "task" || kind == "dropped")
                     .unwrap_or_default(),
+                work: false,
             }),
         }
         message = if piece { id } else { None };
     }
+    if bot {
+        for entry in &mut entries {
+            entry.work = work::is_work(row(entry, &told));
+        }
+    }
     entries
+}
+
+/// What an entry is to the rule of a bot's work, which the window's rows follow too.
+fn row<'a>(entry: &'a Entry, told: &HashSet<u64>) -> Row<'a> {
+    match (entry.kind.as_str(), entry.delivery.as_str()) {
+        ("user", _) => Row::Message { user: true },
+        ("agent", _) => Row::Text {
+            told: told.contains(&entry.seq),
+        },
+        ("thought", _) => Row::Thought,
+        ("tool", _) => Row::Steps,
+        ("dropped", _) => Row::Notice(work::TASK),
+        ("delivery", "report") => Row::Report,
+        ("delivery", "message") => Row::Relayed,
+        ("delivery", "brief" | "started by") => Row::Message { user: false },
+        ("delivery", kind) => Row::Notice(kind),
+        _ => Row::Card,
+    }
 }
 
 /// The entries of one prompt, a delivery each, as the window draws them: the user's words (and a
@@ -2061,6 +2101,7 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
             summary,
             files: Vec::new(),
             task: 0,
+            work: false,
         };
         out.push(match kind.as_str() {
             "" | "user" => entry("user", body, "", String::new()),
@@ -2114,6 +2155,7 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
                 summary: String::new(),
                 files: Vec::new(),
                 task: 0,
+                work: false,
             }),
         }
     }
@@ -2447,7 +2489,7 @@ mod tests {
                 serde_json::json!({"text": format!("[flottille:subscription]\nNews of the pull request #12 of app:\n{news}")}),
             ),
         ];
-        let shown = entries(events.iter(), false, &[]);
+        let shown = entries(events.iter(), false, &[], false);
         let drawn: Vec<(&str, &str, &str, &str)> = shown
             .iter()
             .map(|entry| {
@@ -2498,7 +2540,7 @@ mod tests {
                 serde_json::json!({"text": "[flottille:session]\n\"Lead\" (agent 0123456789ac) wrote to this session:\n\nThe tests pass now."}),
             ),
         ];
-        let shown = entries(events.iter(), false, std::slice::from_ref(&child));
+        let shown = entries(events.iter(), false, std::slice::from_ref(&child), false);
         let drawn: Vec<(u64, &str, &str, &str)> = shown
             .iter()
             .map(|entry| {
@@ -2537,7 +2579,7 @@ mod tests {
             4,
             serde_json::json!({"text": "[flottille:brief]\nFix the timer"}),
         )];
-        let shown = entries(brief.iter(), true, &[]);
+        let shown = entries(brief.iter(), true, &[], false);
         assert_eq!(
             (
                 shown[0].kind.as_str(),
@@ -3814,6 +3856,134 @@ mod tests {
                 "data": {"bot": bot("b1", "Ada", "at_rest", 10)}}),
         );
         assert!(!view.state().bots[0].show_work);
+    }
+
+    /// A bot's page, followed, with `events` as its machine gives them.
+    fn bot_page(events: Value) -> ConversationView {
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.follow("server", "b1");
+        view.shown(
+            "server",
+            "b1",
+            &serde_json::json!({"agent": {"id": "b1", "title": "", "parent": null,
+                "state": "idle"}, "events": events, "more": false}),
+        );
+        view.state().conversation.unwrap()
+    }
+
+    /// What a bot did in one conversation: each kind of row the window hides or keeps.
+    fn a_bot_s_day() -> Value {
+        use serde_json::json;
+        let at = |seq: u64, name: &str, data: Value| json!({"name": name, "seq": seq, "at": seq, "data": data});
+        let prompted = |seq: u64, kind: &str, body: &str| {
+            at(
+                seq,
+                "agent.prompted",
+                json!({"text": format!("[flottille:{kind}]\n{body}")}),
+            )
+        };
+        let told =
+            |seq: u64, text: &str| at(seq, "agent.told", json!({"agent": "b1", "text": text}));
+        json!([
+            prompted(1, "user", "Ship the export"),
+            at(
+                2,
+                "agent.thought",
+                json!({"text": "The user wants the export."})
+            ),
+            at(
+                3,
+                "agent.tool_call",
+                json!({"title": "tell", "call_id": "c1"})
+            ),
+            told(4, "On it."),
+            at(5, "agent.message", json!({"text": "Launching a session."})),
+            at(
+                6,
+                "bot.task_card",
+                json!({"agent": "b1", "task": 2, "title": "Add the export"})
+            ),
+            prompted(
+                7,
+                "subscription",
+                "News of the pull request #12 of app:\nChecks ended."
+            ),
+            prompted(
+                8,
+                "child-report",
+                "Your session \"Export\" (agent s1) reported:\n\nDone."
+            ),
+            prompted(9, "session", "Session \"Docs\" wrote:\nRead the guide."),
+            prompted(10, "memory", "What you remember:\n- the export is CSV"),
+            at(
+                11,
+                "agent.link_shown",
+                json!({"kind": "url", "title": "Pull request",
+                "target": "https://example.org/pull/12"})
+            ),
+            at(
+                12,
+                "bot.task_dropped",
+                json!({"agent": "b1", "task": 2,
+                "line": "Dropped \"Add the export\": a duplicate"})
+            ),
+            told(13, "Merged."),
+        ])
+    }
+
+    #[test]
+    fn a_bot_s_page_marks_its_work_as_the_window_does() {
+        let page = bot_page(a_bot_s_day());
+        let marked: Vec<(&str, &str, bool)> = page
+            .entries
+            .iter()
+            .map(|entry| (entry.kind.as_str(), entry.text.as_str(), entry.work))
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                ("user", "Ship the export", false),
+                ("thought", "The user wants the export.", true),
+                ("tool", "tell", true),
+                ("agent", "On it.", false),
+                ("agent", "Launching a session.", true),
+                ("task", "Add the export", false),
+                (
+                    "delivery",
+                    "News of the pull request #12 of app:\nChecks ended.",
+                    true
+                ),
+                (
+                    "delivery",
+                    "Your session \"Export\" (agent s1) reported:\n\nDone.",
+                    true
+                ),
+                ("delivery", "Read the guide.", true),
+                ("delivery", "What you remember:\n- the export is CSV", false),
+                ("link", "Pull request", false),
+                ("dropped", "Dropped \"Add the export\": a duplicate", false),
+                ("agent", "Merged.", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_s_page_has_no_work() {
+        let mut view = linked_to(&["server"]);
+        view.follow("server", "a1");
+        view.shown(
+            "server",
+            "a1",
+            &serde_json::json!({"agent": {"id": "a1", "title": "Login", "parent": null,
+                "state": "idle"}, "events": a_bot_s_day(), "more": false}),
+        );
+        let page = view.state().conversation.unwrap();
+        assert!(!page.bot);
+        assert!(page.entries.iter().all(|entry| !entry.work));
     }
 
     #[test]

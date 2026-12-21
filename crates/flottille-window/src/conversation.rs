@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use flottille_core::question;
 use flottille_protocol::Event;
+use flottille_protocol::work::{self, Row};
 use serde_json::Value;
 
 use crate::runs::CommandRow;
@@ -798,10 +799,10 @@ pub fn in_sight(block: &Block) -> bool {
 }
 
 /// The kind of the line that says a bot dropped one of its tasks, and why.
-pub const TASK_KIND: &str = "task";
+pub const TASK_KIND: &str = work::TASK;
 
 /// The kind of the line that says, once, which bot created this one: `Created by Ada`.
-pub const CREATED_KIND: &str = "created";
+pub const CREATED_KIND: &str = work::CREATED;
 
 /// The kind of the line that says a call was refused for want of the project's Jira API vault entry,
 /// with the button that opens its Settings at Tracker.
@@ -855,13 +856,13 @@ pub fn browser_shown_text(data: &Value) -> String {
 
 /// The kind of the line that says the session runs on another model or effort than the one it
 /// was stored on: the agent no longer offers that one.
-pub const REPLACED_KIND: &str = "replaced";
+pub const REPLACED_KIND: &str = work::REPLACED;
 
 /// The kind of the line a compaction of the conversation is.
-pub const COMPACTED_KIND: &str = "compacted";
+pub const COMPACTED_KIND: &str = work::COMPACTED;
 
 /// The kind of the line that says a compaction of the conversation failed.
-pub const COMPACTION_FAILED_KIND: &str = "compaction failed";
+pub const COMPACTION_FAILED_KIND: &str = work::COMPACTION_FAILED;
 
 /// A compaction's line, then the summary Flottille's compactor wrote: `Conversation compacted ·
 /// 150k → 9k tokens`. One by the agent's own CLI has no summary to show.
@@ -1330,35 +1331,25 @@ impl Conversation {
     /// Whether the block `at` is a bot's work, which its page shows only when the user asks
     /// (`docs/bots.md`, "What the user sees"): everything but what it told, the user's messages,
     /// what waits for the user, its tasks' cards and Flottille's own lines (its memory's digest
-    /// among them). Never on a session's page.
+    /// among them). Never on a session's page. The rule is the phone's too ([`work::is_work`]).
     pub fn is_work(&self, at: usize) -> bool {
         if !self.bot {
             return false;
         }
-        match &self.blocks[at] {
-            Block::Text { .. } => !self.told.contains(&self.seqs[at]),
-            Block::Message { from, .. } => from != USER,
-            Block::Notice { kind, .. } => !matches!(
-                kind.as_str(),
-                "failed"
-                    | "ended"
-                    | "resumed"
-                    | REPLACED_KIND
-                    | COMPACTED_KIND
-                    | COMPACTION_FAILED_KIND
-                    | TASK_KIND
-                    | CREATED_KIND
-                    // What it remembers, beside its first message.
-                    | MEMORY_KIND
-            ),
-            Block::Relayed { .. }
-            | Block::Thought { .. }
-            | Block::Steps { .. }
-            | Block::SubAgents
-            | Block::Report { .. }
-            | Block::Diff { .. } => true,
-            _ => false,
-        }
+        work::is_work(match &self.blocks[at] {
+            Block::Text { .. } => Row::Text {
+                told: self.told.contains(&self.seqs[at]),
+            },
+            Block::Message { from, .. } => Row::Message { user: from == USER },
+            Block::Notice { kind, .. } => Row::Notice(kind),
+            Block::Relayed { .. } => Row::Relayed,
+            Block::Thought { .. } => Row::Thought,
+            Block::Steps { .. } => Row::Steps,
+            Block::SubAgents => Row::Children,
+            Block::Report { .. } => Row::Report,
+            Block::Diff { .. } => Row::Diff,
+            _ => Row::Card,
+        })
     }
 
     /// Whether the block `at` stays in sight between the groups ([`in_sight`]): on a bot's page a
@@ -2857,7 +2848,7 @@ pub const WOKEN_BY_KIND: &str = "woken by";
 
 /// The kind of the digest of the memory a root is given (the daemon's `memory::digest::KIND`): a
 /// notice that folds what it was given under `Memory: 6 lines`.
-pub const MEMORY_KIND: &str = "memory";
+pub const MEMORY_KIND: &str = work::MEMORY;
 
 /// What a digest gave the agent, as the user reads it: inside its framing, unescaped.
 fn digest_given(body: &str) -> String {

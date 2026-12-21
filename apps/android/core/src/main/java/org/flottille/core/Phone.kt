@@ -63,6 +63,8 @@ data class Entry(
     val files: List<FileLink> = emptyList(),
     /** The task a bot's `task` entry (its card, drawn from the task as it is now) or `dropped` line is of; 0 for the rest. */
     val task: Long = 0,
+    /** A bot's work, as the window decides it: its page draws it only with "Show its work" on. */
+    val work: Boolean = false,
 )
 
 /**

@@ -7,6 +7,7 @@ pub mod models;
 pub mod prompt;
 pub mod routines;
 pub mod words;
+pub mod work;
 
 use std::collections::BTreeMap;
 
