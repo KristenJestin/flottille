@@ -1940,10 +1940,13 @@ fn started_with(
     agent: &Agent,
     mut woke: deliveries::Prompt,
 ) -> deliveries::Prompt {
+    // Given before what waits is taken: it supersedes one a failed turn left queued, which would
+    // otherwise go with the rest.
+    let notebook = crate::bots::notebook_given(daemon, agent);
     if let Some(more) = deliveries::pump_joining(daemon, &agent.id, &woke.images, None) {
         woke = woke.then(more);
     }
-    match crate::bots::notebook_given(daemon, agent) {
+    match notebook {
         Some(notebook) => notebook.then(woke),
         None => woke,
     }
@@ -3502,6 +3505,51 @@ mod tests {
         let notebook = started.text.find("</notebook>").unwrap();
         assert!(notebook < started.text.find("Hello.").unwrap());
         assert!(notebook < started.text.find("see [Image 1").unwrap());
+    }
+
+    #[test]
+    fn a_leftover_notebook_from_a_failed_turn_and_a_waiting_message_give_the_notebook_once_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, agent) = a_bot_with_its_notebook(dir.path(), "Waiting for #12.");
+        // Given back by a process whose turn failed, before it took it.
+        let leftover = flottille_core::approval::Delivery {
+            id: flottille_core::prompt::replay_id("notebook-b1-old"),
+            kind: crate::bots::NOTEBOOK_KIND.into(),
+            body: "<notebook>\nWaiting for #11.\n</notebook>".into(),
+            images: Vec::new(),
+            typed: None,
+            commands: Vec::new(),
+            ..a_users_message("leftover", "", "")
+        };
+        let message = a_users_message("user-during", "see [Image 1: a.png] here", "a.png");
+        daemon
+            .write(|store| {
+                store.deliver(&leftover)?;
+                Ok(((), store.deliver(&message)?))
+            })
+            .unwrap();
+
+        let started = started_with(&daemon, &agent, woken_by("Hello."));
+
+        let notebooks: Vec<&String> = started
+            .deliveries
+            .iter()
+            .filter(|id| id.starts_with("notebook-b1-"))
+            .collect();
+        assert_eq!(notebooks.len(), 1, "{:?}", started.deliveries);
+        assert!(started.deliveries[0].starts_with("notebook-b1-"));
+        assert_eq!(started.deliveries[1..], ["user-woke", "user-during"]);
+        assert_eq!(
+            started.text.matches("<notebook>").count(),
+            1,
+            "{}",
+            started.text
+        );
+        assert!(
+            started.text.contains("Waiting for #12."),
+            "{}",
+            started.text
+        );
     }
 
     #[test]
