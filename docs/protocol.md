@@ -3768,11 +3768,12 @@ result:
   window (`docs/bots.md`, "Its compaction"); 120000 until set.
 
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
-  a colour of the palette below; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
+  a colour of the palette below or any `#rrggbb`; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
   to an agent, or `{"face": {"head", "colour"}}`, a head of `squircle`, `dome`, `pill`, `circle`,
   `hexagon`, `tv`, `bean`, `egg`, `eared`, `cloud` in a colour of `grey`, `red`, `orange`,
-  `yellow`, `green`, `teal`, `blue`, `purple` (`invalid-params` otherwise), which the window draws
+  `yellow`, `green`, `teal`, `blue`, `purple` or any `#rrggbb` (`invalid-params` otherwise; a free
+  colour is drawn in the shade of `docs/reference/face.md`, "A free colour"), which the window draws
   as a face following the bot's state (`docs/bots.md`, "Its face"). Carried between machines as
   the others are.
 - `state`: `working` (a turn runs), `at_rest`, or `offline` (its process died or failed, or its
