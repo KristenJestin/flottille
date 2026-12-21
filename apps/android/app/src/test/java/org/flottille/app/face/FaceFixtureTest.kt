@@ -91,6 +91,7 @@ class FaceFixtureTest {
         put("EYE_INK", EYE_INK.toList())
         put("VIEW", VIEW.toList())
         put("NEUTRAL", NEUTRAL.toList())
+        put("FREE_LIGHTNESS", FREE_LIGHTNESS.toList())
         put("CLOSED_WEIGHT", CLOSED_WEIGHT)
         Glint.apply {
             put("AT", AT.toList()); put("RADIUS", RADIUS); put("OPACITY", OPACITY); put("FOLLOW", FOLLOW)
@@ -199,6 +200,33 @@ class FaceFixtureTest {
         }
     }
 
+    private fun rgbOf(hex: String): DoubleArray = hex.toLong(16).let { v -> doubleArrayOf(((v shr 16) and 0xff).toDouble(), ((v shr 8) and 0xff).toDouble(), (v and 0xff).toDouble()) }
+
+    @Test
+    fun a_free_colour_takes_the_windows_shade() {
+        val free = fixture.first { it.startsWith("f ") }.split(' ').drop(1)
+        assertTrue("the fixture's free colours", free.size >= 4)
+        for (said in free) {
+            val (hex, shade) = said.split(':')
+            val theirs = shade.split(',').map { it.toDouble() }
+            val ours = freeShade(rgbOf(hex))
+            theirs.zip(ours.toList()).forEachIndexed { i, (a, b) ->
+                assertTrue("#$hex, value $i: the window says $a, the phone $b", close(a, b, 1e-9))
+            }
+        }
+    }
+
+    @Test
+    fun a_bots_face_colour_is_a_name_or_any_hex() {
+        assertEquals("a name, its shade", shadeOf("teal"), faceShadeOf("teal"))
+        val free = freeShade(rgbOf("12ab34"))
+        val drawn = faceShadeOf("#12ab34")
+        listOf(drawn.red, drawn.green, drawn.blue).zip(free.toList()).forEach { (a, b) ->
+            assertTrue("$a for $b", abs(a * 255.0 - b) < 0.5)
+        }
+        assertEquals("not a colour: grey", shadeOf("grey"), faceShadeOf("#12ab3"))
+    }
+
     @Test
     fun every_number_of_the_phones_model_is_the_windows() {
         val kept = fixture.filter { it.startsWith("n ") }.associate { line ->
@@ -255,6 +283,7 @@ class FaceFixtureTest {
             life.set(expressionNamed(fields.getValue("to")), change, alive, false)
             fields["head2"]?.let { life.setHead(Head.of(it), change, false) }
             fields["colour2"]?.let { c -> life.setColour(c.split(',').map { it.toDouble() }.toDoubleArray(), change, false) }
+            fields["free2"]?.let { life.setColour(freeShade(rgbOf(it)), change, false) }
             fields["mouth2"]?.let { life.setMouth(it == "1", change, false) }
             val times = (0 until fine).map { change + it * 0.05 } + (0 until coarse).map { change + fine * 0.05 + it * 0.4 }
             times.forEachIndexed { k, t ->

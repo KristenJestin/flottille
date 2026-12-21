@@ -1013,6 +1013,32 @@ pub(crate) const EYE_INK: [f64; 3] = [17.0, 19.0, 24.0];
 /// box never cuts the head. The square sits low in it, the room above for the hop.
 pub(crate) const VIEW: [f64; 3] = [-2.85, -4.5, 37.7];
 pub(crate) const NEUTRAL: [f64; 3] = [138.0, 143.0, 152.0];
+
+/// The band a free colour's lightness (HSL's, 0 to 1) is held in, the palette's own: under it the
+/// near-black eyes would sink into the head, over it the white glints would. Every shade of the
+/// palette is within it, and, as they are, one shade serves every theme.
+pub(crate) const FREE_LIGHTNESS: [f64; 2] = [0.45, 0.72];
+
+/// The shade a face takes for a free colour `rgb` (`#rrggbb`, 0–255 sRGB), in every theme: its
+/// hue and saturation kept, its lightness held in [`FREE_LIGHTNESS`]. A colour already in the
+/// band is its own shade.
+pub(crate) fn free_shade(rgb: [f64; 3]) -> [f64; 3] {
+    let hi = rgb[0].max(rgb[1]).max(rgb[2]) / 255.0;
+    let lo = rgb[0].min(rgb[1]).min(rgb[2]) / 255.0;
+    let l = (hi + lo) / 2.0;
+    let to = l.clamp(FREE_LIGHTNESS[0], FREE_LIGHTNESS[1]);
+    if to == l {
+        return rgb;
+    }
+    // HSL's chroma is the saturation times this span: kept in proportion, the saturation stays.
+    let span = 1.0 - (2.0 * l - 1.0).abs();
+    let k = if span > 0.0 {
+        (1.0 - (2.0 * to - 1.0).abs()) / span
+    } else {
+        0.0
+    };
+    rgb.map(|v| (to + (v / 255.0 - l) * k) * 255.0)
+}
 /// The stroke of a closed eye.
 pub(crate) const CLOSED_WEIGHT: f64 = 1.7;
 
@@ -1625,5 +1651,44 @@ mod tests {
         );
         assert!((0..100).all(|i| fbm(i as f64 * 0.37, 3).abs() <= 1.0));
         assert_ne!(fbm(1.5, 3), fbm(1.5, 4), "a seed per face");
+    }
+
+    /// The lightness of `rgb` (0–255), HSL's.
+    fn lightness(rgb: [f64; 3]) -> f64 {
+        let (hi, lo) = (
+            rgb.iter().copied().fold(0.0, f64::max),
+            rgb.iter().copied().fold(255.0, f64::min),
+        );
+        (hi + lo) / 2.0 / 255.0
+    }
+
+    #[test]
+    fn a_free_colour_keeps_its_hue_with_its_lightness_in_the_palettes_band() {
+        let [lo, hi] = FREE_LIGHTNESS;
+        // The palette's shades are within the band: the rule leaves them as they are.
+        for (_, _, hex) in crate::machines::COLOURS {
+            let rgb = [(hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff].map(f64::from);
+            assert!((lo..=hi).contains(&lightness(rgb)), "{hex:06x}");
+            assert_eq!(free_shade(rgb), rgb, "{hex:06x}");
+        }
+        // Too dark: lifted to the band, the hue kept (green the strongest, red the weakest).
+        let dark = free_shade([10.0, 40.0, 20.0]);
+        assert!((lightness(dark) - lo).abs() < 1e-9, "{dark:?}");
+        assert!(dark[1] > dark[2] && dark[2] > dark[0], "{dark:?}");
+        // Too light: brought down to it.
+        let light = free_shade([230.0, 240.0, 255.0]);
+        assert!((lightness(light) - hi).abs() < 1e-9, "{light:?}");
+        assert!(light[2] > light[1] && light[1] > light[0], "{light:?}");
+        // Black and white: a grey at the band's ends.
+        let black = free_shade([0.0; 3]);
+        assert!(
+            black.iter().all(|v| (v - lo * 255.0).abs() < 1e-9),
+            "{black:?}"
+        );
+        let white = free_shade([255.0; 3]);
+        assert!(
+            white.iter().all(|v| (v - hi * 255.0).abs() < 1e-9),
+            "{white:?}"
+        );
     }
 }

@@ -322,6 +322,12 @@ fn rgb_of(colour: Hsla) -> Rgb {
     [c.r, c.g, c.b].map(|v| f64::from(v) * 255.0)
 }
 
+/// The shade a face takes for a free colour (`#rrggbb`), in every theme: its hue kept, its
+/// lightness held in the palette's band, so that its eyes and glints read on it.
+pub fn free_shade(colour: Hsla) -> Hsla {
+    hsla_of(model::free_shade(rgb_of(colour)), f64::from(colour.a))
+}
+
 fn hsla_of(rgb: Rgb, alpha: f64) -> Hsla {
     Hsla::from(Rgba {
         r: (rgb[0] / 255.0) as f32,
