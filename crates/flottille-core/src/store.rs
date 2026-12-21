@@ -1850,6 +1850,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE bots DROP COLUMN home;
 "#,
     ),
+    (
+        "bot_ceiling",
+        r#"
+    -- A bot compacts at a ceiling of its own (`docs/bots.md`, "Its compaction"): the size of its
+    -- context, in tokens, past which it compacts at rest, whatever its window.
+    ALTER TABLE bots ADD COLUMN ceiling INTEGER NOT NULL DEFAULT 120000;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

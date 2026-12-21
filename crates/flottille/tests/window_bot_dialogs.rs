@@ -635,6 +635,8 @@ fn nothing_in_the_settings_overlaps_the_routines_line_least_of_all(cx: &mut Test
             "bot-settings-helpers-model-model",
             "bot-settings-tasks-section-title",
             "bot-settings-stale-days",
+            "bot-settings-compaction-section-title",
+            "bot-settings-ceiling",
             "bot-settings-routines-section-title",
             "bot-settings-routines-none",
             "bot-settings-machine-section-title",
@@ -706,6 +708,48 @@ fn the_days_before_a_task_counts_as_not_moving_are_a_short_list(cx: &mut TestApp
     until(&shell, cx, "seven days kept", |_| {
         user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["stale_days"] == 7
     });
+}
+
+#[gpui_kit::test]
+fn the_bots_ceiling_is_chosen_in_its_settings(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    assert_eq!(
+        label(cx, "bot-settings-ceiling-field-label").as_deref(),
+        Some("Compacts past")
+    );
+    assert_eq!(
+        label(cx, "bot-settings-ceiling").as_deref(),
+        Some("120,000 tokens"),
+        "its default"
+    );
+    click(&shell, cx, "bot-settings-ceiling");
+    let offered: Vec<u64> = [20_000, 60_000, 80_000, 120_000, 150_000, 200_000, 400_000]
+        .into_iter()
+        .filter(|tokens| shown(cx, &format!("bot-settings-ceiling-{tokens}")))
+        .collect();
+    assert_eq!(offered, [20_000, 60_000, 80_000, 120_000, 200_000, 400_000]);
+    click(&shell, cx, "bot-settings-ceiling-200000");
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "the ceiling kept", |_| {
+        user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["ceiling"] == 200_000
+    });
+}
+
+#[gpui_kit::test]
+fn a_ceiling_set_elsewhere_is_shown_as_itself(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    user.call("bot.set", json!({"bot": id, "ceiling": 150_000}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    assert_eq!(
+        label(cx, "bot-settings-ceiling").as_deref(),
+        Some("150,000 tokens")
+    );
 }
 
 /// Focuses the field `search` of a picker of chips: the caret coming to it opens its menu.

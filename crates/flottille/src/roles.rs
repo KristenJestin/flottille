@@ -270,7 +270,22 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
 pub fn bot_instructions(rules: &Rules, about: &About, folder: &Path, role_text: &str) -> String {
     let env = std::env::vars_os().collect();
     let global = secrets::mask(rules.shared.trim(), &env);
-    let mut shared = BASE.trim_end().replace("{role}", BOT.name);
+    // What the gate holds and refuses on a command or a write, which a bot makes only at the
+    // margin: in the guides of the tools that make them, read with its first call of one.
+    let mut pointed = false;
+    let mut shared = BASE
+        .trim_end()
+        .replace("{role}", BOT.name)
+        .lines()
+        .filter_map(|line| {
+            if !GATE_DETAIL.iter().any(|start| line.starts_with(start)) {
+                return Some(line);
+            }
+            // The first of them gives way to the pointer, the others to nothing.
+            (!std::mem::replace(&mut pointed, true)).then_some(BOT_GATE_POINTER)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     if let Some(block) = about_block(about, &env) {
         shared.push_str(&format!("\n\n---\n\n{block}"));
     }
@@ -292,6 +307,26 @@ pub fn bot_instructions(rules: &Rules, about: &About, folder: &Path, role_text: 
         ));
     }
     text
+}
+
+/// The starts of the lines of [`BASE`] that say what the gate holds for the user every time and
+/// what it refuses: a bot reads them in [`gate_detail`] instead.
+const GATE_DETAIL: [&str; 2] = [
+    "- Base calls are always held for the user",
+    "- What is refused is a call that cannot be made as it is",
+];
+
+/// What a bot's instructions say in their place.
+const BOT_GATE_POINTER: &str = "- What the gate always holds for the user and what it refuses \
+    on a command or a file write is in the guide of `run`, `fs_write` and `fs_edit`, given with \
+    your first call of one.";
+
+/// The lines of [`BASE`] a bot is given with the guide of a tool that runs or writes.
+pub fn gate_detail() -> String {
+    BASE.lines()
+        .filter(|line| GATE_DETAIL.iter().any(|start| line.starts_with(start)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A bot's instructions with its notebook at their end, in its own part after the cache boundary:
@@ -386,6 +421,24 @@ mod tests {
         shared: crate::rules::DEFAULT.to_owned(),
         ..Rules::default()
     });
+
+    #[test]
+    fn a_bots_instructions_point_to_the_gate_detail_its_guides_hold() {
+        let folder = Path::new("/data/bots/b1");
+        let bot = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");
+        let detail = gate_detail();
+        assert!(detail.contains("Base calls are always held for the user"));
+        assert!(detail.contains("What is refused is a call that cannot be made as it is"));
+        for line in detail.lines() {
+            assert!(!bot.contains(line), "a bot carries {line}");
+        }
+        assert_eq!(bot.matches(BOT_GATE_POINTER).count(), 1, "{bot}");
+        // A session keeps them whole.
+        let session = instructions(&ROLES[1], &session(folder), &[]);
+        for line in detail.lines() {
+            assert!(session.contains(line));
+        }
+    }
 
     #[test]
     fn a_bots_fixed_part_is_before_the_boundary_and_its_role_after() {
