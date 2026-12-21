@@ -945,3 +945,28 @@ fn a_press_outside_the_conversation_takes_quote_away_once_released(cx: &mut Test
         "nothing quoted"
     );
 }
+
+#[gpui_kit::test]
+fn a_quick_click_on_quote_with_reduced_motion_puts_it_in_the_composer(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    drag_along(row(&page, cx, is_reply).unwrap(), cx);
+    assert!(has(QUOTE_ID, cx), "Quote shows by the selection");
+
+    // A tap: pressed and released within a frame or two.
+    let at = cx.update(|window, _| window.find(format!("{QUOTE_ID}-button")).bounds().center());
+    let none = Modifiers::default();
+    cx.simulate_mouse_move(at, None, none);
+    settle(cx);
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    settle(cx);
+
+    let quotes = quoted(&reply_of(&shell, &lead, cx), cx);
+    assert_eq!(quotes.len(), 1, "a chip in the composer");
+}
