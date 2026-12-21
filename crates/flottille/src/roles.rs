@@ -460,7 +460,8 @@ mod tests {
         let (before, _) = text.split_once(BOUNDARY).unwrap();
         assert!(
             before.contains(
-                "Reading is not work: read yourself what the user names and your projects' files."
+                "Reading is not work: read yourself what the user names and your projects' files \
+                 (`project`)."
             ),
             "{before}"
         );

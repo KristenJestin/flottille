@@ -133,6 +133,7 @@ const SERVED: [Definition; 43] = [
             json!({"type": "object", "properties": {
                 "path": {"type": "string", "description": "Relative to the place, or to the repository when given."},
                 "repository": {"type": "string", "description": "One of the project's repositories, by its path (\".\" is the project folder itself), never a folder inside one: that goes in path. Left out: the place's top."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope."},
                 "range": {"type": "object", "properties": {
                     "offset": {"type": "integer", "minimum": 0, "description": "The byte to start at; a page names the next one."},
                     "length": {"type": "integer", "minimum": 1, "maximum": files::READ_PAGE_BYTES}
@@ -155,6 +156,7 @@ const SERVED: [Definition; 43] = [
             json!({"type": "object", "properties": {
                 "path": {"type": "string", "description": "Relative to the place, or to the repository when given; \".\" for its top."},
                 "repository": {"type": "string", "description": "As fs_read's: a repository by its path, never a folder inside one."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope."},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 5}
             }, "required": ["path"], "additionalProperties": false})
         },
@@ -174,7 +176,8 @@ const SERVED: [Definition; 43] = [
                 "pattern": {"type": "string", "description": "The text to find."},
                 "repository": {"type": "string", "description": "One of the project's repositories, by its path (\".\" is the project folder itself), never a folder inside one: keep to a folder with glob (\"apps/front/**\"). Left out: the place's top."},
                 "glob": {"type": "string", "description": "Only the files it matches: on the name alone without a /, ** for any folders."},
-                "cursor": {"type": "string", "description": "The cursor a stopped search gave, path:line."}
+                "cursor": {"type": "string", "description": "The cursor a stopped search gave, path:line."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope."}
             }, "required": ["pattern"], "additionalProperties": false})
         },
     },
