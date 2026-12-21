@@ -234,6 +234,7 @@ struct Advance {
 
 /// The `test.*` methods: `test.advance` only when the daemon runs with `FLOTTILLE_TEST_CLOCK`
 /// set, so that a test sees minutes pass without waiting for them (`docs/agents.md`); `test.hold`
+/// and `test.deadlock`
 /// only in a test build run with `FLOTTILLE_TEST_HOLD` set, for the tests of a daemon that does
 /// not answer (`docs/reference/daemon.md`); `test.restart`, with the clock, a restart to update.
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Value, Failure> {
@@ -254,6 +255,14 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         // nothing else, not even an accept.
         eprintln!("flottille daemon: test.hold: the runtime is held");
         daemon.hold_store(Duration::from_millis(asked.ms));
+        return Ok(json!({}));
+    }
+    // A lock taken again by the thread that holds it: the daemon waits for itself.
+    if method == "test.deadlock"
+        && cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
+    {
+        daemon.deadlock();
         return Ok(json!({}));
     }
     // A request that waits without holding the runtime, as one on outside work does.

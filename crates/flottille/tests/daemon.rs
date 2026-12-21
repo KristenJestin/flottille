@@ -556,6 +556,31 @@ fn a_stuck_daemon_is_reported_by_its_watchdog() {
 }
 
 #[test]
+fn a_daemon_that_waits_for_a_lock_it_holds_is_ended_by_its_watchdog_and_starts_again() {
+    let user = User::with_fake_agent()
+        .with_env("FLOTTILLE_TEST_HOLD", "1")
+        .with_env("FLOTTILLE_WATCHDOG_MS", "500");
+    app(&user);
+    let pid = user.status()["pid"].as_u64().unwrap();
+    let (_, agent) = held_agent(&user);
+
+    // Its runtime's thread takes again a lock it holds: it never answers again.
+    let _stuck = ask(&user, "test.deadlock", 0);
+
+    within(20, "the daemon is gone", || gone(pid));
+    within(5, "its agent's process is gone", || gone(agent));
+    let log = log_of(&user);
+    assert!(log.contains("it waits for itself"), "{log}");
+    assert!(
+        log.contains("watchdog: a thread waits for a lock it holds: the daemon is ended"),
+        "{log}"
+    );
+    // The next command starts a new daemon.
+    let again = user.status()["pid"].as_u64().unwrap();
+    assert_ne!(again, pid);
+}
+
+#[test]
 fn a_request_that_waits_on_outside_work_is_not_said_stuck() {
     let user = User::new()
         .with_env("FLOTTILLE_TEST_HOLD", "1")

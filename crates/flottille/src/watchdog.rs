@@ -3,6 +3,7 @@
 //! locks held and waited for (`locks`), how long the runtime's thread has not run, the requests
 //! that wait. Once for each time it is stuck, then again once it answers.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -116,8 +117,9 @@ impl Watch {
     }
 }
 
-/// Starts the watchdog's thread, for the daemon's whole life.
-pub fn start(watch: &Arc<Watch>) -> std::io::Result<()> {
+/// Starts the watchdog's thread, for the daemon's whole life. `sessions` is `Paths::sessions`, to
+/// end the daemon with the processes it ran once it waits for itself.
+pub fn start(watch: &Arc<Watch>, sessions: PathBuf) -> std::io::Result<()> {
     let limit = limit();
     let runtime = tokio::runtime::Handle::current();
     let watch = watch.clone();
@@ -139,6 +141,17 @@ pub fn start(watch: &Arc<Watch>) -> std::io::Result<()> {
                         eprintln!("flottille daemon: watchdog: the daemon answers again");
                     }
                     None => {}
+                }
+                // Nothing frees a lock its holder waits for: the daemon is ended, so that the
+                // next command starts a new one.
+                if said && locks::waits_for_itself() {
+                    eprintln!(
+                        "flottille daemon: watchdog: a thread waits for a lock it holds: the \
+                         daemon is ended, with the processes it ran, so that it can be started \
+                         again"
+                    );
+                    crate::client::end_itself(sessions.clone());
+                    std::process::exit(1);
                 }
             }
         })

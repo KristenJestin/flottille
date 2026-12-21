@@ -879,6 +879,13 @@ impl Daemon {
         std::thread::sleep(held);
     }
 
+    /// Takes the store's lock again while it holds it, as the deadlock of #2102 did: for the
+    /// tests of the watchdog, which ends such a daemon.
+    pub fn deadlock(&self) {
+        let _store = self.events.lock().unwrap();
+        let _again = self.events.lock().unwrap();
+    }
+
     /// `hold_store`, saying on `holding` once the lock is held.
     pub fn hold_store_then(&self, held: Duration, holding: tokio::sync::oneshot::Sender<()>) {
         let _store = self.events.lock().unwrap();
@@ -955,7 +962,7 @@ async fn serve(
         tools.local_addr()?.port(),
         Some(bus),
     ));
-    watchdog::start(&daemon.watch)?;
+    watchdog::start(&daemon.watch, paths.sessions())?;
     // What came in chunks to a daemon that stopped waits for no message any more.
     crate::uploads::clear(&daemon);
     if let Some(key) = machine_key
