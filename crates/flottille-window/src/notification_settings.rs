@@ -11,7 +11,10 @@
 
 use std::collections::BTreeMap;
 
-use flottille_core::notification_settings::{DAYS, KINDS, label, may_be_off, next_morning};
+use flottille_core::notification_settings::{
+    DAYS, DEFAULT_SOUND, DESKTOP_SOUND, KINDS, NO_SOUND, SOUND_KINDS, SOUNDS, kind_of, label,
+    may_be_off, next_morning, sound_label,
+};
 use gpui_design_system::{
     CheckState, Checkbox, Field, Section, Segmented, Select, SelectOption, Skeleton, Switch, Toast,
     awaiting, changing, palette, presence, presence_of, space, toast,
@@ -33,6 +36,9 @@ pub const KINDS_SENTENCE: &str = "Ring: a notification of the desktop, or a toas
 /// What the Sound section says it does.
 pub const SOUND_HINT: &str =
     "A short sound when something rings. Quiet hours and Do not disturb mute it.";
+
+/// What a kind's own sound is until one is chosen.
+pub const SAME_SOUND: &str = "Same as the default";
 
 /// What the Quiet hours say they do.
 pub const QUIET_HINT: &str = "Inside the range nothing rings: everything goes to the bell, and \
@@ -61,6 +67,12 @@ pub struct Shown {
     pub kinds: BTreeMap<String, String>,
     pub sound_on: bool,
     pub volume: u64,
+    /// The sound of every kind that has none of its own.
+    pub choice: String,
+    /// The sound of each kind that has its own.
+    pub sound_own: BTreeMap<String, String>,
+    /// Whether the desktop has a sound of its own to play.
+    pub desktop_sounds: bool,
     /// Whether each kind rings with its sound.
     pub sound_kinds: BTreeMap<String, bool>,
     pub quiet_on: bool,
@@ -91,6 +103,12 @@ impl Shown {
             kinds: words(&value["kinds"]),
             sound_on: value["sound"]["on"] == true,
             volume: value["sound"]["volume"].as_u64().unwrap_or(100),
+            choice: value["sound"]["choice"]
+                .as_str()
+                .unwrap_or(DEFAULT_SOUND)
+                .to_owned(),
+            sound_own: words(&value["sound"]["own"]),
+            desktop_sounds: value["sound"]["desktop"] == true,
             sound_kinds: value["sound"]["kinds"]
                 .as_object()
                 .into_iter()
@@ -131,6 +149,28 @@ impl Shown {
     /// Whether a kind rings with its sound.
     pub fn sounds(&self, kind: &str) -> bool {
         self.sound_kinds.get(kind).copied().unwrap_or(true)
+    }
+
+    /// Whether a kind of `SOUND_KINDS` is ever heard: it rings, by default or in a project, and
+    /// with a sound. A bot's message rings and is silent with the reports.
+    fn heard(&self, kind: &str) -> bool {
+        let kind = kind_of(kind);
+        let rings = self.level(kind) == "ring"
+            || self
+                .projects
+                .values()
+                .any(|own| own.get(kind).is_some_and(|level| level == "ring"));
+        self.sound_on && self.sounds(kind) && rings
+    }
+
+    /// The sounds to choose from: Flottille's, and the desktop's own where it has one, or where
+    /// it is the one chosen (`current`).
+    fn sounds_for(&self, current: Option<&str>) -> Vec<&'static str> {
+        let mut sounds: Vec<&'static str> = SOUNDS.iter().map(|(name, _)| *name).collect();
+        if self.desktop_sounds || current == Some(DESKTOP_SOUND) {
+            sounds.push(DESKTOP_SOUND);
+        }
+        sounds
     }
 
     /// What the bell's panel says under Do not disturb.
@@ -279,6 +319,19 @@ impl NotificationSettings {
         self.write(json!({"sound": {"kinds": {kind: on}}}), cx);
     }
 
+    /// The sound of every kind that has none of its own, heard once.
+    pub fn set_sound(&mut self, sound: &str, cx: &mut Context<Self>) {
+        self.write(json!({"sound": {"choice": sound, "preview": true}}), cx);
+    }
+
+    /// The sound of a kind, or `default` for the one of every kind, heard once.
+    pub fn set_own_sound(&mut self, kind: &str, sound: &str, cx: &mut Context<Self>) {
+        self.write(
+            json!({"sound": {"own": {kind: sound}, "preview": true}}),
+            cx,
+        );
+    }
+
     pub fn set_quiet_on(&mut self, on: bool, cx: &mut Context<Self>) {
         self.write(json!({"quiet": {"on": on}}), cx);
     }
@@ -422,7 +475,28 @@ pub fn kinds_section(
         .child(waiting("kinds", view, card("kinds", cx).child(rows), cx))
 }
 
-/// The sound for every kind: on or off, and how loud.
+/// A select of sounds: `keys`, of which `chosen` is the one now, each said by its label.
+fn sound_select(
+    name: String,
+    keys: Vec<&'static str>,
+    chosen: Option<&str>,
+    on_choose: impl Fn(&'static str, &mut App) + 'static,
+) -> Select {
+    let options: Vec<_> = keys
+        .iter()
+        .map(|key| {
+            // What is no sound is `default`: a kind's, which follows the sound of every kind.
+            SelectOption::new(*key, sound_label(key).unwrap_or(SAME_SOUND))
+        })
+        .collect();
+    let at = chosen
+        .and_then(|chosen| keys.iter().position(|key| *key == chosen))
+        .unwrap_or(0);
+    Select::new(id(name), options, at).on_choose(move |index, _, cx| on_choose(keys[index], cx))
+}
+
+/// The sound for every kind: on or off, which one and how loud; then each kind's own, which folds
+/// away while the kind is never heard.
 pub fn sound_section(
     view: &NotificationSettings,
     this: WeakEntity<NotificationSettings>,
@@ -430,7 +504,20 @@ pub fn sound_section(
 ) -> Section {
     let mut body = card("sound", cx);
     if let Some(shown) = &view.shown {
-        let (on_switch, on_volume) = (this.clone(), this);
+        let (on_switch, on_volume, on_sound) = (this.clone(), this.clone(), this.clone());
+        let mut keys = shown.sounds_for(Some(&shown.choice));
+        keys.push(NO_SOUND);
+        let sound = sound_select(
+            "sound-choice".into(),
+            keys,
+            Some(&shown.choice),
+            move |sound, cx| {
+                on_sound
+                    .update(cx, |this, cx| this.set_sound(sound, cx))
+                    .ok();
+            },
+        )
+        .disabled(!shown.sound_on);
         let volumes = volumes(shown.volume);
         let options = volumes.iter().map(|volume| {
             SelectOption::new(
@@ -464,7 +551,36 @@ pub fn sound_section(
                             .ok();
                     }),
             )
-            .child(Field::new(id("volume-field"), "Volume", select));
+            .child(Field::new(id("sound-choice-field"), "Default sound", sound));
+        // The volume and what may fold away under it: a column without a gap, each with its own.
+        let mut last =
+            div()
+                .flex()
+                .flex_col()
+                .child(Field::new(id("volume-field"), "Volume", select));
+        for kind in SOUND_KINDS {
+            let own = shown.sound_own.get(*kind).map(String::as_str);
+            let mut keys = vec!["default"];
+            keys.extend(shown.sounds_for(own));
+            let this = this.clone();
+            let select = sound_select(format!("own-{kind}"), keys, own, move |sound, cx| {
+                this.update(cx, |this, cx| this.set_own_sound(kind, sound, cx))
+                    .ok();
+            });
+            last = last.child(
+                presence(
+                    id(format!("own-{kind}-block")),
+                    shown.heard(kind),
+                    Field::new(
+                        id(format!("own-{kind}-field")),
+                        format!("{} sound", label(kind)),
+                        select,
+                    ),
+                )
+                .space(space::MD),
+            );
+        }
+        body = body.child(last);
     }
     Section::new("notifications-sound", "Sound").child(waiting("sound", view, body, cx))
 }

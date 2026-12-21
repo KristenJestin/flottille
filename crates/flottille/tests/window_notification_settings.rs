@@ -6,9 +6,11 @@
 //! opens on a screen.
 
 use crate::common;
-use crate::window_notifications::{has, label, project, rect, settle, until, user, window};
+use crate::window_notifications::{
+    eventually, has, label, project, rect, session, settle, until, user, window,
+};
 
-use common::User;
+use common::{User, desktop};
 use flottille_core::notification_settings::{KINDS, label as kind_label};
 use flottille_window::Shell;
 use flottille_window::project_settings::ProjectSettingsPage;
@@ -251,6 +253,137 @@ fn a_choice_in_the_tab_is_the_daemon_s_and_the_tab_says_what_it_keeps(cx: &mut T
     // The file is the user's: what the window chose is in it.
     let text = std::fs::read_to_string(user.path("config/flottille/notifications.toml")).unwrap();
     assert!(text.contains("volume = 50"), "{text}");
+}
+
+#[gpui_kit::test]
+fn the_sound_select_lists_the_sounds_and_none(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_tab(&shell, cx);
+
+    assert_eq!(
+        label("notify-sound-choice-field-label", cx).as_deref(),
+        Some("Default sound")
+    );
+    assert_eq!(
+        label("notify-sound-choice", cx).as_deref(),
+        Some("Soft chime")
+    );
+    click("notify-sound-choice", cx);
+    for sound in ["soft-chime", "glass", "pop", "bell", "tick", "none"] {
+        assert!(has(format!("notify-sound-choice-{sound}"), cx), "{sound}");
+    }
+    // This desktop has no notification server: its own sound is not offered.
+    assert!(!has("notify-sound-choice-desktop", cx));
+}
+
+#[gpui_kit::test]
+fn choosing_a_sound_plays_it_once_at_the_set_volume_and_stores_it(cx: &mut TestAppContext) {
+    let user = user();
+    let played = desktop::with_fake_audio(&user);
+    let (shell, cx) = window(&user, cx);
+    let page = open_tab(&shell, cx);
+    click("notify-volume", cx);
+    click("notify-volume-50", cx);
+    until(&shell, cx, "the daemon keeps the volume", |_| {
+        settings_of(&user)["sound"]["volume"] == 50
+    });
+    assert!(desktop::played(&played).is_empty());
+
+    click("notify-sound-choice", cx);
+    click("notify-sound-choice-glass", cx);
+
+    until(&shell, cx, "the daemon keeps the sound", |_| {
+        settings_of(&user)["sound"]["choice"] == "glass"
+    });
+    eventually("it plays", || !desktop::played(&played).is_empty());
+    assert_eq!(desktop::played(&played), ["glass 0.5"]);
+    let view = page.read_with(cx, |p, _| p.notifications().clone());
+    until(&shell, cx, "the tab shows it", |cx| {
+        view.read_with(cx, |view, _| {
+            view.shown().is_some_and(|shown| shown.choice == "glass")
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_kind_given_its_own_sound_in_the_tab_rings_with_it(cx: &mut TestAppContext) {
+    let user = user();
+    let played = desktop::with_fake_audio(&user);
+    project(&user);
+    let (_, mcp) = session(&user, "hello");
+    let (shell, cx) = window(&user, cx);
+    open_tab(&shell, cx);
+    // Same as the default until one is chosen, for a bot's message too.
+    for kind in ["request", "told"] {
+        assert_eq!(
+            label(format!("notify-own-{kind}"), cx).as_deref(),
+            Some("Same as the default"),
+            "{kind}"
+        );
+    }
+
+    click("notify-own-request", cx);
+    click("notify-own-request-bell", cx);
+    until(&shell, cx, "the daemon keeps it", |_| {
+        settings_of(&user)["sound"]["own"]["request"] == "bell"
+    });
+    eventually("its preview", || desktop::played(&played) == ["bell"]);
+
+    mcp.call("fs_read", json!({"path": ".env"}));
+    eventually("the request rings with it", || {
+        desktop::played(&played) == ["bell", "bell"]
+    });
+}
+
+#[gpui_kit::test]
+fn a_kind_s_own_sound_folds_away_with_its_switch(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_tab(&shell, cx);
+    let open = rect("notify-own-failure-block", cx).size.height;
+
+    cx.update(|window, cx| window.click("notify-kind-failure-sound", cx));
+    until(&shell, cx, "the daemon keeps it off", |_| {
+        settings_of(&user)["sound"]["kinds"]["failure"] == false
+    });
+    // It is not gone at once: it folds.
+    until(&shell, cx, "it starts to fold", |cx| {
+        cx.executor().advance_clock(PANEL / 6);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        !has("notify-own-failure-block", cx)
+            || rect("notify-own-failure-block", cx).size.height < open
+    });
+    assert!(has("notify-own-failure-block", cx), "part of the way");
+    settle(cx);
+    assert!(!has("notify-own-failure", cx), "folded away");
+    assert!(has("notify-own-request", cx), "the others stay");
+}
+
+#[gpui_kit::test]
+fn a_kind_s_own_sound_is_offered_once_the_kind_rings(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user);
+    let (shell, cx) = window(&user, cx);
+    open_tab(&shell, cx);
+    // Kept in the centre alone: there is nothing to hear.
+    for kind in ["ticket", "paused"] {
+        assert!(!has(format!("notify-own-{kind}"), cx), "{kind}");
+    }
+
+    click("notify-kind-ticket-ring", cx);
+    until(&shell, cx, "it unfolds", |cx| has("notify-own-ticket", cx));
+
+    // Ringing in one project is enough.
+    user.call(
+        "notifications.set_settings",
+        json!({"project": "app", "kinds": {"paused": "ring"}}),
+    )
+    .unwrap();
+    until(&shell, cx, "it unfolds too", |cx| {
+        has("notify-own-paused", cx)
+    });
 }
 
 #[gpui_kit::test]
