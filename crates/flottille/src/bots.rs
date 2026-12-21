@@ -1142,19 +1142,41 @@ pub fn notebook(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     }
 }
 
-/// The agent about to start a process, its instructions ending with its notebook when it is a
-/// bot's with one: after the cache boundary, in its own part, given at each start only (a restart,
-/// the new session of a compaction). `None` when nothing is added.
-pub fn with_notebook(daemon: &Daemon, agent: &Agent) -> Option<Agent> {
+/// The kind of the delivery that gives a bot its notebook as its process starts.
+pub const NOTEBOOK_KIND: &str = "notebook";
+
+/// The bot's notebook as its process starts (a restart, the new session of a compaction), taken
+/// as a prompt to go first in the one that woke it: never in its instructions, which stay the
+/// same at every start so that its prompt cache holds. Given again, it is no news to the
+/// conversation (a replay). `None` when the agent is no bot's or its notebook is empty.
+pub fn notebook_given(daemon: &Daemon, agent: &Agent) -> Option<crate::deliveries::Prompt> {
     let notebook = daemon
         .read(|store| store.bot_notebook(&agent.id))
         .ok()
         .flatten()
         .filter(|notebook| !notebook.trim().is_empty())?;
-    Some(Agent {
-        instructions: roles::with_notebook(&agent.instructions, &notebook),
-        ..agent.clone()
-    })
+    let own = format!("{NOTEBOOK_KIND}-{}-", agent.id);
+    // One given back by a process that never took it (its turn failed) is this one, older.
+    let _ = daemon.write(|store| Ok(((), store.supersede_like(&agent.id, &[&own])?)));
+    let id = flottille_core::prompt::replay_id(&format!(
+        "{own}{}",
+        flottille_core::agent::new_id().ok()?
+    ));
+    crate::deliveries::queue(
+        daemon,
+        &agent.id,
+        NOTEBOOK_KIND,
+        Some(id),
+        &roles::notebook_given(&notebook),
+    )?;
+    // The prompt that woke the process says whether its turn is quiet: the notebook given with
+    // it, a replay, changes nothing of that.
+    let quiet = crate::compaction::bot::is_quiet(daemon, &agent.id);
+    let given = crate::deliveries::pump(daemon, &agent.id);
+    if !quiet {
+        crate::compaction::bot::not_quiet(daemon, &agent.id);
+    }
+    given
 }
 
 // Its helpers.

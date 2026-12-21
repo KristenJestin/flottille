@@ -882,9 +882,11 @@ fn a_bot_whose_session_is_lost_restarts_from_its_last_checkpoint_and_its_noteboo
     for message in ["hello", "FULL", "again, and keep the legacy importer"] {
         assert!(first[messages..].contains(message), "{message}: {first}");
     }
-    // Its notebook, in its instructions, the one its memory-first turn wrote.
+    // Its notebook, the one its memory-first turn wrote: in its first prompt, never in its
+    // instructions.
+    assert!(first.contains("Next: merge #12."), "{first}");
     assert!(
-        last_own_part(&user).contains("Next: merge #12."),
+        !last_own_part(&user).contains("Next: merge #12."),
         "{}",
         last_own_part(&user)
     );

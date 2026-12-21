@@ -264,6 +264,33 @@ fn a_second_prompt_after_the_idle_release_restarts_the_process_and_resumes_the_s
 }
 
 #[test]
+fn a_users_session_restarted_gets_a_byte_identical_system_prompt() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_IDLE_RELEASE_MS", "300");
+    user.fake_script(json!({"turns": [{"when": "again", "do": [{"say": "Back."}]}]}));
+    project(&user);
+    let (id, after) = run(&user, json!({"message": "hello"}));
+    events_until(&user, &id, after, "agent.released");
+
+    let resent = user
+        .call("agent.send", json!({"agent": id, "message": "again"}))
+        .unwrap();
+    events_until(
+        &user,
+        &id,
+        resent["after"].as_u64().unwrap(),
+        "agent.turn_ended",
+    );
+
+    let new = user.received_requests("session/new");
+    let resumed = user.received_requests("session/resume");
+    assert_eq!((new.len(), resumed.len()), (1, 1));
+    assert_eq!(
+        new[0]["params"]["_meta"].to_string(),
+        resumed[0]["params"]["_meta"].to_string()
+    );
+}
+
+#[test]
 fn a_load_replays_history_that_is_held_already_and_not_recorded_again() {
     let user = User::with_fake_agent().with_env("FLOTTILLE_IDLE_RELEASE_MS", "300");
     user.fake_script(json!({"resume": false, "turns": [
