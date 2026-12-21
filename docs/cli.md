@@ -1634,7 +1634,8 @@ bot of another machine as any command does.
 ### `flottille bot list`
 
 Each bot on a line: its id, its name, its state (`in a turn`, `at rest`, `offline`), its machine
-when it is another, and `(default)` for the one the window opens at start.
+when it is another, and `(default)` for the one the window opens at start. With `--json`, each bot
+has its `appearance` and its face's `expression` too (`docs/protocol.md`, "The bot methods").
 
 ```
 $ flottille bot list
@@ -1677,6 +1678,19 @@ past which it compacts at rest whatever its window, 20000 at least, 120000 until
 ### `flottille bot remove <bot>`
 
 Removes the bot, its conversation and its settings.
+
+### `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`
+
+Writes the bot's face at rest on the standard output, as an SVG (the default) or a PNG,
+`--size` pixels square (128 unless given, 8 to 1024), transparent around it: its head, its eyes
+and their glints, and its mouth when its look has one, in the expression it shows now
+(`expression` of `bot show --json`) or the one `--expression` names (`asleep`, `thinking`, `busy`,
+`asking`, `offline`, `loading`, `done`, `error`, `blocked`, `awake`). It is the frame the window
+draws with reduced motion, by the window's own code, tuned for its size as the window's (one
+glint an eye from 22 px, a second from 40 px): a tile, a launcher's icon or a notification of
+another program shows the face with no port of it (`docs/reference/face.md`). A bot whose look is
+not a face is refused, and so is an expression it does not know, with the list. For scripts: the
+window draws the face live where the bot is.
 
 ## Routines
 

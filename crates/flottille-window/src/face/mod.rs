@@ -28,6 +28,9 @@ mod model;
 mod phone;
 #[cfg(feature = "test-support")]
 pub mod seen;
+mod still;
+
+pub use still::Still;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -145,6 +148,11 @@ impl Expression {
         }
     }
 
+    /// The expression of this name ([`Expression::name`]).
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.name() == name)
+    }
+
     /// What the face says, read aloud.
     fn label(self) -> &'static str {
         match self {
@@ -178,6 +186,21 @@ pub enum FaceSize {
 }
 
 impl FaceSize {
+    /// The size of a face drawn `side` px: the slot's own (14, 16, 22, 40), else the next one up.
+    pub fn of_side(side: f32) -> Self {
+        if side <= 14. {
+            Self::Mini
+        } else if side <= 16. {
+            Self::Tiny
+        } else if side <= 22. {
+            Self::Small
+        } else if side <= 40. {
+            Self::Medium
+        } else {
+            Self::Large
+        }
+    }
+
     fn side(self) -> f32 {
         match self {
             Self::Mini => 14.,

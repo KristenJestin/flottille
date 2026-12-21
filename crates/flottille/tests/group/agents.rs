@@ -25,6 +25,8 @@ mod bot_ceiling;
 mod bot_compaction;
 #[path = "../bot_create.rs"]
 mod bot_create;
+#[path = "../bot_face.rs"]
+mod bot_face;
 #[path = "../bot_helpers.rs"]
 mod bot_helpers;
 #[path = "../bot_memory.rs"]
