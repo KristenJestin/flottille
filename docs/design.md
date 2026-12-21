@@ -1965,7 +1965,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   workspaces go"). Then **Hidden projects** and **Projects from other machines**, whose folder is
   said on the page with **Change**, its dialog, and Use the data folder. Then **Check
   Flottille**, then **Version** (`releases.md`, "Updating"): the build, the **Channel** as a
-  Stable or Beta choice that acts at once (an alpha said with its branch and a way back), the
+  Stable, Beta or Next choice that acts at once, the line saying what Next is under it (an alpha
+  said with its branch and a way back), the
   update and its actions. Last, under the version and the update, **Developer mode**, with no
   sentence: a switch, "Log what Flottille decides" ("Why each call was allowed, held or refused,
   one JSON line each, secrets masked. For working on Flottille."), off by default

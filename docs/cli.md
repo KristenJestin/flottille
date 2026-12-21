@@ -313,13 +313,17 @@ The file: ~/.local/state/flottille/timings.jsonl
 
 Replaces Flottille with the latest build of a channel (`docs/releases.md`): the one published
 last, not the highest version (the beta channel's is the highest version of its latest beta and
-the latest stable release, which it takes while staying on the beta channel). `--channel stable`, `beta` or `alpha` moves to that channel, and with
+the latest stable release, which it takes while staying on the beta channel; the next channel's
+is the latest build of the highest next line still open, `X.Y.0-next.N`; a line is closed once
+dev's beta or a stable of its version is out, and with none open it says `there is no next version
+right now (its line is in beta X)`). `--channel stable`, `beta`, `alpha` or `next` moves to that channel, and with
 `--channel alpha`, `--branch <name>` names the branch (by default the one last chosen, else the
 one this build came from); the channel last chosen is remembered, so a plain `flottille update`
 stays on it (by default the channel this build is on; a local build takes stable). `--channel`
-offers no rc and no next, so a build of one of those lines that chose a channel goes back to its
-line by deleting `update-channel.json` in `$XDG_STATE_HOME/flottille/` (`~/.local/state/flottille/`
-by default).
+offers no rc, so an rc build that chose a channel goes back to its line by deleting
+`update-channel.json` in `$XDG_STATE_HOME/flottille/` (`~/.local/state/flottille/` by default).
+Leaving next for stable or beta takes that channel's latest only when it is newer: an older one is
+refused, as below.
 `--version <X.Y.Z[-pre]>` installs that release exactly, of any channel (not with `--channel`
 or `--branch`), and is refused with the nearest published versions when it does not exist. The
 archive's SHA-256 sum is checked before anything is replaced. It refuses while the daemon runs:
@@ -356,6 +360,10 @@ $ flottille update --when-idle
 Flottille restarts to apply it once no agent works.
 $ flottille update --auto install
 Flottille installs its updates by itself once no agent works.
+$ flottille update --channel next
+~/.local/bin/flottille is now 0.4.0-next.7.
+$ flottille update --channel beta
+0.3.0-beta.12 is the latest of beta, but older than this 0.4.0-next.7: --force goes to it (the store is not migrated down, and an older build refuses a store a newer one migrated).
 ```
 
 ### `flottille changes [--since <version>] [--json]`
@@ -1653,8 +1661,9 @@ Makes a bot. Its look is a colour (the default), an icon of the window's set, a 
 as a 128 px square and never given to an agent, or a face, `--look face:<head>:<colour>`: one of
 the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `egg`, `eared`,
 `cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
-`purple`), as `face:dome:teal`, with a mouth when `:mouth` ends it, `face:dome:teal:mouth`
-(`docs/bots.md`, "Its face"). Another head or colour is refused with the list. Its role starts empty, its scope all projects,
+`purple`) or any colour, `#rrggbb`, as `face:dome:teal` or `face:egg:#12ab34`, with a mouth when
+`:mouth` ends it, `face:dome:teal:mouth` (`docs/bots.md`, "Its face"). Another head or colour is
+refused with the list. Its role starts empty, its scope all projects,
 its mode the one new sessions start in: `bot set` changes them. `--model` is the model it runs on,
 one its provider offers, the provider's default when left out, and `--effort` that model's
 effort, the model's own when left out; once the provider's models are known, a model or an effort
@@ -2153,7 +2162,7 @@ Opens the window, one more client of the daemon (`docs/design.md` §10): your pr
 work happens (`main`, the project folder, and its workspaces), the sessions in each place, and a
 bell counting what waits for you. It starts the daemon like any command when nobody listens, and
 when the daemon goes away it connects again and catches up with the events it missed. While the
-daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting…", and
+daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
 while it finishes before it goes (its bots compacting), "Restarting in a moment…".
 
 There is **one window**: a second `flottille window` while one is open does not open another. The

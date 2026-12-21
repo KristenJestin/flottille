@@ -5225,9 +5225,10 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        // What the machine says beside its sessions stays until it says it again.
+        // What the machine says beside its sessions stays until it says it again: its bots too,
+        // which said only when they change would vanish at its next list of sessions (#2105).
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
-        for part in ["projects", "pilots", "routines", "words"] {
+        for part in ["projects", "pilots", "routines", "words", "bots"] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
                 list.entry(part).or_insert(kept);
@@ -13166,6 +13167,22 @@ mod tests {
         let old = &store.machine_sessions().unwrap()[0];
         assert_eq!(old.1, "old");
         assert!(old.2.get("projects").is_none());
+    }
+
+    #[test]
+    fn a_machine_s_bots_stay_beside_the_sessions_it_lists_again() {
+        let mut store = Store::open_in_memory().unwrap();
+        let bots = json!([{"id": "b1", "name": "Ada"}]);
+        store
+            .keep_machine_part("aa", "server", "bots", &bots, 1)
+            .unwrap();
+        // A session that needs the user now: the machine lists its sessions again.
+        store
+            .keep_machine_sessions("aa", "server", &json!({"sessions": [{"id": "s1"}]}), 2)
+            .unwrap();
+        let kept = store.machine_sessions().unwrap();
+        assert_eq!(kept[0].2["bots"], bots, "its bots are not forgotten");
+        assert_eq!(kept[0].2["sessions"], json!([{"id": "s1"}]));
     }
 
     #[test]

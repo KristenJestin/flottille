@@ -30,6 +30,8 @@ pub struct Snapshot {
     /// Why the desktop shows none of Flottille's notifications (`notifications.status`), `None`
     /// while it does: Settings says it.
     pub desktop_why: Option<String>,
+    /// The reads that failed alone, each with why: what they would have shown is missing.
+    pub not_read: Vec<String>,
     /// How many `project.changed` events the link has seen: a project's file was edited when it
     /// grows.
     pub project_changes: u64,
@@ -2074,6 +2076,7 @@ impl Snapshot {
             bell: Vec::new(),
             unread: (0, 0),
             desktop_why: None,
+            not_read: Vec::new(),
             project_changes: 0,
             roots: parents
                 .keys()
@@ -3042,6 +3045,8 @@ mod tests {
                 role: Some("runner".to_owned()),
                 linked: false,
                 projects: None,
+                version: None,
+                behind: None,
             }],
             lists: crate::machines::Lists {
                 this: vec![listed("r1", "app", 5)],
@@ -3073,6 +3078,8 @@ mod tests {
                     role: Some("runner".to_owned()),
                     linked: true,
                     projects: None,
+                    version: None,
+                    behind: None,
                 })
                 .collect(),
             lists: crate::machines::Lists {
@@ -4598,6 +4605,8 @@ mod tests {
             role: Some("runner".into()),
             linked: false,
             projects: None,
+            version: None,
+            behind: None,
         };
         let online = machine("online");
         let words = |l, m| last_known(&l, m, None, &Carried::default()).0;
