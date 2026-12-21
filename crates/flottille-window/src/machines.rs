@@ -113,10 +113,6 @@ pub struct Machine {
     /// The projects it offered over its link, by name; `None` once the link ended or before it
     /// offered: what it keeps for a project is then its light list of sessions.
     pub projects: Option<Vec<String>>,
-    /// Its build, while it is linked.
-    pub version: Option<String>,
-    /// Whether its build is older than this machine's (`false`: newer); `None` for the same.
-    pub behind: Option<bool>,
 }
 
 impl Machine {
@@ -130,24 +126,7 @@ impl Machine {
             role: value["role"].as_str().map(str::to_owned),
             linked: value["reached"].is_object(),
             projects: offered(&value["offers"]),
-            version: value["version"].as_str().map(str::to_owned),
-            behind: value["behind"].as_bool(),
         }
-    }
-
-    /// What its pages say while it runs another build than this machine, `this` (`docs/remote.md`,
-    /// "The version"): what this window reads of it may be missing or hidden, and which to update.
-    pub fn build_line(&self, this: &str) -> Option<String> {
-        let (version, behind) = (self.version.as_deref()?, self.behind?);
-        let name = &self.name;
-        let update = match behind {
-            true => format!("Update it: flottille update on {name}."),
-            false => "Update this machine: flottille update.".to_owned(),
-        };
-        Some(format!(
-            "{name} runs Flottille {version}, this machine {this}: what its pages show here may be \
-             missing or hidden. {update}"
-        ))
     }
 
     /// Whether it runs agents, as far as this machine knows: a machine whose role is not known
@@ -173,16 +152,9 @@ impl Machine {
 
     /// Its state in words: `online`, `offline since 22:14`, `needs an update`.
     pub fn state_words(&self) -> String {
-        match (self.state.as_str(), self.since, self.behind) {
-            ("offline", Some(since), _) => {
-                format!("offline since {}", crate::session::clock(since))
-            }
-            ("online", _, Some(behind)) => format!(
-                "online · {} build {}",
-                if behind { "older" } else { "newer" },
-                self.version.as_deref().unwrap_or_default()
-            ),
-            (state, ..) => state.to_owned(),
+        match (self.state.as_str(), self.since) {
+            ("offline", Some(since)) => format!("offline since {}", crate::session::clock(since)),
+            (state, _) => state.to_owned(),
         }
     }
 }
@@ -514,8 +486,6 @@ pub struct Machines {
     pub off: Option<String>,
     /// This machine's member's name, when it is one.
     pub this: Option<String>,
-    /// This machine's build.
-    pub this_version: Option<String>,
     pub hub: Option<Hub>,
     pub machines: Vec<Machine>,
     pub members: Vec<Member>,
@@ -1038,7 +1008,6 @@ fn read(conn: &mut Conn) -> Result<Machines> {
     let mut read = Machines {
         off: None,
         this: None,
-        this_version: machines["this"]["version"].as_str().map(str::to_owned),
         machines: machines["machines"]
             .as_array()
             .into_iter()
@@ -1911,8 +1880,6 @@ mod tests {
                 role: Some("runner".to_owned()),
                 linked: false,
                 projects: None,
-                version: None,
-                behind: None,
             }],
             members: vec![Member {
                 name: "pc".to_owned(),
@@ -1927,33 +1894,6 @@ mod tests {
             }],
             ..Machines::default()
         }
-    }
-
-    #[test]
-    fn a_machine_of_another_build_says_which_to_update() {
-        let mut read = machines("online", "runner");
-        assert_eq!(read.machines[0].build_line("0.7.0"), None, "the same build");
-        assert_eq!(read.machines[0].state_words(), "online");
-        read.machines[0].version = Some("0.6.2".to_owned());
-        read.machines[0].behind = Some(true);
-        assert_eq!(
-            read.machines[0].build_line("0.7.0").as_deref(),
-            Some(
-                "server runs Flottille 0.6.2, this machine 0.7.0: what its pages show here may \
-                 be missing or hidden. Update it: flottille update on server."
-            )
-        );
-        assert_eq!(read.machines[0].state_words(), "online · older build 0.6.2");
-        read.machines[0].version = Some("0.8.0".to_owned());
-        read.machines[0].behind = Some(false);
-        assert_eq!(
-            read.machines[0].build_line("0.7.0").as_deref(),
-            Some(
-                "server runs Flottille 0.8.0, this machine 0.7.0: what its pages show here may \
-                 be missing or hidden. Update this machine: flottille update."
-            )
-        );
-        assert_eq!(read.machines[0].state_words(), "online · newer build 0.8.0");
     }
 
     #[test]

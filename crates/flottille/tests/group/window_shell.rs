@@ -21,8 +21,6 @@ mod window_all_machines_settings;
 mod window_all_settings;
 #[path = "../window_allow_files.rs"]
 mod window_allow_files;
-#[path = "../window_another_build.rs"]
-mod window_another_build;
 #[path = "../window_any_machine.rs"]
 mod window_any_machine;
 #[path = "../window_appearance.rs"]

@@ -838,19 +838,6 @@ speak two.
 A new kind of message that a machine of before refuses alone, as the projects of a runner (#1181),
 leaves the number: that machine says it so in its log, and nothing else of the link is lost.
 
-**Another build that speaks the same protocol is said, never silent (#2105).** Two machines of
-different builds that share a protocol link, and a change that kept the number can still show
-less there than here: a window reads a bot of a build before `tell` (#2075) as a bot whose answers
-are its work, hidden. So each machine says the build of each machine linked to it
-(`remote.machines`, `version`, and `behind` when it is older or newer than this one), and the
-window says it, never a page that is silently empty or short: the state of the machine on its rows
-is `online · older build 0.7.0-next.54` (or `newer`), and every page of it the window shows has a
-line above it, which unfolds and fades in, and folds away once the builds are the same or another
-machine's page is shown: `server runs Flottille 0.7.0-next.54, this machine 0.7.0-next.70: what its
-pages show here may be missing or hidden. Update it: flottille update on server.`, or, this machine
-being the older, `… Update this machine: flottille update.` Updating stays each machine's own
-(`update.download` and `update.restart` are local), so the line says where to run it.
-
 A field a build of before requires and this one no longer has is still said for it, and read by
 none here, rather than raising the number: a bot's home (#2072), gone since a bot has none, is said
 in a bot's scope carried by a call and in the light list of bots as the first project of its scope

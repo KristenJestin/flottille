@@ -85,8 +85,6 @@ pub struct MainArea {
     reading: bool,
     /// The machine of the page shown does not answer: the page says so, nothing else does.
     machine_silent: Option<String>,
-    /// The machine of the page shown runs another build than this one: the page says so.
-    machine_build: Option<String>,
     /// Settings or a project's settings, open as a modal over the page, which stays (#1145).
     modal: Option<Page>,
     /// The last modal opened, drawn while it closes.
@@ -121,7 +119,6 @@ impl MainArea {
             reachable: true,
             reading: false,
             machine_silent: None,
-            machine_build: None,
             modal: None,
             last_modal: None,
             last_project_settings: None,
@@ -149,14 +146,6 @@ impl MainArea {
     pub fn set_machine_silent(&mut self, said: Option<String>, cx: &mut Context<Self>) {
         if self.machine_silent != said {
             self.machine_silent = said;
-            cx.notify();
-        }
-    }
-
-    /// What the page shown says of its machine's other build, `None` for this machine's build.
-    pub fn set_machine_build(&mut self, said: Option<String>, cx: &mut Context<Self>) {
-        if self.machine_build != said {
-            self.machine_build = said;
             cx.notify();
         }
     }
@@ -463,7 +452,6 @@ impl Render for MainArea {
             .child(self.not_answering_banner(not_answering, cx))
             .child(held_line(holding.map(|holding| holding.line), cx))
             .child(silent_line(self.machine_silent.clone(), cx))
-            .child(build_line(self.machine_build.clone(), cx))
             .child(page)
             .children(modal)
             .children(dialogs)
@@ -676,32 +664,6 @@ fn silent_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoEle
         move |line| {
             div()
                 .id("machine-not-answering")
-                .aria_label(line.clone())
-                .px(space::LG)
-                .py(space::SM)
-                .bg(p.wait_bg)
-                .border_b_1()
-                .border_color(p.wait_line)
-                .text_size(px(12.5))
-                .text_color(p.text)
-                .child(line)
-                .test_support()
-                .into_any_element()
-        },
-    )
-}
-
-/// The line above a page of another machine that runs another build than this one (`docs/remote.md`,
-/// "The version"): it unfolds and fades in, and folds away with its words once the builds are the
-/// same, or another machine's page is shown.
-fn build_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoElement {
-    let p = palette(cx);
-    presence_of(
-        "machine-build-block",
-        line.map(SharedString::from),
-        move |line| {
-            div()
-                .id("machine-build")
                 .aria_label(line.clone())
                 .px(space::LG)
                 .py(space::SM)
