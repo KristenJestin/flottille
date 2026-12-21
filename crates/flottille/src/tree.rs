@@ -567,7 +567,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     // The child is a live child now: held on, it would count twice while its session opens.
     drop(_slot);
     if let Some(task) = task {
-        crate::bot_tasks::launched(daemon, &caller.id, task, &child.id);
+        crate::bot_tasks::launched(daemon, &caller.id, task, &child.id, None);
     }
     // Told by the answer if its session fails as it opens: `fail_tree` does not tell it again.
     let waiting = (!preparing).then(|| Opening::new(daemon, &child.id));

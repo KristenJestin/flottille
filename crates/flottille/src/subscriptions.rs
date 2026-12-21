@@ -1446,16 +1446,24 @@ pub fn hand_to_bot(
     }
 }
 
+/// What the bot `bot` (or its stand-in here) holds for its task `task` since its last session was
+/// stopped (`hand_to_bot`).
+pub fn held_for(daemon: &Daemon, bot: &str, task: u64) -> Vec<Subscription> {
+    of(daemon, bot)
+        .into_iter()
+        .filter(|subscription| {
+            subscription.target["tasks"]
+                .as_array()
+                .is_some_and(|tasks| tasks.iter().any(|each| each["id"].as_u64() == Some(task)))
+        })
+        .collect()
+}
+
 /// The session `session` the bot `bot` (or its stand-in here) launched for its task `task` takes
-/// over what the bot held for that task since its last session was stopped (`hand_to_bot`).
+/// over what the bot held for that task since its last session was stopped (`hand_to_bot`): the
+/// session itself, or, when it runs on another machine, its stand-in here (#2084).
 pub fn hand_to_session(daemon: &Daemon, bot: &str, task: u64, session: &str) {
-    for subscription in of(daemon, bot) {
-        let about_it = subscription.target["tasks"]
-            .as_array()
-            .is_some_and(|tasks| tasks.iter().any(|each| each["id"].as_u64() == Some(task)));
-        if !about_it {
-            continue;
-        }
+    for subscription in held_for(daemon, bot, task) {
         let mut target = subscription.target.clone();
         if let Some(target) = target.as_object_mut() {
             target.remove("tasks");

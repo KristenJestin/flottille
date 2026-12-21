@@ -303,7 +303,7 @@ pub async fn launch(
     if let Some(session) = &record.agent {
         placing.named(session);
         if let Some(task) = asked.task {
-            crate::bot_tasks::launched(daemon, &caller.id, task, session);
+            crate::bot_tasks::launched(daemon, &caller.id, task, session, Some(&record.machine));
         }
     }
     while crate::across::playing_slow_call() {

@@ -270,6 +270,12 @@ expired) and never from nothing (`docs/tools.md`, "A bot's sessions", the stop o
   naming the tasks the session serves, and is played there through the same code, the bot's
   stand-in its caller; the session's subscriptions go to that stand-in, whose deliveries reach the
   bot, and where the handoff stands is told to the bot's machine, which keeps it on the task.
+  While the bot's machine is off, both wait on the session's machine, kept in its store through
+  a stop of its daemon, and are sent once the link is back, as every delivery to an off machine
+  (`docs/remote.md`). When a new session takes the task up, on whatever machine, what the bot
+  held for it goes to that session wherever it was held, by the same code as on one machine: the
+  bot's machine tells each machine that ran an earlier session of the task (kept until it takes
+  it), and a session of another machine is reached through its stand-in there (#2084).
 
 What a task is, splitting the user's request into tasks, done only with its proof, dropped only
 with its reason, and telling the user (`tell`) only what finishes or needs them, are in
