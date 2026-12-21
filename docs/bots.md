@@ -67,8 +67,11 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   messages, its questions' cards, its tasks' cards and Flottille's lines stay in sight.
 - **The user's message comes first**: it goes ahead of every delivery waiting for the bot (a
   session's report, a wake), read first in the prompt that takes them. One that reaches it in the
-  middle of a turn enters after the step under way (Send now cuts the step), and its instructions
-  tell it to answer it first with `tell`, even briefly, then carry on.
+  middle of a turn is taken at once: the step under way is cut, as a session's Send now cuts it,
+  and the message enters now, ahead of what else waits (#2118). It is never queued: no Send now,
+  Edit or Cancel under it in the window or on the phone, it reads as sent, saying `Sending…` until
+  the bot read it, and the bot's face listens (the expression of a turn) from the moment it is
+  sent. Its instructions tell it to answer it first with `tell`, even briefly, then carry on.
 - **It never leaves the user unanswered**: a turn that took a message of the user's and ends
   without a `tell`, nor a question of its to the user (`ask`, whose card reaches them), is reminded once (`You did not answer the user: answer with tell.`, a delivery
   of `tell-reminder`); when the turn of that reminder ends without one too, its last message is
