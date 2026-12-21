@@ -53,6 +53,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -440,9 +441,12 @@ private fun BotsHeader(open: Boolean, bots: List<org.flottille.core.Bot>, modifi
 }
 
 /**
- * A bot's row: its avatar, its name, its state (in a turn, at rest, offline) and how many of its
- * questions wait; a tap opens its page. Its state's words and its mark cross-fade; an offline
- * bot's row is greyed and still opens (its conversation waits for its machine).
+ * A bot's row: its avatar, its name and its state said once (#2112, `docs/bots.md`, "In the
+ * window"): a face says it alone, and the mark on the right says what a face cannot (the pulsing
+ * dot while it needs the user, the dashed ring while its machine is off); another look says it by
+ * that mark, a spinner while it works. No state in words: a screen reader hears it in the row's
+ * description. A tap opens its page; an offline bot's row is greyed and still opens (its
+ * conversation waits for its machine). The marks cross-fade.
  */
 @Composable
 private fun BotRow(bot: org.flottille.core.Bot, phone: org.flottille.core.Phone?, modifier: Modifier, onOpen: () -> Unit) {
@@ -466,16 +470,38 @@ private fun BotRow(bot: org.flottille.core.Bot, phone: org.flottille.core.Phone?
     ) {
         BotAvatar(phone, bot)
         Label(bot.name, modifier = Modifier.weight(1f), style = Type.Body, color = ink)
-        Crossfade(said, animationSpec = Motion.spec(Motion.HOVER), label = "bot state") {
-            Label(it, Modifier.testTag("bot-state:${bot.bot}"), style = Type.Small, color = if (bot.waiting > 0) palette.wait else palette.faint)
+        Crossfade(botMark(bot), animationSpec = Motion.spec(Motion.HOVER), label = "bot mark") {
+            when (it) {
+                BotMark.Off -> OffRing(Modifier.testTag("bot-off:${bot.bot}"))
+                BotMark.Needs -> MarkView(Mark.Needs, said = Mark.Needs.said, tag = "bot-mark:${bot.bot}", ago = "")
+                BotMark.Running -> MarkView(Mark.Running, said = Mark.Running.said, tag = "bot-mark:${bot.bot}", ago = "")
+                BotMark.None -> Unit
+            }
         }
-        val mark = when {
-            bot.waiting > 0 -> Mark.Needs
-            bot.state == "working" -> Mark.Running
-            else -> Mark.Rest
-        }
-        Crossfade(mark, animationSpec = Motion.spec(Motion.HOVER), label = "bot mark") {
-            if (it != Mark.Rest) MarkView(it, said = it.said, tag = "bot-mark:${bot.bot}", ago = "")
+    }
+}
+
+/** The one mark a bot's row ends with, as the window's: a face says working and at rest itself. */
+private enum class BotMark { Off, Needs, Running, None }
+
+private fun botMark(bot: org.flottille.core.Bot): BotMark =
+    when {
+        bot.state == "offline" -> BotMark.Off
+        bot.waiting > 0 -> BotMark.Needs
+        bot.state == "working" && bot.faceHead.isEmpty() -> BotMark.Running
+        else -> BotMark.None
+    }
+
+/** The mark of a bot whose machine is off: a dashed ring, as the window draws it. */
+@Composable
+private fun OffRing(modifier: Modifier) {
+    val palette = LocalPalette.current
+    Box(modifier.size(18.dp).semantics { contentDescription = "Off" }, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(8.dp)) {
+            drawCircle(
+                palette.faint,
+                style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 1.5.dp.toPx()))),
+            )
         }
     }
 }
