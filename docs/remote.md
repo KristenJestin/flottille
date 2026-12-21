@@ -1983,13 +1983,17 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   list read again), `bot.updated`, `bot.state` and `bot.removed` keep them. The view state's
   `bots` gives each its machine, id, name, look (a colour, an icon, a picture `bot_picture` reads
   with `bot.show`, or a face: `face_head` and `face_colour`, #2027), state (`working`, `at_rest`, `offline`, and `offline` while its machine is not
-  linked), `default` and the questions it waits on (`waiting`). Following a bot reads its page
+  linked), `default`, the questions it waits on (`waiting`) and `show_work`. Following a bot reads its page
   (`agent.show`, `agent.tree`) and its tasks (`bot.tasks`), which `bot_task.changed` keeps: the
   conversation carries `bot`, `tasks` (the open ones the oldest first, then the history; each
-  with its state said, its sessions and what each line says, `Sessions · 2 launched · 2 running`)
+  with its state said, its sessions and what each line says, `Sessions · 2 launched · 2 running`,
+  and `stuck_days` while it has not moved)
   and `tasks_read`; its entries gain `task` (`bot.task_card`, drawn from the task as it is now) and
   `dropped` (`bot.task_dropped`'s line). `send_bot` is `bot.send`, with the limits of `send`; an
-  ask of a bot's is answered with `answer_ask`, its id the agent.
+  ask of a bot's is answered with `answer_ask`, its id the agent. Its ⋯ (#2068) calls the
+  window's methods on the bot's machine: `bot_settings` (`bot.show`), `set_bot` (`bot.set`, only
+  what changed), `bot_notebook` (`bot.notebook`), `bot_memory` (`memory.list` of its entries) and
+  `remove_memory` (`memory.remove`), `remove_bot` (`bot.remove`).
 - **Sessions** starts with the **Bots** section, folded as a project is: a row per bot, its
   avatar, its name and its state (`in a turn`, `at rest`, `offline`, and `· 1 waiting`); a tap
   opens its page, an offline bot's too.
@@ -2000,10 +2004,17 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
 - **The bot's page** is the session page with the bot's header (its avatar, its name, its state;
-  no mode, no tree, no menu), the light list of its open tasks above the messages (nothing when
-  there is none; a tap on a task unfolds its sessions, each opening its page on its machine), its
+  no mode, no tree), the light list of its open tasks above the messages (nothing when
+  there is none; a tap on a task unfolds its sessions, each opening its page on its machine; a task
+  that has not moved says `stuck for 4 days` under its line, as the window's does), its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
   tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send`.
+- **Its ⋯** (#2068), the window's bot menu, for a controller: **Settings…** (its name, role, scope,
+  mode, tasks' days and compaction changed, its look, models and machine read), **Notebook** (read
+  only), **Tasks** (its history: done with the proof, dropped with why, from the tasks its page
+  read), **Memory** (its own entries, each removed after a confirmation), **Show its work** (a
+  switch, `bot.set`), **Mark as default** and **Remove bot…** (the one confirmation, then the page
+  gives way). A viewer has no ⋯.
 - **Notifications**: a bot's question is a `question` notice naming the bot's id as its session,
   by its kind and ids only, as the gate's requests are; a tap opens the bot's page.
 - **Motion**: a bot's row comes and goes with `animateItem`, its state's words and its mark
@@ -2017,7 +2028,11 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   which stays drawn as it was and follows nothing (`PANEL`). A face blinks, glances and changes on the window's
   curves (anticipation, overshoot); a new head morphs and a new colour eases in (`COVER`); a new
   look cross-fades in over the one leaving (`PANEL`); with the system's animations off, an
-  expression is a still and a change jumps. The task words are
+  expression is a still and a change jumps. The ⋯ fades and grows in from its corner and goes the
+  same way (`PANEL`), its entries' fill and ink fade as they are pressed (`HOVER`), its switch moves
+  (`PANEL`); its sheets rise and fall (`PANEL`), their read words cross-fade in over the loading
+  line (`HOVER`), a removed memory entry folds away, a refusal unfolds; a task's `stuck for` line
+  unfolds and folds away, its count cross-fading. The task words are
   `flottille_protocol::words`, the window's own.
 
 ## Notifications
