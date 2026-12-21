@@ -1660,15 +1660,23 @@ impl Inner {
             return;
         }
         let said = |field: &str| row[field].as_str().unwrap_or_default().to_owned();
-        self.state().view.noticed(NoticeView {
+        let session = notice
+            .session
+            .map(|session| session.as_str().to_owned())
+            .unwrap_or_default();
+        let mut state = self.state();
+        // A bot's message is titled by the bot, as the desktop's is.
+        let title = match row["kind"].as_str() {
+            Some("told") => state.view.bot_name(&machine, &session),
+            _ => None,
+        }
+        .unwrap_or_else(|| said("title"));
+        state.view.noticed(NoticeView {
             machine,
             notification: number,
             kind: kind.to_owned(),
-            session: notice
-                .session
-                .map(|session| session.as_str().to_owned())
-                .unwrap_or_default(),
-            title: said("title"),
+            session,
+            title,
             excerpt: said("excerpt"),
             // The row's own request, fixed now: Allow answers it or nothing, never another
             // request that waits later in the same session.
@@ -1677,6 +1685,7 @@ impl Inner {
                 _ => 0,
             },
         });
+        drop(state);
         self.note(Note::Changed);
     }
 

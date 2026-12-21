@@ -820,6 +820,13 @@ impl View {
         }
     }
 
+    /// The name of the bot `id` of `machine`, when the phone holds it.
+    pub(crate) fn bot_name(&self, machine: &str, id: &str) -> Option<String> {
+        self.bots
+            .get(&(machine.to_owned(), id.to_owned()))
+            .map(|bot| bot.name.clone())
+    }
+
     /// What a runner told: drawn by the app, once, until it is dismissed.
     pub(crate) fn noticed(&mut self, notice: NoticeView) {
         self.notices.retain(|kept| {
