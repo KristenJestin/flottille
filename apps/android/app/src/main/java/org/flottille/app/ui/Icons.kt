@@ -55,6 +55,14 @@ object Icons {
         "M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1",
     )
     val Down = icon("down", "M12 5v14M6 13l6 6 6-6")
+    val Book = icon(
+        "book",
+        "M4.5 4.5h6a2.25 2.25 0 0 1 2.25 2.25V19.5a2.25 2.25 0 0 0-2.25-2.25H4.5z",
+        "M19.5 4.5h-5.25a2.25 2.25 0 0 0-2.25 2.25V19.5a2.25 2.25 0 0 1 2.25-2.25H19.5z",
+    )
+    val Clock = icon("clock", circle(12f, 12f, 9f), "M12 7.5v4.5l3 2.25")
+    val Text = icon("text", "M5 7h14M5 12h14M5 17h9")
+    val Trash = icon("trash", "M4.5 6.75h15M9.75 6.75V4.5h4.5v2.25M6.75 6.75l1.05 12.75h8.4l1.05-12.75")
     val More = icon("more", circle(5f, 12f, 1f), circle(12f, 12f, 1f), circle(19f, 12f, 1f))
     val Pin = icon(
         "pin",

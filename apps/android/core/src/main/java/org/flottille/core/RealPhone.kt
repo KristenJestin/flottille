@@ -98,6 +98,42 @@ class RealPhone(
 
     override suspend fun botPicture(machine: String, bot: String): ByteArray = guarded { core.botPicture(machine, bot) }
 
+    override suspend fun botSettings(machine: String, bot: String): BotSettings =
+        guarded { core.botSettings(machine, bot) }.let {
+            BotSettings(
+                it.name, it.role, it.mode, it.allProjects, it.scope, it.staleDays.toInt(), it.ceiling.toLong(),
+                it.botModel, it.botEffort, it.sessionsModel, it.sessionsEffort, it.helpersModel, it.helpersEffort, it.machine,
+            )
+        }
+
+    override suspend fun setBot(machine: String, bot: String, changes: BotChanges) =
+        guarded {
+            core.setBot(
+                machine,
+                bot,
+                org.flottille.core.ffi.BotChanges(
+                    name = changes.name,
+                    role = changes.role,
+                    mode = changes.mode,
+                    allProjects = changes.allProjects,
+                    scope = changes.scope,
+                    staleDays = changes.staleDays?.toUInt(),
+                    ceiling = changes.ceiling?.toULong(),
+                    showWork = changes.showWork,
+                    default = changes.default,
+                ),
+            )
+        }
+
+    override suspend fun botNotebook(machine: String, bot: String): String = guarded { core.botNotebook(machine, bot) }
+
+    override suspend fun botMemory(machine: String, bot: String): List<MemoryEntry> =
+        guarded { core.botMemory(machine, bot) }.map { MemoryEntry(it.id, it.kind, it.title, it.body, it.at.toLong()) }
+
+    override suspend fun removeMemory(machine: String, id: String) = guarded { core.removeMemory(machine, id) }
+
+    override suspend fun removeBot(machine: String, bot: String) = guarded { core.removeBot(machine, bot) }
+
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
         guarded { core.answerAsk(machine, agent, asked, replies.map { org.flottille.core.ffi.Reply(it.choices, it.text) }) }
 
@@ -213,7 +249,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
             )
         },
         bots = bots.map {
-            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.faceHead, it.faceColour, it.faceMouth)
+            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.faceHead, it.faceColour, it.faceMouth, it.showWork)
         },
         listed = listed.map { ListedProject(it.machine, it.name, it.last.toLong()) },
         workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },
@@ -244,6 +280,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         task.id.toLong(), task.title, task.state, task.said, task.open,
                         task.sessions.map { TaskSession(it.machine, it.agent, it.title, it.state, it.facts) },
                         task.line, task.pull, task.ticket, task.proof, task.reason,
+                        task.stuckDays?.toLong(),
                     )
                 },
                 tasksRead = page.tasksRead,

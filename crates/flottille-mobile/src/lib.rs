@@ -12,6 +12,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod bot;
 mod join;
 mod keys;
 mod link;
@@ -21,6 +22,7 @@ mod start;
 mod tunnel;
 mod view;
 
+pub use bot::{BotChanges, BotSettings, MemoryEntry};
 pub use join::{HubCard, hub_card};
 pub use keys::Sealer;
 pub use mobile::{Batch, Core, Event, Listener, Picture, Quote, Reply};

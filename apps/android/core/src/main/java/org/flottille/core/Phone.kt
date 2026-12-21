@@ -88,7 +88,7 @@ data class OpenedTunnel(val tunnel: Tunnel, val url: String)
  * [machine]. Its look is one of [colour] (`#rrggbb`), [icon] (a name of the window's set), a
  * [picture] ([Phone.botPicture]) or a face, [faceHead] in [faceColour] by their names (`dome`,
  * `teal`; empty for another look), with a mouth when [faceMouth]. [state] is `working`, `at_rest` or `offline`; [default] marks the
- * bot the app opens on; [waiting] counts its questions to the user.
+ * bot the app opens on; [waiting] counts its questions to the user; [showWork] is its ⋯'s "Show its work".
  */
 data class Bot(
     val machine: String,
@@ -103,6 +103,7 @@ data class Bot(
     val faceHead: String = "",
     val faceColour: String = "",
     val faceMouth: Boolean = false,
+    val showWork: Boolean = false,
 )
 
 /**
@@ -121,7 +122,46 @@ data class Task(
     val ticket: String = "",
     val proof: String = "",
     val reason: String = "",
+    /** How many days it had not moved when its bot was last woken for it, while it still has not; none once it moved. */
+    val stuckDays: Long? = null,
 )
+
+/**
+ * A bot's settings as its machine gives them (`bot.show`): what its Settings sheet reads. Its scope is
+ * every project when [allProjects], else [scope]; a model left to the provider's recommended one is empty.
+ */
+data class BotSettings(
+    val name: String,
+    val role: String,
+    val mode: String,
+    val allProjects: Boolean,
+    val scope: List<String>,
+    val staleDays: Int,
+    val ceiling: Long,
+    val botModel: String = "",
+    val botEffort: String = "",
+    val sessionsModel: String = "",
+    val sessionsEffort: String = "",
+    val helpersModel: String = "",
+    val helpersEffort: String = "",
+    val machine: String = "",
+)
+
+/** What a change of a bot (`bot.set`) says: only what is not null. [allProjects] true covers every project. */
+data class BotChanges(
+    val name: String? = null,
+    val role: String? = null,
+    val mode: String? = null,
+    val allProjects: Boolean? = null,
+    val scope: List<String>? = null,
+    val staleDays: Int? = null,
+    val ceiling: Long? = null,
+    val showWork: Boolean? = null,
+    val default: Boolean? = null,
+)
+
+/** An entry of a bot's own memory: its [kind] (`decision`, `fact`…), [at] when what it records happened. */
+data class MemoryEntry(val id: String, val kind: String, val title: String, val body: String, val at: Long)
 
 /** A session attached to a task: its page opens on [machine]; [facts] says its state, machine and pull request. */
 data class TaskSession(val machine: String, val agent: String, val title: String, val state: String, val facts: String)
@@ -399,6 +439,24 @@ interface Phone {
 
     /** The picture of a bot whose look is one: a 128 px square PNG. */
     suspend fun botPicture(machine: String, bot: String): ByteArray
+
+    /** The bot's settings (`bot.show`), as the window's Settings reads them. */
+    suspend fun botSettings(machine: String, bot: String): BotSettings
+
+    /** Changes what [changes] says of the bot (`bot.set`): its settings, its default, its "Show its work". */
+    suspend fun setBot(machine: String, bot: String, changes: BotChanges)
+
+    /** The bot's notebook, read only (`bot.notebook`). */
+    suspend fun botNotebook(machine: String, bot: String): String
+
+    /** The entries of the bot's own memory (`memory.list`). */
+    suspend fun botMemory(machine: String, bot: String): List<MemoryEntry>
+
+    /** Removes the memory entry [id] (`memory.remove`). */
+    suspend fun removeMemory(machine: String, id: String)
+
+    /** Removes the bot (`bot.remove`): its conversation, its settings and its own memory go. */
+    suspend fun removeBot(machine: String, bot: String)
 
     /** The answers to the ask [asked], one per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)

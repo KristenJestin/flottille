@@ -65,6 +65,36 @@ pub struct Task {
     pub reason: Option<String>,
     /// The days it had not moved when its bot was last woken for it, while it still has not.
     pub stuck_days: Option<u64>,
+    /// What the last session its bot stopped left it (#2077).
+    pub handoff: Option<Handoff>,
+}
+
+/// The handoff of the last session a bot stopped before the work of its task was done.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handoff {
+    /// `asked`, `written` or `none`.
+    pub state: String,
+    /// The session's title.
+    pub title: String,
+    pub text: Option<String>,
+    /// Why there is none.
+    pub why: Option<String>,
+}
+
+impl Handoff {
+    fn of(value: &Value) -> Option<Handoff> {
+        Some(Handoff {
+            state: text_of(&value["state"])?,
+            title: text_of(&value["title"]).unwrap_or_default(),
+            text: text_of(&value["text"]),
+            why: text_of(&value["why"]),
+        })
+    }
+
+    /// Its line on the card: `Handoff from «Login»`.
+    pub fn said(&self) -> Option<String> {
+        words::task_handoff_said(&self.state, &self.title, self.why.as_deref())
+    }
 }
 
 /// The bot's tasks as `bot.tasks` gives them: the open ones, the oldest first, and the history,
@@ -126,6 +156,7 @@ impl Task {
             proof: text_of(&value["proof"]),
             reason: text_of(&value["reason"]),
             stuck_days: value["stuck_days"].as_u64(),
+            handoff: Handoff::of(&value["handoff"]),
         }
     }
 }
@@ -832,8 +863,9 @@ const CARD_STATE_W: f32 = 112.;
 /// A task's card in the bot's conversation, drawn from the task as it is now: its title, which
 /// wraps on words, its state, `Sessions · 2 launched · 2 running` and who launched them, its
 /// sessions (each a link to its page, with its mark, its project and model, its pull request as a
-/// link or its ticket, its pill), its pull request as a link, its proof or its reason. Each line
-/// that changes cross-fades; a session attached unfolds into it.
+/// link or its ticket, its pill), its pull request as a link, its proof or its reason, and the
+/// handoff of the last session its bot stopped, its text only with Show its work (`work`). Each
+/// line that changes cross-fades; a session attached unfolds into it.
 #[allow(clippy::too_many_arguments)]
 pub fn card(
     task: Option<&Task>,
@@ -842,6 +874,7 @@ pub fn card(
     shell: WeakEntity<Shell>,
     machine: Option<String>,
     bot: Option<String>,
+    work: bool,
     id: u64,
     cx: &mut App,
 ) -> AnyElement {
@@ -860,6 +893,7 @@ pub fn card(
         proof: None,
         reason: None,
         stuck_days: None,
+        handoff: None,
     });
     parts.sessions.sync(
         task.sessions
@@ -928,6 +962,55 @@ pub fn card(
         },
     );
     let launched_by = bot.map(|bot| SharedString::from(words::task_launched_by(&bot)));
+    // The handoff's line, and its text under it only with Show its work: each unfolds and fades
+    // in, cross-fades as it changes, and folds away.
+    let handoff_said = presence_of(
+        ElementId::Name(format!("task-card-{id}-handoff").into()),
+        task.handoff
+            .as_ref()
+            .and_then(Handoff::said)
+            .map(SharedString::from),
+        move |said| {
+            changing(
+                ElementId::Name(format!("task-card-{id}-handoff-fade").into()),
+                said,
+                move |said| {
+                    div()
+                        .id(card_handoff_id(id))
+                        .pt(space::XS)
+                        .text_size(px(12.5))
+                        .text_color(p.mute)
+                        .aria_label(said.clone())
+                        .child(said)
+                        .test_support()
+                        .into_any_element()
+                },
+            )
+            .into_any_element()
+        },
+    );
+    let handoff_text = presence_of(
+        ElementId::Name(format!("task-card-{id}-handoff-text").into()),
+        task.handoff
+            .as_ref()
+            .filter(|_| work)
+            .and_then(|handoff| handoff.text.clone())
+            .map(SharedString::from),
+        move |text| {
+            div()
+                .id(card_handoff_text_id(id))
+                .mt(space::XS)
+                .pl(space::SM)
+                .border_l_2()
+                .border_color(p.line)
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .aria_label(text.clone())
+                .child(text)
+                .test_support()
+                .into_any_element()
+        },
+    );
     div()
         .id(card_id(id))
         .w_full()
@@ -1042,8 +1125,18 @@ pub fn card(
         .child(fact("ticket", "Ticket", task.ticket.clone()))
         .child(fact("proof", "Done:", task.proof.clone()))
         .child(fact("reason", "Dropped:", task.reason.clone()))
+        .child(handoff_said)
+        .child(handoff_text)
         .test_support()
         .into_any_element()
+}
+
+pub fn card_handoff_id(task: u64) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-handoff-said").into())
+}
+
+pub fn card_handoff_text_id(task: u64) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-handoff-text-said").into())
 }
 
 /// The task history of a bot, from its page's "⋯": the tasks done, each with its proof, and those

@@ -282,10 +282,12 @@ class PhoneViewTest {
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b1", name = "Ada", colour = "#4f8cf7", icon = "", picture = false,
                     state = "working", default = true, waiting = 2u, faceHead = "", faceColour = "", faceMouth = false,
+                    showWork = false,
                 ),
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b2", name = "Bea", colour = "", icon = "", picture = false,
                     state = "at_rest", default = false, waiting = 0u, faceHead = "dome", faceColour = "teal", faceMouth = true,
+                    showWork = true,
                 ),
             ),
         ).copy(
@@ -303,6 +305,7 @@ class PhoneViewTest {
                             org.flottille.core.ffi.TaskSessionView(machine = "server", agent = "s1", title = "Export", state = "working", facts = "working"),
                         ),
                         line = "Sessions · 1 launched · 1 running", pull = "", ticket = "", proof = "", reason = "",
+                        stuckDays = 4uL,
                     ),
                 ),
                 tasksRead = true,
@@ -311,7 +314,7 @@ class PhoneViewTest {
         assertEquals(
             listOf(
                 Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2),
-                Bot("server", "b2", "Bea", faceHead = "dome", faceColour = "teal", faceMouth = true),
+                Bot("server", "b2", "Bea", faceHead = "dome", faceColour = "teal", faceMouth = true, showWork = true),
             ),
             view.bots,
         )
@@ -322,6 +325,7 @@ class PhoneViewTest {
             Task(
                 3, "Add the export", "in_progress", "In progress", true,
                 listOf(TaskSession("server", "s1", "Export", "working", "working")), "Sessions · 1 launched · 1 running",
+                stuckDays = 4,
             ),
             page.tasks.single(),
         )

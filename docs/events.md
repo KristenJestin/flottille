@@ -1388,6 +1388,32 @@ sign of activity.
 |---|---|
 | `agent` | |
 
+#### `agent.handoff_asked`
+
+The bot that leads a session, or any bot whose task it serves, stopped it before the work of the
+task was done (`docs/bots.md`, "A stopped task's handoff", #2077): the session is asked for its
+handoff in one more turn. Recorded on the session's own machine, which keeps where its handoff
+stands. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | The session. |
+| `pilot` | The bot that stopped it, by its id there: a bot of that machine, or its stand-in. |
+| `bot` | The bot's name. |
+| `tasks` | The tasks the handoff is for: `{"id", "title"}`, ids of the bot's machine. |
+| `at` | When it was asked. |
+
+#### `agent.handoff_ended`
+
+The session wrote its handoff (`report`, or its last message), or leaves none. No sign of
+activity.
+
+| Field | |
+|---|---|
+| `agent` | The session. |
+| `state` | `written` or `none`. |
+| `why` | Why there is none; `null` when written. |
+
 #### `agent.released`
 
 Its process was let go; the next message starts it again.
@@ -1896,5 +1922,5 @@ A subscription is over, once.
 | Field | |
 |---|---|
 | `agent`, `subscription` | |
-| `why` | `delivered` (the end of its target, with what it waited for of that read, or a wake's time, or the end of a followed run, was delivered; an event that leaves the target open is delivered and ends nothing), `expired` (the deadline the agent gave passed, said to the agent), `cancelled` (the agent's `unsubscribe`, the user's `subscription.cancel`, or a new subscription to the same target), `agent-ended` (its agent ended), `session-ended` (the session it followed ended or failed, said to the agent), `unavailable` (until #257, when a subscription held a watch of its own: the daemon could not watch its target again after a restart). Only the first two wake the agent. |
+| `why` | `delivered` (the end of its target, with what it waited for of that read, or a wake's time, or the end of a followed run, was delivered; an event that leaves the target open is delivered and ends nothing), `expired` (the deadline the agent gave passed, said to the agent), `cancelled` (the agent's `unsubscribe`, the user's `subscription.cancel`, or a new subscription to the same target), `agent-ended` (its agent ended), `session-ended` (the session it followed ended or failed, said to the agent), `handed` (it goes on for another agent: a session its bot stopped hands it to the bot, or to the bot's stand-in on the session's machine, which hands it to the next session of the task, #2077), `unavailable` (until #257, when a subscription held a watch of its own: the daemon could not watch its target again after a restart). Only the first two wake the agent. |
 

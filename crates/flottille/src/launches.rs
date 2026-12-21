@@ -243,6 +243,7 @@ pub async fn launch(
         tools: crate::across::carried(daemon, caller),
         account: caller.account.clone(),
         bot: crate::bots::carried(daemon, &caller.id),
+        task: asked.task,
     };
     let judged = remote
         .send(
@@ -1260,6 +1261,7 @@ async fn with_agent(
     // started here does: the caller, stood in for here.
     let led = launch.kind == "led";
     let caller = crate::across::pilot_stand_in(daemon, &launch, &asked.project, mode)?;
+    let stand_in = caller.clone();
     let (parent, pilot) = match child {
         true => (Some((caller, asked.depth)), None),
         false => (None, Some(caller)),
@@ -1289,6 +1291,10 @@ async fn with_agent(
     )
     .map_err(|failure| failure.message)?;
     launch.agent = Some(agent.id.clone());
+    // What the bot held here for its task since its last session was stopped is this one's.
+    if let (false, Some(task)) = (child, asked.task) {
+        crate::subscriptions::hand_to_session(daemon, &stand_in, task, &agent.id);
+    }
     if launch.state == "held" {
         let says: Vec<String> =
             serde_json::from_value(launch.asked["says"].clone()).unwrap_or_default();

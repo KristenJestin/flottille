@@ -6,7 +6,10 @@ import java.net.Socket
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.flottille.core.BotChanges
+import org.flottille.core.BotSettings
 import org.flottille.core.HubCard
+import org.flottille.core.MemoryEntry
 import org.flottille.core.NewSession
 import org.flottille.core.OpenedTunnel
 import org.flottille.core.Phone
@@ -100,6 +103,18 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
     override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
 
     override suspend fun botPicture(machine: String, bot: String): ByteArray = throw PhoneException("no picture on the played phone")
+
+    override suspend fun botSettings(machine: String, bot: String): BotSettings = throw PhoneException("no bot on the played phone")
+
+    override suspend fun setBot(machine: String, bot: String, changes: BotChanges) = Unit
+
+    override suspend fun botNotebook(machine: String, bot: String): String = ""
+
+    override suspend fun botMemory(machine: String, bot: String): List<MemoryEntry> = emptyList()
+
+    override suspend fun removeMemory(machine: String, id: String) = Unit
+
+    override suspend fun removeBot(machine: String, bot: String) = Unit
 
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) = Unit
 
