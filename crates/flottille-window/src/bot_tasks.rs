@@ -890,14 +890,18 @@ impl Render for TaskList {
                                 .gap(space::SM)
                                 .mono(12.)
                                 .text_color(p.faint)
-                                .child(changing(task_refs_id(id), refs.clone(), move |refs| {
-                                    div()
-                                        .id(task_refs_id(id))
-                                        .aria_label(refs.clone())
-                                        .child(refs)
-                                        .test_support()
-                                        .into_any_element()
-                                }))
+                                .child(changing(
+                                    ElementId::Name(format!("bot-task-{id}-refs-fade").into()),
+                                    refs.clone(),
+                                    move |refs| {
+                                        div()
+                                            .id(task_refs_id(id))
+                                            .aria_label(refs.clone())
+                                            .child(refs)
+                                            .test_support()
+                                            .into_any_element()
+                                    },
+                                ))
                                 .child(changing(task_state_fade_id(id), state, move |state| {
                                     div()
                                         .id(task_state_id(id))

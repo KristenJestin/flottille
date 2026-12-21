@@ -34,7 +34,9 @@ fn user() -> User {
         {"when": "status", "do": [
             {"mcp": {"tool": "tell", "arguments": {"text": TOLD}}},
             {"say": WORK}]},
-        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+        {"when": "Fix the login.", "do": [{"say": "On it."}]},
+        // Its agent reads as long as the test needs it.
+        {"when": "Read the export code", "times": 1, "do": [{"hold": "release"}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
@@ -681,4 +683,63 @@ fn the_work_line_between_two_told_messages_unfolds_its_stretch_alone(cx: &mut Te
     click(&shell, cx, line.clone());
     assert!(!present(cx, format!("row-{worked}-text")));
     assert_eq!(expanded(cx, line), Some(false));
+}
+
+#[gpui_kit::test]
+fn the_bot_s_agent_is_in_its_rail_by_its_name_and_leaves_when_it_ends(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    unfold(&shell, cx, AGENTS_HEADING);
+    assert!(present(cx, "rail-agents-none"), "none runs yet");
+
+    let asked = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Find the CSV writer",
+            "brief": "Read the export code and say where the CSV is written."}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+    let child = user.call("agent.tree", json!({"agent": id})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["agent"]["id"].as_str().unwrap().to_owned())
+        .find(|agent| *agent != id)
+        .expect("its agent in its tree");
+    let row = format!("rail-agent-{child}");
+    until(&shell, cx, "its row", |cx| present(cx, row.clone()));
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, format!("rail-name-{child}")).as_deref(),
+        Some("Find the CSV writer")
+    );
+    assert_eq!(
+        label(cx, format!("{AGENTS_HEADING}-count")).as_deref(),
+        Some("1")
+    );
+    // The bot's own row is not there.
+    assert!(!present(cx, format!("rail-agent-{id}")));
+
+    // It ends: its row folds away and the count follows.
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    let item = format!("rail-agent-item-{child}");
+    let full = height(cx, item.clone());
+    until(&shell, cx, "its row starts to go", |cx| {
+        height(cx, item.clone()) < full
+    });
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        heights.push(height(cx, item.clone()));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it folds away: {heights:?}"
+    );
+    assert!(!present(cx, row));
+    assert_eq!(
+        label(cx, format!("{AGENTS_HEADING}-count")).as_deref(),
+        Some("")
+    );
 }

@@ -1115,3 +1115,41 @@ fn a_task_s_card_shows_its_tickets_pull_requests_and_watches(cx: &mut TestAppCon
     });
     assert!(present(cx, card_ticket_id(id, "#5")));
 }
+
+#[gpui_kit::test]
+fn a_task_in_the_rail_says_its_tickets_and_unfolds_to_what_it_watches(cx: &mut TestAppContext) {
+    let user = with_a_forge();
+    a_pull_request_opens(&user);
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Admin dashboards");
+    update(&mcp, id, json!({"ticket": "#5", "pull": "#12"}));
+    let watched = mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "ticket": "#5", "events": ["commented"], "task": id}),
+    );
+    assert!(!watched.error, "{}", watched.text);
+    let watch = user
+        .call("bot.tasks", json!({"bot": user_bot(&user)}))
+        .unwrap()["open"][0]["watches"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(
+        &shell,
+        cx,
+        "its line with its ticket and pull request",
+        |cx| label(cx, flottille_window::bot_tasks::task_refs_id(id)).as_deref() == Some("#5, #12"),
+    );
+    let row = flottille_window::bot_tasks::task_watch_id(id, &watch);
+    assert!(!present(cx, row.clone()), "folded under its line");
+
+    click(&shell, cx, task_line_id(id));
+    until(&shell, cx, "what it watches", |cx| present(cx, row.clone()));
+    let said = label(cx, row).unwrap();
+    assert!(
+        said.starts_with("Watching ") && said.contains("#5"),
+        "{said}"
+    );
+}
