@@ -9816,7 +9816,6 @@ enum Entry {
 struct Told {
     /// The bot's session, as its rows name it.
     session: String,
-    name: String,
     /// The unread ones, or all of them once read.
     count: usize,
     read: bool,
@@ -9879,11 +9878,6 @@ fn grouped(rows: &[BellRow]) -> Vec<(String, Entry)> {
             (Some(newest), Some(session)) => {
                 let waiting = told.iter().filter(|row| !row.item.read).count();
                 Some(Told {
-                    name: newest
-                        .bot
-                        .as_ref()
-                        .map(|bot| bot.name.clone())
-                        .unwrap_or_default(),
                     count: match waiting {
                         0 => told.len(),
                         waiting => waiting,
@@ -9942,11 +9936,11 @@ fn shown(entries: &[(String, Entry)], earlier: usize) -> (Vec<(String, Entry)>, 
     (out, false)
 }
 
-/// What a bot's line says: `Ada · 3 messages`.
+/// What a bot's line says, under the heading its name and face give: `3 messages`.
 fn told_label(told: &Told) -> String {
     match told.count {
-        1 => format!("{} · 1 message", told.name),
-        count => format!("{} · {count} messages", told.name),
+        1 => "1 message".to_owned(),
+        count => format!("{count} messages"),
     }
 }
 

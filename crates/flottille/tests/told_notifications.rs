@@ -195,3 +195,26 @@ fn read_messages_older_than_a_day_leave_the_centre_and_unread_ones_stay() {
         ids.len() == 2 && ids[0] == rows[1]["id"]
     });
 }
+
+#[test]
+fn a_bots_message_rung_in_the_window_is_titled_by_the_bot() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+    let watch = desk.user.watch(&[]);
+    // The window is focused on another page than the bot's.
+    let _window = Window::open(&desk.user, true, None);
+
+    tell(&desk.user, &desk.bot, "status");
+
+    let events = watch.until(|event| event["name"] == "notification.rang");
+    let rang = &events.last().unwrap()["data"];
+    assert_eq!(rang["in"], "window", "{rang}");
+    assert_eq!(rang["kind"], "told", "{rang}");
+    assert_eq!(rang["title"], "Ada", "{rang}");
+    assert_eq!(rang["excerpt"], PLAIN, "{rang}");
+    assert!(
+        desk.server.notified().is_empty(),
+        "the window's, not the desktop's"
+    );
+}

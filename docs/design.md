@@ -1374,7 +1374,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   session's title and project once and its notifications under it, the sessions with something
   unread first and under each its unread notifications first; a click opens the session and marks
   its notifications read; **Mark all read** marks every one; an empty state says "No
-  notifications." A bot's messages are **one line**, `Ada · 3 messages` (those unread, or all once
+  notifications." A bot's messages are **one line** under its heading, `3 messages` (those unread, or all once
   read), its newest's words and time: a click opens the bot's page at the oldest message unread.
   A message a bot tells while its page is in front in a focused window is read as it arrives, and
   rings nothing. The panel draws what waits first, then the three read groups that heard last, and

@@ -170,7 +170,7 @@ fn ten_told_messages_make_one_line_of_the_bell(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label(format!("bell-told-{bot}"), cx).as_deref(),
-        Some("Ada · 10 messages")
+        Some("10 messages")
     );
     assert_eq!(
         label(format!("bell-told-{bot}-line"), cx).as_deref(),
@@ -198,7 +198,7 @@ fn a_click_on_a_bots_line_opens_its_page_at_the_oldest_unread_message(cx: &mut T
     open_bell(cx);
     assert_eq!(
         label(format!("bell-told-{bot}"), cx).as_deref(),
-        Some("Ada · 7 messages")
+        Some("7 messages")
     );
 
     cx.update(|window, cx| window.click(format!("bell-told-{bot}"), cx));

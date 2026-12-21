@@ -197,7 +197,7 @@ async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, 
                 "session": notification.session,
                 "project": notification.project,
                 "workspace": notification.workspace,
-                "title": notification.title,
+                "title": title_of(daemon, notification),
                 "excerpt": notification.excerpt,
                 "needs_you": notification.needs_you,
                 "request": request,
@@ -256,6 +256,16 @@ async fn to_the_desktop(
             },
         );
     }
+}
+
+/// What a notification is titled by where it rings: a bot's message by the bot's name, as the
+/// desktop's and the window's toast both say it; any other by its own title.
+fn title_of(daemon: &Arc<Daemon>, notification: &Notification) -> String {
+    let bot = match (notification.kind.as_str(), notification.session.as_deref()) {
+        ("told", Some(bot)) => daemon.read(|store| store.bot(bot)).ok().flatten(),
+        _ => None,
+    };
+    bot.map_or_else(|| notification.title.clone(), |bot| bot.name)
 }
 
 /// What the desktop says of a bot's message: the bot's name, the start of its message, its face.

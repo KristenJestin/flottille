@@ -370,13 +370,22 @@ fn add(
     title: impl Into<String>,
     excerpt: impl Into<String>,
 ) -> flottille_core::Result<Vec<u64>> {
-    add_while(daemon, event, kind, source, agent, title, excerpt, |_| {
-        Ok(true)
-    })
+    add_while(
+        daemon,
+        event,
+        kind,
+        source,
+        agent,
+        title,
+        excerpt,
+        None,
+        |_| Ok(true),
+    )
 }
 
 /// Keeps one row while `still` holds, read in the same hold of the store as the row is written:
-/// nothing changes between them.
+/// nothing changes between them. With `read_at`, the row is read in that same hold: it is never
+/// unread, not even for an instant a client or the ringing could see.
 #[allow(clippy::too_many_arguments)]
 fn add_while(
     daemon: &Daemon,
@@ -386,6 +395,7 @@ fn add_while(
     agent: Option<&str>,
     title: impl Into<String>,
     excerpt: impl Into<String>,
+    read_at: Option<u64>,
     still: impl FnOnce(&flottille_core::store::Store) -> flottille_core::Result<bool>,
 ) -> flottille_core::Result<Vec<u64>> {
     let (session, project, workspace) = match agent {
@@ -429,7 +439,13 @@ fn add_while(
                 return Err(flottille_core::Error::Refused("the store failed".into()));
             }
             match still(store)? {
-                true => store.add_notification(&new),
+                true => {
+                    let added = store.add_notification(&new)?;
+                    if let (Some(id), Some(at)) = (added, read_at) {
+                        store.read_notifications(Which::Ids(&[id]), at)?;
+                    }
+                    Ok(added)
+                }
                 false => Ok(None),
             }
         })?
@@ -523,6 +539,7 @@ fn note(
                         Some(request.agent.as_str()),
                         format!("Request #{number} waits for you"),
                         notification::excerpt(&notification::asked(&request.tool, &request.shown)),
+                        None,
                         |store| Ok(store.request(number)?.is_some_and(|now| waits(&now))),
                     )?
                 }
@@ -585,15 +602,6 @@ fn note(
         // What a bot tells the user is its message to them: the rest of its turns rings nothing.
         // Told while its page is in front in a focused window, it is read as it arrives.
         crate::bot_tell::TOLD => {
-            let added = add(
-                daemon,
-                event,
-                "told",
-                format!("event:{}", event.seq),
-                agent,
-                "Tells you",
-                notification::message(data["text"].as_str().unwrap_or_default()),
-            )?;
             let in_front = agent.is_some_and(|bot| {
                 daemon
                     .presence
@@ -601,10 +609,17 @@ fn note(
                     .iter()
                     .any(|window| window.session.as_deref() == Some(bot))
             });
-            if in_front && !added.is_empty() {
-                daemon.read(|store| store.read_notifications(Which::Ids(&added), now_ms()))?;
-            }
-            added
+            add_while(
+                daemon,
+                event,
+                "told",
+                format!("event:{}", event.seq),
+                agent,
+                "Tells you",
+                notification::message(data["text"].as_str().unwrap_or_default()),
+                in_front.then(now_ms),
+                |_| Ok(true),
+            )?
         }
         "vault.asked" => add(
             daemon,
