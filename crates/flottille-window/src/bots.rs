@@ -205,6 +205,27 @@ pub fn bot_remove_entry_id() -> ElementId {
 pub fn bot_routines_entry_id() -> ElementId {
     "bot-menu-routines".into()
 }
+/// Hide on this machine, in a bot's page's "⋯" (#2101).
+pub fn bot_hide_entry_id() -> ElementId {
+    "bot-menu-hide".into()
+}
+/// Hide on this machine, in a bot's row's menu.
+pub fn bot_row_hide_entry_id(id: &str) -> ElementId {
+    ElementId::Name(format!("{}-hide", bot_row_menu_id(id)).into())
+}
+/// The mark of the machine a bot of another machine runs on, on its row: its icon in its colour,
+/// its name and state in its tooltip, as a project's row of another machine has it.
+pub fn bot_machine_mark_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-machine-{id}").into())
+}
+/// The same mark in its page's header.
+pub fn bot_page_machine_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-page-machine-{id}").into())
+}
+/// The heading of a machine's bots, while the projects are shown by machine.
+pub fn bots_machine_id(machine: &str) -> ElementId {
+    ElementId::Name(format!("bots-machine-{machine}").into())
+}
 
 /// What an answer of the daemon about bots is for.
 #[derive(Clone, Debug, PartialEq)]
@@ -483,7 +504,7 @@ impl PartialEq for Shown {
 pub struct BotsSection {
     shell: WeakEntity<Shell>,
     bots: Vec<Bot>,
-    list: Listing<Bot>,
+    list: Listing<Entry>,
     selected: Option<String>,
     pictures: HashMap<String, Arc<gpui_kit::Image>>,
     /// How many requests of each bot wait for the user (its questions, its held requests), as the
@@ -493,6 +514,14 @@ pub struct BotsSection {
     shown: HashMap<String, Shown>,
     /// The bots were read once: until then, an empty list says nothing.
     read: bool,
+    /// The bots this machine hides, by their ids (#2101): their rows fold away.
+    hidden: Vec<String>,
+    /// The machines, this one first, as the sidebar marks them: a bot of another machine says its
+    /// own on its row.
+    homes: Vec<crate::model::Home>,
+    /// The projects are shown by machine: the bots are grouped as they are, each machine's under
+    /// its heading.
+    grouped: bool,
     /// How many times it was rendered: a scenario counts what its faces cost.
     renders: usize,
 }
@@ -508,6 +537,9 @@ impl BotsSection {
             questions: HashMap::new(),
             shown: HashMap::new(),
             read: false,
+            hidden: Vec::new(),
+            homes: Vec::new(),
+            grouped: false,
             renders: 0,
         }
     }
@@ -546,6 +578,75 @@ impl BotsSection {
         }
     }
 
+    /// What this machine hides, the machines and whether the bots are grouped by machine.
+    pub fn set_view(
+        &mut self,
+        hidden: Vec<String>,
+        homes: Vec<crate::model::Home>,
+        grouped: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hidden != hidden || self.homes != homes || self.grouped != grouped {
+            self.hidden = hidden;
+            self.homes = homes;
+            self.grouped = grouped;
+            cx.notify();
+        }
+    }
+
+    /// The machine `bot` runs on, as the sidebar marks it; `None` for this machine's own.
+    pub fn home_of(&self, bot: &Bot) -> Option<crate::model::Home> {
+        home_of(&self.homes, bot)
+    }
+
+    /// The rows in their order: the bots this machine shows, each machine's under its heading
+    /// while they are grouped by machine (this one first, as the projects' sections are).
+    fn entries(&self) -> Vec<(String, Entry)> {
+        let shown: Vec<&Bot> = self
+            .bots
+            .iter()
+            .filter(|bot| !self.hidden.contains(&bot.id))
+            .collect();
+        let row = |bot: &Bot| (bot.id.clone(), Entry::Bot(bot.clone()));
+        if !self.grouped {
+            return shown.into_iter().map(row).collect();
+        }
+        let mut machines: Vec<crate::model::Home> = Vec::new();
+        for bot in &shown {
+            let home = home_of(&self.homes, bot)
+                .or_else(|| self.homes.iter().find(|home| home.here).cloned());
+            if let Some(home) = home
+                && !machines.iter().any(|known| known.machine == home.machine)
+            {
+                machines.push(home);
+            }
+        }
+        let at = |home: &crate::model::Home| {
+            self.homes
+                .iter()
+                .position(|known| known.machine == home.machine)
+                .unwrap_or(usize::MAX)
+        };
+        machines.sort_by_key(at);
+        let mut entries = Vec::new();
+        for home in machines {
+            entries.push((
+                format!("machine:{}", home.machine),
+                Entry::Machine(home.clone()),
+            ));
+            entries.extend(
+                shown
+                    .iter()
+                    .filter(|bot| match &bot.machine {
+                        Some(machine) => *machine == home.machine,
+                        None => home.here,
+                    })
+                    .map(|bot| row(bot)),
+            );
+        }
+        entries
+    }
+
     /// The bot whose page is open.
     pub fn set_selected(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
         if self.selected != selected {
@@ -576,20 +677,136 @@ impl BotsSection {
     }
 }
 
+/// A row of the Bots section: a bot, or the heading of a machine's bots while they are grouped by
+/// machine.
+#[derive(Clone)]
+enum Entry {
+    Machine(crate::model::Home),
+    Bot(Bot),
+}
+
+/// The machine `bot` runs on, among `homes`; `None` for this machine's own. One the machines do
+/// not list yet is marked as a machine whose state is not known, as a session's is.
+fn home_of(homes: &[crate::model::Home], bot: &Bot) -> Option<crate::model::Home> {
+    let machine = bot.machine.as_ref()?;
+    Some(
+        homes
+            .iter()
+            .find(|home| &home.machine == machine)
+            .cloned()
+            .unwrap_or_else(|| crate::model::Home {
+                machine: machine.clone(),
+                here: false,
+                icon: "desktop".to_owned(),
+                colour: "grey".to_owned(),
+                state: String::new(),
+                offline: false,
+                project: String::new(),
+            }),
+    )
+}
+
+/// How wide a machine's mark is after a bot's state on its row: its gap, its icon and the room its
+/// badge hangs into.
+const MACHINE_MARK_WIDTH: f32 = 8. + 14. + 4.;
+
+/// The mark of the machine of a bot of another machine on its row, the one a project's row has; it
+/// unfolds and fades in, and folds away and fades out, as it comes and goes (the bots grouped by
+/// machine, whose heading has it).
+fn machine_mark(
+    bot: &Bot,
+    home: Option<&crate::model::Home>,
+    shown: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let t = fade(
+        ElementId::Name(format!("bot-machine-fade-{}", bot.id).into()),
+        shown && home.is_some(),
+        gpui_design_system::motion::HOVER,
+        window,
+        cx,
+    );
+    let Some(home) = home.filter(|_| t > 0.0) else {
+        return div().into_any_element();
+    };
+    div()
+        .flex_none()
+        .w(px(MACHINE_MARK_WIDTH * t))
+        .overflow_hidden()
+        .opacity(t)
+        .child(
+            div()
+                .id(bot_machine_mark_id(&bot.id))
+                .pl(space::SM)
+                .aria_label(SharedString::from(home.said()))
+                .child(crate::tree::machine_mark(
+                    ElementId::Name(format!("bot-machine-icon-{}", bot.id).into()),
+                    home,
+                    gpui_design_system::MarkSize::Medium,
+                    None,
+                ))
+                .test_support(),
+        )
+        .into_any_element()
+}
+
+/// The heading of a machine's bots while they are grouped by machine: its mark and its name, as
+/// the heading of its projects' section, greyed while it is off. It does not fold: the Bots
+/// section does not.
+fn machine_heading(home: &crate::model::Home, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (id, mark) = (
+        ElementId::Name(format!("bots-machine-mark-{}", home.machine).into()),
+        home.clone(),
+    );
+    let row = crate::tree::TreeLevel::Project
+        .row(bots_machine_id(&home.machine), home.machine.clone())
+        .foldable(false)
+        .leading_with(move |fill| {
+            crate::tree::machine_mark(
+                id.clone(),
+                &mark,
+                gpui_design_system::MarkSize::Large,
+                Some(fill),
+            )
+        });
+    let greyed = fade(
+        ElementId::Name(format!("bots-machine-greyed-{}", home.machine).into()),
+        home.offline,
+        PANEL,
+        window,
+        cx,
+    );
+    div()
+        .opacity(1.0 - crate::tree::GREYED * greyed)
+        .child(row)
+        .into_any_element()
+}
+
 impl Render for BotsSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        self.list.sync(
-            self.bots.iter().map(|bot| (bot.id.clone(), bot.clone())),
-            now,
-            reduce,
-        );
+        let entries = self.entries();
+        self.list.sync(entries, now, reduce);
         let p = palette(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         for row in self.list.rows() {
-            let bot = row.value.clone();
+            let bot = match row.value.clone() {
+                Entry::Bot(bot) => bot,
+                Entry::Machine(home) => {
+                    rows.push(
+                        Item::new(
+                            ElementId::Name(format!("bot-item-{}", row.key).into()),
+                            row.placement,
+                            machine_heading(&home, window, cx),
+                        )
+                        .into_any_element(),
+                    );
+                    continue;
+                }
+            };
             let picture = self.pictures.get(&bot.id).cloned();
             let opens = self.shell.clone();
             let id = bot.id.clone();
@@ -659,11 +876,16 @@ impl Render for BotsSection {
                     .into_any_element()
                 },
             );
+            // Its machine's mark after its state's, when it is another machine's: grouped by
+            // machine, its heading says it.
+            let home = home_of(&self.homes, &bot);
+            let machine = machine_mark(&bot, home.as_ref(), !self.grouped, window, cx);
+            let trailing = div().flex().items_center().child(mark).child(machine);
             let mut line_row =
                 TreeRow::new(bot_row_id(&bot.id), SharedString::from(bot.name.clone()))
                     .leading(leading)
                     .second(line)
-                    .trailing(mark)
+                    .trailing(trailing)
                     .selected(self.selected.as_deref() == Some(bot.id.as_str()))
                     .on_click(move |_, window, cx| {
                         opens
@@ -698,6 +920,7 @@ impl Render for BotsSection {
             .aria_label(NO_BOT_YET)
             .child(NO_BOT_YET)
             .test_support();
+        // A bot hidden on this machine is no reason to say there is none.
         let empty = self.read && self.bots.is_empty() && self.list.rows().next().is_none();
         div()
             .id(section_id())
@@ -2958,7 +3181,8 @@ pub fn menu(
     };
     let entry = |key: &str| ElementId::Name(format!("{prefix}-{key}").into());
     let (work, w) = (shell.clone(), bot.to_owned());
-    let (settings, notebook, tasks, owned, memory, default, remove) = (
+    let (settings, notebook, tasks, owned, memory, default, hide, remove) = (
+        shell.clone(),
         shell.clone(),
         shell.clone(),
         shell.clone(),
@@ -2968,7 +3192,16 @@ pub fn menu(
         shell,
     );
     let id = |_: ()| bot.to_owned();
-    let (a, n, t, r, m, b, c) = (id(()), id(()), id(()), id(()), id(()), id(()), id(()));
+    let (a, n, t, r, m, b, h, c) = (
+        id(()),
+        id(()),
+        id(()),
+        id(()),
+        id(()),
+        id(()),
+        id(()),
+        id(()),
+    );
     cx.new(|cx| {
         let menu = Menu::new(ElementId::Name(prefix.clone().into()), "Bot actions", cx);
         let menu = match row {
@@ -3045,6 +3278,16 @@ pub fn menu(
                     .ok();
             },
         )
+        // This machine's view alone, as a project's row has it (#2101).
+        .entry(
+            entry("hide"),
+            crate::tree::HIDE_LABEL,
+            Some(crate::glyphs::HIDE),
+            move |window, cx| {
+                hide.update(cx, |shell, cx| shell.hide_bot(&h, window, cx))
+                    .ok();
+            },
+        )
         .danger(entry("remove"), REMOVE_BOT, move |_, cx| {
             remove
                 .update(cx, |shell, cx| shell.open_bot_removal(&c, cx))
@@ -3080,11 +3323,26 @@ pub fn header(
     picture: Option<Arc<gpui_kit::Image>>,
     waiting: bool,
     status: &BotStatus,
+    home: Option<&crate::model::Home>,
     menu: Option<Entity<Menu>>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let name = SharedString::from(bot.name.clone());
+    // Another machine's bot says which after its name, as its row does (#2101).
+    let machine = home.map(|home| {
+        div()
+            .id(bot_page_machine_id(&bot.id))
+            .flex_none()
+            .aria_label(SharedString::from(home.said()))
+            .child(crate::tree::machine_mark(
+                ElementId::Name(format!("bot-page-machine-icon-{}", bot.id).into()),
+                home,
+                gpui_design_system::MarkSize::Medium,
+                None,
+            ))
+            .test_support()
+    });
     let face = face(
         bot,
         page_face_id(&bot.id),
@@ -3143,6 +3401,7 @@ pub fn header(
                 .child(name)
                 .test_support(),
         )
+        .children(machine)
         .child(off_words(bot, status, window, cx))
         .child(div().flex_1())
         .child(
