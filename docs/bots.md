@@ -222,8 +222,19 @@ ephemeral: work carried to its end, blocked a few days at most. What is meant to
 task, but a note, a memory or a routine.
 
 - **Kept in the store with the bot** (`bot_tasks`): its title, its state (`to do`, `in progress`,
-  `waiting for you`, `done`, `dropped`), the sessions attached, its pull request, its ticket, its
+  `waiting for you`, `done`, `dropped`), the sessions attached, its pull requests, its tickets, its
   proof (a link), its reason when dropped, its times. Removing the bot removes them.
+- **Few tasks, one per subject the user would name** (#2126): a task holds one or more tickets and
+  pull requests (`bot_task` `pull` and `ticket` add one, `remove` takes one off), and its watches.
+  **A ticket or a pull request is in one open task at most**: adding it to a second is refused,
+  naming the task that has it (`refused: ABC-12 is in "Admin dashboards": add to it`). The bot's
+  instructions say it: reuse the task of a subject before creating one.
+- **A bot's watch belongs to a task**: its `forge` or `tickets` `subscribe` names `task`, one of its
+  open tasks; without one it is refused (`refused: a watch of yours belongs to a task: name it, or
+  create one`), checked on the bot's machine before anything is read. A recurring watch with no
+  work behind it is a routine. **A task that ends** (done or dropped) **ends its watches**; the
+  task lists them (`watches`, `bot.tasks`), and its card shows its tickets, pull requests and
+  watches.
 - **The tool** `bot_task {action: add | update | attach | reopen, …}` (`docs/tools.md`, "The
   tree's tools"), answered at once: `done` is refused without its `proof`, `dropped` without its
   `reason`, another bot's task always. A task done or dropped changes only with `reopen`, which

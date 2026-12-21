@@ -407,6 +407,7 @@ const SERVED: [Definition; 43] = [
                 "events": {"type": "array", "items": {"enum": crate::forge::EVENTS}, "description": "subscribe: what wakes you. approved: the review as a whole turns approved (once each time, saying who and the checks), where review wakes you at each reviewer."},
                 "from": {"enum": crate::subscriptions::FROM, "description": "subscribe: whose reviews and comments count: anyone (the default), or people (no bot nor agent)."},
                 "minutes": {"type": "integer", "minimum": 1, "description": "subscribe: a deadline: past it with nothing come, you are woken once and it ends. Left out: none; each event wakes you, no need to subscribe again."},
+                "task": {"type": "integer", "description": "A bot's subscribe (required): the id of your open task the watch belongs to; it ends with the task."},
                 "session": {"type": "string", "description": "unsubscribe: a session you follow, by its agent id or its title, to stop following it."},
                 "pipeline": {"type": "string", "description": "run: as pipelines lists it (Bitbucket default, custom: <name>, branches: <pattern>; GitHub a workflow's file)."},
                 "variables": {"type": "array", "description": "run: Bitbucket variables, GitHub inputs.", "items": {"type": "object", "properties": {
@@ -486,7 +487,8 @@ const SERVED: [Definition; 43] = [
                 "from": {"type": "string", "description": "subscribe: whose comments count: anyone (the default), or people (no bot nor agent). worklogs: the first day, YYYY-MM-DD."},
                 "to": {"type": "string", "description": "worklogs: the last day, YYYY-MM-DD; the first day when left out."},
                 "author": {"type": "string", "description": "worklogs: whose worklogs: an account id, or a name tickets people finds; the account of the user's token when left out."},
-                "minutes": {"type": "integer", "minimum": 1, "description": "subscribe: a deadline: past it with nothing come, you are woken once and it ends. Left out: none; each event wakes you until the ticket is closed (Jira: a done status), no need to subscribe again."}
+                "minutes": {"type": "integer", "minimum": 1, "description": "subscribe: a deadline: past it with nothing come, you are woken once and it ends. Left out: none; each event wakes you until the ticket is closed (Jira: a done status), no need to subscribe again."},
+                "task": {"type": "integer", "description": "A bot's subscribe (required): the id of your open task the watch belongs to; it ends with the task."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -973,15 +975,13 @@ const SERVED: [Definition; 43] = [
     Definition {
         name: "bot_task",
         title: "Your tasks",
-        description: "Your own tracking of the work under way, which the user sees at the top of \
-            your conversation and never manages. add a task per piece of work the user asked \
-            (title; to_do). update moves it (state: to_do, in_progress, waiting_for_you, done, \
-            dropped), links its pull and its ticket: done only with proof, the link of what \
-            proves it (a merged pull request, a green run, a closed ticket); dropped only with \
-            reason, one line said in your conversation. attach adds sessions you work with; a \
-            session you launch with task is attached by itself. reopen puts a task done or \
-            dropped back in the list. Its card is posted in your conversation when work starts \
-            and updates by itself. Answered at once.",
+        description: "Your tracking of the work, which the user sees and never manages. add a \
+            task per subject the user names (title; to_do). update moves it (state: to_do, \
+            in_progress, waiting_for_you, done, dropped) and adds a pull or a ticket (remove \
+            takes one off): done only with proof, the link of what proves it (a merged pull, a \
+            green run, a closed ticket); dropped only with reason, one line. attach adds \
+            sessions you work with; a session you launch with task is attached by itself. reopen \
+            puts one done or dropped back. Answered at once.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -992,8 +992,9 @@ const SERVED: [Definition; 43] = [
                 "title": {"type": "string", "description": "One line, what the work is."},
                 "state": {"type": "string", "enum": ["to_do", "in_progress", "waiting_for_you", "done", "dropped"]},
                 "sessions": {"type": "array", "items": {"type": "string"}, "description": "Ids of sessions to attach."},
-                "pull": {"type": "string", "description": "Its pull request: a link or a number."},
-                "ticket": {"type": "string", "description": "Its ticket: a key or a link."},
+                "pull": {"type": "string", "description": "A link or a number."},
+                "ticket": {"type": "string", "description": "A key or a link."},
+                "remove": {"type": "string"},
                 "proof": {"type": "string", "description": "done: the link of what proves it."},
                 "reason": {"type": "string", "description": "dropped: why, one line."}
             }, "required": ["action"], "additionalProperties": false})
