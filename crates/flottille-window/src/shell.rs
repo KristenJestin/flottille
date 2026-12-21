@@ -5732,6 +5732,16 @@ impl Shell {
                     });
                 }
             }
+            // A choice not kept is said even when a read asked since overtook its answer: that
+            // read shows what the daemon keeps, and the toast says why.
+            Outcome::Appearance {
+                seq,
+                written: true,
+                shown: Err(why),
+            } if seq != self.appearance_asked => {
+                self.settings
+                    .update(cx, |page, cx| page.appearance_answered(Err(why), true, cx));
+            }
             Outcome::Appearance { seq, .. } if seq != self.appearance_asked => {}
             Outcome::Appearance { written, shown, .. } => {
                 match &shown {
