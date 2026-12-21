@@ -734,6 +734,9 @@ pub fn placed(
     tool: &str,
     args: &Value,
 ) -> Option<(crate::mcp::Grant, Value)> {
+    if matches!(tool, "fs_read" | "fs_list" | "search") {
+        return read_placed(daemon, grant, tool, args);
+    }
     if !matches!(tool, "forge" | "workspace" | "tickets" | "routine") {
         return None;
     }
@@ -747,6 +750,45 @@ pub fn placed(
     };
     args.as_object_mut()?.remove(key);
     let project = projects::load_project(daemon, &project).ok()?;
+    let place = crate::place::Place::main(&project, project.folder.clone());
+    Some((
+        crate::mcp::Grant {
+            place,
+            ..grant.clone()
+        },
+        args,
+    ))
+}
+
+/// A bot's read (`fs_read`, `fs_list` by its `path`, `search` by its `repository`) of a full path in
+/// a project of its scope: in that project's main checkout, so that the gate judges it as that
+/// project's sessions' reads (#2130). A path anywhere else stays outside its folder, asked for as
+/// any read outside an agent's place.
+fn read_placed(
+    daemon: &Daemon,
+    grant: &crate::mcp::Grant,
+    tool: &str,
+    args: &Value,
+) -> Option<(crate::mcp::Grant, Value)> {
+    let field = if tool == "search" {
+        "repository"
+    } else {
+        "path"
+    };
+    let named = std::path::Path::new(args[field].as_str()?);
+    if !named.is_absolute() {
+        return None;
+    }
+    let scope = of_record(daemon, &grant.agent)?.scope;
+    let project = projects_in(daemon, &scope)
+        .iter()
+        .filter_map(|name| projects::load_project(daemon, name).ok())
+        .find(|project| named.starts_with(&project.folder))?;
+    let mut args = args.clone();
+    if tool == "search" {
+        let inside = named.strip_prefix(&project.folder).ok()?.to_str()?;
+        args[field] = json!(if inside.is_empty() { "." } else { inside });
+    }
     let place = crate::place::Place::main(&project, project.folder.clone());
     Some((
         crate::mcp::Grant {

@@ -51,6 +51,14 @@ unblock what went wrong (a stuck workspace, a session that died mid-way), never 
 itself nor as routine housekeeping. Before an action that would lose anything (a workspace whose
 work is on no remote), it tells the user first and lets them decide.
 
+**Reading is not work** (#2130). To understand, a bot reads itself: a file or a folder the user
+points to, a file of a project of its scope, a log, with `fs_read`, `fs_list` and `search`,
+judged by the gate in its mode as any agent's read. A full path in a project of its scope is read
+in that project's main checkout, as its sessions read there, with no request; a path anywhere
+else is outside its folder, asked for as any read outside a place (the user's card in Ask, the
+judge in Auto). Its instructions say it in one line; a long read goes to a helper. It still never
+writes the work itself.
+
 ## What the user sees
 
 A bot thinks and acts in every turn, but **it speaks to the user only through `tell {text}`**
