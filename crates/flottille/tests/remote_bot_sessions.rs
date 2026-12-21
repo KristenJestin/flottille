@@ -104,8 +104,9 @@ fn a_bot_launches_on_another_machine_and_its_session_s_report_wakes_it_through_t
 }
 
 /// The session `session` of `server`: its workspace there works on the issue #5 of GitHub
-/// `acme/app`, whose pull request #12 on its branch is open, as a round of the items read them.
-fn pull_request_there(server: &Machine, session: &str) {
+/// `acme/app`, whose pull request #12 on its branch is open, as a round of the items read them:
+/// that branch.
+fn pull_request_there(server: &Machine, session: &str) -> String {
     eventually("its workspace on server", || {
         server.agent(session)["workspace"].is_string()
     });
@@ -183,6 +184,7 @@ fn pull_request_there(server: &Machine, session: &str) {
             json!({"project": "app", "name": workspace, "ticket": "#5"}),
         )
         .unwrap();
+    branch.to_owned()
 }
 
 #[test]
@@ -206,7 +208,7 @@ fn a_session_a_bot_launches_on_another_machine_is_attached_to_its_task_with_its_
         state != "unknown" && state.is_string()
     });
     // Its pull request too, as the ghost of it here says it.
-    pull_request_there(&server, &session);
+    let _ = pull_request_there(&server, &session);
     eventually("its pull request from the server", || {
         let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
         listed["open"][0]["sessions"][0]["pull_request"]["key"] == "#12"
@@ -629,4 +631,124 @@ fn a_session_running_on_a_machine_that_went_off_counts_from_its_last_turn() {
     // The sweep that runs every few seconds finds it once the link knows the machine off.
     eventually("the wake", || !stale_wakes(&pc, &bot).is_empty());
     assert_eq!(stale_wakes(&pc, &bot).len(), 1);
+}
+
+// A stopped task's handoff across machines (#2077; `docs/bots.md`, "Its tasks"): the bot's stop
+// reaches the session's machine, which asks it for its handoff by the same code as for a bot of its
+// own, and the handoff is kept on the task on the bot's machine.
+
+/// What the session there reports as its handoff.
+const HANDOFF: &str = "Done: the CSV. Left: the JSON. Pull request #12 open, CI running.";
+
+/// The bot's task of `pc`, as `bot.tasks` gives it there.
+fn the_task(pc: &Machine, bot: &str) -> serde_json::Value {
+    pc.user.call("bot.tasks", json!({"bot": bot})).unwrap()["open"][0].clone()
+}
+
+#[test]
+fn a_session_on_another_machine_its_bot_stops_writes_a_handoff_kept_on_the_task() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}},
+                {"say": "Handed off."}
+            ]},
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}
+        ]),
+    );
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+
+    let stop = mcp.call("agent_stop", json!({"agent_id": session}));
+
+    assert!(done(&stop).contains("handoff"), "{}", stop.text);
+    prompted(&server, "Write your handoff");
+    eventually("the handoff kept here", || {
+        the_task(&pc, &bot)["handoff"]["state"] == "written"
+    });
+    let task = the_task(&pc, &bot);
+    assert_eq!(task["handoff"]["text"], HANDOFF, "{task}");
+    assert_eq!(task["handoff"]["session"], session.as_str(), "{task}");
+    eventually("the session's end there", || {
+        server.agent(&session)["state"] == "ended"
+    });
+}
+
+#[test]
+fn a_ci_ending_there_after_its_bot_stopped_the_session_reaches_the_bot_about_its_task() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()).with_fake_gh(), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Write your handoff", "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": HANDOFF}}}
+            ]},
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}
+        ]),
+    );
+    let opened = server.user.received_requests("session/new").len();
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    let branch = pull_request_there(&server, &session);
+    let pull = |rollup: serde_json::Value, at: &str| {
+        json!({"pulls": {"acme/app": {branch.as_str(): {
+            "number": 12, "title": "Export the report", "state": "OPEN", "isDraft": false,
+            "headRefName": branch, "baseRefName": "main",
+            "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+            "url": "https://github.com/acme/app/pull/12", "statusCheckRollup": rollup,
+            "comments": [], "reviews": [], "updatedAt": at
+        }}}})
+    };
+    let check = |status: &str, conclusion: &str| {
+        json!([{"__typename": "CheckRun", "name": "test", "status": status,
+            "conclusion": conclusion,
+            "detailsUrl": "https://github.com/acme/app/actions/runs/900/job/456"}])
+    };
+    server
+        .user
+        .gh_script(pull(check("IN_PROGRESS", ""), "2999-02-01T00:00:03Z"));
+    server
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    // The session there waits on its checks, as it was told to.
+    let (url, authorization) = server_of(&server.user, opened);
+    let there = Mcp::initialize(&url, &authorization);
+    let subscribed = there.call(
+        "forge",
+        json!({"action": "subscribe", "events": ["checks"]}),
+    );
+    assert!(!subscribed.error, "{}", subscribed.text);
+    let task = the_task(&pc, &bot)["id"].as_u64().unwrap();
+
+    done(&mcp.call("agent_stop", json!({"agent_id": session})));
+    eventually("the session's end there", || {
+        server.agent(&session)["state"] == "ended"
+    });
+    server
+        .user
+        .gh_script(pull(check("COMPLETED", "FAILURE"), "2999-02-01T00:00:04Z"));
+    server
+        .user
+        .call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+
+    let about = format!("About your task {task} \"Finish the export\"");
+    let news = || {
+        Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_deliveries(&bot, 64)
+            .unwrap()
+            .into_iter()
+            .filter(|delivery| delivery.kind == "subscription")
+            .map(|delivery| delivery.body)
+            .collect::<Vec<_>>()
+    };
+    eventually("the checks' end here, for the bot", || !news().is_empty());
+    let news = news();
+    assert!(news[0].contains(&about), "{news:?}");
+    assert!(news[0].contains("pull request #12"), "{news:?}");
 }

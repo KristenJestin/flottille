@@ -408,6 +408,10 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     // A bot's sessions run on the model its settings give them, on its own provider, unless the
     // launch names one.
     let mut asked = asked;
+    // A task taken up again: the new session is given what the one stopped left (#2077).
+    if let Some(task) = task {
+        asked.brief = crate::bot_handoff::brief(daemon, task, &asked.brief);
+    }
     if asked.model.is_none() && asked.provider.is_none() {
         let models = crate::bots::of_record(daemon, &caller.id).map(|bot| bot.models);
         if let Some(models) = models {
@@ -2031,6 +2035,10 @@ fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     let child = match stopped(daemon, caller, &asked.agent_id)? {
         Stopped::Child(child) => child,
         Stopped::Session(session) => {
+            // A session serving an open task of its bot's writes its handoff first (#2077).
+            if let Some(said) = crate::bot_handoff::ask(daemon, caller, &session) {
+                return Ok(Outcome::Done(said));
+            }
             // A bot of this machine by its name; one of another, as its stand-in is named.
             let bot = crate::bots::covers(daemon, &caller.id, &session.project).then(|| {
                 crate::bots::of_record(daemon, &caller.id)
@@ -2091,6 +2099,10 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
     }
     if asked.text.trim().is_empty() {
         return Err(refused("refused: the report is empty"));
+    }
+    // The handoff its bot asked for as it stops it (#2077): kept on the task, cut to its bound.
+    if let Some(said) = crate::bot_handoff::reported(daemon, caller, &asked.text) {
+        return Ok(Outcome::Done(said));
     }
     let length = asked.text.chars().count();
     if length > REPORT_CHARS {
@@ -2955,6 +2967,7 @@ fn end(daemon: &Arc<Daemon>, id: &str, state: AgentState, reason: &str) -> bool 
     // The browser tabs it opened close with it (#1846).
     crate::extensions::agent_ended(daemon, id);
     crate::subscriptions::ended(daemon, id);
+    crate::bot_handoff::ended(daemon, id, state, reason);
     let why = match state {
         AgentState::Failed => format!("failed: {reason}"),
         _ => format!("ended: {reason}"),
@@ -3150,6 +3163,10 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
         return;
     }
     if agent.parent_here().is_none() && !crate::across::remote_child(daemon, &agent) {
+        // The turn of its handoff, or the one cut for it: it ends, and nothing else follows.
+        if crate::bot_handoff::turn_ended(daemon, &agent, stop_reason) {
+            return;
+        }
         crate::subscriptions::turn_ended(daemon, &agent, stop_reason);
         crate::bot_sessions::turn_ended(daemon, &agent, stop_reason);
         crate::bot_tell::turn_ended(daemon, &agent.id, stop_reason);

@@ -232,6 +232,20 @@ pub fn task_launched_by(bot: &str) -> String {
     format!("launched by {bot}")
 }
 
+/// What a task's card says of the handoff of the last session its bot stopped (#2077), by its
+/// state (`asked`, `written`, `none`): `Handoff from «Login»`, its text under it with Show its work.
+pub fn task_handoff_said(state: &str, title: &str, why: Option<&str>) -> Option<String> {
+    match state {
+        "asked" => Some(format!("«{title}» is writing its handoff")),
+        "written" => Some(format!("Handoff from «{title}»")),
+        "none" => Some(match why {
+            Some(why) => format!("No handoff from «{title}»: {why}"),
+            None => format!("No handoff from «{title}»"),
+        }),
+        _ => None,
+    }
+}
+
 /// The words before a task's own pull request on its card, its link after them.
 pub const TASK_PULL: &str = "Pull request";
 

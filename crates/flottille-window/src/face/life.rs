@@ -1560,10 +1560,11 @@ mod tests {
     use super::super::geometry::{edge_distance, inside};
     use super::*;
 
-    const SIZES: [FaceSize; 5] = [
+    const SIZES: [FaceSize; 6] = [
         FaceSize::Mini,
         FaceSize::Tiny,
         FaceSize::Small,
+        FaceSize::Row,
         FaceSize::Medium,
         FaceSize::Large,
     ];
@@ -1743,8 +1744,35 @@ mod tests {
         };
         assert_eq!(glints(FaceSize::Tiny), 0, "none at 16 px");
         assert_eq!(glints(FaceSize::Small), 2, "one in each eye at 22 px");
+        assert_eq!(glints(FaceSize::Row), 2, "and at 28 px");
         assert_eq!(glints(FaceSize::Medium), 4, "two in each eye from 40 px");
         assert_eq!(glints(FaceSize::Large), 4);
+    }
+
+    #[test]
+    fn a_28_px_face_has_the_features_of_22_px_its_strokes_and_glint_fitted_to_28() {
+        use super::super::model::detail;
+        let (small, row, medium) = (
+            detail(FaceSize::Small),
+            detail(FaceSize::Row),
+            detail(FaceSize::Medium),
+        );
+        assert_eq!(
+            (row.eye, row.spread, row.gain, row.lid, row.glint2),
+            (small.eye, small.spread, small.gain, small.lid, small.glint2),
+            "the features of 22 px"
+        );
+        assert_eq!((row.mouth, row.mouth_wave), (small.mouth, small.mouth_wave));
+        for (name, at, from, to) in [
+            ("stroke", row.weight, small.weight, medium.weight),
+            ("glint", row.glint, small.glint, medium.glint),
+        ] {
+            assert!(
+                at < from && at > to,
+                "its {name} between 22 and 40 px: {at}"
+            );
+        }
+        assert_eq!(FaceSize::Row.side(), 28.);
     }
 
     /// The scenarios of a glint on an eye the lids cut: the cut expressions, at 22 px and at

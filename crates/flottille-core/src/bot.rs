@@ -422,8 +422,39 @@ pub struct BotTask {
     /// The last turn seen of each session attached, by its id: what it counts from once no
     /// machine lists it any more. Written by the watch alone.
     pub seen: std::collections::BTreeMap<String, u64>,
+    /// The handoff of the last session its bot stopped before its work was done (#2077): what
+    /// the next session for it is given. Written by Flottille alone, never by a change of the task.
+    pub handoff: Option<TaskHandoff>,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+/// What a session its bot stopped left its task (`docs/bots.md`, "Its tasks"): the short text it
+/// wrote in its last turn, or why it wrote none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskHandoff {
+    /// The session asked for it, by its id, and its title then.
+    pub session: String,
+    pub title: String,
+    pub state: HandoffState,
+    /// The handoff, masked, once written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Why there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// When it was asked, then when it was written or given up.
+    pub at: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffState {
+    /// The session was asked for it, and its last turn runs.
+    Asked,
+    Written,
+    /// It wrote none: killed, failed, or out of time.
+    None,
 }
 
 /// Where a task stands, as its bot judges it: no copy of its sessions' states.

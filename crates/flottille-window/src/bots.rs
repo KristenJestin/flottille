@@ -1,15 +1,18 @@
-//! The bots in the window (`docs/bots.md`): the sidebar's "Bots" section above the projects, one
-//! row per bot with its avatar, its name and its state, and "New bot" at its end; the dialog that
-//! makes one; and the settings of a bot, from its page's "⋯": role, mode, models, scope, look, Mark as default and Remove bot…. There is no Stop and no Start: a bot is always on.
+//! The bots in the window (`docs/bots.md`): the sidebar's "Bots" section above the projects, its
+//! heading the Projects heading with a "+" (New bot), one row per bot with its avatar, its name,
+//! its state and how many sessions it launched are open; the dialog that makes one; and the
+//! settings of a bot, from its page's "⋯" or its row's menu: role, mode, models,
+//! scope, look, Mark as default and Remove bot…. There is no Stop and no Start: a bot is always on.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_design_system::color::mix;
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Button, ChipOption, ChipPicker, ChoiceRow, Chosen, Field, Icon, Item, ListCard, ListRow,
     Listing, Menu, ModelChoice, Segmented, Select, SelectOption, Swatch, Swatches, Switch, Toast,
-    TreeRow, Type as _, changed, changing, icon, palette, presence, presence_of, space, tipped,
+    TreeRow, Type as _, changed, changing, fade, icon, palette, presence, space, tipped,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,8 +27,9 @@ use serde_json::{Value, json};
 use crate::commands::{boxed, line_field, problem_line, spaced, stack};
 use crate::face::{Expression, Face, FaceSize, Head};
 use crate::machines::{COLOURS, shade};
-use crate::model::{Bot, BotLook};
+use crate::model::{Bot, BotLook, BotStatus, Launched};
 use crate::shell::Shell;
+use crate::state::StateIcon;
 
 /// The placeholder of a new bot's role, which starts empty.
 pub const ROLE_PLACEHOLDER: &str = "What this bot may do alone, and what it asks you first";
@@ -43,6 +47,16 @@ pub const MEMORY_ENTRY: &str = "Memory";
 pub const SHOW_WORK: &str = "Show its work";
 pub const MARK_DEFAULT: &str = "Mark as default";
 pub const REMOVE_BOT: &str = "Remove bot…";
+/// What the empty Bots section says under its heading.
+pub const NO_BOT_YET: &str = "No bot yet.";
+/// The side of a bot's avatar on its row, and in its page's header (#2042).
+pub const ROW_AVATAR: f32 = 28.;
+pub const PAGE_AVATAR: f32 = 40.;
+
+/// The ⋯ menu's entry of a bot's routines: how many it owns.
+pub fn routines_entry(count: usize) -> String {
+    format!("Routines ({count})")
+}
 
 /// The icons a bot may wear: the kit's, by the name the daemon keeps.
 pub const BOT_ICONS: [(&str, &str, Icon); 8] = [
@@ -124,26 +138,48 @@ pub fn avatar_face_id(id: &str) -> ElementId {
 pub fn section_id() -> ElementId {
     "bots-section".into()
 }
-pub fn bots_header_id() -> ElementId {
-    "bots-header".into()
+/// The section's heading, the Projects heading's twin.
+pub fn bots_heading_id() -> ElementId {
+    "bots-heading".into()
 }
 pub fn bot_row_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-row-{id}").into())
 }
+/// The "+" of the section's heading.
 pub fn new_bot_id() -> ElementId {
     "new-bot".into()
 }
-/// The count of a bot's questions waiting, on its row.
-pub fn bot_questions_id(id: &str) -> ElementId {
-    ElementId::Name(format!("bot-{id}-questions").into())
+/// The line of the empty section.
+pub fn no_bot_id() -> ElementId {
+    "bots-none".into()
+}
+/// A bot's row's second line: its state and how many sessions it launched are open.
+pub fn bot_row_line_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-row-line-{id}").into())
+}
+/// A bot's avatar on its row, and in its page's header.
+pub fn bot_row_avatar_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-row-avatar-{id}").into())
+}
+pub fn bot_page_avatar_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-page-avatar-{id}").into())
+}
+/// The Settings button of a bot's page's header.
+pub fn bot_settings_button_id() -> ElementId {
+    "bot-settings".into()
+}
+/// The menu a right click on a bot's row opens.
+pub fn bot_row_menu_id(id: &str) -> String {
+    format!("bot-row-menu-{id}")
 }
 
 pub fn bot_state_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-state-{id}").into())
 }
 pub fn bot_menu_id() -> ElementId {
-    "bot-menu".into()
+    BOT_MENU.into()
 }
+const BOT_MENU: &str = "bot-menu";
 pub fn bot_settings_entry_id() -> ElementId {
     "bot-menu-settings".into()
 }
@@ -156,11 +192,18 @@ pub fn bot_memory_entry_id() -> ElementId {
 pub fn bot_work_entry_id() -> ElementId {
     "bot-menu-work".into()
 }
+/// The "Show its work" switch of a bot's row's menu.
+pub fn bot_row_work_entry_id(id: &str) -> ElementId {
+    ElementId::Name(format!("{}-work", bot_row_menu_id(id)).into())
+}
 pub fn bot_default_entry_id() -> ElementId {
     "bot-menu-default".into()
 }
 pub fn bot_remove_entry_id() -> ElementId {
     "bot-menu-remove".into()
+}
+pub fn bot_routines_entry_id() -> ElementId {
+    "bot-menu-routines".into()
 }
 
 /// What an answer of the daemon about bots is for.
@@ -187,6 +230,9 @@ pub enum Then {
     Tasks(String),
     /// `routine.list` of the bot's machine, read for the routines its settings list.
     Routines(String),
+    /// `routine.list` of the bot's machine, read for how many routines it owns, which its menus
+    /// say (#2042).
+    Owned(String),
 }
 
 /// The `#rrggbb` of a colour of the swatches.
@@ -228,10 +274,11 @@ pub fn avatar(
         return face;
     }
     let p = palette(cx);
+    // A rounded square, as the prototype's: 6 px of radius at 22 px.
     let frame = div()
         .size(px(size))
         .flex_none()
-        .rounded_full()
+        .rounded(px(size * 6. / 22.))
         .overflow_hidden()
         .flex()
         .items_center()
@@ -281,16 +328,6 @@ pub fn option(bot: &Bot, key: String) -> SelectOption {
     }
 }
 
-/// The colour of a state's dot.
-fn state_colour(state: &str, cx: &App) -> gpui_kit::Hsla {
-    let p = palette(cx);
-    match state {
-        "working" => p.acc,
-        "offline" => p.fail,
-        _ => p.faint,
-    }
-}
-
 /// The mark of a bot whose machine is off: a dashed ring, as the prototype draws it.
 pub fn off_mark(ink: gpui_kit::Hsla) -> gpui_kit::Div {
     div()
@@ -302,78 +339,132 @@ pub fn off_mark(ink: gpui_kit::Hsla) -> gpui_kit::Div {
         .border_color(ink)
 }
 
-/// A bot's state: its dot and its word, which cross-fade together when it changes; a bot whose
-/// machine is off has the dashed ring.
-pub fn state_mark(bot: &Bot, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let word = SharedString::from(bot.state_word());
-    let fade = changed(&bot_state_id(&bot.id), &word, window, cx);
+/// How wide a bot's mark is: the state icon's box.
+const MARK: f32 = 16.;
+
+/// What a bot's state draws beside its words, as the prototype does: the spinner while it works,
+/// the pulsing dot while it needs the user (`icon`, the state icon that follows its status), the
+/// dashed ring while its machine is off, nothing while it is idle. Each unfolds and fades in, and
+/// folds away and fades out, over `PANEL`; the icon swaps one state for the other itself.
+pub fn status_mark(
+    scope: &str,
+    status: &BotStatus,
+    icon: Option<Entity<StateIcon>>,
+    gap: gpui_kit::Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let moving = matches!(status, BotStatus::Working | BotStatus::NeedsYou);
+    let off = matches!(status, BotStatus::Off(_));
+    let shown = fade(
+        ElementId::Name(format!("{scope}-mark-fade").into()),
+        moving,
+        PANEL,
+        window,
+        cx,
+    );
+    let ringed = fade(
+        ElementId::Name(format!("{scope}-off-fade").into()),
+        off,
+        PANEL,
+        window,
+        cx,
+    );
+    let faint = palette(cx).faint;
     div()
-        .id(bot_state_id(&bot.id))
+        .flex_none()
         .flex()
         .items_center()
-        .gap(space::XS)
-        .opacity(fade)
-        .aria_label(word.clone())
-        .child(match bot.off() {
-            true => off_mark(palette(cx).faint).into_any_element(),
-            false => div()
-                .size(px(6.))
-                .rounded_full()
-                .bg(state_colour(&bot.state, cx))
-                .into_any_element(),
-        })
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(palette(cx).faint)
-                .child(word),
-        )
-        .test_support()
-}
-
-/// How many of a bot's questions wait, on its row: it unfolds and fades in with the first, the
-/// number cross-fades as it changes, and it folds away still saying the last number when none
-/// waits, its space after it going with it. Built on every frame, as the Routines group's counts.
-fn questions_mark(id: &str, waiting: usize, cx: &App) -> impl IntoElement {
-    let ink = palette(cx).acc;
-    let (fade, change, count) = (
-        ElementId::Name(format!("bot-{id}-questions-fade").into()),
-        ElementId::Name(format!("bot-{id}-questions-change").into()),
-        bot_questions_id(id),
-    );
-    presence_of(
-        fade,
-        (waiting > 0).then(|| SharedString::from(waiting.to_string())),
-        move |number| {
-            let said = match number.as_ref() {
-                "1" => "1 question waiting".to_owned(),
-                n => format!("{n} questions waiting"),
-            };
-            let number = changing(change, number, move |number| {
+        .when_some(icon.filter(|_| shown > 0.0), |d, icon| {
+            d.child(
                 div()
-                    .id(count)
-                    .aria_label(SharedString::from(said))
-                    .text_size(px(11.5))
-                    .text_color(ink)
-                    .child(number)
-                    .test_support()
-                    .into_any_element()
-            });
-            div().pr(space::SM).child(number).into_any_element()
-        },
-    )
+                    .id(ElementId::Name(format!("{scope}-mark").into()))
+                    .flex_none()
+                    .overflow_hidden()
+                    .w(px(MARK * shown))
+                    .mr(gap * shown)
+                    .opacity(shown)
+                    .child(icon)
+                    .test_support(),
+            )
+        })
+        .when(ringed > 0.0, |d| {
+            d.child(
+                div()
+                    .id(ElementId::Name(format!("{scope}-off").into()))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .w(px(MARK * ringed))
+                    .mr(gap * ringed)
+                    .opacity(ringed)
+                    .child(off_mark(faint))
+                    .test_support(),
+            )
+        })
+        .into_any_element()
 }
 
-/// The Bots section, above the projects: its heading folds it as the others do.
+/// A bot's state in its words, which cross-fade as they change: `Working` in its page's header,
+/// `working` on its row (`in_line`).
+fn state_words(id: &str, status: &BotStatus, in_line: bool, cx: &App) -> AnyElement {
+    let word = SharedString::from(match in_line {
+        true => status.in_line(),
+        false => status.word(),
+    });
+    let ink = palette(cx).faint;
+    let state = bot_state_id(id);
+    let change = ElementId::Name(format!("{}-change-{in_line}", state).into());
+    changing(change, word, move |word| {
+        div()
+            .id(state)
+            .flex_none()
+            .whitespace_nowrap()
+            .aria_label(word.clone())
+            .text_color(ink)
+            .child(word)
+            .test_support()
+            .into_any_element()
+    })
+    .into_any_element()
+}
+
+/// What the Bots section shows of a bot beside its look: its status, how many sessions it
+/// launched are open, the icon of its state, its menu.
+#[derive(Clone)]
+pub struct Shown {
+    pub status: BotStatus,
+    pub launched: Launched,
+    pub icon: Entity<StateIcon>,
+    pub menu: Entity<Menu>,
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Self) -> bool {
+        self.status == other.status
+            && self.launched == other.launched
+            && self.icon == other.icon
+            && self.menu == other.menu
+    }
+}
+
+/// The Bots section, above the projects: its heading is the Projects heading, with a "+" for New
+/// bot; it does not fold.
 pub struct BotsSection {
     shell: WeakEntity<Shell>,
-    open: bool,
     bots: Vec<Bot>,
     list: Listing<Bot>,
     selected: Option<String>,
     pictures: HashMap<String, Arc<gpui_kit::Image>>,
-    /// How many questions of each bot wait for the user, as the bells say them.
+    /// How many requests of each bot wait for the user (its questions, its held requests), as the
+    /// bells say them.
     questions: HashMap<String, usize>,
+    /// Each bot's status, its sessions, its state's icon and its menu.
+    shown: HashMap<String, Shown>,
+    /// The bots were read once: until then, an empty list says nothing.
+    read: bool,
     /// How many times it was rendered: a scenario counts what its faces cost.
     renders: usize,
 }
@@ -382,12 +473,13 @@ impl BotsSection {
     pub fn new(shell: WeakEntity<Shell>) -> Self {
         Self {
             shell,
-            open: true,
             bots: Vec::new(),
             list: Listing::default(),
             selected: None,
             pictures: HashMap::new(),
             questions: HashMap::new(),
+            shown: HashMap::new(),
+            read: false,
             renders: 0,
         }
     }
@@ -396,13 +488,14 @@ impl BotsSection {
         &self.bots
     }
 
+    /// The bot whose row is chosen.
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
     /// How many times the section was rendered.
     pub fn renders(&self) -> usize {
         self.renders
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
     }
 
     pub fn set(
@@ -412,7 +505,12 @@ impl BotsSection {
         pictures: HashMap<String, Arc<gpui_kit::Image>>,
         cx: &mut Context<Self>,
     ) {
-        if self.bots != bots || self.selected != selected || self.pictures.len() != pictures.len() {
+        if !self.read
+            || self.bots != bots
+            || self.selected != selected
+            || self.pictures.len() != pictures.len()
+        {
+            self.read = true;
             self.bots = bots;
             self.selected = selected;
             self.pictures = pictures;
@@ -420,22 +518,33 @@ impl BotsSection {
         }
     }
 
-    /// How many questions of the bot `id` wait for the user.
+    /// The bot whose page is open.
+    pub fn set_selected(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
+        if self.selected != selected {
+            self.selected = selected;
+            cx.notify();
+        }
+    }
+
+    /// Each bot's status, its sessions, its state's icon and its menu.
+    pub fn set_shown(&mut self, shown: HashMap<String, Shown>, cx: &mut Context<Self>) {
+        if self.shown != shown {
+            self.shown = shown;
+            cx.notify();
+        }
+    }
+
+    /// How many requests of the bot `id` wait for the user.
     pub fn waiting(&self, id: &str) -> usize {
         self.questions.get(id).copied().unwrap_or(0)
     }
 
-    /// How many questions of each bot wait for the user.
+    /// How many requests of each bot wait for the user.
     pub fn set_questions(&mut self, questions: HashMap<String, usize>, cx: &mut Context<Self>) {
         if self.questions != questions {
             self.questions = questions;
             cx.notify();
         }
-    }
-
-    pub fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.open = !self.open;
-        cx.notify();
     }
 }
 
@@ -449,6 +558,7 @@ impl Render for BotsSection {
             now,
             reduce,
         );
+        let p = palette(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         for row in self.list.rows() {
             let bot = row.value.clone();
@@ -456,61 +566,117 @@ impl Render for BotsSection {
             let opens = self.shell.clone();
             let id = bot.id.clone();
             let waiting = self.questions.get(&bot.id).copied().unwrap_or(0);
-            let mark = div()
-                .flex()
-                .items_center()
-                .child(questions_mark(&bot.id, waiting, cx))
-                .child(state_mark(&bot, window, cx))
-                .into_any_element();
-            // A face is drawn at its main size in a row, still: it only blinks, glances and
-            // changes.
+            let shown = self.shown.get(&bot.id).cloned();
+            let status = shown
+                .as_ref()
+                .map_or(BotStatus::Idle, |shown| shown.status.clone());
+            let launched = shown
+                .as_ref()
+                .map(|shown| shown.launched)
+                .unwrap_or_default();
+            let mark = status_mark(
+                &format!("bot-row-{}", bot.id),
+                &status,
+                shown.as_ref().map(|shown| shown.icon.clone()),
+                gpui_kit::Pixels::ZERO,
+                window,
+                cx,
+            );
+            // A face is drawn at the row's size, still: it only blinks, glances and changes.
             let leading = face(
                 &bot,
                 row_face_id(&bot.id),
-                FaceSize::Small,
+                FaceSize::Row,
                 waiting > 0,
                 window,
                 cx,
             )
-            .unwrap_or_else(|| avatar(&bot, 16., picture, window, cx));
-            let line = TreeRow::new(bot_row_id(&bot.id), SharedString::from(bot.name.clone()))
-                .leading(leading)
-                .trailing(mark)
-                .selected(self.selected.as_deref() == Some(bot.id.as_str()))
-                .on_click(move |_, window, cx| {
-                    opens
-                        .update(cx, |shell, cx| shell.open_bot(&id, window, cx))
-                        .ok();
-                });
+            .unwrap_or_else(|| avatar(&bot, ROW_AVATAR, picture, window, cx));
+            // 4 px inside the chosen fill, as the prototype's bot row: the row's own inset less
+            // a step.
+            let leading = div()
+                .id(bot_row_avatar_id(&bot.id))
+                .flex_none()
+                .ml(-space::XS)
+                .size(px(ROW_AVATAR))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(leading)
+                .test_support();
+            // Its state, then how many sessions it launched are open: `idle · 2 sessions`.
+            let said = SharedString::from(launched.line(&status));
+            let count = match launched.open {
+                0 => None,
+                1 => Some(" · 1 session".to_owned()),
+                n => Some(format!(" · {n} sessions")),
+            };
+            let sessions = changing(
+                ElementId::Name(format!("bot-row-sessions-{}", bot.id).into()),
+                SharedString::from(count.clone().unwrap_or_default()),
+                move |count| div().flex_none().child(count).into_any_element(),
+            );
+            let line = div()
+                .id(bot_row_line_id(&bot.id))
+                .min_w_0()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .mono(12.)
+                .text_color(p.faint)
+                .aria_label(said)
+                .child(state_words(&bot.id, &status, true, cx))
+                .child(sessions)
+                .test_support();
+            let mut line_row =
+                TreeRow::new(bot_row_id(&bot.id), SharedString::from(bot.name.clone()))
+                    .leading(leading)
+                    .second(line)
+                    .trailing(mark)
+                    .selected(self.selected.as_deref() == Some(bot.id.as_str()))
+                    .on_click(move |_, window, cx| {
+                        opens
+                            .update(cx, |shell, cx| shell.open_bot(&id, window, cx))
+                            .ok();
+                    });
+            if let Some(shown) = shown {
+                line_row = line_row.menu(shown.menu);
+            }
             rows.push(
                 Item::new(
                     ElementId::Name(format!("bot-item-{}", row.key).into()),
                     row.placement,
-                    line,
+                    line_row,
                 )
                 .into_any_element(),
             );
         }
         let makes = self.shell.clone();
-        let new_bot = TreeRow::new(new_bot_id(), NEW_BOT)
-            .leading(icon(Icon::Plus).size(px(14.)).text_color(palette(cx).faint))
-            .faint(true)
-            .on_click(move |_, window, cx| {
+        let new_bot =
+            Button::icon(new_bot_id(), Icon::Plus, NEW_BOT).on_click(move |_, window, cx| {
                 makes.update(cx, |shell, cx| shell.new_bot(window, cx)).ok();
             });
-        let body = div().flex().flex_col().children(rows).child(new_bot);
-        let header = TreeRow::new(bots_header_id(), "Bots")
-            .top()
-            .foldable(true)
-            .expanded(self.open)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)));
+        let heading = crate::tree::section_heading(bots_heading_id(), "Bots", new_bot, cx);
+        // While there is no bot, a quiet line under the heading; it folds away with the first.
+        let none = div()
+            .id(no_bot_id())
+            .px(space::XS)
+            .pb(space::XS)
+            .text_size(px(12.5))
+            .text_color(p.faint)
+            .aria_label(NO_BOT_YET)
+            .child(NO_BOT_YET)
+            .test_support();
+        let empty = self.read && self.bots.is_empty() && self.list.rows().next().is_none();
         div()
             .id(section_id())
             .flex()
             .flex_col()
             .pb(space::SM)
-            .child(header)
-            .child(presence("bots-body", self.open, body))
+            .child(heading)
+            .child(presence("bots-none-block", empty, none))
+            .children(rows)
             .test_support()
     }
 }
@@ -2170,15 +2336,7 @@ impl BotSettings {
         let shell = self.shell.clone();
         cx.defer(move |cx| {
             shell
-                .update(cx, |shell, cx| {
-                    shell.ask_bot(
-                        "bot.remove",
-                        json!({"bot": bot.id}),
-                        Then::Removed(bot.id.clone()),
-                        bot.machine.clone(),
-                        cx,
-                    )
-                })
+                .update(cx, |shell, cx| shell.remove_bot(&bot, cx))
                 .ok();
         });
         cx.notify();
@@ -2751,18 +2909,27 @@ impl Render for BotMemory {
     }
 }
 
-/// The ⋯ menu of a bot's page: its settings, its notebook (read only), its task history, its
-/// memory, Show its work, Mark as default, Remove bot…; no Stop, no Start.
-pub fn page_menu(
+/// The menu of a bot: its page's ⋯ (`row` false) or its row's, which a right click opens (`row`
+/// true), the same entries from this one code: its settings, its notebook (read only), its task
+/// history, its routines (`routines` of them, which open the Routines showing its own), its
+/// memory, Show its work (`show_work`), Mark as default, and Remove bot… as the danger entry,
+/// after a line; no Stop, no Start.
+pub fn menu(
     shell: WeakEntity<Shell>,
     bot: &str,
+    routines: usize,
     show_work: bool,
-    window: &mut Window,
+    row: bool,
     cx: &mut App,
 ) -> Entity<Menu> {
-    let _ = window;
+    let prefix = match row {
+        true => bot_row_menu_id(bot),
+        false => BOT_MENU.to_owned(),
+    };
+    let entry = |key: &str| ElementId::Name(format!("{prefix}-{key}").into());
     let (work, w) = (shell.clone(), bot.to_owned());
-    let (settings, notebook, tasks, memory, default, remove) = (
+    let (settings, notebook, tasks, owned, memory, default, remove) = (
+        shell.clone(),
         shell.clone(),
         shell.clone(),
         shell.clone(),
@@ -2770,86 +2937,89 @@ pub fn page_menu(
         shell.clone(),
         shell,
     );
-    let (a, n, t, m, b, c) = (
-        bot.to_owned(),
-        bot.to_owned(),
-        bot.to_owned(),
-        bot.to_owned(),
-        bot.to_owned(),
-        bot.to_owned(),
-    );
+    let id = |_: ()| bot.to_owned();
+    let (a, n, t, r, m, b, c) = (id(()), id(()), id(()), id(()), id(()), id(()), id(()));
     cx.new(|cx| {
-        Menu::new(bot_menu_id(), "Bot actions", cx)
-            .entry(
-                bot_settings_entry_id(),
-                SETTINGS_ENTRY,
-                Some(Icon::Settings),
-                move |window, cx| {
-                    settings
-                        .update(cx, |shell, cx| shell.open_bot_settings(&a, window, cx))
-                        .ok();
-                },
-            )
-            .entry(
-                bot_notebook_entry_id(),
-                NOTEBOOK_ENTRY,
-                Some(Icon::File),
-                move |_, cx| {
-                    notebook
-                        .update(cx, |shell, cx| shell.open_bot_notebook(&n, cx))
-                        .ok();
-                },
-            )
-            .entry(
-                crate::bot_tasks::history_entry_id(),
-                crate::bot_tasks::HISTORY_ENTRY,
-                Some(Icon::Clock),
-                move |_, cx| {
-                    tasks
-                        .update(cx, |shell, cx| shell.open_bot_tasks(&t, cx))
-                        .ok();
-                },
-            )
-            .entry(
-                bot_memory_entry_id(),
-                MEMORY_ENTRY,
-                Some(Icon::Text),
-                move |_, cx| {
-                    memory
-                        .update(cx, |shell, cx| shell.open_bot_memory(&m, cx))
-                        .ok();
-                },
-            )
-            .switch(
-                bot_work_entry_id(),
-                SHOW_WORK,
-                Some(crate::glyphs::SHOW),
-                show_work,
-                move |_, cx| {
-                    work.update(cx, |shell, cx| shell.toggle_bot_work(&w, cx))
-                        .ok();
-                },
-            )
-            .entry(
-                bot_default_entry_id(),
-                MARK_DEFAULT,
-                Some(Icon::Check),
-                move |_, cx| {
-                    default
-                        .update(cx, |shell, cx| shell.mark_default_bot(&b, cx))
-                        .ok();
-                },
-            )
-            .entry(
-                bot_remove_entry_id(),
-                REMOVE_BOT,
-                Some(Icon::Trash),
-                move |_, cx| {
-                    remove
-                        .update(cx, |shell, cx| shell.open_bot_removal(&c, cx))
-                        .ok();
-                },
-            )
+        let menu = Menu::new(ElementId::Name(prefix.clone().into()), "Bot actions", cx);
+        let menu = match row {
+            true => menu.context(),
+            false => menu,
+        };
+        menu.entry(
+            entry("settings"),
+            SETTINGS_ENTRY,
+            Some(Icon::Settings),
+            move |window, cx| {
+                settings
+                    .update(cx, |shell, cx| shell.open_bot_settings(&a, window, cx))
+                    .ok();
+            },
+        )
+        .entry(
+            entry("notebook"),
+            NOTEBOOK_ENTRY,
+            Some(Icon::File),
+            move |_, cx| {
+                notebook
+                    .update(cx, |shell, cx| shell.open_bot_notebook(&n, cx))
+                    .ok();
+            },
+        )
+        .entry(
+            entry("tasks"),
+            crate::bot_tasks::HISTORY_ENTRY,
+            Some(Icon::Clock),
+            move |_, cx| {
+                tasks
+                    .update(cx, |shell, cx| shell.open_bot_tasks(&t, cx))
+                    .ok();
+            },
+        )
+        .entry(
+            entry("routines"),
+            routines_entry(routines),
+            Some(crate::glyphs::ROUTINES),
+            move |window, cx| {
+                owned
+                    .update(cx, |shell, cx| shell.open_bot_routines(&r, window, cx))
+                    .ok();
+            },
+        )
+        .entry(
+            entry("memory"),
+            MEMORY_ENTRY,
+            Some(Icon::Text),
+            move |_, cx| {
+                memory
+                    .update(cx, |shell, cx| shell.open_bot_memory(&m, cx))
+                    .ok();
+            },
+        )
+        .switch(
+            entry("work"),
+            SHOW_WORK,
+            Some(crate::glyphs::SHOW),
+            show_work,
+            move |_, cx| {
+                work.update(cx, |shell, cx| shell.toggle_bot_work(&w, cx))
+                    .ok();
+            },
+        )
+        .entry(
+            entry("default"),
+            MARK_DEFAULT,
+            Some(Icon::Check),
+            move |_, cx| {
+                default
+                    .update(cx, |shell, cx| shell.mark_default_bot(&b, cx))
+                    .ok();
+            },
+        )
+        .danger(entry("remove"), REMOVE_BOT, move |_, cx| {
+            remove
+                .update(cx, |shell, cx| shell.open_bot_removal(&c, cx))
+                .ok();
+        })
     })
 }
 
@@ -2866,41 +3036,76 @@ pub fn picture_of(shown: &Value) -> Option<Arc<gpui_kit::Image>> {
     )))
 }
 
-/// A row of the bot's page header: its avatar, its name and its state, nothing more. A face is
-/// still there, with its events (blinks, glances, changes), not alive: a face's frames redraw it
-/// alone only where GPUI can draw the view around it again from its last frame, and a page with
-/// a composer cannot be (its slash menu is a deferred draw, which `gpui-fast` will not splice
-/// around), so an alive face would build the whole page on every frame.
+/// The bot's page header, as the prototype draws it: its avatar at 40 px, its name, its state
+/// (its mark and its word), then Settings and its ⋯. A face is still there, with its events
+/// (blinks, glances, changes), not alive: a face's frames redraw it alone only where GPUI can draw
+/// the view around it again from its last frame, and a page with a composer cannot be (its slash
+/// menu is a deferred draw, which `gpui-fast` will not splice around), so an alive face would
+/// build the whole page on every frame.
+#[allow(clippy::too_many_arguments)]
 pub fn header(
+    shell: WeakEntity<Shell>,
     bot: &Bot,
     picture: Option<Arc<gpui_kit::Image>>,
     waiting: bool,
+    status: &BotStatus,
+    icon: Option<Entity<StateIcon>>,
     menu: Option<Entity<Menu>>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let name = SharedString::from(bot.name.clone());
-    let avatar = face(
+    let face = face(
         bot,
         page_face_id(&bot.id),
-        FaceSize::Small,
+        FaceSize::Medium,
         waiting,
         window,
         cx,
-    )
-    .unwrap_or_else(|| avatar(bot, 22., picture, window, cx));
+    );
+    // A face's head is drawn inside its square with room around it for its moves: its frame
+    // comes a step closer to the name, so that the head stands 12 px from it, as the prototype's
+    // avatar does.
+    let inset = match face.is_some() {
+        true => -space::XS,
+        false => gpui_kit::Pixels::ZERO,
+    };
+    let avatar = face.unwrap_or_else(|| avatar(bot, PAGE_AVATAR, picture, window, cx));
     let fade = changed(&"bot-title".into(), &name, window, cx);
+    let id = bot.id.clone();
+    let settings = Button::icon(bot_settings_button_id(), Icon::Settings, "Settings").on_click(
+        move |_, window, cx| {
+            shell
+                .update(cx, |shell, cx| shell.open_bot_settings(&id, window, cx))
+                .ok();
+        },
+    );
     div()
         .id("bot-header")
         .flex()
         .items_center()
-        .gap(space::SM)
+        .gap(space::MD)
         .min_w_0()
         .flex_1()
-        .child(avatar)
+        .child(
+            div()
+                .id(bot_page_avatar_id(&bot.id))
+                .flex_none()
+                .mr(inset)
+                .size(px(PAGE_AVATAR))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(avatar)
+                .test_support(),
+        )
         .child(
             div()
                 .id("bot-title")
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(14.))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .opacity(fade)
@@ -2908,8 +3113,24 @@ pub fn header(
                 .child(name)
                 .test_support(),
         )
-        .child(state_mark(bot, window, cx))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .text_size(px(12.5))
+                .child(status_mark("bot-page", status, icon, space::SM, window, cx))
+                .child(state_words(&bot.id, status, false, cx)),
+        )
         .child(div().flex_1())
-        .when_some(menu, |d, menu| d.child(menu))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(space::XS)
+                .child(settings)
+                .when_some(menu, |d, menu| d.child(menu)),
+        )
         .test_support()
 }

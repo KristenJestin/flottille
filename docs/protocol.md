@@ -2648,8 +2648,8 @@ that started a root for the user (`null` for a root the user started, and for a 
 `brief` is then that agent's first message, never the user's, `led` whether that agent leads it
 (`led_by` its id, `null` for a session handed to the user, `docs/tools.md`, "Sessions an agent
 starts"), `bot` the id of the bot that leads it, on the bot's own machine, whether the bot runs
-here or on another machine (`null` for any other session; a window draws the bot's avatar on its
-row and nothing more, `docs/bots.md`, "The sessions it launches"), `detached_from` the agent the user detached it from (`agent.detach`; `launched_by` is
+here or on another machine (`null` for any other session; a window counts it on the bot's row and
+marks nothing on the session's, `docs/bots.md`, "The sessions it launches"), `detached_from` the agent the user detached it from (`agent.detach`; `launched_by` is
 then `null`), `routine` the routine whose run it is, by its id, while it is the routine's: no
 client makes a row of it among the user's sessions but while it needs the user; `null` for any
 other session, and for a run the user wrote to, which is theirs from then on (`agent.claimed`,
@@ -3830,7 +3830,10 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pull", "ticket", "proof", "reason", "stuck_days", "created_at", "updated_at"}`; `stuck_days` is
+"pull", "ticket", "proof", "reason", "handoff", "stuck_days", "created_at", "updated_at"}`;
+`handoff` is what the last session its bot stopped before its work was done left it, `null` when
+none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
+"at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is
 the days it had not moved when its bot was last woken for it, while it still has not (`stuck for
 6 days`), `null` otherwise (`docs/bots.md`, "Tasks that do not move"); each of its `sessions` is
 `{"id", "title", "state", "needs_you", "machine", "project", "model", "pull_request", "ticket"}`,

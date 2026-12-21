@@ -27,6 +27,8 @@ mod bot_compaction;
 mod bot_create;
 #[path = "../bot_face.rs"]
 mod bot_face;
+#[path = "../bot_handoff.rs"]
+mod bot_handoff;
 #[path = "../bot_helpers.rs"]
 mod bot_helpers;
 #[path = "../bot_memory.rs"]

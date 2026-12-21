@@ -13,11 +13,12 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bot_tasks::{
-    LIST_MOST, card_id, card_launched_by_id, card_pull_id, card_session_id, card_session_link_id,
-    card_session_mark_id, card_session_pill_id, card_session_runs_id, card_sessions_id,
-    card_state_id, card_state_pending_id, card_title_fade_id, card_title_id, history_entry_id,
-    history_row_id, list_id, list_scroll_id, task_line_id, task_session_id, task_state_fade_id,
-    task_state_id, task_stuck_fade_id, task_stuck_id, task_title_fade_id,
+    LIST_MOST, card_handoff_id, card_handoff_text_id, card_id, card_launched_by_id, card_pull_id,
+    card_session_id, card_session_link_id, card_session_mark_id, card_session_pill_id,
+    card_session_runs_id, card_sessions_id, card_state_id, card_state_pending_id,
+    card_title_fade_id, card_title_id, history_entry_id, history_row_id, list_id, list_scroll_id,
+    task_line_id, task_session_id, task_state_fade_id, task_state_id, task_stuck_fade_id,
+    task_stuck_id, task_title_fade_id,
 };
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
@@ -27,6 +28,7 @@ use serde_json::json;
 fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     user.fake_script(json!({"turns": [
+        {"when": "Write your handoff", "do": [{"say": "Done: the form. Left: the message."}]},
         {"when": "Fix the login.", "do": [{"say": "On it."}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
@@ -1090,4 +1092,50 @@ fn the_list_scrolls_in_its_own_frame_past_its_height(cx: &mut TestAppContext) {
         "{list:?} over {conversation:?}"
     );
     assert!(present(cx, list_id()));
+}
+
+#[gpui_kit::test]
+fn a_stopped_session_s_handoff_unfolds_on_the_card_its_text_only_with_show_its_work(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let id = add(&mcp, "Fix the login");
+    let session = launched(&user, &mcp, id);
+    until(&shell, cx, "the card", |cx| present(cx, card_id(id)));
+    settle(&shell, cx);
+    assert!(!present(cx, card_handoff_id(id)));
+
+    let stop = mcp.call("agent_stop", json!({"agent_id": session}));
+    assert!(!stop.error, "{}", stop.text);
+
+    until(&shell, cx, "the handoff written", |cx| {
+        label(cx, card_handoff_id(id)).as_deref() == Some("Handoff from «Login»")
+    });
+    settle(&shell, cx);
+    // Its text waits for Show its work.
+    assert!(!present(cx, card_handoff_text_id(id)));
+
+    click(&shell, cx, flottille_window::bots::bot_menu_id());
+    cx.update(|window, cx| window.click(flottille_window::bots::bot_work_entry_id(), cx));
+    let mut heights = Vec::new();
+    for _ in 0..30 {
+        step(&shell, cx);
+        heights.push(height(cx, card_handoff_text_id(id)));
+    }
+    let full = *heights.last().unwrap();
+    assert!(full > 0., "{heights:?}");
+    assert_eq!(
+        label(cx, card_handoff_text_id(id)).as_deref(),
+        Some("Done: the form. Left: the message.")
+    );
+
+    // And folds away with it.
+    click(&shell, cx, flottille_window::bots::bot_menu_id());
+    cx.update(|window, cx| window.click(flottille_window::bots::bot_work_entry_id(), cx));
+    settle(&shell, cx);
+    assert!(!present(cx, card_handoff_text_id(id)));
+    assert!(present(cx, card_handoff_id(id)));
 }

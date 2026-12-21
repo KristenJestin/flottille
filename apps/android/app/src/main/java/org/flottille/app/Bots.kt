@@ -270,6 +270,19 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
                 Label(it, Modifier.testTag("task-state:${task.id}"), style = Type.Small, color = ink)
             }
         }
+        // How long it has not moved, quiet under it: it unfolds and folds away, its words fade as
+        // the count changes, and the last words stay while it folds.
+        var stuck by remember(task.id) { mutableStateOf("") }
+        task.stuckDays?.let { stuck = stuckSaid(it) }
+        AnimatedVisibility(
+            visible = task.stuckDays != null,
+            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+        ) {
+            Crossfade(stuck, Modifier.padding(start = 26.dp, bottom = Space.Xs), animationSpec = Motion.spec(Motion.HOVER), label = "task stuck") {
+                Label(it, Modifier.testTag("task-stuck:${task.id}"), style = Type.Small, color = palette.faint)
+            }
+        }
         AnimatedVisibility(
             visible = unfolded,
             enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),

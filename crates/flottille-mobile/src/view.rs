@@ -227,6 +227,9 @@ pub struct BotView {
     pub default: bool,
     /// Its questions that wait for the user.
     pub waiting: u32,
+    /// Its page shows its work beside what it tells the user (`docs/bots.md`, "What the user
+    /// sees"): its ⋯'s switch, remembered per bot.
+    pub show_work: bool,
 }
 
 /// A task of a bot's (`docs/bots.md`, "Its tasks"), as `bot.tasks` and `bot_task.changed` give it
@@ -250,6 +253,9 @@ pub struct TaskView {
     pub proof: String,
     /// Why it was dropped; empty unless it was.
     pub reason: String,
+    /// How many days it had not moved when its bot was last woken for it, while it still has
+    /// not: its line says `stuck for 4 days`. `None` once it moved.
+    pub stuck_days: Option<u64>,
 }
 
 /// A session attached to a task, as its machine last said it: its page opens on [`machine`].
@@ -532,6 +538,7 @@ struct BotHeld {
     look: Value,
     state: String,
     default: bool,
+    show_work: bool,
     created: u64,
     /// Its own machine listed it; else another machine did, which its own one replaces.
     own: bool,
@@ -544,6 +551,7 @@ impl BotHeld {
             look: bot["look"].clone(),
             state: bot["state"].as_str().unwrap_or("at_rest").to_owned(),
             default: bot["default"] == true,
+            show_work: bot["show_work"] == true,
             created: bot["created_at"].as_u64().unwrap_or_default(),
             own,
         }
@@ -1706,6 +1714,7 @@ impl View {
                         "offline".to_owned()
                     },
                     default: held.default,
+                    show_work: held.show_work,
                     waiting: self
                         .asks
                         .iter()
@@ -1911,6 +1920,7 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         ticket: text(&task["ticket"]),
         proof: text(&task["proof"]),
         reason: text(&task["reason"]),
+        stuck_days: task["stuck_days"].as_u64(),
     }
 }
 
@@ -3738,6 +3748,72 @@ mod tests {
             (line.kind.as_str(), line.task, line.text.as_str()),
             ("dropped", 2, "Dropped \"Add the export\": a duplicate")
         );
+    }
+
+    #[test]
+    fn a_stale_task_carries_its_stuck_days() {
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        view.follow("server", "b1");
+        view.shown(
+            "server",
+            "b1",
+            &serde_json::json!({"agent": {"id": "b1", "title": "", "parent": null,
+                "state": "idle"}, "events": [], "more": false}),
+        );
+        let mut stale = task(1, "Ship the export", "in_progress", serde_json::json!([]));
+        stale["stuck_days"] = serde_json::json!(4);
+        view.tasks(
+            "server",
+            "b1",
+            &serde_json::json!({"bot": "b1", "open": [stale,
+                task(2, "Fix the login", "to_do", serde_json::json!([]))], "history": []}),
+        );
+        let page = view.state().conversation.unwrap();
+        let stuck: Vec<(u64, Option<u64>)> = page
+            .tasks
+            .iter()
+            .map(|task| (task.id, task.stuck_days))
+            .collect();
+        assert_eq!(stuck, [(1, Some(4)), (2, None)]);
+
+        // It moved: its machine says so with the change, and the count goes.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot_task.changed", "seq": 5, "at": 50,
+                "data": {"bot": "b1", "agent": "b1",
+                    "task": task(1, "Ship the export", "in_progress", serde_json::json!([]))}}),
+        );
+        let page = view.state().conversation.unwrap();
+        assert_eq!(page.tasks[0].stuck_days, None);
+    }
+
+    #[test]
+    fn a_bot_s_show_work_is_carried() {
+        let mut view = linked_to(&["server"]);
+        let mut shown = bot("b1", "Ada", "at_rest", 10);
+        shown["show_work"] = serde_json::json!(true);
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [shown, bot("b2", "Cy", "at_rest", 20)]}),
+        );
+        let bots = view.state().bots;
+        assert_eq!(
+            bots.iter().map(|bot| bot.show_work).collect::<Vec<_>>(),
+            [true, false],
+            "off unless its machine says it is on"
+        );
+
+        // Turned off elsewhere: the list says it as its machine does.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.updated", "at": 30,
+                "data": {"bot": bot("b1", "Ada", "at_rest", 10)}}),
+        );
+        assert!(!view.state().bots[0].show_work);
     }
 
     #[test]
