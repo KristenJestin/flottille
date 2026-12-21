@@ -369,6 +369,9 @@ fn hold_store(paths: &Paths) -> Result<File> {
 pub struct Daemon {
     pub paths: Paths,
     started: Instant,
+    /// The stored events read as failing (`test.lose_events`, a test build only): what a watch
+    /// whose catching up fails does is tested with it (#2143).
+    events_unreadable: std::sync::atomic::AtomicBool,
     events: Lock<Events>,
     /// Taken before `events` when both are: the projects' methods emit under it.
     pub projects: Lock<Projects>,
@@ -599,6 +602,7 @@ impl Daemon {
         Daemon {
             paths: paths.clone(),
             started: Instant::now(),
+            events_unreadable: std::sync::atomic::AtomicBool::new(false),
             events: Lock::named(
                 "store",
                 Events {
@@ -907,7 +911,15 @@ impl Daemon {
     }
 
     fn events_after(&self, after: u64) -> Result<Vec<Event>> {
+        if self.events_unreadable.load(Ordering::SeqCst) {
+            return Err("the events could not be read (test.lose_events)".into());
+        }
         Ok(self.stored().store.events_after(after, PAGE)?)
+    }
+
+    /// From now on the stored events read as failing, as a store that cannot be read does.
+    pub fn lose_events(&self) {
+        self.events_unreadable.store(true, Ordering::SeqCst);
     }
 }
 
@@ -1246,6 +1258,10 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             _ = stopping.wait_for(|stopping| *stopping) => break false,
             _ = watch_dropped.recv() => break true,
             Some(_) = carried.join_next(), if !carried.is_empty() => continue,
+            // A watch that ended while its client stays (its events could not be read) ends the
+            // connection: a client never waits on a watch that sends nothing more, it watches
+            // again after its last event (#2143).
+            Some(_) = subscriptions.join_next(), if !subscriptions.is_empty() => break true,
         };
         let Ok(Some(line)) = line else { break true };
         // A request a client signed for a machine it names (`docs/remote.md`, "Requests from

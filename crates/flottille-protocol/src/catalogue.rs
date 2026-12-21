@@ -351,6 +351,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("test.hold", Drive),
     ("test.wait", Drive),
     ("test.deadlock", Drive),
+    ("test.lose_events", Drive),
     ("test.advance", Drive),
     ("test.restart", Drive),
     ("test.travel", Drive),

@@ -596,6 +596,36 @@ fn a_request_that_waits_on_outside_work_is_not_said_stuck() {
     assert!(!log.contains("the daemon is stuck"), "{log}");
 }
 
+/// A watch whose events cannot be read ends its connection, never leaving its client waiting on
+/// a watch that sends nothing more while its requests are answered (#2143): the client watches
+/// again after its last event.
+#[test]
+fn a_watch_whose_events_cannot_be_read_ends_its_connection() {
+    let user = User::new().with_env("FLOTTILLE_TEST_HOLD", "1");
+    user.status();
+    user.call("test.lose_events", json!({})).unwrap();
+
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(user.path("runtime/flottille/daemon.sock"))
+            .unwrap();
+    let watch = json!({"id": "watch", "method": "events.watch", "params": {"after": 0}});
+    std::io::Write::write_all(&mut stream, format!("{watch}\n").as_bytes()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut read = std::io::BufReader::new(stream);
+    let mut answer = String::new();
+    std::io::BufRead::read_line(&mut read, &mut answer).unwrap();
+    assert!(answer.contains(r#""id":"watch""#), "{answer}");
+
+    let mut more = String::new();
+    let after = std::io::BufRead::read_line(&mut read, &mut more);
+    assert!(
+        matches!(after, Ok(0)),
+        "the connection stays open, silent: {after:?} {more}"
+    );
+}
+
 #[test]
 fn daemon_stop_ends_a_daemon_that_does_not_answer() {
     let user = User::with_fake_agent()
