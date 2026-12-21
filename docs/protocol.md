@@ -1839,9 +1839,12 @@ was removed on 2026-11-21).
   it is answered and kept nowhere. A runner tells the phone only when no client of the user had an
   input in the last 2 minutes (`docs/remote.md`, "Notifications").
 
-- `remote.machines` answers `{"this": {"name", "key", "fingerprint"}, "machines": [{"name",
-  "key", "fingerprint", "state", "since", "reason", "reached"}]}`: this machine's member name
-  (`null` until it is set up) and its public key; then each machine it trusts, its
+- `remote.machines` answers `{"this": {"name", "key", "fingerprint", "version"}, "machines":
+  [{"name", "key", "fingerprint", "state", "since", "reason", "reached", "version", "behind"}]}`:
+  this machine's member name (`null` until it is set up), its public key and its build; then each
+  machine it trusts, its build while it is linked (`version`, as its link said it, else `null`) and
+  `behind`, `true` when that build is older than this machine's, `false` when newer, `null` for the
+  same or while it is not linked (`docs/remote.md`, "The version"), its
   `state` `online`, `offline` or `needs an update`, `since` when it is so (milliseconds since the
   Unix epoch), `reason` why it is not online (`server refused the link: …`, the sentence of
   `docs/remote.md`, "The version"), or `null`, and `reached` its live link (`{"address",
