@@ -147,6 +147,16 @@ pub fn resolve(
         args[field] = Value::String(name);
         return Ok(Resolved::Here(args));
     }
+    // A bot is named as one names someone, never written to: its name is no session's.
+    if tool == "session_send"
+        && let Some(bot) = bot_named(daemon, &name)
+    {
+        return Err(Outcome::Refused(format!(
+            "refused: {bot} is the user's bot, not a session: session_send does not reach a bot. \
+             Answer in your turn, where the user sees it and {bot} reads it with session_read; a \
+             session titled so is named by its agent id."
+        )));
+    }
     let among = elsewhere.as_deref().unwrap_or(&caller.project);
     let mut roots: Vec<Agent> = daemon
         .read(|store| store.agents())
@@ -421,4 +431,20 @@ mod tests {
 
         assert_eq!(name_of(&session), "(untitled)");
     }
+}
+
+/// The bot `name` names, of this machine or listed by another, by its name as it is said: `None`
+/// when no bot is called so.
+fn bot_named(daemon: &Daemon, name: &str) -> Option<String> {
+    let wanted = name.to_lowercase();
+    let here = daemon
+        .read(|store| store.bots())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|bot| bot.name);
+    let away = crate::link::bots_elsewhere(daemon)
+        .into_iter()
+        .filter_map(|bot| bot["name"].as_str().map(str::to_owned));
+    here.chain(away)
+        .find(|bot| !wanted.is_empty() && bot.trim().to_lowercase() == wanted)
 }

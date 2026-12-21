@@ -2522,18 +2522,9 @@ impl Conversation {
             },
             // Another session wrote to this one: that agent's words, never the user's.
             ("session", _) => {
-                let said = body.split_once('\n').and_then(|(first, rest)| {
-                    Some((
-                        first.strip_suffix(SESSION_WROTE)?,
-                        rest.trim_start_matches('\n'),
-                    ))
-                });
-                let (who, text) = said.unwrap_or(("an agent", &body));
                 // The line that says once who a bot is was for the agent: the bubble holds the
                 // bot's words alone.
-                let text = text
-                    .rsplit_once(&format!("\n\n{who}{BOT_IS}"))
-                    .map_or(text, |(said, _)| said);
+                let (who, text) = session_said(&body).unwrap_or(("an agent", &body));
                 let (peer, agent) = peer_of(who);
                 Block::Relayed {
                     peer,
@@ -2820,13 +2811,7 @@ fn routine_said(body: &str) -> String {
 
 pub use flottille_protocol::words::woken_by;
 
-/// What follows the sender's name on the first line of a `session` delivery (the daemon's
-/// `tree::SESSION_WROTE`).
-const SESSION_WROTE: &str = " wrote to this session:";
-
-/// What follows a bot's name in the line that tells a session once who it is (the daemon's
-/// `tree::BOT_IS`).
-const BOT_IS: &str = " is the user's bot:";
+pub use flottille_protocol::words::session_said;
 
 /// An agent as the daemon names it to another (`"Docs" (agent 0123…)`, or `agent 0123…`; a
 /// session that writes as `the session "Docs" (agent 0123…)`, a bot by its name alone), as the

@@ -104,6 +104,35 @@ pub fn subject_line(kind: &str, title: Option<&str>, key: Option<&str>) -> Strin
     }
 }
 
+/// What follows the sender's name on the first line of a message `session_send` delivers.
+pub const SESSION_WROTE: &str = " wrote to this session:";
+
+/// What follows a bot's name in the line that tells a session, once, who the bot is (#2113).
+pub const BOT_IS: &str = " is the user's bot:";
+
+/// A `session` delivery as its sender wrote it: who its first line names (`Ada`, `the session
+/// "Login" (agent …)`), and the text under it without the line that told the session once who a
+/// bot is, which is Flottille's words, never the bot's. `None` for a body that does not open with
+/// that line. The window, the phone, `session_read` and the judge read it here, the same.
+pub fn session_said(body: &str) -> Option<(&str, &str)> {
+    let (first, rest) = body.split_once('\n')?;
+    let who = first.trim_end().strip_suffix(SESSION_WROTE)?;
+    let text = rest.trim_start_matches('\n');
+    let text = text
+        .rsplit_once(&format!("\n\n{who}{BOT_IS}"))
+        .map_or(text, |(said, _)| said);
+    Some((who, text))
+}
+
+/// A `session` delivery without the line that told the session once who the bot that wrote it is
+/// ([`session_said`]); any other body as it is.
+pub fn session_message(body: &str) -> String {
+    match session_said(body) {
+        Some((who, text)) => format!("{who}{SESSION_WROTE}\n\n{text}"),
+        None => body.to_owned(),
+    }
+}
+
 /// The line that says what woke the agent, from the text of a `subscription` delivery
 /// (`subscriptions.rs` of the daemon), the same in the window and on the phone: `checks of #12 ended, 1 failed`, `the timer: <why>`.
 pub fn woken_by(body: &str) -> String {
@@ -294,5 +323,17 @@ mod task_words {
         assert_eq!(task_state_said("waiting_for_you"), "Waiting for you");
         assert_eq!(task_state_said("whatever"), "To do");
         assert_eq!(task_launched_by("Ada"), "launched by Ada");
+    }
+
+    #[test]
+    fn a_session_message_reads_without_the_line_that_says_who_the_bot_is() {
+        let body =
+            "Ada wrote to this session:\n\nShip it.\n\nAda is the user's bot: it manages work.";
+        assert_eq!(session_said(body), Some(("Ada", "Ship it.")));
+        assert_eq!(
+            session_message(body),
+            "Ada wrote to this session:\n\nShip it."
+        );
+        assert_eq!(session_message("Done."), "Done.");
     }
 }

@@ -180,10 +180,14 @@ launch names a model or a provider.
   its first message, `Ada started this session for the user with this message:`, where its
   questions go (`this session is led by the bot Ada`), and each of the bot's messages (`Ada wrote
   to this session:`), which the window shows `from Ada`. A session that does not work for the bot
-  (the user opened it, another session or another bot leads it) is told once, under the bot's
-  first message to it, who the bot is: `Ada is the user's bot: it manages work for them. What only
-  the user can decide still goes to the user.` (#2113). A bot of another machine is named as that
-  machine lists it, in the same words.
+  (the user opened it, or another bot leads it) is told once, under the bot's first message to
+  it, who the bot is and how an answer reaches it: `Ada is the user's bot: it manages work for
+  them. It is not written to (session_send does not reach a bot) and this session does not wake
+  it: answer here, in your turn, where the user sees it and Ada reads it with session_read. What
+  only the user can decide still goes to the user.` (#2113). Told once: a session whose earlier
+  messages hold that line is not told again. The window, the phone, `session_read` and the judge
+  show the bot's words without it. A `session_send` to a bot's name is refused as a bot's, never
+  as "no session". A bot of another machine is named as that machine lists it, in the same words.
 - **Two bots on one session**: no lock. Each writes when it wants with `session_send`, the messages
   queue as any message does, each delivered under the line naming its sender, and `session_read`
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each

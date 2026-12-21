@@ -113,8 +113,7 @@ pub fn sender_named(daemon: &Daemon, agent: &Agent) -> String {
     crate::bot_sessions::bot_named(daemon, &agent.id).unwrap_or_else(|| named(agent))
 }
 
-/// What follows a bot's name in the line that tells a session, once, who the bot is.
-pub const BOT_IS: &str = " is the user's bot:";
+pub use flottille_protocol::words::{BOT_IS, SESSION_WROTE};
 
 /// How a session hears of a session that writes to it: as a session, so that it never takes it
 /// for the user or for a bot (`the session "Login" (agent …)`, `the session (agent …)`).
@@ -126,21 +125,31 @@ fn session_named(agent: &Agent) -> String {
     }
 }
 
+/// Whether the bot `writer` leads `session`: the session works for it, and its `ask` and `report`
+/// reach it.
+fn leads_as_bot(session: &Agent, writer: &str) -> bool {
+    session.led && session.launched_by.as_deref() == Some(writer)
+}
+
 /// The line a session that does not work for the bot `name` (`writer`) gets under the bot's first
-/// message to it: who the bot is, so that it says "Ada sent me…", not "the session Ada".
+/// message to it: who the bot is, so that it says "Ada sent me…", not "the session Ada", and how
+/// an answer reaches a bot that is not written to and that this session does not wake. Told once:
+/// a session an earlier message already told, whatever its sender's id then, is not told again.
 fn who_the_bot_is(daemon: &Daemon, session: &Agent, writer: &str, name: &str) -> String {
-    if session.led && session.launched_by.as_deref() == Some(writer) {
+    if leads_as_bot(session, writer) {
         return String::new();
     }
-    let prefix = format!("session-{writer}-");
+    let line = format!("{name}{BOT_IS}");
     let told = daemon
         .read(|store| store.last_deliveries_of(&session.id, "session", 10_000))
-        .is_ok_and(|written| written.iter().any(|d| d.id.starts_with(&prefix)));
+        .is_ok_and(|written| written.iter().any(|d| d.body.contains(&line)));
     match told {
         true => String::new(),
         false => format!(
-            "\n\n{name}{BOT_IS} it manages work for them. What only the user can decide still \
-             goes to the user."
+            "\n\n{line} it manages work for them. It is not written to (session_send does not \
+             reach a bot) and this session does not wake it: answer here, in your turn, where the \
+             user sees it and {name} reads it with session_read. What only the user can decide \
+             still goes to the user."
         ),
     }
 }
@@ -1302,9 +1311,6 @@ pub fn grant_leave(daemon: &Daemon, writer: &str, session: &str, request: u64) {
     }
 }
 
-/// What follows the sender's name on the first line of a message `session_send` delivers.
-pub const SESSION_WROTE: &str = " wrote to this session:";
-
 /// `session_send`: a message to another session of the caller's project, once the gate let it
 /// through (`Relation`), delivered as `session` under a line naming the sender: an agent's words, never the user's.
 /// The delivery's id names the sender, for the judge (`judge::session_messages`).
@@ -1361,9 +1367,20 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     if let Some((starter, followed)) = following {
         crate::subscriptions::exchanged(daemon, starter, followed);
     }
+    // A session does not write to a bot: what it answers comes by the bot's own ways.
+    let answer = match crate::bots::acts_as_bot(daemon, &caller.id) {
+        false => "An answer comes as a [flottille:session] message.",
+        true if leads_as_bot(&session, &caller.id) => {
+            "It does not write back to a bot: what it needs reaches you as its ask, and its work \
+             as its report, each waking you."
+        }
+        true => {
+            "It does not write back to a bot, and this session does not wake you: read its \
+             answer with session_read."
+        }
+    };
     Ok(Outcome::Done(format!(
-        "Sent to {}: it reaches it on its next tool result, or as a new turn. An answer comes \
-         as a [flottille:session] message.",
+        "Sent to {}: it reaches it on its next tool result, or as a new turn. {answer}",
         named(&session)
     )))
 }

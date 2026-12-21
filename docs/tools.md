@@ -2161,8 +2161,8 @@ Both are the same kind of session otherwise:
 - **The session is the user's to talk to**: no parent, depth 0, in the project's tree list like
   any root (`agent.created` with no parent). **Its first message is the agent's, never the
   user's**: it is delivered as `[flottille:launched]`, under a line naming the agent that wrote it
-  (`agent 0123456789ab started this session for the user with this message:`; a bot by its name,
-  `"Ada" (agent 0123456789ab) started …`), the window shows it as `started by` that agent, and
+  (`agent 0123456789ab started this session for the user with this message:`; a bot by its name
+  alone, `Ada started …`), the window shows it as `started by` that agent, and
   the judge never takes it for the user's words: it shows it in a block of its own, `written by
   agent <id> when it started this session`. A replacement of the
   session delivers it again the same way. It is a lead by default (`role`), on the caller's
@@ -2458,8 +2458,11 @@ project `project` names), a session that ended and an empty text.
   line naming the sender as a session (`the session "Login" (agent 0123456789ab) wrote to this
   session:`, `the session (agent 0123456789ab) wrote to this session:` when it has no title), a
   bot by its name alone (`Ada wrote to this session:`, to any session it writes to, told once to
-  a session that does not work for it that `Ada is the user's bot: it manages work for them`,
-  `docs/bots.md`): it is an agent's words, never the user's. Its answer, a `session_send` the other way, comes back the same way.
+  a session that does not work for it that `Ada is the user's bot: it manages work for them` and
+  how an answer reaches it, `docs/bots.md`): it is an agent's words, never the user's. A
+  session's answer, a `session_send` the other way, comes back the same way; a bot is never
+  written to: the session it leads answers with `ask` and `report`, any other is read with
+  `session_read`, as the result of the bot's `session_send` says.
 - **No endless back and forth.** When the two agents of a following (a pilot and its led session) write to each other fifty times
   (`session_send`, from either, each with the turn it causes) with no message of the user's in
   either session, the following pauses: no more wakes, and a `session_send` between the two is

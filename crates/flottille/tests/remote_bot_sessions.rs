@@ -358,6 +358,15 @@ fn a_bot_of_another_machine_s_message_names_it_by_its_name_alone_as_on_one_machi
     assert!(!written.contains(&ada), "{written}");
     // The session works for Ada: it is not told who she is.
     assert!(!written.contains("is the user's bot"), "{written}");
+    // Its first message there names it so too.
+    let first = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries_of(&session, "launched", 8)
+        .unwrap()
+        .remove(0)
+        .body;
+    assert!(first.starts_with("Ada started this session"), "{first}");
+    assert!(!first.contains(&ada), "{first}");
 }
 
 #[test]
