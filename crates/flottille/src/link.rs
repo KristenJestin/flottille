@@ -341,6 +341,21 @@ async fn stopped(mut stopping: tokio::sync::watch::Receiver<bool>) {
     let _ = stopping.wait_for(|stop| *stop).await;
 }
 
+/// The number of a build as its hello says it, `0.7.0-next.54 (next, d7eebb5329fd)`: `0.7.0-next.54`.
+fn number(version: &str) -> &str {
+    version.split_whitespace().next().unwrap_or(version)
+}
+
+/// Whether a machine of build `theirs` is behind this one, of build `ours`: `None` for the same
+/// number, or one that is none.
+fn behind(theirs: &str, ours: &str) -> Option<bool> {
+    let (theirs, ours) = (
+        semver::Version::parse(number(theirs)).ok()?,
+        semver::Version::parse(number(ours)).ok()?,
+    );
+    (theirs != ours).then(|| theirs < ours)
+}
+
 /// This build's hello; a test build may make it another's.
 /// The wall clock; in a test build, as far ahead as the file a test names says, in seconds, to
 /// play a suspend.
@@ -855,6 +870,7 @@ impl Remote {
             "offers": offers,
             "key": key,
             "fingerprint": key.fingerprint(),
+            "version": number(&self.hello.flottille),
         });
         // Read before the lock is taken: no file is read under it.
         let peers = self.peers().machines;
@@ -889,6 +905,16 @@ impl Remote {
                     "reached": seen.link.as_ref().map(|(_, _, dialled)| {
                         json!({"address": "the hub", "dialled": dialled})
                     }),
+                    // Its build, as its link said it: one of another build that speaks the same
+                    // protocol links, and is said as such (`docs/remote.md`, "The version").
+                    "version": seen
+                        .link
+                        .as_ref()
+                        .map(|(_, link, _)| number(&link.theirs().flottille)),
+                    "behind": seen
+                        .link
+                        .as_ref()
+                        .and_then(|(_, link, _)| behind(&link.theirs().flottille, &self.hello.flottille)),
                 })
             })
             .collect();

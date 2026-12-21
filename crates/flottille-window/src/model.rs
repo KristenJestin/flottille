@@ -3029,6 +3029,8 @@ mod tests {
                 role: Some("runner".to_owned()),
                 linked: false,
                 projects: None,
+                version: None,
+                behind: None,
             }],
             lists: crate::machines::Lists {
                 this: vec![listed("r1", "app", 5)],
@@ -3060,6 +3062,8 @@ mod tests {
                     role: Some("runner".to_owned()),
                     linked: true,
                     projects: None,
+                    version: None,
+                    behind: None,
                 })
                 .collect(),
             lists: crate::machines::Lists {
@@ -4585,6 +4589,8 @@ mod tests {
             role: Some("runner".into()),
             linked: false,
             projects: None,
+            version: None,
+            behind: None,
         };
         let online = machine("online");
         let words = |l, m| last_known(&l, m, None, &Carried::default()).0;

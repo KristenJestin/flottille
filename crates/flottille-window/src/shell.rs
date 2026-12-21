@@ -1361,6 +1361,7 @@ impl Shell {
         self.machines
             .update(cx, |section, cx| section.news(news, window, cx));
         self.say_held(cx);
+        self.say_build(cx);
         self.forget_gone_machines(window, cx);
         // A key a page could not read (a locked keyring) is read again at each news of the
         // machines, as the bells' is: its pages ask again (#1981).
@@ -1955,6 +1956,18 @@ impl Shell {
         }
     }
 
+    /// The line over the pages of the machine in front when it runs another build than this one
+    /// (`docs/remote.md`, "The version"): what this window reads of it may be missing or hidden.
+    fn say_build(&mut self, cx: &mut Context<Self>) {
+        let said = self.front.as_deref().and_then(|front| {
+            let read = self.machines.read(cx).machines()?;
+            read.machine(front)?
+                .build_line(read.this_version.as_deref()?)
+        });
+        self.main
+            .update(cx, |main, cx| main.set_machine_build(said, cx));
+    }
+
     /// The online machine among the homes of the row `row`, while this machine has no such
     /// project (#1439): a project of that name on a machine the row does not mark is another
     /// project, and is never reached from it.
@@ -2333,6 +2346,7 @@ impl Shell {
                 .reach_with(connect);
         }
         self.say_held(cx);
+        self.say_build(cx);
         let settings = self.settings.clone();
         self.main
             .update(cx, |main, cx| main.set_settings(settings, cx));
