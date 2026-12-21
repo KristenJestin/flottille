@@ -1,5 +1,5 @@
 //! A face as a bot's look (#2026, `docs/bots.md`, "Its settings"): one of ten heads in a colour of
-//! Flottille's palette, drawn by the window's own face, whose expression follows the bot's state:
+//! Flottille's palette or any colour picked in the custom swatch (#2064), drawn by the window's own face, whose expression follows the bot's state:
 //! awake at rest, thinking in a turn, asking while a question waits, offline. Still in the
 //! sidebar's rows, at 28 px, at 40 px on its page's header; chosen in New bot and in its settings;
 //! changed from the command line, which the window follows. On GPUI's test platform in front of a
@@ -624,5 +624,170 @@ fn a_sidebar_of_faces_that_blink_and_glance_redraws_them_alone(cx: &mut TestAppC
         renders(&shell, cx),
         before,
         "(shell, Bots section) not rendered again for a face"
+    );
+}
+
+/// Types `hex` in the custom swatch's picker of `scope`, opening it first.
+fn pick_custom(shell: &Entity<Shell>, cx: &mut VisualTestContext, scope: &str, hex: &str) {
+    click(shell, cx, format!("{scope}-colour-custom"));
+    assert!(
+        present(cx, format!("{scope}-colour-picker-hex-input")),
+        "the custom swatch opens its picker"
+    );
+    click(shell, cx, format!("{scope}-colour-picker-hex-input"));
+    cx.update(|window, cx| window.press("ctrl-a", cx));
+    cx.update(|window, cx| window.input(hex, cx));
+    settle(shell, cx);
+    cx.update(|window, cx| window.press("escape", cx));
+    settle(shell, cx);
+}
+
+fn chosen(cx: &mut VisualTestContext, id: &str) -> Option<bool> {
+    let id = id.to_owned();
+    cx.update(|window, _| window.try_find(id).and_then(|found| found.selected()))
+}
+
+#[gpui_kit::test]
+fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the Bots section", |cx| {
+        present(cx, flottille_window::bots::new_bot_id())
+    });
+    click(&shell, cx, flottille_window::bots::new_bot_id());
+    click(&shell, cx, "new-bot-look-kind-face");
+    click(&shell, cx, "new-bot-face-egg");
+    pick_custom(&shell, cx, "new-bot", "#12ab34");
+    assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(true));
+    assert_eq!(chosen(cx, "new-bot-colour-blue"), Some(false));
+    // The preview takes the colour's shade by the face's rule (too dark: lifted).
+    let shade = flottille_window::bots::face_shade("#12ab34");
+    assert!(
+        !near(shade, gpui_design_system::color::hex(0x12ab34)),
+        "#12ab34 is lifted by the rule"
+    );
+    let drawn = head_colour("new-bot-face-preview".into()).unwrap();
+    assert!(near(drawn, shade), "{drawn:?} is {shade:?}");
+    click(&shell, cx, "new-bot-name");
+    cx.simulate_input("Ada");
+    settle(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
+    assert_eq!(
+        bots(&user)[0]["look"],
+        json!({"face": {"head": "egg", "colour": "#12ab34"}}),
+        "the hex is kept"
+    );
+    let id = bots(&user)[0]["id"].as_str().unwrap().to_owned();
+    until(&shell, cx, "its row", |cx| present(cx, row_face_id(&id)));
+    let drawn = head_colour(row_face_id(&id)).unwrap();
+    assert!(near(drawn, shade), "its row: {drawn:?}");
+
+    // Its settings open on the custom colour, and pick another.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(&id, window, cx)
+    });
+    until(&shell, cx, "the settings", |cx| {
+        present(cx, "bot-settings-colour-custom")
+    });
+    settle(&shell, cx);
+    assert_eq!(chosen(cx, "bot-settings-colour-custom"), Some(true));
+    until(&shell, cx, "the toast gone", |cx| !present(cx, "toast-1"));
+    pick_custom(&shell, cx, "bot-settings", "#a0c4ff");
+    let shade = flottille_window::bots::face_shade("#a0c4ff");
+    let drawn = head_colour("bot-settings-face-preview".into()).unwrap();
+    assert!(near(drawn, shade), "{drawn:?} is {shade:?}");
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "the new colour saved", |_| {
+        bots(&user)[0]["look"] == json!({"face": {"head": "egg", "colour": "#a0c4ff"}})
+    });
+}
+
+#[gpui_kit::test]
+fn a_plain_colour_look_takes_a_custom_colour(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the Bots section", |cx| {
+        present(cx, flottille_window::bots::new_bot_id())
+    });
+    click(&shell, cx, flottille_window::bots::new_bot_id());
+    pick_custom(&shell, cx, "new-bot", "#7a3e9d");
+    assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(true));
+    click(&shell, cx, "new-bot-name");
+    cx.simulate_input("Ada");
+    settle(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
+    assert_eq!(bots(&user)[0]["look"], json!({"colour": "#7a3e9d"}));
+    let id = bots(&user)[0]["id"].as_str().unwrap().to_owned();
+    until(&shell, cx, "its row", |cx| {
+        present(cx, flottille_window::bots::bot_row_id(&id))
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(&id, window, cx)
+    });
+    until(&shell, cx, "the settings", |cx| {
+        present(cx, "bot-settings-colour-custom")
+    });
+    settle(&shell, cx);
+    assert_eq!(chosen(cx, "bot-settings-colour-custom"), Some(true));
+    // A colour of the palette chosen again: the custom one is not, and the look is the palette's.
+    click(&shell, cx, "bot-settings-colour-teal");
+    assert_eq!(chosen(cx, "bot-settings-colour-custom"), Some(false));
+    until(&shell, cx, "the toast gone", |cx| !present(cx, "toast-1"));
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "the palette's colour saved", |_| {
+        bots(&user)[0]["look"] == json!({"colour": "#39c5bb"})
+    });
+}
+
+#[gpui_kit::test]
+fn a_face_of_a_free_colour_draws_its_rules_shade_in_light_and_dark_themes(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", "egg", "#1a1a2e", false);
+    let (shell, cx) = window(&user, cx);
+    let shade = flottille_window::bots::face_shade("#1a1a2e");
+    for shade_of_theme in ["dark", "light"] {
+        user.call(
+            "appearance.set",
+            json!({"theme": "flottille", "shade": shade_of_theme}),
+        )
+        .unwrap();
+        until(&shell, cx, "its row", |cx| present(cx, row_face_id(&id)));
+        settle(&shell, cx);
+        let drawn = head_colour(row_face_id(&id)).unwrap();
+        assert!(
+            near(drawn, shade),
+            "{shade_of_theme}: {drawn:?} is {shade:?}"
+        );
+        let lightness = drawn.l;
+        assert!(
+            (0.44..=0.73).contains(&lightness),
+            "{shade_of_theme}: a near-black colour is lifted to the palette's band: {lightness}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn an_icon_takes_a_custom_colour_in_the_rules_shade(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the Bots section", |cx| {
+        present(cx, flottille_window::bots::new_bot_id())
+    });
+    click(&shell, cx, flottille_window::bots::new_bot_id());
+    click(&shell, cx, "new-bot-look-kind-icon");
+    pick_custom(&shell, cx, "new-bot", "#0a1f44");
+    assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(true));
+    click(&shell, cx, "new-bot-name");
+    cx.simulate_input("Ada");
+    settle(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
+    assert_eq!(
+        bots(&user)[0]["look"]["icon"]["colour"],
+        json!("#0a1f44"),
+        "{}",
+        bots(&user)[0]
     );
 }
