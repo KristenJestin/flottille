@@ -1056,6 +1056,46 @@ fn a_bot_at_rest_compacts_before_its_cache_expires() {
 }
 
 #[test]
+fn a_process_started_for_a_memory_first_turn_gives_the_bot_its_notebook_in_that_turn() {
+    let user = user_with_env(
+        remembers(),
+        "",
+        &[
+            ("FLOTTILLE_TEST_CLOCK", "1"),
+            ("FLOTTILLE_IDLE_RELEASE_MS", "300"),
+        ],
+    );
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let written = mcp.call(
+        "notebook",
+        json!({"action": "write", "text": "Waiting for the zebra review."}),
+    );
+    assert!(!written.error, "{}", written.text);
+    send(&user, &id, "WARM");
+    eventually("the turn's end", || turns_ended(&user, &id) == 2);
+    // Its process released: the memory-first turn starts a new one.
+    eventually("its release", || {
+        shown(&user, &id)
+            .iter()
+            .any(|event| event["name"] == "agent.released")
+    });
+
+    advance(&user, 55 * MINUTE);
+    eventually("its memory-first turn", || asked_to_remember(&user));
+
+    let asked = prompts(&user)
+        .into_iter()
+        .find(|p| p.contains(MEMORY_FIRST))
+        .unwrap();
+    assert!(asked.contains("Waiting for the zebra review."), "{asked}");
+    assert!(
+        asked.find("</notebook>") < asked.find(MEMORY_FIRST),
+        "{asked}"
+    );
+}
+
+#[test]
 fn a_bot_with_a_small_context_is_not_compacted_before_its_cache_expires() {
     let user = clocked();
     let id = bot(&user);

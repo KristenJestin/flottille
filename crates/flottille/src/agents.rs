@@ -1930,6 +1930,25 @@ fn wake_the_signed_out(daemon: &Arc<Daemon>, root: &str) {
     }
 }
 
+/// The prompt that woke a process, as the process takes it. What came meanwhile (what minting its
+/// token queued: the tools a new build changed; a message sent during the start) goes after it,
+/// read before the agent answers, not a turn later. A bot's notebook as it is now goes first, and
+/// only at a start: its instructions stay the same at every start, so that its cache holds
+/// (#2074).
+fn started_with(
+    daemon: &Daemon,
+    agent: &Agent,
+    mut woke: deliveries::Prompt,
+) -> deliveries::Prompt {
+    if let Some(more) = deliveries::pump_joining(daemon, &agent.id, &woke.images, None) {
+        woke = woke.then(more);
+    }
+    match crate::bots::notebook_given(daemon, agent) {
+        Some(notebook) => notebook.then(woke),
+        None => woke,
+    }
+}
+
 /// One process of the agent, from its start to its end: whether the agent goes on (released) or
 /// not (stopped, dead).
 async fn process(
@@ -1956,22 +1975,8 @@ async fn process(
     // A token of this process's own, which revokes the last one.
     let grant = mcp::grant_of(daemon, agent)?;
     let token = mcp::mint(daemon, grant, provider)?;
-    // What minting it queued (the tools a new build changed) goes with the prompt that woke the
-    // process: read before it answers, not a turn later.
-    if let Some(woke) = turns.queued.front_mut()
-        && let Some(more) = deliveries::pump(daemon, &agent.id)
-    {
-        woke.text = format!("{}\n\n{}", woke.text, more.text);
-        woke.images.extend(more.images);
-    }
-    // A bot's notebook as it is now goes first in the prompt that woke the process, and only at a
-    // start: its instructions stay the same at every start, so that its cache holds (#2074).
     if let Some(woke) = turns.queued.pop_front() {
-        let woke = match crate::bots::notebook_given(daemon, agent) {
-            Some(notebook) => notebook.then(woke),
-            None => woke,
-        };
-        turns.queued.push_front(woke);
+        turns.queued.push_front(started_with(daemon, agent, woke));
     }
     let mut command = Command::new(&launch.program);
     // The daemon's environment, less what the agent has no business with; what Flottille sets
@@ -3406,6 +3411,123 @@ fn user_delivery(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A daemon whose store holds the bot `b1`, its notebook `notebook`.
+    fn a_bot_with_its_notebook(dir: &std::path::Path, notebook: &str) -> (Arc<Daemon>, Agent) {
+        let agent = Agent {
+            role: crate::roles::BOT.name.into(),
+            ..crate::daemon::tests::an_agent("b1")
+        };
+        let daemon = crate::tree::tests::a_daemon_with(dir, &agent);
+        let bot = flottille_core::bot::Bot {
+            id: "b1".into(),
+            name: "Ada".into(),
+            role: String::new(),
+            look: flottille_core::bot::Look::Colour("#3b82f6".into()),
+            mode: GateMode::Auto,
+            models: Default::default(),
+            scope: flottille_core::bot::Scope::All,
+            machine: None,
+            default: false,
+            stale_days: flottille_core::bot::STALE_DAYS,
+            show_work: false,
+            ceiling: flottille_core::bot::CEILING,
+            created_at: 1,
+            updated_at: 1,
+        };
+        daemon
+            .write(|store| {
+                store.add_bot(&bot, None)?;
+                store.set_bot_notebook("b1", notebook)?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            })
+            .unwrap();
+        (daemon, agent)
+    }
+
+    /// A message of the user's to `b1`, queued: `text` typed as `/look`, its picture `image`.
+    fn a_users_message(id: &str, text: &str, image: &str) -> flottille_core::approval::Delivery {
+        flottille_core::approval::Delivery {
+            id: id.into(),
+            agent: "b1".into(),
+            kind: "user".into(),
+            body: text.into(),
+            urgency: flottille_core::approval::BETWEEN_TURNS.into(),
+            state: "queued".into(),
+            created_at: 1,
+            sent_at: None,
+            images: vec![image.into()],
+            typed: Some("/look".into()),
+            commands: vec!["look".into()],
+            quotes: Vec::new(),
+        }
+    }
+
+    /// The prompt that woke `b1`'s process: a message of the user's, taken.
+    fn woken_by(text: &str) -> deliveries::Prompt {
+        let text = format!("[flottille:user]\n{text}");
+        deliveries::Prompt {
+            text,
+            images: Vec::new(),
+            places: Vec::new(),
+            typed: Value::Null,
+            deliveries: vec!["user-woke".into()],
+        }
+    }
+
+    #[test]
+    fn a_message_arriving_during_a_start_keeps_its_deliveries_and_places_after_the_notebook() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, agent) = a_bot_with_its_notebook(dir.path(), "Waiting for #12.");
+        let message = a_users_message("user-during", "see [Image 1: a.png] here", "a.png");
+        daemon
+            .write(|store| Ok(((), store.deliver(&message)?)))
+            .unwrap();
+
+        let started = started_with(&daemon, &agent, woken_by("Hello."));
+
+        assert_eq!(started.deliveries.len(), 3, "{:?}", started.deliveries);
+        assert!(started.deliveries[0].starts_with("notebook-b1-"));
+        assert_eq!(started.deliveries[1..], ["user-woke", "user-during"]);
+        assert_eq!(started.images, ["a.png"]);
+        assert!(
+            started.text[..started.places[0]].ends_with("[Image 1: a.png]"),
+            "{}",
+            started.text
+        );
+        assert_eq!(
+            started.typed,
+            json!([null, null, {"text": "/look", "commands": ["look"]}])
+        );
+        let notebook = started.text.find("</notebook>").unwrap();
+        assert!(notebook < started.text.find("Hello.").unwrap());
+        assert!(notebook < started.text.find("see [Image 1").unwrap());
+    }
+
+    #[test]
+    fn a_message_arriving_during_a_start_counts_in_the_images_budget_of_the_prompt_it_joins() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, agent) = a_bot_with_its_notebook(dir.path(), "Waiting for #12.");
+        let message = a_users_message("user-during", "see [Image 1: z.png]", "z.png");
+        daemon
+            .write(|store| Ok(((), store.deliver(&message)?)))
+            .unwrap();
+        let mut woke = woken_by("Look at these.");
+        woke.images = (0..deliveries::MAX_IMAGES)
+            .map(|at| format!("{at}.png"))
+            .collect();
+
+        let started = started_with(&daemon, &agent, woke);
+
+        // Already full, the prompt leaves it for the next one.
+        assert!(!started.deliveries.contains(&"user-during".to_owned()));
+        assert_eq!(started.images.len(), deliveries::MAX_IMAGES);
+        let queued = daemon
+            .read(|store| store.deliveries("b1", "queued"))
+            .unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].id, "user-during");
+    }
 
     #[tokio::test]
     async fn nothing_is_started_for_a_stand_in() {
