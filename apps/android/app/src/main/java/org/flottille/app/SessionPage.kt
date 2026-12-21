@@ -438,6 +438,11 @@ fun SessionPage(
             Header(
                 phone = phone,
                 bot = bot,
+                // The machine a bot runs on, marked after its name as on its row (#2101).
+                botMachine = bot?.let {
+                    val on = machine?.let { known -> stateLine(known, zone).lowercase() } ?: "not known"
+                    Triple(view.members.firstOrNull { member -> member.name == it.machine }, badgeOf(machine?.state), "${it.machine}, $on")
+                },
                 page = page,
                 // Named as the window's header names it (#1661): what it is about, never its key.
                 title = bot?.name ?: row?.headerLine(view.leads(row)) ?: page?.title.orEmpty(),
@@ -681,6 +686,7 @@ private fun pressedFill(source: MutableInteractionSource): androidx.compose.ui.g
 private fun Header(
     phone: Phone,
     bot: org.flottille.core.Bot?,
+    botMachine: Triple<org.flottille.core.Member?, Badge, String>?,
     page: Conversation?,
     title: String,
     key: SessionKey,
@@ -734,6 +740,10 @@ private fun Header(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (botMachine != null) {
+            val (member, badge, said) = botMachine
+            MachineMark(member, badge, Modifier.padding(horizontal = Space.Xs).testTag("bot-page-machine"), size = 22.dp, said = said)
         }
         if (readOnly) Tag("View only")
         AnimatedVisibility(

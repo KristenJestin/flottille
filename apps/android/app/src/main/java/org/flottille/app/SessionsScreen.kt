@@ -358,6 +358,9 @@ private fun SessionList(
                             BotRow(
                                 bot,
                                 phone,
+                                view.members.firstOrNull { it.name == bot.machine },
+                                view.machines.firstOrNull { it.name == bot.machine },
+                                zone,
                                 Modifier.animateItem(fadeInSpec = Motion.spec(Motion.ENTER), placementSpec = Motion.spec(Motion.PANEL), fadeOutSpec = Motion.spec(Motion.HOVER)),
                             ) { onOpen(bot.machine, bot.bot) }
                         }
@@ -449,7 +452,15 @@ private fun BotsHeader(open: Boolean, bots: List<org.flottille.core.Bot>, modifi
  * conversation waits for its machine). The marks cross-fade.
  */
 @Composable
-private fun BotRow(bot: org.flottille.core.Bot, phone: org.flottille.core.Phone?, modifier: Modifier, onOpen: () -> Unit) {
+private fun BotRow(
+    bot: org.flottille.core.Bot,
+    phone: org.flottille.core.Phone?,
+    member: Member?,
+    known: Machine?,
+    zone: ZoneId,
+    modifier: Modifier,
+    onOpen: () -> Unit,
+) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
     val ink by animateColorAsState(if (bot.state == "offline") palette.faint else palette.text, Motion.spec(Motion.PANEL), label = "bot ink")
@@ -478,6 +489,10 @@ private fun BotRow(bot: org.flottille.core.Bot, phone: org.flottille.core.Phone?
                 BotMark.None -> Unit
             }
         }
+        // The machine it runs on, the mark a session's row has (#2101): every machine is another
+        // to the phone, which runs nothing.
+        val on = known?.let { stateLine(it, zone).lowercase() } ?: "not known"
+        MachineMark(member, badgeOf(known?.state), Modifier.testTag("bot-machine:${bot.bot}"), size = 22.dp, said = "${bot.machine}, $on")
     }
 }
 
