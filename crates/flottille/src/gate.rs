@@ -482,8 +482,9 @@ fn files(call: &Call) -> Verdict {
         }
         if let Some(why) = process(call.groups, path) {
             found.base(why);
-        } else if call.tool == "fs_read" && own_pasted_text(call.own, &call.grant.agent, path) {
-            // The text a large paste became, which its message tells the agent to read (#848).
+        } else if call.tool == "fs_read" && own_attached(call.own, &call.grant.agent, path) {
+            // The text a large paste became, or a file the user attached, which its message tells
+            // the agent to read (#848, #2132).
         } else if let Some(place) = sensitive(call.own, home, path) {
             found.base(format!("{} is a sensitive place ({place})", path.shown));
         } else if !path.inside {
@@ -499,10 +500,10 @@ fn files(call: &Call) -> Verdict {
     found.verdict(Kind::Call)
 }
 
-/// Whether `path` is a pasted text of the calling agent: a file named as the daemon names one
-/// (`<stamp>-text-<n>.txt`) right in its own folder of images in Flottille's data folder, the
+/// Whether `path` is a pasted text or an attached file of the calling agent: a file named as the
+/// daemon names one (`<stamp>-text-<n>.txt`, `<stamp>-file-<n>.<ext>`) right in its own folder of images in Flottille's data folder, the
 /// first of its own, both as written and where it leads (no link, no `..` out of it).
-pub fn own_pasted_text(own: &[PathBuf], agent: &str, path: &Resolved) -> bool {
+pub fn own_attached(own: &[PathBuf], agent: &str, path: &Resolved) -> bool {
     let Some(data) = own.first() else {
         return false;
     };
@@ -517,8 +518,10 @@ pub fn own_pasted_text(own: &[PathBuf], agent: &str, path: &Resolved) -> bool {
         file.file_name().and_then(|name| name.to_str())
     }
     let name = named(&path.path);
-    name.is_some_and(flottille_core::pasted::is_file_name)
-        && named(&path.written) == name
+    name.is_some_and(|name| {
+        flottille_core::pasted::is_file_name(name)
+            || flottille_core::protocol::attached::is_file_name(name)
+    }) && named(&path.written) == name
         && path.path.parent() == Some(real.as_path())
         && path
             .written
@@ -8614,10 +8617,13 @@ mod tests {
         for file in [
             own.join("0a1b2c3d4e5f-text-1.txt"),
             own.join("0a1b2c3d4e5f-text-12.txt"),
+            own.join("0a1b2c3d4e5f-file-1.docx"),
+            own.join("0a1b2c3d4e5f-file-1.docx.txt"),
             own.join("0a1b2c3d4e5f-1.png"),
             own.join("notes.txt"),
             own.join("0a1b2c3d4e5f-text-1.txt.bak"),
             own.join("x-text-1.txt"),
+            other.join("0a1b2c3d4e5f-file-1.docx"),
             other.join("0a1b2c3d4e5f-text-1.txt"),
             data.join("flottille.db"),
         ] {
@@ -8637,6 +8643,8 @@ mod tests {
         for path in [
             own.join("0a1b2c3d4e5f-text-1.txt"),
             own.join("0a1b2c3d4e5f-text-12.txt"),
+            own.join("0a1b2c3d4e5f-file-1.docx"),
+            own.join("0a1b2c3d4e5f-file-1.docx.txt"),
         ] {
             assert_eq!(
                 fixture.file("fs_read", &shown(path.clone())),
@@ -8646,6 +8654,7 @@ mod tests {
         }
         for path in [
             other.join("0a1b2c3d4e5f-text-1.txt"),
+            other.join("0a1b2c3d4e5f-file-1.docx"),
             own.join("0a1b2c3d4e5f-1.png"),
             own.join("notes.txt"),
             own.join("0a1b2c3d4e5f-text-1.txt.bak"),

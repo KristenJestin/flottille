@@ -14,6 +14,7 @@ mod all_settings;
 mod appearance;
 mod approval_command;
 mod approvals;
+mod attached;
 mod blocked;
 mod bot_command;
 mod bot_handoff;

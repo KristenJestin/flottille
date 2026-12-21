@@ -890,8 +890,8 @@ to update rather than refuse each other's frames without saying why.
 - **Paths are picked, not typed**, from the lists the machine gives, except where the user types one
   on purpose (`flottille --machine server project add ~/code/app`, which is that machine's path).
 - **Pictures** travel as bytes (`agent.send {images}`), in chunks when the message would not fit
-  a frame ("Pictures sent to another machine"); files other than pictures and pasted texts are left
-  for later.
+  a frame ("Pictures sent to another machine"), and so does any other file attached to a message
+  (`agent.send {files}`, #2132).
 - **A link or a file an agent shows** (`web` `show_link`) belongs to its machine: a `localhost`
   address of another machine opens through a tunnel ("Tunnels"); a picture or a video of another
   machine is sent by that machine ("A file an agent showed"); any other file of another machine is
@@ -919,6 +919,9 @@ too.
   inode recorded at show time are compared at each chunk (another file put at the path is
   refused), and a file with more than one hard link is refused, since another name of it may be
   outside the place.
+- **A file the user attached to a message** (#2132) is served the same way, named by its agent and
+  the name its marker says (`agent.file {agent, name}`): a click on its chip opens a copy on the
+  machine of the window, as on the session's own.
 - `agent.file` is a `read` method: a `viewer` sees what a session showed as it sees the
   conversation.
 - **Bounds**: a chunk is at most 512 KiB (in base64 it fits a link's 1 MiB frame), a file at
@@ -957,10 +960,11 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   (`agent.upload`, `protocol.md`), at most 512 KiB of a file, in order, then the message
   (`agent.send` or `agent.start`) that names their upload (`upload`) instead of carrying them. The
   window and the phone do so when the message, signed, would not fit a frame; a smaller one still
-  carries its pictures. Pasted texts sent as files go the same way.
+  carries its pictures. Pasted texts sent as files go the same way, and so does any other file
+  attached (#2132), with its name.
 - **The receiving machine keeps them under the bounds of a local message**, judged at each chunk
   before any of it is kept: 20 pictures (png, jpeg, gif, webp) and 20 pasted texts, each 5 MiB at
-  most. An upload is its sender's: the device that signed its chunks (this machine's clients
+  most, and 20 other files, 20 MiB each and 50 MiB together. An upload is its sender's: the device that signed its chunks (this machine's clients
   together), and no other client can add to it or take it. A sender has 2 uploads waiting at most,
   the machine 8; the files are written in a folder of the daemon's data (`uploads/`, mode 0700),
   under names of its own (`picture-3`), never one the sender gave, and the upload's name is 1 to 64
@@ -1876,7 +1880,11 @@ recreated.
   file is deleted) and the share sheet (an intent filter for `image/*` only: the pictures wait in
   the composer of the session the user picks, and are never sent without a tap). The window's limits
   hold in the composer and again in the core, before anything is sent: 20 pictures a message, 5
-  MiB each, png, jpeg, gif or webp. A picture is sent as it is, never shrunk: a message that does
+  MiB each, png, jpeg, gif or webp. **Attach files** opens the phone's own file picker (no storage
+  permission: the app gets the files picked alone), and any file goes (#2132): a picture the window
+  takes as one, any other as the window sends a file, 20 at most, 20 MiB each, 50 MiB together; one
+  over is never held whole nor cut short. In the conversation a file is said by its number and its
+  name. A picture is sent as it is, never shrunk: a message that does
   not fit one frame of the link goes in chunks ("Pictures sent to another machine"), and only its
   words must fit a frame (the core refuses words that do not, saying so; the frame is measured on
   the signed request itself, escapes included). A camera shot over 5 MiB alone is scaled down to
@@ -1913,7 +1921,7 @@ recreated.
   grandchildren with what each does, the ended ones folded under one line. A **request is in
   the conversation**, where it was asked, with Allow and Deny; answered from the phone, it folds
   into one line (`Request #4 · <call>`, `Allowed` or `Denied`). The questions stay docked above
-  the composer. The composer is one row of icons, Gallery, Camera, the field, Send, each with its
+  the composer. The composer is one row of icons, Gallery, Camera, Attach files, the field, Send, each with its
   label for a screen reader; Stop takes Send's place while a turn runs and there is nothing to
   send (`agent.cancel`: the agent stays); a line above says the session works and what waits for
   the user. **A child's page has no composer**, no mode and no
@@ -2680,7 +2688,7 @@ on a real phone, by hand, and reported.
   the rest of "Shared, personal" only** ("Settings for all machines"): a project is registered by
   hand on each machine.
 - **No session moves** between machines; no conversation travels.
-- **Files other than pictures** do not travel yet; submodules and Git LFS objects are not sent by a
+- **Files other than those attached to a message** do not travel yet; submodules and Git LFS objects are not sent by a
   launch.
 - **One hub per user**; several users, or a hub shared between people, are not planned.
 - **iOS** and a desktop build of the app are not planned.

@@ -2092,7 +2092,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   alarm colour on Full, each step Full let through saying "allowed by Full mode") in its bar, whose Stop
   button, in Send's place while a turn runs and Send has nothing to send (the two cross-fade), and
   `Escape` interrupt the turn that runs (the agent stays), which grows with its lines up to
-  about ten and then scrolls, and takes pictures (pasted from the clipboard, dropped from a file or
+  about ten and then scrolls, and takes pictures and any other file (pasted from the clipboard, dropped from a file or
   picked with Attach: thumbnails with a remove button, sent with the message as ACP image blocks,
   stored in Flottille's data folder so the conversation shows them again; said in one sentence and
   left out when the session's agent takes none). A picture is also a chip in the text where it was
@@ -2112,7 +2112,19 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   folder and the message names the file where the chip was (`[Pasted text 1: pasted-text.txt · N
   bytes · read it at <path>]`), so that the agent reads it with its own read tool; the message in
   the conversation shows the chip, and a click opens the text in the large modal, read-only. The
-  same holds in the project page's composer. A passage of a message of the conversation (the
+  same holds in the project page's composer. **Any other file** (#2132: a PDF, a document, a log, a
+  CSV) is attached the same way, pasted, dropped or picked: a chip where it was put (a file glyph,
+  `File 1`, its name and size), numbered from 1 among the files in the order of their chips, as the
+  pictures are among theirs, with no thumbnail; removing the chip removes the file, and an undo
+  brings it back. The message is sent with each chip as its marker, and the daemon keeps the file in
+  the agent's folder and says in the marker's place what the agent reads: the file itself when it is
+  text (masked), the text extracted from an office document or a PDF, or that no text could be
+  extracted (`docs/protocol.md`, `agent.send`). A PDF also goes as a document right after its
+  marker to an agent that says it takes one (Claude does). A message carries 20 files at most, 20
+  MiB each, 50 MiB together; one over it, an empty one or a folder is refused in a toast that says
+  why. In the conversation a click on the chip opens the file with the system's default handler,
+  from a copy on this machine whichever machine the session is on; one a desktop would run (a
+  script, a program) is not opened. A message taken back to be edited keeps its files. A passage of a message of the conversation (the
   agent's, the user's own, a led session's) is answered in place (#1933): selecting it shows a
   **Quote** button by the end of the selection, fading in and away, and standing while it is
   pressed however long (`Ctrl+Shift+Q` does the same), and Quote puts it above the field as a chip (its first words, a × that removes it), the
@@ -2285,7 +2297,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   draft and window methods"), so that they survive the window, a restart of the daemon and are the
   same in every window of the machine. A draft is the text a session's composer or a project's
   first message holds and did not send, with its pictures (the picture strip and the markers'
-  chips; a large pasted text, attached as a file, is not kept): the window writes it 500 ms after
+  chips; a large pasted text and an attached file are not kept): the window writes it 500 ms after
   the last change, at once when the message is sent, which forgets it, as emptying the composer
   does, and when the program ends however it ends (the window closed, the desktop's quit, a
   signal); it reads it when the composer is made, which takes it only if the user has not typed

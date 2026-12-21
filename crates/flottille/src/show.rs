@@ -555,7 +555,33 @@ pub async fn serve_file(
 ) -> Result<Value, crate::projects::Failure> {
     use crate::projects::Failure;
     let agent = asked.agent;
-    let shown = asked.shown;
+    let page = (asked.offset, asked.length.unwrap_or(CHUNK).min(CHUNK));
+    let shown = match (asked.shown, asked.name) {
+        (Some(shown), None) => shown,
+        // A file the user attached to one of the agent's messages (#2132), by the name the
+        // daemon gave it: it is in the agent's own folder, which no agent writes in.
+        (None, Some(name)) => {
+            let none = || Failure::new("not-found", format!("{agent} has no attached file {name}"));
+            if !flottille_core::protocol::attached::is_file_name(&name) {
+                return Err(none());
+            }
+            let folder = std::fs::canonicalize(daemon.paths.images(&agent)).map_err(|_| none())?;
+            let path = folder.join(&name);
+            let identity = {
+                use std::os::unix::fs::MetadataExt as _;
+                let meta = std::fs::symlink_metadata(&path).map_err(|_| none())?;
+                Some((meta.dev(), meta.ino()))
+            };
+            let target = path.to_string_lossy().into_owned();
+            return serve(target, identity, "application/octet-stream", page).await;
+        }
+        _ => {
+            return Err(Failure::new(
+                "invalid-params",
+                "a file is named by `shown` or by `name`, one of them",
+            ));
+        }
+    };
     let none = || {
         Failure::new(
             "not-found",
@@ -593,13 +619,23 @@ pub async fn serve_file(
         }
     };
     let identity = event.data["dev"].as_u64().zip(event.data["ino"].as_u64());
+    serve(target, identity, mime, page).await
+}
+
+/// A chunk of the file at `target`, once this machine has room and time for it.
+async fn serve(
+    target: String,
+    identity: Option<(u64, u64)>,
+    mime: &str,
+    (offset, length): (u64, u64),
+) -> Result<Value, crate::projects::Failure> {
+    use crate::projects::Failure;
     let busy = || {
         Failure::refused(
             "busy: this machine is serving as many files as it takes at once; ask again in a moment",
         )
     };
     let _held = InFlight::enter().ok_or_else(busy)?;
-    let (offset, length) = (asked.offset, asked.length.unwrap_or(CHUNK).min(CHUNK));
     let read =
         crate::timings::spawn_blocking(move || read_chunk(&target, identity, offset, length))
             .await

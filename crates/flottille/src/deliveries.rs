@@ -500,9 +500,10 @@ pub fn withdraw(daemon: &Daemon, agent: &str, id: &str, images: bool) -> Result<
         Vec::new()
     };
     discard_images(&daemon.paths, agent, &delivery.images);
-    // Its pasted texts go too, unless it comes back to be edited and sent again with them.
+    // Its pasted texts and its files go too, unless it comes back to be edited and sent again with them.
     if !images {
         discard_pasted(&daemon.paths, agent, &delivery.body);
+        crate::attached::forget(&daemon.paths, agent, &delivery.body);
     }
     // What the user wrote comes back, not the commands' text it was sent with, and the passages
     // it quoted apart from it.

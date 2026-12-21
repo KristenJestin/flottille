@@ -55,8 +55,15 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The pictures a fake phone's gallery and camera give, and what the app is asked for. */
-class FakePictures(var gallery: List<Picture> = emptyList(), var camera: Picture? = null, var refused: String? = null) : PictureSource {
+/** The pictures a fake phone's gallery and camera give, its files, and what the app is asked for. */
+class FakePictures(
+    var gallery: List<Picture> = emptyList(),
+    var camera: Picture? = null,
+    var refused: String? = null,
+    var files: List<Picture> = emptyList(),
+) : PictureSource {
+    override fun files(done: (Pictured) -> Unit) = done(Pictured(files, refused))
+
     override fun gallery(done: (Pictured) -> Unit) = done(Pictured(gallery, refused))
 
     override fun camera(done: (Picture?) -> Unit) = done(camera)
@@ -252,6 +259,40 @@ class SessionPageTest {
         rule.onNodeWithTag("send").performClick()
         rule.waitForIdle()
         assertEquals("photo.jpg", phone.sent[1].pictures.single().name)
+    }
+
+    @Test
+    fun a_file_of_any_kind_is_attached_and_sent_with_its_name() {
+        val phone = phone()
+        pictures.files = listOf(Picture("application/pdf", byteArrayOf(4, 5), "terms.pdf", file = true))
+        start(phone)
+        open()
+
+        rule.onNodeWithContentDescription("Attach files").performClick()
+        rule.onNodeWithTag("attached:0").assertIsDisplayed()
+        rule.onNodeWithText("terms.pdf · 2 B").assertIsDisplayed()
+        // A file alone is a message.
+        rule.onNodeWithTag("send").assertIsEnabled()
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+
+        val sent = phone.sent.single().pictures.single()
+        assertTrue("sent as a file, not as a picture", sent.file)
+        assertEquals("terms.pdf", sent.name)
+        assertEquals(listOf<Byte>(4, 5), sent.bytes.toList())
+        rule.onNodeWithTag("attached:0").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_file_over_the_window_s_cap_is_refused_in_the_composer() {
+        val phone = phone()
+        pictures.files = listOf(Picture("", ByteArray(FileLimits.BYTES + 1), "big.log", file = true))
+        start(phone)
+        open()
+        rule.onNodeWithContentDescription("Attach files").performClick()
+        rule.onNodeWithTag("toast").assertIsDisplayed()
+        rule.onNodeWithText("big.log is over 20 MiB").assertIsDisplayed()
+        rule.onNodeWithTag("attached:0").assertDoesNotExist()
     }
 
     @Test

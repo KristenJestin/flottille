@@ -2391,6 +2391,7 @@ dependencies = [
  "jiff",
  "libc",
  "markdown",
+ "office_oxide",
  "oo7",
  "pdf_oxide",
  "pulseaudio",

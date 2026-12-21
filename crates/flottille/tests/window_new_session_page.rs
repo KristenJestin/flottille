@@ -1148,6 +1148,7 @@ fn two_starts_in_one_project_answered_out_of_order_each_land_on_their_page(
             message: "Fix the login now".into(),
             images: Vec::new(),
             texts: Vec::new(),
+            files: Vec::new(),
             mode: None,
             stand_in: Some(id.clone()),
         });

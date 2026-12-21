@@ -9,6 +9,7 @@
 //! refused, the details not changed) and its connection is dropped.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -81,6 +82,28 @@ impl Pasted {
     }
 }
 
+/// A file attached to a message that is neither a picture nor a pasted text, with its name: the
+/// daemon writes it in the agent's folder and the message says where (#2132).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AttachedFile {
+    pub name: String,
+    pub bytes: Arc<[u8]>,
+}
+
+impl std::fmt::Debug for AttachedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "AttachedFile({} bytes)", self.bytes.len())
+    }
+}
+
+impl AttachedFile {
+    fn to_json(&self) -> Value {
+        use base64::Engine as _;
+        json!({"name": self.name,
+            "data": base64::engine::general_purpose::STANDARD.encode(&self.bytes)})
+    }
+}
+
 /// Where the user ran a task from: the answer goes back there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunFrom {
@@ -140,6 +163,8 @@ pub enum Command {
         images: Vec<Picture>,
         /// The large pasted texts that go with it, as files.
         texts: Vec<Pasted>,
+        /// The other files attached to it.
+        files: Vec<AttachedFile>,
         /// The mode the user chose for this session (`ask`, `auto` or `full`); none when they
         /// chose nothing, so that the daemon applies the machine's default.
         mode: Option<String>,
@@ -729,6 +754,8 @@ pub enum Command {
         images: Vec<Picture>,
         /// The large pasted texts that go with it, as files.
         texts: Vec<Pasted>,
+        /// The other files attached to it.
+        files: Vec<AttachedFile>,
         /// The composer's Compact before sending, while it shows: the agent's cache expired.
         compact: Option<bool>,
         /// It is a bot's: written with `bot.send` (`docs/bots.md`).
@@ -2994,7 +3021,7 @@ fn run_status(
     })
 }
 
-/// `method` with `words` and the pictures and pasted texts `files`, as [`ask_alone`] asks it;
+/// `method` with `words` and the pictures, pasted texts and other files it carries, as [`ask_alone`] asks it;
 /// when, signed for another machine, it would not fit one frame of the link, its files go first in
 /// chunks (`agent.upload`) and the message names their upload (`docs/remote.md`, "Pictures sent
 /// to another machine"). A chunk refused is the message's refusal: it says which picture and why.
@@ -3003,7 +3030,7 @@ fn ask_with_files(
     connect: &Connect,
     method: &str,
     mut words: Value,
-    (images, texts): (&[Picture], &[Pasted]),
+    (images, texts, attached): (&[Picture], &[Pasted], &[AttachedFile]),
     bound: Duration,
 ) -> Result<Result<Value, String>, String> {
     let files: Vec<flottille_link::Attached> = images
@@ -3017,11 +3044,18 @@ fn ask_with_files(
                 .iter()
                 .map(|pasted| flottille_link::Attached::Text(&pasted.text)),
         )
+        .chain(attached.iter().map(|file| flottille_link::Attached::File {
+            name: &file.name,
+            bytes: &file.bytes,
+        }))
         .collect();
     if files.is_empty() || flottille_link::fits_with(method, &words, &files) {
         words["images"] = images.iter().map(Picture::to_json).collect();
         if !texts.is_empty() {
             words["texts"] = texts.iter().map(Pasted::to_json).collect();
+        }
+        if !attached.is_empty() {
+            words["files"] = attached.iter().map(AttachedFile::to_json).collect();
         }
         return ask_alone(connect, method, words, bound);
     }
@@ -3118,6 +3152,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             message,
             images,
             texts,
+            files,
             mode,
             stand_in,
         } => {
@@ -3135,7 +3170,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     &message,
                     mode.as_deref(),
                 ),
-                (&images, &texts),
+                (&images, &texts, &files),
                 bounds.quick,
             ) {
                 Ok(Ok(started)) => started_outcome(&project, &message, &started, stand_in),
@@ -4583,6 +4618,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             message,
             images,
             texts,
+            files,
             compact,
             to_bot,
             quotes,
@@ -4605,15 +4641,20 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 }
                 (false, false) => params["quotes"] = json!(quotes),
             }
-            let answer =
-                match ask_with_files(connect, method, params, (&images, &texts), bounds.quick) {
-                    Ok(Ok(taken)) => Ok(crate::session::Accepted {
-                        delivery: taken["delivery"].as_str().unwrap_or(&delivery).to_owned(),
-                        after: taken["after"].as_u64().unwrap_or_default(),
-                        waits: taken["waits"].as_str().map(str::to_owned),
-                    }),
-                    Ok(Err(why)) | Err(why) => Err(why),
-                };
+            let answer = match ask_with_files(
+                connect,
+                method,
+                params,
+                (&images, &texts, &files),
+                bounds.quick,
+            ) {
+                Ok(Ok(taken)) => Ok(crate::session::Accepted {
+                    delivery: taken["delivery"].as_str().unwrap_or(&delivery).to_owned(),
+                    after: taken["after"].as_u64().unwrap_or_default(),
+                    waits: taken["waits"].as_str().map(str::to_owned),
+                }),
+                Ok(Err(why)) | Err(why) => Err(why),
+            };
             Outcome::Replied {
                 session,
                 key,
@@ -5498,6 +5539,7 @@ mod tests {
             message: "Fix the timeout".into(),
             images: Vec::new(),
             texts: Vec::new(),
+            files: Vec::new(),
             mode: None,
             stand_in: None,
         }
@@ -5604,6 +5646,7 @@ mod tests {
             message: "look".into(),
             images,
             texts: Vec::new(),
+            files: Vec::new(),
             compact: None,
             to_bot: false,
             quotes: Vec::new(),

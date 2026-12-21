@@ -7,6 +7,8 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+#[path = "../attached_files.rs"]
+mod attached_files;
 #[path = "../cli_agent.rs"]
 mod cli_agent;
 #[path = "../cli_follow.rs"]

@@ -16,9 +16,10 @@ use flottille_core::approval;
 use flottille_core::pasted;
 use flottille_core::paths::ensure_private_dir;
 use flottille_core::project::Project;
+use flottille_core::protocol::attached::place;
 use flottille_core::protocol::{
-    AgentAnswer, AgentFile, AgentImage, AgentName, AgentRun, AgentSend, AgentTrees, ImageUpload,
-    TextUpload,
+    AgentAnswer, AgentFile, AgentImage, AgentName, AgentRun, AgentSend, AgentTrees, FileUpload,
+    ImageUpload, TextUpload,
 };
 use flottille_core::secrets::{self, Secrets};
 use flottille_core::store::{AgentChange, Store, now_ms};
@@ -30,6 +31,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::acp::{self, Exit};
+use crate::attached;
 use crate::daemon::Daemon;
 use crate::deliveries;
 use crate::mcp;
@@ -261,13 +263,19 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             refuse_any_child(daemon, &agent, "writes to it")?;
             refuse_final(&agent)?;
             let upload = asked.upload.take();
-            take_upload(daemon, (&mut asked.images, &mut asked.texts), upload).await?;
+            take_upload(
+                daemon,
+                (&mut asked.images, &mut asked.texts, &mut asked.files),
+                upload,
+            )
+            .await?;
             if let Some(why) = flottille_core::quote::refusal(&asked.quotes) {
                 return Err(Failure::refused(why));
             }
             // `/<word>` of an active extension is Flottille's to run, never the agent's to read.
             if asked.images.is_empty()
                 && asked.texts.is_empty()
+                && asked.files.is_empty()
                 && asked.quotes.is_empty()
                 && let Some(running) =
                     crate::extensions::typed(daemon, &agent, &asked.message).await
@@ -279,7 +287,11 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     "command": done}),
                 );
             }
-            if asked.images.is_empty() && asked.texts.is_empty() && asked.quotes.is_empty() {
+            if asked.images.is_empty()
+                && asked.texts.is_empty()
+                && asked.files.is_empty()
+                && asked.quotes.is_empty()
+            {
                 refuse_empty(&asked.message)?;
             }
             let after = daemon.read(Store::last_seq)?;
@@ -292,16 +304,17 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 &asked.message,
             )?;
             // Decoding and scaling a big picture takes a good while for a 4K screenshot: it
-            // runs where it holds no thread of the runtime. The pasted texts are written there too.
+            // runs where it holds no thread of the runtime. The pasted texts and the files are written
+            // there too.
             let (images, written) = {
                 let (daemon, agent) = (daemon.clone(), agent.clone());
-                let (uploads, texts) = (asked.images, asked.texts);
+                let (uploads, texts, files) = (asked.images, asked.texts, asked.files);
                 crate::timings::spawn_blocking(move || {
-                    let written = keep_texts(&daemon, &agent.id, &texts)?;
+                    let written = keep_files(&daemon, &agent.id, &texts, &files)?;
                     match keep_images(&daemon, &agent, &uploads) {
                         Ok(images) => Ok((images, written)),
                         Err(failure) => {
-                            discard_texts(&written);
+                            written.discard();
                             Err(failure)
                         }
                     }
@@ -326,7 +339,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             )
             .ok_or_else(|| {
                 deliveries::discard_images(&daemon.paths, &agent.id, &images);
-                discard_texts(&written);
+                written.discard();
                 Failure::new("unavailable", "the message could not be stored")
             })?;
             crate::subscriptions::user_wrote(daemon, &agent.id);
@@ -952,16 +965,48 @@ fn discard_texts(written: &[pasted::Written]) {
     }
 }
 
-/// Says in the message, where each marker is, where the file of its pasted text is.
-fn say_where(message: &mut crate::commands::Message, written: &[pasted::Written]) {
-    if written.is_empty() {
+/// What a message carries as files its agent reads: its pasted texts and the files attached.
+struct Written {
+    texts: Vec<pasted::Written>,
+    files: Vec<attached::Written>,
+}
+
+impl Written {
+    /// They go, because the message that named them was not stored.
+    fn discard(&self) {
+        discard_texts(&self.texts);
+        attached::discard(&self.files);
+    }
+
+    fn place(&self, text: &str) -> String {
+        place(&pasted::place(text, &self.texts), &self.files)
+    }
+}
+
+/// The pasted texts and the files of a message, checked and written to the agent's folder.
+fn keep_files(
+    daemon: &Daemon,
+    agent: &str,
+    texts: &[TextUpload],
+    files: &[FileUpload],
+) -> Result<Written, Failure> {
+    let texts = keep_texts(daemon, agent, texts)?;
+    match attached::keep(&daemon.paths, agent, files) {
+        Ok(files) => Ok(Written { texts, files }),
+        Err(failure) => {
+            discard_texts(&texts);
+            Err(failure)
+        }
+    }
+}
+
+/// Says in the message, where each marker is, where the file it stands for is.
+fn say_where(message: &mut crate::commands::Message, written: &Written) {
+    if written.texts.is_empty() && written.files.is_empty() {
         return;
     }
-    message.text = pasted::place(&message.text, written);
-    message.typed = message
-        .typed
-        .take()
-        .map(|typed| pasted::place(&typed, written));
+    message.text = written.place(&message.text);
+    message.typed = message.typed.take().map(|typed| written.place(&typed));
 }
 
 /// The passages the message quotes go before its text, each followed by its answer: the agent
@@ -984,31 +1029,40 @@ fn refuse_empty(message: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The pictures and texts of the upload a message names, as if it carried them inline
+/// The pictures, texts and files of the upload a message names, as if it carried them inline
 /// (`uploads`): with an upload, the message carries none of its own.
 async fn take_upload(
     daemon: &Arc<Daemon>,
-    (images, texts): (&mut Vec<ImageUpload>, &mut Vec<TextUpload>),
+    (images, texts, files): (
+        &mut Vec<ImageUpload>,
+        &mut Vec<TextUpload>,
+        &mut Vec<FileUpload>,
+    ),
     upload: Option<String>,
 ) -> Result<(), Failure> {
     let Some(upload) = upload else {
         return Ok(());
     };
-    if !images.is_empty() || !texts.is_empty() {
+    if !images.is_empty() || !texts.is_empty() || !files.is_empty() {
         return Err(Failure::refused(
-            "a message carries its pictures and texts inline or in an upload, not both",
+            "a message carries its pictures, texts and files inline or in an upload, not both",
         ));
     }
-    (*images, *texts) = crate::uploads::take(daemon, &upload).await?;
+    (*images, *texts, *files) = crate::uploads::take(daemon, &upload).await?;
     Ok(())
 }
 
 async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
     let project = projects::load_project(daemon, &asked.project)?;
     let upload = asked.upload.take();
-    take_upload(daemon, (&mut asked.images, &mut asked.texts), upload).await?;
+    take_upload(
+        daemon,
+        (&mut asked.images, &mut asked.texts, &mut asked.files),
+        upload,
+    )
+    .await?;
     // Pictures alone are a first message, as they are a later one.
-    if asked.images.is_empty() && asked.texts.is_empty() {
+    if asked.images.is_empty() && asked.texts.is_empty() && asked.files.is_empty() {
         refuse_empty(&asked.message)?;
     }
     // An agent's own permission modes decide which of its calls run unasked: in bare mode every
@@ -1062,9 +1116,9 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
     let id = new_id().map_err(|e| Failure::new("unavailable", e.to_string()))?;
     let images = {
         let (daemon, id) = (daemon.clone(), id.clone());
-        let (uploads, texts) = (asked.images, asked.texts);
+        let (uploads, texts, files) = (asked.images, asked.texts, asked.files);
         crate::timings::spawn_blocking(move || {
-            let stored = keep_texts(&daemon, &id, &texts).and_then(|written| {
+            let stored = keep_files(&daemon, &id, &texts, &files).and_then(|written| {
                 store_images(&daemon, &id, check_images(&uploads)?).map(|images| (images, written))
             });
             if stored.is_err() {
@@ -3151,6 +3205,10 @@ impl acp::Events for Recorder {
 
     fn image(&self, name: &str) -> Option<(&'static str, String)> {
         deliveries::read_image(&self.daemon, &self.agent, name)
+    }
+
+    fn documents(&self, text: &str) -> Vec<attached::Document> {
+        attached::documents(&self.daemon.paths, &self.agent, text)
     }
 
     fn offered(&self, options: &Value, fresh: bool, own_effort: bool) {

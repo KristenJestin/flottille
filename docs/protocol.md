@@ -2712,7 +2712,7 @@ Each method answers `not-found` when the agent does not exist.
 
 #### `agent.start`
 
-`{"project", "workspace"?, "provider"?, "model"?, "effort"?, "mode"?, "gate_mode"?, "role"?, "message", "images"?, "texts"?}`.
+`{"project", "workspace"?, "provider"?, "model"?, "effort"?, "mode"?, "gate_mode"?, "role"?, "message", "images"?, "texts"?, "files"?}`.
 Creates a root agent in the project folder or the workspace, and gives it its first message:
 `{"agent", "after"}`. `gate_mode` is the session's mode (`ask`, `auto` or `full`, `docs/design.md`
 §7.1), the default mode of new sessions when left out (Auto unless set, `provider.set_new_session_mode`):
@@ -2744,7 +2744,7 @@ A message `/name rest`, where name is one of the project's commands, is sent as 
 
 #### `agent.send`
 
-`{"agent", "message", "images"?, "texts"?, "compact"?, "quotes"?, "delivery"?}`. Gives the agent a message (a `user` delivery), played after the turn that
+`{"agent", "message", "images"?, "texts"?, "files"?, "compact"?, "quotes"?, "delivery"?}`. Gives the agent a message (a `user` delivery), played after the turn that
 runs if one does, starting its process again when it was released: `{"agent", "after",
 "delivery"}`. `delivery` is the id of the delivery stored for the message: its `delivery.queued`
 event (numbered after `after`), then `delivery.sent` when a prompt takes it (`docs/events.md`), name
@@ -2816,26 +2816,51 @@ A message carries 20 texts at most, 5 MiB each (`refused` for more, an empty tex
 big); a text with no marker is marked after the message; with texts, the message may be empty. The
 files go with the images of the agent. `agent.start` takes `texts` as it takes `images`.
 
-`upload` names the upload of `agent.upload` whose files are the message's pictures and pasted
-texts, in their numbers' order, as if it carried them inline (`docs/remote.md`, "Pictures sent to
+`files` is a list of `{"name", "data"}`: any other file the user attached (#2132), `data` its bytes
+in base64. The message marks each one by `[File N: <name>]`, `N` counted from 1 among its files. The
+daemon writes it as `<stamp>-file-<n>.<ext>` in the agent's folder beside its images, for the user
+alone and never executable, `<ext>` the name's extension when it is 1 to 10 letters or digits, and
+says in the marker's place what the agent reads of it with its own read tool, which the gate lets
+through:
+
+- a file that is UTF-8 text (plain text, Markdown, CSV, JSON, source), masked as every delivered text
+  is: `[File N: <name> · <bytes> bytes · read it at <path>]`;
+- an office document (Word, Excel, PowerPoint) or a PDF whose text could be extracted (at most 5 MiB
+  of it, masked, in 20 s for the whole message), which is written beside it as `<file>.txt`:
+  `[File N: <name> · <bytes> bytes · its text was extracted, read it at <path>.txt]`;
+- any other: `[File N: <name> · <bytes> bytes · no text could be extracted from it, the file is at
+  <path>]`.
+
+A PDF is also given as a document block right after its marker, to an agent whose `initialize` says
+it takes one (`docs/agents.md`, "PDFs"): 100 pages and 10 MiB of them in one prompt at most, none
+behind a password; the others are the files their markers say. The markers with no file yet take the
+files in the order of their numbers; one that has its file already (a message taken back with
+`agent.unqueue` and sent again) keeps it; a file with no marker is marked after the message, and a
+copy of a marker is text. A message carries 20 files at most, 20 MiB each and 50 MiB together
+(`refused` for more, an empty file or bad base64); with files, the message may be empty. The files go
+with the images of the agent. `agent.start` takes `files` as it takes `images`.
+
+`upload` names the upload of `agent.upload` whose files are the message's pictures, pasted
+texts and files, in their numbers' order, as if it carried them inline (`docs/remote.md`, "Pictures sent to
 another machine"): the upload is gone once the message took it. `not-found` when the sender has no
 such upload (dropped 2 minutes after its last chunk, or another device's); `refused` when a file
-of it arrived in part (the upload stays, for the rest), or when the message carries `images` or
-`texts` too. `agent.start` takes `upload` as it takes `images`.
+of it arrived in part (the upload stays, for the rest), or when the message carries `images`,
+`texts` or `files` too. `agent.start` takes `upload` as it takes `images`.
 
 #### `agent.upload`
 
-`{"upload", "file", "kind", "mime"?, "size", "offset", "data"}`. One chunk of a picture or a pasted
-text of a message to come, which names the upload in `agent.send` or `agent.start`: `{"upload",
+`{"upload", "file", "kind", "mime"?, "name"?, "size", "offset", "data"}`. One chunk of a picture, a
+pasted text or a file of a message to come, which names the upload in `agent.send` or `agent.start`: `{"upload",
 "file", "received"}`, `received` the bytes of that file kept so far. `upload` is the sender's name
 for it, 1 to 64 letters, digits, `_` or `-`; `file` the picture's number among the message's
 pictures (`kind` `image`, with its `mime`, as `agent.send` takes it) or the text's among its texts
-(`kind` `text`, UTF-8, no `mime`), from 1; `size` the whole file's bytes; `data` the chunk in base64,
+(`kind` `text`, UTF-8, no `mime`) or the file's among its files (`kind` `file`, with its `name`, no
+`mime`), from 1; `size` the whole file's bytes; `data` the chunk in base64,
 512 KiB at most, starting at `offset`, which is where the chunks before it ended. The bounds of a
 local message hold at each chunk, before any of it is kept: `refused` for a number past 20, a type
-not taken, a size of 0 or over 5 MiB, a chunk too big, empty or not base64, one out of order, a
-file whose size or type changed, one longer than its size, and a sender with 2 uploads waiting
-already (the machine holds 8, `busy:` past them); each refusal says which picture or text. An
+not taken, a size of 0 or over 5 MiB (20 MiB for a file, 50 MiB for a message's files together), a chunk too big, empty or not base64, one out of order, a
+file whose size, type or name changed, one longer than its size, and a sender with 2 uploads waiting
+already (the machine holds 8, `busy:` past them); each refusal says which picture, text or file. An
 upload is its sender's (the device that signed it, or this machine's clients), kept in the
 daemon's data folder under names of its own, and dropped 2 minutes after its last chunk unless a
 message took it.
@@ -2888,7 +2913,7 @@ same way, by the file name its marker ends in: `{"mime": "text/plain", "data"}`.
 
 #### `agent.file`
 
-`{"agent", "shown", "offset"?, "length"?}`. A chunk of a picture or a video the agent showed
+`{"agent", "shown"?, "name"?, "offset"?, "length"?}`. A chunk of a picture or a video the agent showed
 (`web` `show_link`, or a picture written in its message), or of a file of its place whose path it
 wrote in its message, named by `shown`, the number of the `agent.link_shown`,
 `agent.picture_shown` or `agent.path_shown` event that showed it,
@@ -2902,6 +2927,11 @@ longer the file shown (a link, a folder made a link, another file at its path, a
 several hard links, a program). The machine serves 2 MiB a second, all askers together: a chunk
 waits its turn up to 3 seconds, and past that, or when 8 calls are in flight, the call is `refused`
 at once with a sentence starting `busy:`: ask again.
+
+With `name` instead of `shown`, a chunk of a file the user attached to a message of the agent's
+(`agent.send`, `files`), by the file name its marker names (without the `.txt` of an extracted
+text): the same answer, `mime` `application/octet-stream`; `not-found` for any other name, `refused`
+for a file a desktop would run. `invalid-params` with both, or neither.
 
 #### `agent.cancel`
 
@@ -3884,7 +3914,7 @@ tasks with `bot_task`, and no method changes one for the user.
 
 #### `bot.send`
 
-`{"bot", "message", "images"?, "texts"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
+`{"bot", "message", "images"?, "texts"?, "files"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
 message, delivered as a session's is; its process starts in its own folder.
 
 #### `bot.set`

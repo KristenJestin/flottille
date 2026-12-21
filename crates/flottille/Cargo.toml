@@ -36,6 +36,8 @@ libc = "0.2.191"
 oo7 = { version = "0.6.0", default-features = false, features = ["async-std", "native_crypto"] }
 # Already in the tree (GPUI Fast uses it for the window): parses the Markdown an agent writes, to turn it into Jira's ADF.
 markdown = "1.0.0"
+# Already in the tree (`pdf_oxide` depends on it): the text of an office document attached to a message.
+office_oxide = { version = "0.1.16", default-features = false }
 pdf_oxide = { version = "0.3.78", default-features = false }
 # The sounds of a notification, played through the session's sound server (PulseAudio's protocol,
 # which PipeWire answers too): pure Rust over a socket, no ALSA or other C library linked into

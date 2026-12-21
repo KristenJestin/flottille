@@ -1263,7 +1263,7 @@ private fun Composer(
     fun attach(picked: Pictured) {
         picked.refused?.let(onToast)
         for (picture in picked.pictures) {
-            val why = PictureLimits.refusal(attached, picture)
+            val why = if (picture.file) FileLimits.refusal(attached, picture) else PictureLimits.refusal(attached.filter { !it.file }, picture)
             if (why != null) onToast(why) else attached += picture
         }
     }
@@ -1334,6 +1334,7 @@ private fun Composer(
         ) {
             IconButton(Icons.Image, "Gallery", { pictures.gallery(::attach) }, size = 40.dp)
             IconButton(Icons.Camera, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } }, size = 40.dp)
+            IconButton(Icons.Attach, "Attach files", { pictures.files(::attach) }, size = 40.dp)
             Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, { text = it }) }
             // Stop takes Send's place while a turn runs and Send has nothing to send.
             Crossfade(targetState = page.working && !canSend, animationSpec = Motion.spec(Motion.PANEL), label = "send or stop") { stop ->

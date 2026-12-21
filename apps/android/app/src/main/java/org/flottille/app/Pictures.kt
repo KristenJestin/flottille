@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,11 +38,31 @@ object PictureLimits {
         }
 }
 
+/** The window's limits on the other files of a message (#2132, `docs/protocol.md`, `agent.send`). */
+object FileLimits {
+    const val MOST = 20
+    const val BYTES = 20 * 1024 * 1024
+    const val TOTAL = 50 * 1024 * 1024
+
+    /** Why [add] cannot join the files among [held], what is attached already, or null when it can. */
+    fun refusal(held: List<Picture>, add: Picture): String? {
+        val files = held.filter { it.file }
+        return when {
+            add.bytes.isEmpty() -> "${add.name} is empty"
+            add.bytes.size > BYTES -> "${add.name} is over 20 MiB"
+            files.size >= MOST -> "A message carries $MOST files at most"
+            files.sumOf { it.bytes.size } + add.bytes.size > TOTAL -> "The files of a message are 50 MiB at most, together"
+            else -> null
+        }
+    }
+}
+
 /** What a read of pictures gave: the pictures, and one sentence of why others were left out. */
 class Pictured(val pictures: List<Picture>, val refused: String? = null)
 
 /**
- * Where the pictures of a message come from: the gallery and the camera. The system's
+ * Where the pictures and files of a message come from: the gallery, the camera and the phone's
+ * files. The system's
  * ([SystemPictures]) never needs a storage permission; the tests play another. A picture's bytes
  * are in memory only for the time of the message: nothing of one is logged or kept.
  */
@@ -52,11 +73,16 @@ interface PictureSource {
     /** A picture the camera takes; none when the user leaves it. */
     fun camera(done: (Picture?) -> Unit)
 
+    /** The files of any kind the user picks; none when they pick none. */
+    fun files(done: (Pictured) -> Unit)
+
     /** A phone with no way to pick: the composer offers none. */
     object None : PictureSource {
         override fun gallery(done: (Pictured) -> Unit) = done(Pictured(emptyList()))
 
         override fun camera(done: (Picture?) -> Unit) = done(null)
+
+        override fun files(done: (Pictured) -> Unit) = done(Pictured(emptyList()))
     }
 }
 
@@ -67,6 +93,7 @@ interface PictureSource {
  */
 class SystemPictures(private val activity: ComponentActivity) : PictureSource {
     private var galleryDone: ((Pictured) -> Unit)? = null
+    private var filesDone: ((Pictured) -> Unit)? = null
     private var cameraDone: ((Picture?) -> Unit)? = null
     private var shot: File? = null
 
@@ -76,6 +103,16 @@ class SystemPictures(private val activity: ComponentActivity) : PictureSource {
         galleryDone = null
         activity.lifecycleScope.launch {
             val read = withContext(Dispatchers.IO) { readPictures(uris, ResolverReader(activity.contentResolver)) }
+            done?.invoke(read)
+        }
+    }
+
+    // The system's own file picker: it gives the app the files picked and no others.
+    private val open = activity.registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val done = filesDone
+        filesDone = null
+        activity.lifecycleScope.launch {
+            val read = withContext(Dispatchers.IO) { readFiles(uris, ResolverReader(activity.contentResolver)) }
             done?.invoke(read)
         }
     }
@@ -101,6 +138,11 @@ class SystemPictures(private val activity: ComponentActivity) : PictureSource {
     override fun gallery(done: (Pictured) -> Unit) {
         galleryDone = done
         pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+
+    override fun files(done: (Pictured) -> Unit) {
+        filesDone = done
+        open.launch(arrayOf("*/*"))
     }
 
     override fun camera(done: (Picture?) -> Unit) {
@@ -141,6 +183,9 @@ interface PictureReader {
     fun type(uri: Uri): String?
 
     fun open(uri: Uri): InputStream?
+
+    /** The name the user knows the file by, when its app says it. */
+    fun name(uri: Uri): String? = null
 }
 
 /** The reader of the app: the content resolver. */
@@ -148,6 +193,11 @@ class ResolverReader(private val resolver: ContentResolver) : PictureReader {
     override fun type(uri: Uri): String? = resolver.getType(uri)
 
     override fun open(uri: Uri): InputStream? = resolver.openInputStream(uri)
+
+    override fun name(uri: Uri): String? =
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { row ->
+            if (row.moveToFirst()) row.getString(0) else null
+        }
 }
 
 /**
@@ -183,6 +233,41 @@ fun readPictures(uris: List<Uri>, reader: PictureReader): Pictured {
         if (unread > 0) "$unread picture${if (unread > 1) "s" else ""} could not be read" else null,
     ).joinToString(". ").ifEmpty { null }
     return Pictured(pictures, said)
+}
+
+/**
+ * The files at [uris] (picked in the system's file picker), read for a message with the care of
+ * [readPictures]: a picture the window takes joins as one, any other file as it is. No more than
+ * [FileLimits.TOTAL] is ever held, and nothing is cut short.
+ */
+fun readFiles(uris: List<Uri>, reader: PictureReader): Pictured {
+    val read = mutableListOf<Picture>()
+    val said = mutableListOf<String>()
+    var unread = 0
+    for (uri in uris.take(FileLimits.MOST)) {
+        try {
+            val name = (reader.name(uri) ?: uri.lastPathSegment?.substringAfterLast('/')).orEmpty().ifEmpty { "file" }
+            val left = FileLimits.TOTAL - read.sumOf { it.bytes.size }
+            val bytes = reader.open(uri)?.use { readAtMost(it, minOf(FileLimits.BYTES, left)) }
+            if (bytes == null) {
+                unread += 1
+            } else if (bytes.size > FileLimits.BYTES) {
+                said += "$name is over 20 MiB"
+            } else if (bytes.size > left) {
+                said += "The files of a message are 50 MiB at most, together"
+                break
+            } else {
+                val mime = reader.type(uri).orEmpty()
+                val picture = mime in PictureLimits.TYPES && bytes.size <= PictureLimits.BYTES
+                read += Picture(mime, bytes, name, file = !picture)
+            }
+        } catch (_: Exception) {
+            unread += 1
+        }
+    }
+    if (uris.size > FileLimits.MOST) said += "A message carries ${FileLimits.MOST} files at most"
+    if (unread > 0) said += "$unread file${if (unread > 1) "s" else ""} could not be read"
+    return Pictured(read, said.joinToString(". ").ifEmpty { null })
 }
 
 /** The pictures an intent shares to the app (an intent filter for images only): their uris. */

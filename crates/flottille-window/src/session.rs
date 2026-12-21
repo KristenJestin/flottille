@@ -51,7 +51,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{
-    Answer, Command, Pasted, Picture, RepositoryStatus, RunAct, RunAnswer, RunFrom,
+    Answer, AttachedFile, Command, Pasted, Picture, RepositoryStatus, RunAct, RunAnswer, RunFrom,
 };
 use crate::attachments::{Attachments, STILL_SCALING};
 use crate::browsers::{BrowserCard, BrowserList};
@@ -7822,14 +7822,12 @@ impl Row {
                         })
                     },
                 );
-                // A message still being sent has no file yet for its pasted texts.
+                // A message still being sent has no file yet for its pasted texts nor its files.
                 let sending = self
                     .sent
                     .as_ref()
                     .is_some_and(|sent| sent.ink.target() == 0.0);
-                let pieces = crate::tokens::text_chips(pieces, |found| {
-                    crate::tokens::shown_chip(found, sending)
-                });
+                let pieces = crate::tokens::shown_chips(pieces, sending);
                 self.pieces = crate::tokens::has_tokens(&pieces).then_some(pieces);
                 self.set_markdown(&as_typed(text), false, false, cx);
             }
@@ -8721,6 +8719,14 @@ impl Row {
                             if let Some(page) = &page_of_text {
                                 let file = file.to_owned();
                                 page.update(cx, |page, cx| page.open_text(&file, cx));
+                            }
+                            return;
+                        }
+                        // An attached file opens with the system's default handler (#2132).
+                        if let Some((file, name)) = crate::tokens::sent_file_of(id) {
+                            if let Some(page) = &page_of_text {
+                                let agent = page.read(cx).shown_there().1;
+                                crate::shown_files::open_attached(&agent, file, name, cx);
                             }
                             return;
                         }
@@ -14052,6 +14058,8 @@ pub struct Pending {
     pub images: Vec<Arc<gpui_kit::Image>>,
     /// The large pasted texts that go with it, as files.
     pub texts: Vec<Pasted>,
+    /// The other files attached to it.
+    pub files: Vec<AttachedFile>,
     /// Why the daemon refused it: it stays, with Retry and Edit.
     pub refused: Option<String>,
     pub accepted: Option<Accepted>,
@@ -14334,7 +14342,7 @@ impl Reply {
             quotes,
         } = draft;
         self.restore_quotes(quotes, window, cx);
-        self.restore_all(&text, pictures, Vec::new(), focused, window, cx);
+        self.restore_all(&text, pictures, Default::default(), focused, window, cx);
         self.draft_changed(cx);
     }
 
@@ -14514,7 +14522,7 @@ impl Reply {
                     quotes,
                 } = draft;
                 self.restore_quotes(quotes, window, cx);
-                self.restore_all(&text, pictures, Vec::new(), false, window, cx);
+                self.restore_all(&text, pictures, Default::default(), false, window, cx);
             }
             _ if typed => self.draft_changed(cx),
             _ => {}
@@ -14596,7 +14604,7 @@ impl Reply {
         self.draft_changed(cx);
     }
 
-    /// Attaches the picture a file holds (a file dropped on the composer, or picked).
+    /// Attaches a file (dropped on the composer, or picked): a picture, or any other.
     pub fn attach_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         self.attached.attach_file(path, cx, Self::attached_of);
         self.draft_changed(cx);
@@ -15235,6 +15243,7 @@ impl Reply {
             quotes: self.quotes.take(cx),
             images: self.attached.take(cx),
             texts: self.attached.take_texts(cx),
+            files: self.attached.take_files(cx),
             refused: None,
             accepted: None,
             queued: self.running,
@@ -15274,6 +15283,7 @@ impl Reply {
                 })
                 .collect(),
             texts: pending.texts.clone(),
+            files: pending.files.clone(),
             // A bot's compaction is Flottille's own, never offered on its page.
             compact: self.compact_offer().filter(|_| !self.to_bot),
             to_bot: self.to_bot,
@@ -15320,7 +15330,14 @@ impl Reply {
             })
             .collect();
         self.restore_quotes(pending.quotes, window, cx);
-        self.restore_all(&pending.text, pictures, pending.texts, true, window, cx);
+        self.restore_all(
+            &pending.text,
+            pictures,
+            (pending.texts, pending.files),
+            true,
+            window,
+            cx,
+        );
     }
 
     /// The message `key` is recorded: it is shown as the daemon has it now.
@@ -15341,22 +15358,22 @@ impl Reply {
         cx: &mut Context<Self>,
     ) {
         self.restore_quotes(quotes, window, cx);
-        self.restore_all(text, pictures, Vec::new(), true, window, cx);
+        self.restore_all(text, pictures, Default::default(), true, window, cx);
     }
 
-    /// [`Reply::restore`], with the pasted texts the message carried: their markers become their
-    /// chips again.
+    /// [`Reply::restore`], with the pasted texts and the files the message carried: their markers
+    /// become their chips again.
     fn restore_all(
         &mut self,
         text: &str,
         pictures: Vec<Picture>,
-        pasted: Vec<Pasted>,
+        carried: (Vec<Pasted>, Vec<AttachedFile>),
         focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Its pictures' markers become their chips again, its commands once they are known.
-        let restored = self.attached.restore_with(text, pictures, pasted, cx);
+        let restored = self.attached.restore_with(text, pictures, carried, cx);
         let mut pieces = self.tokens.read(cx).value(cx);
         if crate::tokens::sent_text(&pieces, |_| None)
             .trim()

@@ -401,6 +401,8 @@ impl Bridge {
             "agentCapabilities": {
                 "loadSession": true,
                 "promptCapabilities": {"image": true, "audio": false, "embeddedContext": false},
+                // A PDF as a binary resource (`acp::pdf_block`): Claude reads its pages.
+                "_meta": {"flottille": {"pdf": true}},
                 "mcpCapabilities": {"http": true, "sse": false},
                 "sessionCapabilities": sessions,
             },
@@ -573,7 +575,7 @@ impl Bridge {
         if self.turn.is_some() {
             return Err((INVALID, "a prompt is playing already".into()));
         }
-        // Text and images, as `initialize` said (`embeddedContext: false`).
+        // Text, images and PDFs, as `initialize` said (`embeddedContext: false`, `pdf`).
         let mut texts = Vec::new();
         let mut images = Vec::new();
         for block in params["prompt"].as_array().into_iter().flatten() {
@@ -581,6 +583,12 @@ impl Bridge {
                 Some("text") => texts.push(block["text"].as_str().unwrap_or_default()),
                 Some("image") => images.push(json!({"type": "image", "source": {
                     "type": "base64", "media_type": block["mimeType"], "data": block["data"]}})),
+                Some("resource") if block["resource"]["mimeType"] == "application/pdf" => {
+                    images.push(json!({"type": "document",
+                        "title": block["_meta"]["flottille"]["title"],
+                        "source": {"type": "base64", "media_type": "application/pdf",
+                            "data": block["resource"]["blob"]}}));
+                }
                 other => {
                     return Err((
                         INVALID,
