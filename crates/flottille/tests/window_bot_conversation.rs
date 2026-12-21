@@ -390,7 +390,12 @@ fn a_bots_agent_is_listed_by_its_title_as_a_sessions_child_and_no_line_is_over_i
     // No line of its over the composer.
     assert!(!present(cx, format!("bot-helper-{child}")));
     assert!(!present(cx, format!("bot-helper-{child}-said")));
+
+    // Its turn ends: it ends, and leaves the list.
     std::fs::write(user.path("fake/release"), "").unwrap();
+    until(&shell, cx, "its agent gone from the list", |cx| {
+        listed(cx).is_empty()
+    });
 }
 
 #[gpui_kit::test]

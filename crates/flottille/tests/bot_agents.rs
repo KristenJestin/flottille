@@ -194,6 +194,25 @@ fn a_child_without_a_title_is_refused() {
 }
 
 #[test]
+fn a_title_on_several_lines_is_refused() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let opened = user.received_requests("session/new").len();
+
+    let refused = mcp.call(
+        "agent_launch",
+        child(json!({"title": "Find the CSV writer\nand the JSON one"})),
+    );
+
+    assert!(refused.error, "{}", refused.text);
+    assert!(refused.text.contains("one line"), "{}", refused.text);
+    assert_eq!(user.received_requests("session/new").len(), opened);
+    assert!(shown_agents(&user, &id).is_empty());
+}
+
+#[test]
 fn the_helper_tool_is_gone_from_a_bots_tools() {
     let user = user();
     project(&user);

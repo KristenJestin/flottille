@@ -7,7 +7,7 @@
 use crate::remote_deliveries::script;
 use crate::remote_launch::{
     Machine, TestHub, a_while, allowing, done, eventually, id_in, launched, pc_and_server,
-    pc_and_server_with, prompted, runner_user, server_user, sign_in,
+    pc_and_server_with, prompted, runner_user, server_user, sign_in, titled,
 };
 
 use crate::common::mcp::{Mcp, server_of};
@@ -101,6 +101,41 @@ fn a_bot_launches_on_another_machine_and_its_session_s_report_wakes_it_through_t
     assert!(there["parent"].is_null(), "{there}");
     assert!(there["led_by"].is_string(), "{there}");
     assert_eq!(there["bot"], bot.as_str(), "{there}");
+}
+
+#[test]
+fn a_bot_launches_an_agent_of_its_own_on_another_machine_read_only_there_as_here() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    pc.wait_for_offer("server", 12);
+    let (_bot, mcp) = bot(&pc);
+
+    let answer = launched(
+        &mcp,
+        json!({"kind": "child", "machine": "server", "title": "Read the export",
+            "brief": "Read the export code and say where the CSV is written."}),
+    );
+
+    let text = done(&answer);
+    assert!(text.contains("on server"), "{text}");
+    let child = titled(&server, "Read the export");
+    assert_eq!(id_in(text), child["id"].as_str().unwrap(), "{text}");
+    prompted(
+        &server,
+        "Read the export code and say where the CSV is written.",
+    );
+    // Read only there, with no question to ask, as on the bot's own machine.
+    let id = child["id"].as_str().unwrap();
+    let store = Store::open_read_only(&server.user.path("state/flottille/flottille.db")).unwrap();
+    assert!(store.read_only(id).unwrap(), "{child}");
+    let tools = store.agent(id).unwrap().unwrap().tools;
+    assert!(
+        !tools.iter().any(|tool| tool.ends_with("__ask")),
+        "{tools:?}"
+    );
+    assert!(
+        tools.iter().any(|tool| tool.ends_with("__report")),
+        "{tools:?}"
+    );
 }
 
 /// The session `session` of `server`: its workspace there works on the issue #5 of GitHub
