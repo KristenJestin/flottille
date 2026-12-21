@@ -95,6 +95,8 @@ pub enum Update {
         std::collections::HashSet<String>,
         // The projects this machine hides (`window.get`, `hidden`), in the order they were hidden.
         Vec<String>,
+        // The bots it hides, by their ids (`hidden_bots`).
+        Vec<String>,
     ),
     /// The connection broke, with why, and the generation of the machine shown it was made for;
     /// the link is connecting again.
@@ -601,12 +603,8 @@ fn follow(
             crate::kept::Folds::of(&state["state"]),
             crate::arrange::Arrangement::of(&state["state"]["arrangement"]),
             drafts,
-            state["state"]["hidden"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|name| name.as_str().map(str::to_owned))
-                .collect(),
+            names(&state["state"]["hidden"]),
+            names(&state["state"]["hidden_bots"]),
         );
         if updates.unbounded_send(kept).is_err() {
             return Ok(());
@@ -1689,6 +1687,15 @@ fn spoken(bound: Duration) -> String {
         secs if secs < 120 => format!("{secs} s"),
         secs => format!("{} min", secs / 60),
     }
+}
+
+/// The names a list of the window's state holds, in its order.
+fn names(list: &Value) -> Vec<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect()
 }
 
 #[cfg(test)]

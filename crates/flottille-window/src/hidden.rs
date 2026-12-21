@@ -1,10 +1,10 @@
-//! Settings, General: the projects this machine hides (`docs/design.md` §10, the sidebar; #1526).
-//! One list of the one pattern (`ListCard`), each row with a Show that brings the project back:
-//! a row unfolds when a project is hidden and folds away when it is shown, and an empty list is
-//! one line that says what it is for.
+//! Settings, General: the projects and the bots this machine hides (`docs/design.md` §10, the
+//! sidebar; #1526, #2101). One list of the one pattern (`ListCard`), each row with a Show that
+//! brings the project or the bot back: a row unfolds when one is hidden and folds away when it is
+//! shown, and an empty list is one line that says what it is for.
 
 use gpui_design_system::{
-    Button, EmptyLine, ListCard, ListRow, Listing, Section, icon, palette, presence,
+    Button, EmptyLine, Icon, ListCard, ListRow, Listing, Section, icon, palette, presence,
 };
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
@@ -16,99 +16,125 @@ use crate::glyphs;
 
 /// What the section is for, in one sentence.
 pub const SENTENCE: &str = "Left out of this machine's sidebar and lists, on this machine only. \
-    Their sessions keep running, and a session that needs you still rings.";
+    They keep running, and what needs you still rings.";
 
 /// The line of an empty list.
-pub const EMPTY: &str = "No project is hidden. Hide one from the menu of its row in the sidebar.";
+pub const EMPTY: &str =
+    "Nothing is hidden. Hide a project or a bot from the menu of its row in the sidebar.";
 
-pub struct HiddenProjects {
+/// A row of the list: a project by its name, or a bot by its id with its name.
+#[derive(Clone, Debug, PartialEq)]
+enum Row {
+    Project(String),
+    Bot { id: String, name: String },
+}
+
+pub struct Hidden {
     shell: ShellOf,
     names: Vec<String>,
+    /// The bots, by their ids, each with its name (its id when it is no longer listed).
+    bots: Vec<(String, String)>,
     /// The rows as drawn: one that is shown folds away before it is gone.
-    rows: Listing<String>,
+    rows: Listing<Row>,
     /// What all machines have to do with its section, given by the Settings page that shows it.
     pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
-impl HiddenProjects {
+impl Hidden {
     pub fn new(shell: ShellOf) -> Self {
         Self {
             scope: Default::default(),
             shell,
             names: Vec::new(),
+            bots: Vec::new(),
             rows: Listing::default(),
         }
     }
 
-    /// The names of the rows this machine hides, in the order they were hidden.
+    /// The names of the project rows this machine hides, in the order they were hidden.
     pub fn names(&self) -> &[String] {
         &self.names
     }
 
+    /// The ids of the bots this machine hides, in the order they were hidden.
+    pub fn bots(&self) -> Vec<&str> {
+        self.bots.iter().map(|(id, _)| id.as_str()).collect()
+    }
+
     /// What the window says this machine hides; nothing is drawn again when it is what was drawn.
-    pub fn set(&mut self, names: Vec<String>, cx: &mut Context<Self>) {
-        if self.names != names {
+    pub fn set(&mut self, names: Vec<String>, bots: Vec<(String, String)>, cx: &mut Context<Self>) {
+        if self.names != names || self.bots != bots {
             self.names = names;
+            self.bots = bots;
             cx.notify();
         }
     }
 }
 
-impl Render for HiddenProjects {
+impl Render for Hidden {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        self.rows.sync(
-            self.names.iter().map(|name| (name.clone(), name.clone())),
-            now,
-            reduce,
-        );
+        // Keyed apart: a bot's id is no project's name.
+        let rows = self
+            .names
+            .iter()
+            .map(|name| (format!("project:{name}"), Row::Project(name.clone())))
+            .chain(self.bots.iter().map(|(id, name)| {
+                (
+                    format!("bot:{id}"),
+                    Row::Bot {
+                        id: id.clone(),
+                        name: name.clone(),
+                    },
+                )
+            }));
+        self.rows.sync(rows, now, reduce);
         let drawn: Vec<_> = self
             .rows
             .rows()
-            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .map(|row| (row.placement, row.value.clone()))
             .collect();
         let mut list = ListCard::new("hidden-projects-list");
-        for (key, placement, name) in drawn {
-            // Not a `cx.listener`: showing the project updates this section (its list), which
-            // would be updated twice.
+        for (placement, row) in drawn {
+            // Its ids, its words and its icon: a project's as they were, a bot's beside them.
+            let (prefix, key, title, glyph) = match &row {
+                Row::Project(name) => ("hidden-project", name.clone(), name.clone(), Icon::Folder),
+                Row::Bot { id, name } => ("hidden-bot", id.clone(), name.clone(), glyphs::BOT),
+            };
+            let id = |part: &str| ElementId::Name(format!("{prefix}-{part}-{key}").into());
+            // Not a `cx.listener`: showing it updates this section (its list), which would be
+            // updated twice.
             let show = {
-                let (shell, name) = (self.shell.clone(), name.clone());
-                Button::secondary(
-                    ElementId::Name(format!("hidden-project-show-{key}").into()),
-                    "Show",
-                )
-                .on_click(move |_, window, cx| {
-                    let name = name.clone();
+                let (shell, row) = (self.shell.clone(), row.clone());
+                Button::secondary(id("show"), "Show").on_click(move |_, window, cx| {
+                    let row = row.clone();
                     shell
-                        .update(cx, |shell, cx| shell.show_project(&name, window, cx))
+                        .update(cx, |shell, cx| match &row {
+                            Row::Project(name) => shell.show_project(name, window, cx),
+                            Row::Bot { id, .. } => shell.show_bot(id, window, cx),
+                        })
                         .ok();
                 })
             };
-            let row = ListRow::new(
-                ElementId::Name(format!("hidden-project-row-{key}").into()),
-                SharedString::from(name),
-            )
-            .leading(
-                div()
-                    .id(ElementId::Name(format!("hidden-project-mark-{key}").into()))
-                    .child(icon(glyphs::HIDE).size(px(14.)).text_color(p.faint))
-                    .test_support(),
-            )
-            .trailing(show);
-            list = list.item(
-                ElementId::Name(format!("hidden-project-item-{key}").into()),
-                placement,
-                row,
-            );
+            let line = ListRow::new(id("row"), SharedString::from(title))
+                .leading(
+                    div()
+                        .id(id("mark"))
+                        .child(icon(glyph).size(px(14.)).text_color(p.faint))
+                        .test_support(),
+                )
+                .trailing(show);
+            list = list.item(id("item"), placement, line);
         }
+        let count = self.names.len() + self.bots.len();
         let section = crate::all_settings::scoped(
-            Section::new("hidden-projects", "Hidden projects"),
+            Section::new("hidden-projects", "Hidden"),
             self.scope.get(),
             cx,
         )
-        .count(self.names.len().to_string())
+        .count(count.to_string())
         .sentence(SENTENCE)
         .child(
             div()

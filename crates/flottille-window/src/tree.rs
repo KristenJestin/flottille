@@ -1548,7 +1548,7 @@ const MISSING: &str = "settings file missing";
 /// its state, and its name and state in words in its tooltip and label, for the eyes that do not
 /// see colours. On a row that fills (a heading, which `leading_with` hands its fill), the badge's
 /// cut-out takes that fill: on the tree's own colour it would show as a ring on a hovered row.
-fn machine_mark(
+pub(crate) fn machine_mark(
     id: ElementId,
     home: &Home,
     size: MarkSize,
@@ -2184,7 +2184,7 @@ pub struct SessionRow {
 }
 
 /// How far the ink of a session whose machine is off fades.
-const GREYED: f32 = 0.45;
+pub(crate) const GREYED: f32 = 0.45;
 
 /// What a session's row offers under the pointer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

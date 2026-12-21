@@ -718,6 +718,8 @@ pub struct BotHead {
     pub waiting: bool,
     /// What it is doing: its header names its machine while it is off.
     pub status: crate::model::BotStatus,
+    /// The machine it runs on, marked after its name, when it is another (#2101).
+    pub home: Option<crate::model::Home>,
 }
 
 /// Emitted when the user chooses the conversation of an agent of the session.
@@ -4330,6 +4332,7 @@ impl Render for SessionPage {
                     head.picture,
                     head.waiting,
                     &head.status,
+                    head.home.as_ref(),
                     Some(head.menu),
                     window,
                     cx,
