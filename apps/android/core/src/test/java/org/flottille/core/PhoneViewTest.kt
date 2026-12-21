@@ -314,7 +314,7 @@ class PhoneViewTest {
         ).toPhoneView()
         assertEquals(
             listOf(
-                Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2),
+                Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2, thinking = true),
                 Bot("server", "b2", "Bea", faceHead = "dome", faceColour = "teal", faceMouth = true, showWork = true),
             ),
             view.bots,
