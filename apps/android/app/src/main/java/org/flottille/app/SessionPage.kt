@@ -235,7 +235,7 @@ fun SessionPage(
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    // A bot's page is its conversation (`docs/bots.md`): its tasks above it, no mode or tree, and its own ⋯.
+    // A bot's page is its conversation (`docs/bots.md`): its rail a sheet from its header, no mode or tree, and its own ⋯.
     val bot = view.bots.firstOrNull { it.machine == key.machine && it.bot == key.agent }
     val machine = view.machines.firstOrNull { it.name == key.machine }
     val online = machine?.state == MachineState.Online
@@ -293,6 +293,7 @@ fun SessionPage(
     var treeOpen by remember(key) { mutableStateOf(false) }
     var menuOpen by remember(key) { mutableStateOf(false) }
     var botMenuOpen by remember(key) { mutableStateOf(false) }
+    var railOpen by remember(key) { mutableStateOf(false) }
     fun setMode(mode: String) {
         scope.launch {
             try {
@@ -450,6 +451,9 @@ fun SessionPage(
                 onMode = { choosingMode = true },
                 waitingBelow = waitingBelow,
                 onTree = if (page != null && bot == null) ({ treeOpen = true }) else null,
+                // A bot's rail, the window's, is a sheet here (#2124).
+                onRail = if (page != null && bot != null) ({ railOpen = true }) else null,
+                railCounts = railCounts(page?.tasks.orEmpty().count { it.open }, runningAgents(page?.children.orEmpty()).size),
                 onMenu = when {
                     menu -> ({ menuOpen = true })
                     botMenu -> ({ botMenuOpen = true })
@@ -459,7 +463,6 @@ fun SessionPage(
             // Whom it waits on, since when; it needs nothing of the user (`docs/design.md` §10).
             WaitLine(row?.blocked, zone, now())
             if (page != null) RunsSection(page.runs, view.tunnels.filter { it.machine == key.machine }, opening)
-            if (bot != null && page != null) TaskList(page.tasks, onOpenSession)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (page == null) {
                     Label(
@@ -549,6 +552,12 @@ fun SessionPage(
                 view.asks.filter { it.machine == key.machine }.map { it.agent }).toSet()
             TreeRows(page?.title.orEmpty().ifEmpty { "This session" }, key.agent, page?.working == true, page?.children.orEmpty(), waiting)
         }
+        Sheet(visible = railOpen && bot != null, title = "Tasks and agents", tag = "bot-rail-sheet", onClose = { railOpen = false }) {
+            BotRail(page?.tasks.orEmpty(), page?.children.orEmpty()) { machine, agent ->
+                railOpen = false
+                onOpenSession(machine, agent)
+            }
+        }
         Sheet(visible = menuOpen && menu, title = "Session actions", tag = "session-menu", onClose = { menuOpen = false }) {
             SwitchRow(PIN_ENTRY, on = row?.pinned == true, onChange = { pin(it) }, tag = "pin")
         }
@@ -562,7 +571,6 @@ fun SessionPage(
                 phone = phone,
                 view = view,
                 bot = shownBot,
-                tasks = page?.tasks.orEmpty(),
                 open = botMenuOpen,
                 onClose = { botMenuOpen = false },
                 onToast = onToast,
@@ -692,6 +700,8 @@ private fun Header(
     waitingBelow: Boolean,
     onTree: (() -> Unit)?,
     onMenu: (() -> Unit)?,
+    onRail: (() -> Unit)? = null,
+    railCounts: String = "",
 ) {
     val palette = LocalPalette.current
     Row(
@@ -754,6 +764,13 @@ private fun Header(
                         .background(palette.wait, CircleShape),
                 )
             }
+        }
+        AnimatedVisibility(
+            visible = onRail != null,
+            enter = fadeIn(Motion.spec(Motion.ENTER)) + scaleIn(Motion.spec(Motion.ENTER), initialScale = 0.8f),
+            exit = fadeOut(Motion.spec(Motion.HOVER)) + scaleOut(Motion.spec(Motion.HOVER), targetScale = 0.8f),
+        ) {
+            IconButton(Icons.Panel, "Show the rail: $railCounts", { onRail?.invoke() }, modifier = Modifier.testTag("open-rail"))
         }
         AnimatedVisibility(
             visible = onMenu != null,

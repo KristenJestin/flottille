@@ -78,12 +78,10 @@ import org.flottille.core.MemoryEntry
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
-import org.flottille.core.Task
 
 /** The entries of a bot's ⋯, in the window's words (`crates/flottille-window/src/bots.rs`, `page_menu`). */
 const val SETTINGS_ENTRY = "Settings…"
 const val NOTEBOOK_ENTRY = "Notebook"
-const val TASKS_ENTRY = "Tasks"
 const val MEMORY_ENTRY = "Memory"
 const val SHOW_WORK = "Show its work"
 const val MARK_DEFAULT = "Mark as default"
@@ -113,15 +111,12 @@ private fun tokensSaid(tokens: Long) = "%,d tokens".format(java.util.Locale.ROOT
 /** The short list, and the kept value in its place when it is another (set elsewhere). */
 private fun <T : Comparable<T>> offered(list: List<T>, kept: T): List<T> = (list + kept).distinct().sorted()
 
-/** How long a task has not moved, as its line says it (the window's `stuck_said`). */
-internal fun stuckSaid(days: Long): String = if (days == 1L) "stuck for 1 day" else "stuck for $days days"
-
 /** What of a bot's ⋯ is open over its page. */
-private enum class Shown { Settings, Notebook, Tasks, Memory }
+private enum class Shown { Settings, Notebook, Memory }
 
 /**
  * A bot's ⋯ and what it opens (`docs/bots.md`, "Its settings"): its settings, its notebook (read
- * only), its task history, its own memory, Show its work, Mark as default and Remove bot…, each
+ * only), its own memory, Show its work, Mark as default and Remove bot…, each
  * through the window's method on the bot's machine. [open] says the menu is out; [onRemoved] once
  * the bot is gone.
  */
@@ -130,7 +125,6 @@ internal fun BotMenus(
     phone: Phone,
     view: PhoneView,
     bot: Bot,
-    tasks: List<Task>,
     open: Boolean,
     onClose: () -> Unit,
     onToast: (String) -> Unit,
@@ -165,7 +159,6 @@ internal fun BotMenus(
             when (entry) {
                 "settings" -> shown = Shown.Settings
                 "notebook" -> shown = Shown.Notebook
-                "tasks" -> shown = Shown.Tasks
                 "memory" -> shown = Shown.Memory
                 "default" -> set(BotChanges(default = true), "The bot was not changed", "Bot saved")
                 "remove" -> removing = true
@@ -179,7 +172,6 @@ internal fun BotMenus(
     )
     BotSettingsSheet(phone, view, bot, visible = shown == Shown.Settings, onClose = { shown = null }, onToast = onToast)
     NotebookSheet(phone, bot, visible = shown == Shown.Notebook, onClose = { shown = null }, onToast = onToast)
-    HistorySheet(bot, tasks.filter { !it.open }, visible = shown == Shown.Tasks, onClose = { shown = null })
     MemorySheet(phone, bot, visible = shown == Shown.Memory, onClose = { shown = null }, onToast = onToast)
     Confirm(
         visible = removing,
@@ -235,7 +227,6 @@ private fun BotMenu(visible: Boolean, work: Boolean, onClose: () -> Unit, onEntr
             ) {
                 MenuEntry(Icons.Gear, SETTINGS_ENTRY, "settings", onEntry)
                 MenuEntry(Icons.Book, NOTEBOOK_ENTRY, "notebook", onEntry)
-                MenuEntry(Icons.Clock, TASKS_ENTRY, "tasks", onEntry)
                 MenuEntry(Icons.Text, MEMORY_ENTRY, "memory", onEntry)
                 SwitchRow(SHOW_WORK, on = work, onChange = onWork, tag = "bot-menu:work")
                 MenuEntry(Icons.Check, MARK_DEFAULT, "default", onEntry)
@@ -504,34 +495,6 @@ private fun NotebookSheet(phone: Phone, bot: Bot, visible: Boolean, onClose: () 
                                 .testTag("bot-notebook-text"),
                             style = Type.Label.copy(color = palette.text, fontFamily = FontFamily.Monospace),
                         )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** The bot's task history: the tasks done, each with what proves it, and those dropped, each with why. Read only. */
-@Composable
-private fun HistorySheet(bot: Bot, history: List<Task>, visible: Boolean, onClose: () -> Unit) {
-    val palette = LocalPalette.current
-    Sheet(visible = visible, title = "${bot.name}'s tasks", aside = "Read only", tag = "bot-task-history", onClose = onClose) {
-        Scrolled {
-            Label(
-                if (history.isEmpty()) {
-                    "No task is done or dropped yet: the bot's open tasks are at the top of its conversation."
-                } else {
-                    "The tasks the bot finished, each with what proves it, and those it dropped, each with why. Read only."
-                },
-                style = Type.Label,
-                color = palette.mute,
-            )
-            history.forEach { task ->
-                key(task.id) {
-                    val why = if (task.state == "done") "Done: ${task.proof}" else "Dropped: ${task.reason}"
-                    Column(Modifier.fillMaxWidth().testTag("bot-history:${task.id}").semantics(mergeDescendants = true) {}.padding(vertical = Space.Xs)) {
-                        Label(task.title, style = Type.Label)
-                        Label(why, style = Type.Small, color = palette.mute)
                     }
                 }
             }

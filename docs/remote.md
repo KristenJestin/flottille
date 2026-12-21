@@ -2019,17 +2019,19 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
 - **The bot's page** is the session page with the bot's header (its avatar, its name, its state;
-  no mode, no tree), the light list of its open tasks above the messages (nothing when
-  there is none; a tap on a task unfolds its sessions, each opening its page on its machine; a task
-  that has not moved says `stuck for 4 days` under its line, as the window's does), its
+  no mode, no tree; its rail's button, `Show the rail: 2 tasks · 1 agent`), its rail as a sheet
+  from that button (#2124, `docs/bots.md`, "Its rail": Tasks then Agents, each folded under its
+  heading and its count; a task's line says its state's mark, its title, its ticket and pull request
+  and its state, `Stuck 4 days` as the window's, and a tap unfolds its sessions, each opening its
+  page on its machine; its agents that run, by the name the bot gave each), nothing of its tasks
+  above the messages, its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
   tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send`.
   Its work (#2087) is drawn only while its **Show its work** is on, as on the window: what it told,
   the user's messages, its cards and Flottille's lines stay; a request stays where it came.
 - **Its ⋯** (#2068), the window's bot menu, for a controller: **Settings…** (its name, role, scope,
   mode, tasks' days and compaction changed, its look, models and machine read), **Notebook** (read
-  only), **Tasks** (its history: done with the proof, dropped with why, from the tasks its page
-  read), **Memory** (its own entries, each removed after a confirmation), **Show its work** (a
+  only), **Memory** (its own entries, each removed after a confirmation), **Show its work** (a
   switch, `bot.set`; its work unfolds and fades in, folds away and fades out, the lines around it
   sliding), **Mark as default** and **Remove bot…** (the one confirmation, then the page
   gives way). A viewer has no ⋯.

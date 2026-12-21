@@ -189,25 +189,129 @@ private fun stateInk(state: String, palette: Palette): Color =
         else -> palette.mute
     }
 
+/** An open task's state as the rail says it (the window's `task_rail_state`). */
+internal fun railSaid(task: Task): String {
+    val days = task.stuckDays
+    return when {
+        task.state == "waiting_for_you" -> "Waiting for you"
+        days != null -> if (days == 1L) "Stuck 1 day" else "Stuck $days days"
+        task.state == "in_progress" -> "In progress"
+        else -> "To do"
+    }
+}
+
+/** Where an open task stands in the rail: waiting for the user, not moving, in progress, to do (`task_rail_rank`). */
+internal fun railRank(task: Task): Int =
+    when {
+        task.state == "waiting_for_you" -> 0
+        task.stuckDays != null -> 1
+        task.state == "in_progress" -> 2
+        else -> 3
+    }
+
+private fun railInk(task: Task, palette: Palette): Color =
+    when (railRank(task)) {
+        0 -> palette.wait
+        1 -> palette.fail
+        2 -> palette.acc
+        else -> palette.faint
+    }
+
+/** What the rail holds, as its button says it (the window's `rail_counts`): `2 tasks · 1 agent`. */
+internal fun railCounts(tasks: Int, agents: Int): String {
+    fun counted(n: Int, word: String) = "$n $word${if (n == 1) "" else "s"}"
+    val said = if (tasks == 0) "No task" else counted(tasks, "task")
+    return if (agents == 0) said else "$said · ${counted(agents, "agent")}"
+}
+
+/** The bot's agents its rail lists: its children that still run. */
+internal fun runningAgents(children: List<org.flottille.core.Child>): List<org.flottille.core.Child> =
+    children.filter { !it.doing.startsWith("ended") && !it.doing.startsWith("failed") }
+
 /**
- * The light list of a bot's open tasks, above its messages (`docs/bots.md`, "Its tasks on its
- * page"): one line each, its sessions folded under it. Nothing at all when there is none: the list
- * comes with its first task and leaves with its last. A line unfolds and fades in, its title and
- * its state cross-fade, a task done or dropped folds away.
+ * A bot's rail, the window's, as a sheet from its page's header (`docs/bots.md`, "Its rail"): its
+ * open tasks, what waits for the user first, then its agents; each section folded under its
+ * heading and its count at first, and each task folded under its line.
  */
 @Composable
-internal fun TaskList(tasks: List<Task>, onOpen: (String, String) -> Unit) {
-    val open = tasks.filter { it.open }
-    AnimatedVisibility(
-        visible = open.isNotEmpty(),
-        enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-        exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = Space.Lg, vertical = Space.Xs).testTag("bot-tasks"),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+internal fun BotRail(tasks: List<Task>, children: List<org.flottille.core.Child>, onOpen: (String, String) -> Unit) {
+    val palette = LocalPalette.current
+    val open = tasks.filter { it.open }.withIndex().sortedWith(compareBy<IndexedValue<Task>>({ railRank(it.value) }, { it.index })).map { it.value }
+    val agents = runningAgents(children)
+    Column(Modifier.fillMaxWidth().testTag("bot-rail")) {
+        RailSection("Tasks", open.size, "rail-tasks") {
+            AnimatedVisibility(
+                visible = open.isEmpty(),
+                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+            ) {
+                Label("No open task.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
+            }
+            Column(Modifier.fillMaxWidth().testTag("bot-tasks"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Unfolding(open, id = { "${it.id}" }) { TaskLine(it, onOpen) }
+            }
+        }
+        RailSection("Agents", agents.size, "rail-agents") {
+            AnimatedVisibility(
+                visible = agents.isEmpty(),
+                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+            ) {
+                Label("No agent running.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
+            }
+            Unfolding(agents, id = { it.agent }) { AgentLine(it) }
+        }
+    }
+}
+
+/** A section of the rail: its heading, its count and a chevron; a tap unfolds what it holds, folded at first. */
+@Composable
+private fun RailSection(title: String, count: Int, tag: String, content: @Composable () -> Unit) {
+    val palette = LocalPalette.current
+    var unfolded by remember(tag) { mutableStateOf(false) }
+    val source = remember { MutableInteractionSource() }
+    val turn by animateFloatAsState(if (unfolded) 90f else 0f, Motion.spec(Motion.PANEL), label = "section chevron")
+    Column(Modifier.fillMaxWidth().padding(horizontal = Space.Lg)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(pressed(source), RoundedCornerShape(8.dp))
+                .testTag(tag)
+                .semantics { stateDescription = if (unfolded) "Unfolded" else "Folded" }
+                .clickable(interactionSource = source, indication = null, role = Role.Button) { unfolded = !unfolded }
+                .padding(horizontal = Space.Sm, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Unfolding(open, id = { "${it.id}" }, animateFirst = true) { TaskLine(it, onOpen) }
+            Box(Modifier.rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
+            Label(title.uppercase(), style = Type.Small.copy(fontWeight = FontWeight.Medium), color = palette.mute)
+            Crossfade(if (count == 0) "" else "$count", animationSpec = Motion.spec(Motion.HOVER), label = "section count") {
+                Label(it, Modifier.testTag("$tag-count"), style = Type.Small, color = palette.faint)
+            }
+        }
+        AnimatedVisibility(
+            visible = unfolded,
+            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
+            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+        ) {
+            Column(Modifier.fillMaxWidth().testTag("$tag-body")) { content() }
+        }
+    }
+}
+
+/** An agent of the bot's in its rail: the short name the bot gave it, and what it does. */
+@Composable
+private fun AgentLine(agent: org.flottille.core.Child) {
+    val palette = LocalPalette.current
+    Column(Modifier.fillMaxWidth().testTag("rail-agent:${agent.agent}").padding(horizontal = Space.Sm, vertical = 6.dp)) {
+        BasicText(
+            agent.title.ifEmpty { agent.agent },
+            style = Type.Label.copy(fontWeight = FontWeight.SemiBold, color = palette.text),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Crossfade(agent.doing, animationSpec = Motion.spec(Motion.HOVER), label = "agent doing") {
+            Label(it, style = Type.Small, color = palette.faint)
         }
     }
 }
@@ -244,14 +348,18 @@ private fun <T> Unfolding(items: List<T>, id: (T) -> String, animateFirst: Boole
     }
 }
 
-/** One open task: its title and its state; a tap unfolds its sessions under it, folded at first. */
+/**
+ * One open task in the rail: its state's mark, its title, its ticket and pull request and its
+ * state; a tap unfolds its sessions under it, folded at first.
+ */
 @Composable
 private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
     val palette = LocalPalette.current
     var unfolded by remember(task.id) { mutableStateOf(false) }
     val source = remember { MutableInteractionSource() }
-    val ink by animateColorAsState(stateInk(task.state, palette), Motion.spec(Motion.PANEL), label = "task state ink")
+    val ink by animateColorAsState(railInk(task, palette), Motion.spec(Motion.PANEL), label = "task state ink")
     val turn by animateFloatAsState(if (unfolded) 90f else 0f, Motion.spec(Motion.PANEL), label = "task chevron")
+    val refs = listOf(task.ticket, task.pull).filter { it.isNotEmpty() }.joinToString(", ")
     Column(Modifier.fillMaxWidth().testTag("task:${task.id}")) {
         Row(
             Modifier
@@ -263,26 +371,21 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Box(Modifier.size(7.dp).background(ink, CircleShape))
+            Column(Modifier.weight(1f)) {
+                Crossfade(task.title, animationSpec = Motion.spec(Motion.HOVER), label = "task title") {
+                    BasicText(it, style = Type.Label.copy(color = palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
+                    Crossfade(refs, animationSpec = Motion.spec(Motion.HOVER), label = "task refs") {
+                        Label(it, style = Type.Small, color = palette.faint)
+                    }
+                    Crossfade(railSaid(task), animationSpec = Motion.spec(Motion.HOVER), label = "task state") {
+                        Label(it, Modifier.testTag("task-state:${task.id}"), style = Type.Small, color = ink)
+                    }
+                }
+            }
             Box(Modifier.rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
-            Crossfade(task.title, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "task title") {
-                BasicText(it, style = Type.Label.copy(color = palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Crossfade(task.said, animationSpec = Motion.spec(Motion.HOVER), label = "task state") {
-                Label(it, Modifier.testTag("task-state:${task.id}"), style = Type.Small, color = ink)
-            }
-        }
-        // How long it has not moved, quiet under it: it unfolds and folds away, its words fade as
-        // the count changes, and the last words stay while it folds.
-        var stuck by remember(task.id) { mutableStateOf("") }
-        task.stuckDays?.let { stuck = stuckSaid(it) }
-        AnimatedVisibility(
-            visible = task.stuckDays != null,
-            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-        ) {
-            Crossfade(stuck, Modifier.padding(start = 26.dp, bottom = Space.Xs), animationSpec = Motion.spec(Motion.HOVER), label = "task stuck") {
-                Label(it, Modifier.testTag("task-stuck:${task.id}"), style = Type.Small, color = palette.faint)
-            }
         }
         AnimatedVisibility(
             visible = unfolded,
@@ -295,7 +398,7 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
                     enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
                     exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
                 ) {
-                    Label("No session yet", Modifier.padding(vertical = Space.Xs), style = Type.Small, color = palette.faint)
+                    Label("No session yet.", Modifier.padding(vertical = Space.Xs), style = Type.Small, color = palette.faint)
                 }
                 Unfolding(task.sessions, id = { "${it.machine}:${it.agent}" }) { SessionOfTask(task.id, it, onOpen, tag = "task-session") }
             }
