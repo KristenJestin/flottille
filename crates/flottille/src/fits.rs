@@ -21,6 +21,16 @@ pub enum Keep {
 /// Keeps of `items` as many as fit in [`PAGE_BYTES`] beside `around` bytes of the rest of the
 /// answer, one at least, from the end `keep` says: whether some were left out.
 pub fn fit<T: Serialize>(items: &mut Vec<T>, around: usize, keep: Keep) -> bool {
+    fit_within(items, around, keep, PAGE_BYTES)
+}
+
+/// [`fit`] within `budget` bytes, for a message with less room than an answer (a ghost's frame).
+pub fn fit_within<T: Serialize>(
+    items: &mut Vec<T>,
+    around: usize,
+    keep: Keep,
+    budget: usize,
+) -> bool {
     let size = |item: &T| serde_json::to_string(item).map_or(0, |said| said.len() + 1);
     let mut bytes = around;
     let mut kept = 0;
@@ -30,7 +40,7 @@ pub fn fit<T: Serialize>(items: &mut Vec<T>, around: usize, keep: Keep) -> bool 
     };
     for item in order {
         let size = size(item);
-        if kept > 0 && bytes + size > PAGE_BYTES {
+        if kept > 0 && bytes + size > budget {
             break;
         }
         bytes += size;

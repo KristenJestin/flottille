@@ -640,8 +640,14 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 .iter()
                 .map(|agent| tree::summary_known(daemon, agent, &elsewhere, &known))
                 .collect();
-            // The newest that fit in one answer (`fits`).
-            let more = crate::fits::fit(&mut listed, 0, crate::fits::Keep::Last);
+            // As many as fit in one answer (`fits`): of the live list (its live trees, then the
+            // roots that ended last, the latest first) the first; of every agent (by creation,
+            // oldest first) the newest.
+            let keep = match live {
+                true => crate::fits::Keep::First,
+                false => crate::fits::Keep::Last,
+            };
+            let more = crate::fits::fit(&mut listed, 0, keep);
             Ok(json!({"agents": listed, "more": more}))
         }
         "agent.read" => {

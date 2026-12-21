@@ -1550,7 +1550,7 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                     )?)
                 }
             };
-            let subscriptions: Vec<Value> = all(daemon)
+            let mut subscriptions: Vec<Value> = all(daemon)
                 .iter()
                 .filter(|s| ids.as_ref().is_none_or(|ids| ids.contains(&s.agent)))
                 .map(|s| {
@@ -1573,7 +1573,8 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
                     listed
                 })
                 .collect();
-            Ok(json!({"subscriptions": subscriptions}))
+            let more = crate::fits::fit(&mut subscriptions, 0, crate::fits::Keep::First);
+            Ok(json!({"subscriptions": subscriptions, "more": more}))
         }
         "subscription.cancel" => {
             let Cancel { subscription } = serde_json::from_value(params)?;

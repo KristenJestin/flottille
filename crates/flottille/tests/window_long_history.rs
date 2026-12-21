@@ -130,3 +130,66 @@ fn a_read_past_what_a_link_carries_fails_alone_and_is_said(cx: &mut gpui_kit::Te
             .any(|title| title == "Part of server could not be read")
     });
 }
+
+/// Holds for the user, from the session `id` of `machine`, `count` requests whose tool's input
+/// weighs `bytes`, as long commands make it.
+fn held(machine: &Machine, id: &str, count: usize, bytes: usize) {
+    let store =
+        rusqlite::Connection::open(machine.user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(5)).unwrap();
+    for n in 0..count {
+        let command = format!("echo {}", "x".repeat(bytes));
+        let arguments = json!({"command": command});
+        // What its card says is the call whole, as the request is listed.
+        let shown = json!(command);
+        store
+            .execute(
+                "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
+                 sensitive, identity, held_by, forwards, state, created_at) VALUES (?1, ?2, 'run', \
+                 ?3, ?4, '[]', 0, ?2, 'user', '[]', 'pending', 1790000000000)",
+                rusqlite::params![
+                    id,
+                    format!("held-{n}"),
+                    arguments.to_string(),
+                    shown.to_string()
+                ],
+            )
+            .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn projects_and_bots_stay_shown_when_the_requests_are_past_what_a_link_carries(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (_hub, pc, server, id) = a_session_on_the_server();
+    let bot = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Three requests whose commands weigh more, together, than one frame of the link.
+    held(&server, &id, 3, 400_000);
+    let (shell, cx) = window(&pc, cx);
+    open_reports(&shell, cx);
+
+    for id in ["project-tabs", "project-work", "project-settings"] {
+        assert!(present(cx, id), "{id}");
+    }
+    let row = elsewhere_id("server", &id);
+    assert!(shell.read_with(cx, |s, _| s.session(&row).is_some()));
+    until(&shell, cx, "the server's bot", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().bots.iter().any(|b| b.id == bot))
+    });
+    // What was cut is said.
+    until(&shell, cx, "the toast of what was cut", |cx| {
+        toasts(&shell, cx)
+            .iter()
+            .any(|title| title == "Part of server could not be read")
+    });
+}
