@@ -98,6 +98,18 @@ sentence.
 Sent only on a connection that subscribed with `events.watch`. The event's fields are in
 [`events.md`](events.md).
 
+### What one answer holds
+
+A list or a page a method answers (`agent.show`, `agent.list`, `notifications.list`) keeps, of
+its items, as many as fit with the rest of the answer in 1 MB, counted whole (one at least), and
+says `more` when it left some out: the same for every client, so that an answer read from another
+machine fits one frame of the link (1 MiB, `docs/remote.md`). A single item past it (one event
+of tens of megabytes, an agent whose instructions are) still makes an answer past the frame: the
+machine that serves it for another machine answers that request alone `unavailable`, `<method>:
+its answer is <n> bytes, more than a link to another machine carries (1048576 bytes)`, and leaves
+out an event of a watch that does not fit (its log says so); the window then reads the rest of that
+machine as it is, and a toast says what could not be read.
+
 ## Methods
 
 Every method the daemon answers is in the catalogue of `flottille-protocol`
@@ -3084,7 +3096,8 @@ messages, the oldest first, each cut at 600 characters.
 #### `agent.list`
 
 `{"project"?, "live"?, "ended"?}`. Every agent, or the project's, in short as in `agent.tree`:
-`{"agents"}`. With `live: true`, the agents of the trees that are not over only (a live agent and
+`{"agents", "more"}`, the newest that fit in one answer ("What one answer holds"), `more` saying
+that older ones were left out. With `live: true`, the agents of the trees that are not over only (a live agent and
 every agent under it, ended ones included, with the sessions its agents lead), and the roots that
 ended: each one still kept to be resumed, and the `ended` (0 when left out) that ended last among
 the others, the sessions an agent leads counted out. What the window shows, read in a few queries
@@ -3107,10 +3120,9 @@ of the trees that are over.
 
 `{"agent", "after"?, "before"?}`. `{"agent", "events", "more"}`: the agent, and a page of its
 events, oldest first: at most 1000, the first ones (those numbered after `after` when it is given),
-or with `before` the last ones numbered before it, as many of them as keep the whole answer, the
-agent and its events, within 1 MB (one at least: a page of long tool outputs is not tens of
-megabytes, and a page read from another machine fits one frame of the link). `more` says whether
-events remain past the page: newer ones, or with `before` older ones.
+or with `before` the last ones numbered before it, as many of them as fit in one answer ("What
+one answer holds"). `more` says whether events remain past the page: newer ones, or with
+`before` older ones.
 
 ### The run methods
 
@@ -3599,7 +3611,9 @@ marked read. The user's own list, read and unread, is the notification centre (`
 
 `{"after"?, "limit"?, "unread"?}`. The notification centre: one list of what the daemon tells the
 user, kept in its store, which every client reads and marks (the window's bell, the command line,
-and later the phone). `{"notifications": [...], "unread": {"needs_you", "new"}}`, oldest first.
+and later the phone). `{"notifications": [...], "unread": {"needs_you", "new"}, "more"}`, oldest
+first: of the `limit`, those that fit in one answer ("What one answer holds"), the first after
+`after`, else the newest, `more` saying that some were left out.
 A notification is:
 
 ```json

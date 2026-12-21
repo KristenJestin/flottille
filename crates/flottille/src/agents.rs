@@ -45,15 +45,11 @@ type Answer = Result<Value, Failure>;
 const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
 /// How long a process asked to stop has before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
-/// The events `agent.show` gives at once.
+/// The events `agent.show` gives at once, as many as fit in one answer besides (`fits`): a
+/// thousand events of long tool outputs are tens of megabytes, which the window waited for to open
+/// a conversation (#1531), and a page read from another machine past one frame of the link never
+/// came, so a long conversation showed nothing there (#2105).
 const PAGE: usize = 1000;
-/// What a page read backwards (`before`, the window's) holds at most, in bytes of the whole
-/// answer: a thousand events of long tool outputs are tens of megabytes, which the window waited
-/// for to open a conversation (#1531). The agent and each event count whole, not their data alone:
-/// a page read from another machine comes in one frame of the link, and one past it never came,
-/// so a long conversation (a bot's) showed nothing there (#2105).
-const PAGE_BYTES: usize = 1_000_000;
-const _: () = assert!(PAGE_BYTES < flottille_link::FRAME_LIMIT);
 
 /// `agent.unqueue`'s and `agent.send_now`'s parameters: a message that waits for the root.
 /// `images` asks for its pictures back.
@@ -640,10 +636,13 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let elsewhere = crate::ghost::browsers_elsewhere(daemon);
             // What each row says, read for all of them at once.
             let known = tree::Known::of_summaries(daemon, &agents)?;
-            Ok(json!({"agents": agents
+            let mut listed: Vec<Value> = agents
                 .iter()
                 .map(|agent| tree::summary_known(daemon, agent, &elsewhere, &known))
-                .collect::<Vec<_>>()}))
+                .collect();
+            // The newest that fit in one answer (`fits`).
+            let more = crate::fits::fit(&mut listed, 0, crate::fits::Keep::Last);
+            Ok(json!({"agents": listed, "more": more}))
         }
         "agent.read" => {
             let asked: AgentName = serde_json::from_value(params)?;
@@ -717,22 +716,13 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             shown["bot"] = json!(crate::bot_sessions::bot_of(daemon, &agent));
             shown["launched_from"] = crate::launches::launched_from_shown(daemon, &agent.id);
             shown["quota"] = crate::quota::shown(daemon, &agent);
-            if asked.before.is_some() {
-                // The newest events that fit beside the agent, one at least.
-                let (mut from, mut bytes) = (events.len(), shown.to_string().len());
-                while from > 0 {
-                    let size = serde_json::to_string(&events[from - 1]).map_or(0, |e| e.len());
-                    if from < events.len() && bytes + size > PAGE_BYTES {
-                        break;
-                    }
-                    bytes += size;
-                    from -= 1;
-                }
-                if from > 0 {
-                    events.drain(..from);
-                    more = true;
-                }
-            }
+            // The events that fit beside the agent: the newest of a page read backwards, the
+            // oldest of one read forward.
+            let keep = match asked.before {
+                Some(_) => crate::fits::Keep::Last,
+                None => crate::fits::Keep::First,
+            };
+            more |= crate::fits::fit(&mut events, shown.to_string().len(), keep);
             Ok(json!({"agent": shown, "events": events, "more": more}))
         }
         method => Err(Failure::new(

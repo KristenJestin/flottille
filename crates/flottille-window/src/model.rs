@@ -30,6 +30,8 @@ pub struct Snapshot {
     /// Why the desktop shows none of Flottille's notifications (`notifications.status`), `None`
     /// while it does: Settings says it.
     pub desktop_why: Option<String>,
+    /// The reads that failed alone, each with why: what they would have shown is missing.
+    pub not_read: Vec<String>,
     /// How many `project.changed` events the link has seen: a project's file was edited when it
     /// grows.
     pub project_changes: u64,
@@ -2061,6 +2063,7 @@ impl Snapshot {
             bell: Vec::new(),
             unread: (0, 0),
             desktop_why: None,
+            not_read: Vec::new(),
             project_changes: 0,
             roots: parents
                 .keys()

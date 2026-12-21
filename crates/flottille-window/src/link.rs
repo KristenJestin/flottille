@@ -1104,11 +1104,18 @@ struct Briefs {
 
 impl Briefs {
     /// The title follows the first message of the user that is more than a greeting: the first
-    /// message is no title when it says no work, and the later ones are looked through, once.
-    fn follow(&mut self, conn: &mut Conn, id: &str) -> Result<()> {
+    /// message is no title when it says no work, and the later ones are looked through, once. A
+    /// page that cannot be read stops it, said (`Err`), and leaves the rest of the read as it is.
+    fn follow(&mut self, conn: &mut Conn, id: &str) -> Result<std::result::Result<(), String>> {
         let mut after = self.scanned.get(id).copied().unwrap_or(0);
         loop {
-            let shown = conn.request("agent.show", json!({"agent": id, "after": after}))?;
+            let shown = match conn.ask("agent.show", json!({"agent": id, "after": after}))? {
+                Ok(shown) => shown,
+                Err(why) => {
+                    self.scanned.insert(id.to_owned(), after);
+                    return Ok(Err(format!("agent.show: {why}")));
+                }
+            };
             for event in shown["events"].as_array().into_iter().flatten() {
                 after = event["seq"].as_u64().unwrap_or(after);
                 if event["name"] != "agent.prompted" {
@@ -1121,12 +1128,12 @@ impl Briefs {
                     .find(|(_, body)| !model::title_of(body).is_empty());
                 if let Some((_, body)) = said {
                     self.texts.insert(id.to_owned(), body);
-                    return Ok(());
+                    return Ok(Ok(()));
                 }
             }
             if shown["more"] != true {
                 self.scanned.insert(id.to_owned(), after);
-                return Ok(());
+                return Ok(Ok(()));
             }
         }
     }
@@ -1137,16 +1144,31 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
     let workspaces = conn.request("workspace.list", json!({}))?;
     // The live trees and the sessions that ended last, as many as another machine's "Ended"
     // shows: not every agent that ever ran (#1744). A daemon of before lists them all.
+    // A read that fails alone (an answer past what a link carries) leaves the rest: what it
+    // would have shown is missing, and the window says which (`Snapshot::not_read`).
+    let mut unread = Vec::new();
     let mut agents = match conn.ask("agent.list", json!({"live": true, "ended": ENDED_THERE}))? {
         Ok(agents) => agents,
-        Err(_) => conn.request("agent.list", json!({}))?,
+        Err(_) => match conn.ask("agent.list", json!({}))? {
+            Ok(agents) => agents,
+            Err(why) => {
+                unread.push(format!("agent.list: {why}"));
+                json!({"agents": []})
+            }
+        },
     };
     read_wanted(conn, &mut agents, seen)?;
     let approvals = conn.request("approval.list", json!({}))?;
     let vault_asks = conn.request("vault.asks", json!({}))?;
     let commands = conn.request("run.list", json!({}))?;
     let subscriptions = conn.request("subscription.list", json!({}))?;
-    let notifications = conn.request("notifications.list", json!({"limit": 1000}))?;
+    let notifications = match conn.ask("notifications.list", json!({"limit": 1000}))? {
+        Ok(notifications) => notifications,
+        Err(why) => {
+            unread.push(format!("notifications.list: {why}"));
+            Value::Null
+        }
+    };
     let (needs_user, questions) = needing_the_user(conn)?;
     let roots: Vec<&str> = agents["agents"]
         .as_array()
@@ -1159,12 +1181,20 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
     let now = seen.last_seq.load(Ordering::Relaxed);
     for id in roots {
         if !briefs.texts.contains_key(id) {
-            let shown = conn.request("agent.show", json!({"agent": id, "after": now}))?;
+            let shown = match conn.ask("agent.show", json!({"agent": id, "after": now}))? {
+                Ok(shown) => shown,
+                Err(why) => {
+                    unread.push(format!("agent.show: {why}"));
+                    continue;
+                }
+            };
             let brief = shown["agent"]["brief"].as_str().unwrap_or_default();
             briefs.texts.insert(id.to_owned(), brief.to_owned());
         }
-        if model::title_of(&briefs.texts[id]).is_empty() {
-            briefs.follow(conn, id)?;
+        if model::title_of(&briefs.texts[id]).is_empty()
+            && let Err(why) = briefs.follow(conn, id)?
+        {
+            unread.push(why);
         }
     }
     let mut snapshot = Snapshot::build(Answers {
@@ -1200,6 +1230,7 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
                 .to_owned()
         });
     snapshot.project_changes = seen.project_changes.load(Ordering::Relaxed);
+    snapshot.not_read = unread;
     Ok(snapshot)
 }
 

@@ -485,9 +485,10 @@ fn a_long_conversation(machine: &crate::remote::Machine, id: &str) {
 
 /// Whether `machine` has what the bot `id` told the user.
 fn told_on(machine: &crate::remote::Machine, id: &str) -> bool {
+    // Its newest page: a long conversation does not fit in one.
     let shown = machine
         .user
-        .call("agent.show", json!({"agent": id}))
+        .call("agent.show", json!({"agent": id, "before": u64::MAX / 2}))
         .unwrap();
     shown["agent"]["state"] == "idle"
         && shown["events"]

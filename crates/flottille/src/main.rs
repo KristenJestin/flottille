@@ -54,6 +54,7 @@ mod files;
 mod filled;
 mod finding_issues;
 mod findings;
+mod fits;
 mod follow;
 mod forge;
 mod forge_scopes;

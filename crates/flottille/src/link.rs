@@ -2973,6 +2973,7 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
                 answer.end().await;
                 return;
             }
+            let method = accepted.method.clone();
             match remote.start(accepted, request.to_string(), &from).await {
                 Err(refused) => {
                     let _ = answer.send(&message_bytes(&refused)).await;
@@ -2990,6 +2991,9 @@ async fn serve_clients(remote: Arc<Remote>, link: Link, from: String) {
                         }
                     };
                     let Ok(Some(line)) = line else { break };
+                    let Some(line) = fitting(line, &method) else {
+                        continue;
+                    };
                     if !answer.send(line.as_bytes()).await || serving.once {
                         break;
                     }
@@ -3018,6 +3022,37 @@ impl Drop for Serving {
     fn drop(&mut self) {
         if let Some(device) = &self.watch_of {
             eprintln!("flottille daemon: the watch asked by {device} ended");
+        }
+    }
+}
+
+/// A line of the answer to `method` as it crosses the link: one that does not fit a frame (a
+/// single event or agent past what a page holds, `fits`) is its request's error, which says so,
+/// so that the read fails alone; an event of a watch that does not fit is left out, said in the
+/// log.
+fn fitting(line: String, method: &str) -> Option<String> {
+    if line.len() < flottille_link::FRAME_LIMIT {
+        return Some(line);
+    }
+    let size = line.len();
+    match serde_json::from_str::<flottille_core::protocol::Message>(&line) {
+        Ok(message) if message.event.is_none() => {
+            let refused = flottille_core::protocol::Message::error(
+                message.id,
+                flottille_protocol::code::UNAVAILABLE,
+                format!(
+                    "{method}: its answer is {size} bytes, more than a link to another machine \
+                     carries ({} bytes)",
+                    flottille_link::FRAME_LIMIT
+                ),
+            );
+            String::from_utf8(message_bytes(&refused)).ok()
+        }
+        _ => {
+            eprintln!(
+                "flottille daemon: an event of {size} bytes of {method} does not fit a link: left out"
+            );
+            None
         }
     }
 }

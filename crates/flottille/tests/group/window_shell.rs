@@ -73,6 +73,8 @@ mod window_hidden_projects;
 mod window_instance;
 #[path = "../window_link.rs"]
 mod window_link;
+#[path = "../window_long_history.rs"]
+mod window_long_history;
 #[path = "../window_machines.rs"]
 mod window_machines;
 #[path = "../window_memory_settings.rs"]

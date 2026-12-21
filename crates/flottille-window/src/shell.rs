@@ -532,6 +532,8 @@ pub struct Shell {
     /// While Settings or a project's settings are open as a modal, the page under it and its
     /// machine: closing the modal goes back to it as it was (#1145).
     behind: Option<(Option<String>, Option<Selection>)>,
+    /// The reads of a machine (`None`: this one) that failed alone, said once each.
+    not_read_said: HashSet<(Option<String>, String)>,
     /// The pages in the shell's fields are not those of the page shown: a machine's that is not
     /// in front, taking what it was answered ([`Shell::on_pages`]).
     aside: bool,
@@ -1306,6 +1308,7 @@ impl Shell {
             nothing: Snapshot::default(),
             selected_on: None,
             behind: None,
+            not_read_said: HashSet::new(),
             aside: false,
             closing: HashSet::new(),
             read: None,
@@ -4233,6 +4236,32 @@ impl Shell {
         }
     }
 
+    /// A read of a machine that failed alone (an answer past what a link carries) left the rest
+    /// of what the window shows of it: a toast says what is missing, once for each.
+    fn say_not_read(&mut self, update: &Update, cx: &mut Context<Self>) {
+        let (machine, snapshot) = match update {
+            Update::Snapshot(snapshot, _) => (None, snapshot),
+            Update::Machine { machine, update } => match update.as_ref() {
+                Update::Snapshot(snapshot, _) => (Some(machine.clone()), snapshot),
+                _ => return,
+            },
+            _ => return,
+        };
+        for why in &snapshot.not_read {
+            if !self.not_read_said.insert((machine.clone(), why.clone())) {
+                continue;
+            }
+            let title = match &machine {
+                Some(machine) => format!("Part of {machine} could not be read"),
+                None => "Part of this machine could not be read".to_owned(),
+            };
+            gpui_design_system::toast(
+                gpui_design_system::Toast::failure(title).detail(why.clone()),
+                cx,
+            );
+        }
+    }
+
     /// The "Ended" group at the bottom of the tree, once a session ended.
     pub fn ended(&self) -> Option<&Entity<EndedNode>> {
         self.ended.as_ref()
@@ -4257,6 +4286,7 @@ impl Shell {
         if self.answer_a_launch_shown(&update, window, cx) {
             return;
         }
+        self.say_not_read(&update, cx);
         match update {
             Update::Machine { machine, update } => self.apply_of(machine, *update, window, cx),
             // This machine's: what fills its pages goes to them, wherever they wait.
