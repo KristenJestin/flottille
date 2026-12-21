@@ -711,12 +711,27 @@ fn long_enough(said: &str) -> bool {
         || said.chars().filter(|c| unspaced(*c)).count() >= QUOTE_CHARS_UNSPACED
 }
 
+/// `text`, its whitespace folded.
+fn folded(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `said` without the quotation marks around it, its whitespace folded.
+fn unquoted(said: &str) -> String {
+    folded(said.trim_matches(|c| c == '"' || c == '“' || c == '”'))
+}
+
+/// Whether `said` is long enough to be the user's words, and a part of `message`.
+pub(crate) fn quotes(message: &str, said: &str) -> bool {
+    let said = unquoted(said);
+    long_enough(&said) && folded(message).contains(&said)
+}
+
 /// The user's own words, `said`, checked against every message the user wrote in the session of
 /// each note's agent (its root's too, for a child), whitespace folded (`docs/memory.md`, "The
 /// user's own words", D5): the message it is part of, or why not.
 fn quoted(daemon: &Daemon, notes: &[Note], said: &str) -> Result<String, String> {
-    let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let said = fold(said.trim_matches(|c| c == '"' || c == '“' || c == '”'));
+    let said = unquoted(said);
     if !long_enough(&said) {
         return Err(format!(
             "refused: user_said is too short to be the user's words: quote at least \
@@ -740,7 +755,7 @@ fn quoted(daemon: &Daemon, notes: &[Note], said: &str) -> Result<String, String>
             .unwrap_or_default();
         if let Some(message) = messages
             .into_iter()
-            .find(|message| fold(&message.body).contains(&said))
+            .find(|message| folded(&message.body).contains(&said))
         {
             return Ok(message.id);
         }
