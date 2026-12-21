@@ -1081,3 +1081,121 @@ fn a_quick_click_on_quote_with_reduced_motion_puts_it_in_the_composer(cx: &mut T
     assert_eq!(quotes.len(), 1, "a chip in the composer");
 }
 
+/// A press and its release at `at`, the `count`th of a sequence of clicks.
+fn click_at(at: gpui_kit::Point<gpui_kit::Pixels>, count: usize, cx: &mut VisualTestContext) {
+    let none = Modifiers::default();
+    cx.simulate_event(gpui_kit::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: none,
+        click_count: count,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui_kit::MouseUpEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: none,
+        click_count: count,
+    });
+}
+
+#[gpui_kit::test]
+fn a_press_on_quote_in_the_frame_after_the_release_takes_the_quote(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    let at = row(&page, cx, is_reply).unwrap();
+    let region = cx.update(|window, _| window.find(format!("row-{at}-text-region")).bounds());
+    let none = Modifiers::default();
+    let pressed = point(region.origin.x + px(20.), region.origin.y + px(8.));
+    let released = point(region.origin.x + px(260.), pressed.y);
+    cx.simulate_mouse_move(pressed, None, none);
+    settle(cx);
+    cx.simulate_mouse_down(pressed, MouseButton::Left, none);
+    for step in 1..=10 {
+        let to = pressed + (released - pressed) * (step as f32 / 10.);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        settle(cx);
+    }
+    cx.simulate_mouse_up(released, MouseButton::Left, none);
+    // The frame right after the release: Quote only starts to fade in.
+    cx.executor().advance_clock(Duration::from_millis(8));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let shown = seen(QUOTE_ID).expect("Quote is drawn");
+    assert!(shown < 1.0, "it is only appearing: {shown}");
+    let button = cx.update(|window, _| window.find(format!("{QUOTE_ID}-button")).bounds());
+    assert!(
+        button.bottom() <= released.y,
+        "within the pointer's reach, above it"
+    );
+    // Near its top, the last of it a pointer coming up from the selection reaches.
+    let target = point(button.center().x, button.top() + px(2.));
+    cx.simulate_mouse_move(target, None, none);
+    cx.simulate_mouse_down(target, MouseButton::Left, none);
+    cx.simulate_mouse_up(target, MouseButton::Left, none);
+    settle(cx);
+    let quotes = quoted(&reply_of(&shell, &lead, cx), cx);
+    assert_eq!(quotes.len(), 1, "the quote is taken");
+    assert!(REPLY.contains(&quotes[0].text), "{:?}", quotes[0].text);
+}
+
+#[gpui_kit::test]
+fn a_double_then_triple_click_selects_the_sentence_and_quote_takes_it_whole(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    let at = row(&page, cx, is_reply).unwrap();
+    let region = cx.update(|window, _| window.find(format!("row-{at}-text-region")).bounds());
+    let word = point(region.origin.x + px(60.), region.origin.y + px(8.));
+    cx.simulate_mouse_move(word, None, Modifiers::default());
+    settle(cx);
+
+    // A double click selects a word, and Quote stands by it.
+    click_at(word, 1, cx);
+    click_at(word, 2, cx);
+    settle(cx);
+    let selected = page.read_with(cx, |page, cx| {
+        page.conversation().read(cx).selected_passage(cx)
+    });
+    let word_selected = selected.map(|(_, text)| text).unwrap_or_default();
+    assert!(
+        !word_selected.contains(' ') && REPLY.contains(word_selected.as_str()),
+        "a word: {word_selected:?}"
+    );
+    assert_eq!(seen(QUOTE_ID), Some(1.0), "Quote stands by the word");
+
+    // The third click of the same sequence selects the sentence, and keeps Quote.
+    cx.simulate_event(gpui_kit::MouseDownEvent {
+        button: MouseButton::Left,
+        position: word,
+        modifiers: Modifiers::default(),
+        click_count: 3,
+        first_mouse: false,
+    });
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(
+        seen(QUOTE_ID),
+        Some(1.0),
+        "Quote stays while the sequence goes on"
+    );
+    cx.simulate_event(gpui_kit::MouseUpEvent {
+        button: MouseButton::Left,
+        position: word,
+        modifiers: Modifiers::default(),
+        click_count: 3,
+    });
+    settle(cx);
+    assert_eq!(seen(QUOTE_ID), Some(1.0), "Quote stands for the sentence");
+
+    cx.update(|window, cx| window.click(format!("{QUOTE_ID}-button"), cx));
+    settle(cx);
+    let quotes = quoted(&reply_of(&shell, &lead, cx), cx);
+    assert_eq!(
+        quotes.iter().map(|q| q.text.as_str()).collect::<Vec<_>>(),
+        [REPLY],
+        "the whole sentence"
+    );
+}

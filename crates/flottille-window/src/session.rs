@@ -2095,13 +2095,18 @@ impl SessionPage {
         }
     }
 
-    /// A press in the conversation: Quote, if it stood by a selection, goes.
+    /// A press in the conversation: Quote, if it stood by a selection, goes, unless the press goes
+    /// on a sequence of clicks (a triple click after the double click that selected a word): the
+    /// selection grows, and Quote stays for it until the press is released (#2122).
     fn selection_begun(
         &mut self,
-        _: &gpui_kit::MouseDownEvent,
+        event: &gpui_kit::MouseDownEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.click_count > 1 {
+            return;
+        }
         if self.quote_at.take().is_some() {
             cx.notify();
         }
