@@ -14,7 +14,7 @@ use url::Url;
 use crate::daemon::Daemon;
 use crate::gate::Verdict;
 use crate::mcp::{Grant, Outcome, arguments};
-use crate::place::Place;
+use crate::place::{Place, Resolved};
 
 /// The action's name in `web`.
 pub const ACTION: &str = "show_link";
@@ -38,10 +38,11 @@ pub fn is(args: &Value) -> bool {
     args["action"] == ACTION
 }
 
-/// What is shown, checked: an address, or a file or a folder the agent may read.
+/// What is shown: an address, checked, or a path, which is checked where it leads only once the
+/// gate let its read through ([`checked`]).
 enum Link {
     Url { url: Url, host: String },
-    Path(Found),
+    Path(String),
 }
 
 fn refuse(why: impl std::fmt::Display) -> String {
@@ -49,7 +50,7 @@ fn refuse(why: impl std::fmt::Display) -> String {
 }
 
 /// The link and its title, or the refusal saying why and what to give instead.
-fn asked(place: &Place, args: &Value) -> Result<(Link, Option<String>), String> {
+fn asked(args: &Value) -> Result<(Link, Option<String>), String> {
     let args: Arguments = match arguments("web", args.clone()) {
         Ok(args) => args,
         Err(Outcome::Invalid(why)) => return Err(why),
@@ -69,7 +70,7 @@ fn asked(place: &Place, args: &Value) -> Result<(Link, Option<String>), String> 
     }
     let link = match (args.url, args.path) {
         (Some(url), None) => address(&url)?,
-        (None, Some(path)) => Link::Path(found(place, &path).map_err(refuse)?),
+        (None, Some(path)) if !path.trim().is_empty() => Link::Path(path),
         _ => {
             return Err(refuse(
                 "web show_link takes a url (http or https) or a path, one of them",
@@ -145,20 +146,24 @@ struct Found {
     size: Option<u64>,
 }
 
-/// The file or the folder `named` leads to from the agent's folder, every link and `..`
-/// followed, wherever it lies, or why it is none: a regular file (a document or a program) or a
-/// folder, never a device, a fifo or a socket. Where it lies is for the gate to judge
-/// ([`may_show`]).
-fn found(place: &Place, named: &str) -> Result<Found, String> {
+/// What `resolved` leads to, where it is now, or why it is none: a regular file (a document or a
+/// program) or a folder, never a device, a fifo or a socket, which is looked at and never opened.
+/// A macOS `.app`, a folder `open` launches, is a program.
+fn found(resolved: Resolved) -> Result<Found, String> {
     use std::os::unix::fs::MetadataExt as _;
-    let resolved = place.resolve(&place.root, named);
     let not_a_file = || format!("{}: it is not a file", resolved.shown);
     if resolved.unfollowed.is_some() {
         return Err(not_a_file());
     }
     let meta = std::fs::symlink_metadata(&resolved.path).map_err(|_| not_a_file())?;
     let (what, meta) = if meta.is_dir() {
-        (What::Folder, meta)
+        let what = match shown::runs_by_name(&resolved.path) {
+            Some(_) => What::Program,
+            None => What::Folder,
+        };
+        (what, meta)
+    } else if !meta.file_type().is_file() {
+        return Err(not_a_file());
     } else {
         let file = shown::open_regular(&resolved.path)
             .map_err(|why| format!("{}: {why}", resolved.shown))?;
@@ -170,7 +175,7 @@ fn found(place: &Place, named: &str) -> Result<Found, String> {
         (what, meta)
     };
     Ok(Found {
-        size: (what != What::Folder).then_some(meta.len()),
+        size: meta.is_file().then_some(meta.len()),
         identity: (meta.dev(), meta.ino()),
         real: resolved.path,
         shown: resolved.shown,
@@ -179,80 +184,70 @@ fn found(place: &Place, named: &str) -> Result<Found, String> {
     })
 }
 
-/// The folders whose files and folders an agent shows as it reads them, with no word asked: its
-/// own folder, its project's and every workspace of it, and for a bot every project of its scope
-/// with its workspaces (`docs/tools.md`, "Showing a link").
-fn roots(daemon: &Daemon, grant: &Grant) -> Vec<PathBuf> {
-    let mut projects = vec![grant.place.project.clone()];
-    projects.extend(crate::bots::covered(daemon, &grant.agent));
-    let mut roots = vec![grant.place.root.clone()];
-    for name in projects {
-        if let Ok(project) = crate::projects::load_project(daemon, &name) {
-            roots.push(project.folder.clone());
-        }
-        let workspaces = daemon
-            .read(|store| store.workspaces(Some(&name)))
-            .unwrap_or_default();
-        roots.extend(workspaces.into_iter().map(|workspace| workspace.folder));
-    }
-    roots.dedup();
-    roots
-}
-
-/// The root of `roots` that `path` lies in, as written or where it really leads.
-fn root_of<'a>(roots: &'a [PathBuf], path: &Path) -> Option<&'a PathBuf> {
-    roots.iter().find(|root| {
-        path.starts_with(root)
-            || std::fs::canonicalize(root).is_ok_and(|real| path.starts_with(real))
-    })
-}
-
-/// The gate's word on showing what `named` leads to: inside [`roots`], nothing is asked; anywhere
-/// else, it is judged as the agent's read of it would be (a card in Ask, the judge in Auto,
-/// through in Full), never refused for where it lies.
-fn may_show(
+/// The file or the folder `named` leads to, decided as `fs_read` decides the path it opens
+/// (`files::read_path`): where it leads now, refused in every mode where a read is (a login,
+/// Flottille's keys), and, once the user or the judge let it through (`approved`), refused when it
+/// changed since. Then what it is ([`found`]).
+fn checked(
     daemon: &Daemon,
     grant: &Grant,
-    roots: &[PathBuf],
+    approved: Option<crate::gate::Class>,
     named: &str,
-    found: &Found,
-) -> Verdict {
-    if root_of(roots, &found.real).is_some() {
-        return Verdict::Allow;
-    }
-    crate::mcp::read_verdict(daemon, grant, named)
+) -> Result<Found, String> {
+    let cx = crate::files::Context {
+        daemon,
+        agent: &grant.agent,
+        place: &grant.place,
+        approved,
+        call: None,
+        epoch: grant.epoch,
+    };
+    let resolved = cx.read_path(named).map_err(|outcome| match outcome {
+        Outcome::Refused(why) | Outcome::Invalid(why) | Outcome::Failed(why) => why,
+        _ => format!("{named}: it cannot be shown"),
+    })?;
+    found(resolved)
 }
 
-/// The gate's verdict: a link that fails its checks is refused in every mode; an address, and a
-/// path the agent may read without a word, pass in every mode; any other path is judged as its
-/// read.
+/// The gate's verdict: a link that fails its own checks is refused in every mode, an address
+/// passes in every mode, and a path is judged exactly as the agent's read of it (`fs_read`, its
+/// exceptions lifted): refused, passed or held as that read would be, wherever it lies.
 pub fn verdict(daemon: &Daemon, grant: &Grant, args: &Value) -> Verdict {
-    match asked(&grant.place, args) {
-        Ok((Link::Path(found), _)) => {
-            let named = args["path"].as_str().unwrap_or_default();
-            may_show(daemon, grant, &roots(daemon, grant), named, &found)
-        }
+    match asked(args) {
+        Ok((Link::Path(named), _)) => crate::mcp::read_verdict(daemon, grant, &named),
         Ok(_) => Verdict::Allow,
         Err(why) => Verdict::Deny(why),
     }
 }
 
-/// Says the link in an event; the user opens it, or not.
-pub fn show(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
-    let (link, title) = match asked(&grant.place, &args) {
+/// Says the link in an event; the user opens it, or not. A path is checked where it leads now,
+/// as the read the gate let through (`approved`).
+pub fn show(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    args: Value,
+    approved: Option<crate::gate::Class>,
+) -> Outcome {
+    let (link, title) = match asked(&args) {
         Ok(asked) => asked,
         Err(why) => return Outcome::Refused(why),
     };
     let env = std::env::vars_os().collect();
     let title = title.map(|title| secrets::mask_also(&title, &env, &grant.place.secret_values()));
     let mut opened = "They open it with a click; nothing opened by itself.";
-    let (named, data) = match &link {
+    let (named, data) = match link {
         Link::Url { url, host } => (
             title.clone().unwrap_or_else(|| host.clone()),
             json!({"agent": grant.agent, "kind": "url", "target": url.as_str(),
                 "title": title, "host": host}),
         ),
-        Link::Path(found) => {
+        Link::Path(named) => {
+            let found = match checked(daemon, grant, approved, &named) {
+                Ok(found) => found,
+                // The read's own refusal says it whole; what the path is not, ours.
+                Err(why) if why.starts_with("refused: ") => return Outcome::Refused(why),
+                Err(why) => return Outcome::Refused(refuse(why)),
+            };
             // What a machine serving it later tells the file shown from another at the same path.
             let (dev, ino) = found.identity;
             let kind = match found.what {
@@ -266,7 +261,7 @@ pub fn show(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
                 opened = "It is a program: a click opens its folder with it selected, and never \
                     runs it; nothing opened by itself.";
             }
-            (title.clone().unwrap_or_else(|| found.shown.clone()), data)
+            (title.clone().unwrap_or(found.shown), data)
         }
     };
     let said = daemon.write(|store| {
@@ -431,8 +426,7 @@ pub const MOST_PATHS: usize = 50;
 
 /// The data of the events that say the paths of files a message `agent` ended with `text` writes
 /// (`docs/tools.md`, "A path in the message"): each path that leads to a file or a folder the
-/// agent may show without a word (`may_show`, as `show_link` checks it, a word of the gate passing
-/// only in Full) is said once with every way it was written; a program is said to open its
+/// agent may show without a word (`path_of`) is said once with every way it was written; a program is said to open its
 /// folder. A path written alone that leads nowhere, or where the agent may not show it, is not
 /// said: it stays text. A Markdown link to a path is always said, with why it does not open when
 /// it does not. It reads the disk: run it off the async workers.
@@ -450,7 +444,7 @@ pub fn paths(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
         return Vec::new();
     };
     let full = crate::judge::mode(daemon, agent) == flottille_core::agent::GateMode::Full;
-    let roots = roots(daemon, &grant);
+    let roots = message_roots(daemon, &grant);
     let file_of = |data: &Value| data["dev"].as_u64().zip(data["ino"].as_u64());
     let mut said: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -483,8 +477,32 @@ pub fn paths(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
     said
 }
 
-/// The file or the folder `named` leads to, checked as `show_link` checks it, the gate's word on
-/// a path outside [`roots`] passing only in Full; why not, otherwise.
+/// The folders a path written in a message may lead into with no word of the gate, as #1932 set
+/// them: the session's own folder, its project's, and every workspace of the project, each as
+/// written and where it really leads, read once for the whole message.
+fn message_roots(daemon: &Daemon, grant: &Grant) -> Vec<PathBuf> {
+    let mut roots = vec![grant.place.root.clone()];
+    if let Ok(project) = crate::projects::load_project(daemon, &grant.place.project) {
+        roots.push(project.folder.clone());
+    }
+    let workspaces = daemon
+        .read(|store| store.workspaces(Some(&grant.place.project)))
+        .unwrap_or_default();
+    roots.extend(workspaces.into_iter().map(|workspace| workspace.folder));
+    let real: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .collect();
+    roots.extend(real);
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+/// The file or the folder `named` leads to, or why not. What a read refuses in every mode (a
+/// login, Flottille's keys) is refused; inside [`message_roots`] it is said; anywhere else it is
+/// judged as its read (`show_link`'s rule), and what the gate would ask passes only in Full, since
+/// a message asks nobody. Where it leads is looked at only once that is settled.
 fn path_of(
     daemon: &Daemon,
     grant: &Grant,
@@ -492,33 +510,43 @@ fn path_of(
     full: bool,
     named: &str,
 ) -> Result<Value, String> {
-    let found = found(&grant.place, named)?;
+    let resolved = grant.place.resolve(&grant.place.root, named);
+    if let Some(why) = crate::gate::forbidden(
+        &own_folders(daemon),
+        grant.place.home.as_deref(),
+        &resolved,
+        false,
+    ) {
+        return Err(why);
+    }
+    let within = |path: &Path| roots.iter().find(|root| path.starts_with(root));
+    if resolved.unfollowed.is_some() || within(&resolved.path).is_none() {
+        match crate::mcp::read_verdict(daemon, grant, named) {
+            Verdict::Allow => {}
+            Verdict::Ask(_) if full => {}
+            Verdict::Deny(why) => return Err(why),
+            Verdict::Ask(_) => {
+                return Err(format!(
+                    "{} is outside what this agent may show",
+                    resolved.shown
+                ));
+            }
+        }
+    }
+    let found = found(resolved)?;
     // A file of secrets, or anything of a repository's own folder, is never offered: as
     // written, and where it really leads.
-    let within = |path: &Path| match root_of(roots, path) {
-        Some(root) => path
-            .strip_prefix(root)
-            .or_else(|_| path.strip_prefix(std::fs::canonicalize(root).unwrap_or_default()))
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|_| path.to_path_buf()),
-        None => path.to_path_buf(),
+    let relative = |path: &Path| {
+        within(path)
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path)
+            .to_path_buf()
     };
-    if kept_back(&within(&found.written)) || kept_back(&within(&found.real)) {
+    if kept_back(&relative(&found.written)) || kept_back(&relative(&found.real)) {
         return Err(format!(
             "{} is a file of secrets or of a repository's own folder, which is never shown",
             found.shown
         ));
-    }
-    match may_show(daemon, grant, roots, named, &found) {
-        Verdict::Allow => {}
-        Verdict::Ask(_) if full => {}
-        Verdict::Deny(why) => return Err(why),
-        Verdict::Ask(_) => {
-            return Err(format!(
-                "{} is outside what this agent may show",
-                found.shown
-            ));
-        }
     }
     let (dev, ino) = found.identity;
     let mut data = json!({"kind": if found.what == What::Folder { "folder" } else { "file" },
@@ -530,6 +558,17 @@ fn path_of(
         data["program"] = true.into();
     }
     Ok(data)
+}
+
+/// Flottille's own folders, the data folder first: what `gate::forbidden` keeps from every read.
+fn own_folders(daemon: &Daemon) -> [PathBuf; 4] {
+    let paths = &daemon.paths;
+    [
+        paths.data.clone(),
+        paths.config.clone(),
+        paths.state.clone(),
+        paths.runtime.clone(),
+    ]
 }
 
 /// Whether `path` goes through a `.git` folder or names a file of secrets (`.env`, `.env.*`):
@@ -658,14 +697,19 @@ pub async fn serve_file(
             "{target} is a file of secrets or of a repository's own folder, which is never served"
         )));
     }
-    // A path written in a message names a document of any kind, opened as it is.
+    // What a read refuses in every mode (a login, Flottille's keys) is never served, checked
+    // where the path leads now.
+    if let Some(why) = never_served(daemon, &agent, &target) {
+        return Err(Failure::refused(why));
+    }
+    // A file shown by `show_link` or written in a message is a document of any kind, opened as it
+    // is; a picture written in a message is a picture.
     let mime = match media_type(&target) {
         Some(mime) => mime,
-        None if event.name == PATH_SHOWN => "application/octet-stream",
+        None if event.name != PICTURE_SHOWN => "application/octet-stream",
         None => {
             return Err(Failure::refused(format!(
-                "{target} is no picture or video: only a picture or a video a session showed, \
-                 or a file of its place written in its message, is served"
+                "{target} is no picture: only a picture is served for a picture of a message"
             )));
         }
     };
@@ -693,6 +737,27 @@ pub async fn serve_file(
     use base64::Engine as _;
     Ok(json!({"mime": mime, "size": size, "offset": offset,
         "data": base64::engine::general_purpose::STANDARD.encode(&bytes)}))
+}
+
+/// Why a read by `agent` of `target` is refused in every mode, where it leads now (`gate::forbidden`):
+/// what `agent.file` never serves, whatever the event says.
+fn never_served(daemon: &Daemon, agent: &str, target: &str) -> Option<String> {
+    let place = daemon
+        .read(|store| store.agent(agent))
+        .ok()
+        .flatten()
+        .and_then(|agent| crate::mcp::grant_of(daemon, &agent).ok())
+        .map(|grant| grant.place);
+    let Some(place) = place else {
+        return Some(format!("{agent} is gone: nothing of it is served"));
+    };
+    let resolved = place.at(Path::new(target));
+    crate::gate::forbidden(
+        &own_folders(daemon),
+        place.home.as_deref(),
+        &resolved,
+        false,
+    )
 }
 
 /// At most `length` bytes of the file at `target` from `offset`, and its size; why not, otherwise.

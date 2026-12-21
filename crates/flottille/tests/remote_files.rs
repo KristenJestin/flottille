@@ -269,9 +269,9 @@ fn a_machine_serves_no_file_its_session_did_not_show() {
     );
     // The file another session showed is not this one's.
     refused(json!({"agent": other, "shown": shot}), "another session's");
-    // A file shown that is no picture or video.
-    let why = refused(json!({"agent": agent, "shown": notes}), "a document");
-    assert!(why.contains("picture or a video"), "{why}");
+    // A document shown is served as any file shown is: the card opens it on another machine.
+    let answer = ask(&pc, json!({"agent": agent, "shown": notes}));
+    assert_eq!(bytes_of(&answer), b"# notes\n", "{answer}");
 
     // The file shown, put back as a link to another one: not followed.
     std::fs::remove_file(place.join("shot.png")).unwrap();

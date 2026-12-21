@@ -458,12 +458,22 @@ fn bot(user: &User, mode: &str) -> (String, Mcp) {
 }
 
 #[test]
-fn a_bot_shows_a_file_of_a_project_of_its_scope() {
+fn a_bot_s_file_of_its_scope_is_judged_as_its_read_and_shown_in_full() {
     let user = user();
     let site = project(&user, "site");
     let (bot, mcp) = bot(&user, "ask");
     let mock_up = site.join("design/mock-up.html");
 
+    // In Ask, its read of another project's file is the user's to allow: so is showing it.
+    let answer = mcp.call("web", json!({"action": "show_link", "path": mock_up}));
+    assert!(
+        answer.text.starts_with("Waiting for the user's approval"),
+        "{}",
+        answer.text
+    );
+    assert!(shown(&user, &bot).is_empty());
+
+    set_mode(&user, &bot, "full");
     done(mcp.call(
         "web",
         json!({"action": "show_link", "path": mock_up, "title": "Mock-up"}),
@@ -479,8 +489,6 @@ fn a_bot_shows_a_file_of_a_project_of_its_scope() {
     assert_eq!(events[0]["data"]["kind"], "file");
     assert_eq!(events[0]["data"]["target"], real.display().to_string());
     assert_eq!(events[1]["data"]["kind"], "folder");
-    let requests = user.call("approval.list", json!({})).unwrap();
-    assert_eq!(requests["requests"].as_array().map_or(0, Vec::len), 0);
 }
 
 #[test]
@@ -501,4 +509,154 @@ fn a_bot_s_path_outside_its_scope_is_judged_as_its_read_would_be() {
         answer.text
     );
     assert!(shown(&user, &bot).is_empty());
+}
+
+/// The request `answer` says the call is held by: its number.
+fn held(answer: &Answer) -> u64 {
+    assert!(!answer.error, "{}", answer.text);
+    answer
+        .text
+        .strip_prefix("Waiting for the user's approval, request #")
+        .and_then(|rest| rest.split_once('.'))
+        .map(|(number, _)| number.parse().unwrap())
+        .unwrap_or_else(|| panic!("not held: {}", answer.text))
+}
+
+/// A login of the user's home: an SSH key.
+fn a_key(user: &User) -> std::path::PathBuf {
+    let ssh = user.path("home/.ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    std::fs::write(ssh.join("id_ed25519"), "PRIVATE KEY\n").unwrap();
+    ssh.join("id_ed25519")
+}
+
+#[test]
+fn a_project_s_npmrc_is_refused_as_its_read_is_even_in_full() {
+    let user = user();
+    let (agent, mcp) = session(&user);
+    set_mode(&user, &agent, "full");
+    std::fs::write(user.path("work/app/.npmrc"), "//registry/:_authToken=abc\n").unwrap();
+
+    let why = refused(mcp.call("web", json!({"action": "show_link", "path": ".npmrc"})));
+
+    assert!(why.contains("login"), "{why}");
+    assert!(shown(&user, &agent).is_empty());
+}
+
+#[test]
+fn a_project_s_env_is_held_as_its_read_is() {
+    let user = user();
+    let (agent, mcp) = session(&user);
+    set_mode(&user, &agent, "auto");
+    std::fs::write(user.path("work/app/.env"), "TOKEN=abc\n").unwrap();
+
+    held(&mcp.call("web", json!({"action": "show_link", "path": ".env"})));
+
+    assert!(shown(&user, &agent).is_empty());
+}
+
+#[test]
+fn a_key_through_a_symlink_is_refused() {
+    let user = user();
+    let (agent, mcp) = session(&user);
+    set_mode(&user, &agent, "full");
+    let key = a_key(&user);
+    std::os::unix::fs::symlink(&key, user.path("work/app/notes.txt")).unwrap();
+
+    let why = refused(mcp.call("web", json!({"action": "show_link", "path": "notes.txt"})));
+
+    assert!(why.contains("login"), "{why}");
+    assert!(shown(&user, &agent).is_empty());
+}
+
+#[test]
+fn a_symlink_moved_after_the_approval_is_refused_where_it_leads_now() {
+    let user = user();
+    let (agent, mcp) = session(&user);
+    set_mode(&user, &agent, "ask");
+    let shared = user.path("work/shared.md");
+    std::fs::write(&shared, "shared\n").unwrap();
+    let link = user.path("work/app/shared.md");
+    std::os::unix::fs::symlink(&shared, &link).unwrap();
+    let asked = held(&mcp.call("web", json!({"action": "show_link", "path": "shared.md"})));
+
+    // While the card waits, the link is made to lead to a key.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(a_key(&user), &link).unwrap();
+    user.call("approval.approve", json!({"number": asked}))
+        .unwrap();
+
+    // The answer the agent is given once the user allowed it.
+    let store = || {
+        flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+    };
+    let id = format!("approval-{asked}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let said = loop {
+        if let Some(delivery) = store().delivery(&id).unwrap() {
+            break delivery.body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no answer was delivered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(said.contains("login"), "{said}");
+    assert!(!said.contains("PRIVATE KEY"), "{said}");
+    assert!(shown(&user, &agent).is_empty());
+}
+
+#[test]
+fn a_bot_whose_scope_is_the_home_folder_shows_no_login() {
+    let user = user();
+    let home = user.path("home");
+    user.git_init(&home);
+    std::fs::write(home.join("README.md"), "home\n").unwrap();
+    user.git(&home, &["add", "README.md"]);
+    user.git(&home, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": home, "name": "site"}))
+        .unwrap();
+    std::fs::write(home.join(".npmrc"), "//registry/:_authToken=abc\n").unwrap();
+    a_key(&user);
+    let (bot, mcp) = bot(&user, "full");
+
+    for path in [home.join(".npmrc"), home.join(".ssh/id_ed25519")] {
+        let why = refused(mcp.call("web", json!({"action": "show_link", "path": path})));
+        assert!(why.contains("login"), "{}: {why}", path.display());
+    }
+    assert!(shown(&user, &bot).is_empty());
+}
+
+#[test]
+fn a_path_outside_the_place_is_held_in_auto() {
+    let user = user();
+    let (agent, mcp) = session(&user);
+    set_mode(&user, &agent, "auto");
+    std::fs::write(user.path("work/brief.md"), "brief\n").unwrap();
+
+    let answer = mcp.call("web", json!({"action": "show_link", "path": "../brief.md"}));
+
+    // Judged as its read: never refused for where it lies, never shown before a word.
+    assert!(!answer.error, "{}", answer.text);
+    assert!(answer.text.starts_with("Waiting for"), "{}", answer.text);
+    assert!(shown(&user, &agent).is_empty());
+}
+
+#[test]
+fn a_missing_path_outside_the_place_says_nothing_of_it_before_the_gate() {
+    let user = user();
+    let (agent, mcp) = session(&user);
+    set_mode(&user, &agent, "ask");
+
+    // Whether it exists is not said before the user lets its read through.
+    let answer = mcp.call(
+        "web",
+        json!({"action": "show_link", "path": "../nothing-here.md"}),
+    );
+
+    held(&answer);
+    assert!(!answer.text.contains("not a file"), "{}", answer.text);
+    assert!(shown(&user, &agent).is_empty());
 }

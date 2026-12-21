@@ -43,7 +43,7 @@ pub fn written(text: &str) -> Vec<Written> {
         match node {
             Node::Link(link) => {
                 if let Some(range) = span
-                    && let Some((path, line)) = named(link.url.trim())
+                    && let Some((path, line)) = destination(link.url.trim())
                 {
                     let label = match (link.children.first(), link.children.last()) {
                         (Some(first), Some(last)) => first
@@ -180,6 +180,31 @@ fn named(token: &str) -> Option<(String, Option<u32>)> {
         None => path.starts_with('/') && !path.starts_with("//") && path.len() > 1,
     };
     named.then_some((path, line))
+}
+
+/// The path a Markdown link's destination names and its line: an address's `%xx` decoded, as a
+/// link's destination is written (`/w/my%20notes.md`), and a `#L12` (or `#L12-L20`, `#L12C3`)
+/// after it taken as its line, no part of the name.
+fn destination(url: &str) -> Option<(String, Option<u32>)> {
+    let (url, fragment_line) = match url.rsplit_once("#L") {
+        Some((before, fragment))
+            if fragment.starts_with(|c: char| c.is_ascii_digit())
+                && fragment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-') =>
+        {
+            let digits: String = fragment.chars().take_while(char::is_ascii_digit).collect();
+            (before, digits.parse().ok())
+        }
+        _ => (url, None),
+    };
+    let decoded = match url.starts_with("file://") {
+        // An address is decoded by `named`.
+        true => url.to_owned(),
+        false => decoded(url).unwrap_or_else(|| url.to_owned()),
+    };
+    let (path, line) = named(&decoded)?;
+    Some((path, line.or(fragment_line)))
 }
 
 /// A path and the line it ends with (`:12`, or `:12:3` with its column), when it says one.

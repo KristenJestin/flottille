@@ -4947,7 +4947,7 @@ async fn performed_once(
     call: Option<&str>,
 ) -> Outcome {
     match tool {
-        "web" if crate::show::is(&args) => crate::show::show(daemon, grant, args),
+        "web" if crate::show::is(&args) => crate::show::show(daemon, grant, args, approved),
         "web" => crate::web::web(daemon, grant, args).await,
         "services" if crate::findings::is(&args) => crate::findings::tool(daemon, grant, args),
         "services" => crate::services::tool(daemon, grant, args, first).await,

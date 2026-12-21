@@ -78,6 +78,11 @@ pub fn program(meta: &std::fs::Metadata, path: &Path) -> Option<String> {
             return Some("it is executable, and opening it would run it".into());
         }
     }
+    runs_by_name(path)
+}
+
+/// Why `path` is one a desktop runs or installs by its extension alone; `None` otherwise.
+pub fn runs_by_name(path: &Path) -> Option<String> {
     let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase());
     extension
         .filter(|e| RUN_EXTENSIONS.contains(&e.as_str()))
@@ -136,7 +141,11 @@ pub fn opening(target: &str) -> Result<Opening, String> {
     let path = Path::new(target);
     let meta = std::fs::symlink_metadata(path).map_err(|_| "it is not a file".to_owned())?;
     if meta.is_dir() {
-        return Ok(Opening::Folder);
+        // A macOS `.app` is a folder `open` launches: a program.
+        return Ok(match runs_by_name(path) {
+            Some(why) => Opening::Reveal(why),
+            None => Opening::Folder,
+        });
     }
     if !meta.file_type().is_file() {
         return Err("it is not a file".into());
@@ -233,11 +242,15 @@ mod opening {
         std::fs::write(at("tool"), "x").unwrap();
         std::fs::set_permissions(at("tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::create_dir(at("docs")).unwrap();
+        std::fs::create_dir(at("Tool.app")).unwrap();
         symlink(at("report.html"), at("linked.html")).unwrap();
 
         assert_eq!(opening(&at("report.html")), Ok(Opening::Open));
         assert_eq!(opening("https://example.org"), Ok(Opening::Open));
         assert_eq!(opening(&at("docs")), Ok(Opening::Folder));
+        assert!(
+            matches!(opening(&at("Tool.app")), Ok(Opening::Reveal(why)) if why.contains(".app"))
+        );
         assert!(
             matches!(opening(&at("build.sh")), Ok(Opening::Reveal(why)) if why.contains(".sh"))
         );
