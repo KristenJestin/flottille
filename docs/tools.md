@@ -2455,9 +2455,11 @@ project `project` names), a session that ended and an empty text.
   and one that holds what the masking takes for a secret is base.
 - **No call waits**: the caller is answered at once; the text reaches the other session as a
   delivery, `session`, urgent (on its next tool result in a turn, a new turn otherwise), under a
-  line naming the sender (`agent 0123456789ab wrote to this session:`; a bot by its name, `"Ada"
-  (agent 0123456789ab) wrote to this session:`, to any session it writes to): it is an agent's
-  words, never the user's. Its answer, a `session_send` the other way, comes back the same way.
+  line naming the sender as a session (`the session "Login" (agent 0123456789ab) wrote to this
+  session:`, `the session (agent 0123456789ab) wrote to this session:` when it has no title), a
+  bot by its name alone (`Ada wrote to this session:`, to any session it writes to, told once to
+  a session that does not work for it that `Ada is the user's bot: it manages work for them`,
+  `docs/bots.md`): it is an agent's words, never the user's. Its answer, a `session_send` the other way, comes back the same way.
 - **No endless back and forth.** When the two agents of a following (a pilot and its led session) write to each other fifty times
   (`session_send`, from either, each with the turn it causes) with no message of the user's in
   either session, the following pauses: no more wakes, and a `session_send` between the two is

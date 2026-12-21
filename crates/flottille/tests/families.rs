@@ -5291,7 +5291,9 @@ fn session_send_from_the_starter_reaches_the_session_labelled_and_its_answer_com
     });
     let body = delivered(&user, &session, "session").remove(0);
     assert!(
-        body.starts_with(&format!("agent {lead} wrote to this session:")),
+        body.starts_with(&format!(
+            "the session (agent {lead}) wrote to this session:"
+        )),
         "{body}"
     );
     assert!(body.contains("Also cover the logout."), "{body}");
@@ -5316,7 +5318,7 @@ fn session_send_from_the_starter_reaches_the_session_labelled_and_its_answer_com
     let body = delivered(&user, &lead, "session").remove(0);
     assert!(
         body.starts_with(&format!(
-            "\"Login\" (agent {session}) wrote to this session:"
+            "the session \"Login\" (agent {session}) wrote to this session:"
         )),
         "{body}"
     );

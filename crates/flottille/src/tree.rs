@@ -107,17 +107,42 @@ pub fn named(agent: &Agent) -> String {
     }
 }
 
-/// How a session hears of an agent that writes to it or started it: a bot by its name, which the
-/// window shows as the sender (`"Ada" (agent 3d6a4748503a)`), any other agent as [`named`].
+/// How a session hears of an agent that writes to it or started it: a bot by its name alone, as
+/// one names a colleague (`Ada`), never by an id (#2113); any other agent as [`named`].
 pub fn sender_named(daemon: &Daemon, agent: &Agent) -> String {
-    if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
-        return format!("\"{}\" (agent {})", bot.name, agent.id);
+    crate::bot_sessions::bot_named(daemon, &agent.id).unwrap_or_else(|| named(agent))
+}
+
+/// What follows a bot's name in the line that tells a session, once, who the bot is.
+pub const BOT_IS: &str = " is the user's bot:";
+
+/// How a session hears of a session that writes to it: as a session, so that it never takes it
+/// for the user or for a bot (`the session "Login" (agent …)`, `the session (agent …)`).
+fn session_named(agent: &Agent) -> String {
+    let named = named(agent);
+    match named.starts_with('"') {
+        true => format!("the session {named}"),
+        false => format!("the session ({named})"),
     }
-    if let Some((name, machine)) = crate::link::bot_stood_in(daemon, &agent.id) {
-        let (id, _) = agent.id.split_once('@').unwrap_or((&agent.id, ""));
-        return format!("\"{name}\" (agent {id} of {machine})");
+}
+
+/// The line a session that does not work for the bot `name` (`writer`) gets under the bot's first
+/// message to it: who the bot is, so that it says "Ada sent me…", not "the session Ada".
+fn who_the_bot_is(daemon: &Daemon, session: &Agent, writer: &str, name: &str) -> String {
+    if session.led && session.launched_by.as_deref() == Some(writer) {
+        return String::new();
     }
-    named(agent)
+    let prefix = format!("session-{writer}-");
+    let told = daemon
+        .read(|store| store.last_deliveries_of(&session.id, "session", 10_000))
+        .is_ok_and(|written| written.iter().any(|d| d.id.starts_with(&prefix)));
+    match told {
+        true => String::new(),
+        false => format!(
+            "\n\n{name}{BOT_IS} it manages work for them. What only the user can decide still \
+             goes to the user."
+        ),
+    }
 }
 
 /// One of the caller's children, or the refusal.
@@ -924,17 +949,14 @@ pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
         }
         // Led from there, it is told where its questions go as a session led here is; the off case
         // stays inside that paragraph, which the window cuts whole.
-        // A bot of there is named as that machine lists it.
+        // A bot of there is named as that machine lists it, by its name alone as one here is.
         let bot = agent
             .launched_by
             .as_deref()
             .and_then(|pilot| crate::link::bot_stood_in(daemon, pilot))
             .map(|(name, _)| name);
         let (who, leads) = match &bot {
-            Some(name) => (
-                format!("\"{name}\" (agent {caller} of {machine})"),
-                format!("the bot {name}"),
-            ),
+            Some(name) => (name.clone(), format!("the bot {name}")),
             None => (
                 format!("agent {caller} of {machine}"),
                 format!("agent {caller} of {machine}"),
@@ -1320,17 +1342,20 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
              again."
         )));
     }
+    let (from, who) = match crate::bot_sessions::bot_named(daemon, &caller.id) {
+        Some(name) => {
+            let who = who_the_bot_is(daemon, &session, &caller.id, &name);
+            (name, who)
+        }
+        None => (session_named(caller), String::new()),
+    };
     let id = flottille_core::agent::new_id().map_err(failed)?;
     deliveries::deliver(
         daemon,
         &session.id,
         "session",
         Some(format!("session-{}-{id}", caller.id)),
-        &format!(
-            "{}{SESSION_WROTE}\n\n{}",
-            sender_named(daemon, caller),
-            asked.text
-        ),
+        &format!("{from}{SESSION_WROTE}\n\n{}{who}", asked.text),
         approval::URGENT,
     );
     if let Some((starter, followed)) = following {

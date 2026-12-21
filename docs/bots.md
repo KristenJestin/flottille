@@ -174,10 +174,14 @@ launch names a model or a provider.
 - **It is never given About you** (the user's name, how to refer to them, what every agent should
   know): the bot keeps it, being the one that talks to the user. The rules (How to work, the
   project's own rules and files) reach it as any session.
-- **The bot is named in it**: its first message, `"Ada" (agent 3d6a4748503a) started this session
-  for the user with this message:`, where its questions go (`this session is led by the bot Ada`),
-  and each of the bot's messages (`"Ada" (agent 3d6a4748503a) wrote to this session:`), which the
-  window shows `from Ada`. A bot of another machine is named as that machine lists it.
+- **The bot is named in it by its name alone**, as one names a colleague, never by an agent id:
+  its first message, `Ada started this session for the user with this message:`, where its
+  questions go (`this session is led by the bot Ada`), and each of the bot's messages (`Ada wrote
+  to this session:`), which the window shows `from Ada`. A session that does not work for the bot
+  (the user opened it, another session or another bot leads it) is told once, under the bot's
+  first message to it, who the bot is: `Ada is the user's bot: it manages work for them. What only
+  the user can decide still goes to the user.` (#2113). A bot of another machine is named as that
+  machine lists it, in the same words.
 - **Two bots on one session**: no lock. Each writes when it wants with `session_send`, the messages
   queue as any message does, each delivered under the line naming its sender, and `session_read`
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
