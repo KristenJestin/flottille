@@ -464,8 +464,11 @@ pub struct Shell {
     bot_removals: HashMap<String, (String, Option<Selection>)>,
     /// Whether the default bot was opened, as the window opens: once.
     default_bot_opened: bool,
-    /// The bots whose picture was asked for.
-    bot_pictures_asked: HashSet<String>,
+    /// The bots whose picture, or role, was asked for.
+    bots_asked: HashSet<String>,
+    /// The role of each bot of another machine, which its light list leaves out, read there: the
+    /// switcher finds the bot by it.
+    bot_roles: HashMap<String, String>,
     /// The bot just made, opened once the list has it.
     bot_to_open: Option<String>,
     /// The user's order and groups of projects.
@@ -1280,7 +1283,8 @@ impl Shell {
             bot_marks: HashMap::new(),
             bot_removals: HashMap::new(),
             default_bot_opened: false,
-            bot_pictures_asked: HashSet::new(),
+            bots_asked: HashSet::new(),
+            bot_roles: HashMap::new(),
             bot_to_open: None,
             arrangement: Arrangement::default(),
             switcher,
@@ -8815,6 +8819,11 @@ impl Shell {
         {
             self.read_session(&session);
         }
+        // Deferred: the switcher itself may be what opens it.
+        if let Selection::Bot(id) = &selection {
+            let (switcher, id) = (self.switcher.clone(), id.clone());
+            cx.defer(move |cx| switcher.update(cx, |switcher, _| switcher.visited(&id)));
+        }
         // Opened, the page reads the providers again: the file is the user's to edit by hand.
         let tab = self.selected_on.as_ref().map(|(_, tab)| *tab);
         let moved = self.selected_on.as_ref().map(|(front, _)| front) != Some(&self.front);
@@ -10770,8 +10779,11 @@ impl Shell {
                     cx,
                 );
             }
-            if bot.look == crate::model::BotLook::Picture
-                && self.bot_pictures_asked.insert(bot.id.clone())
+            // Its machine off, it is asked once it is back.
+            if bot.off() {
+                self.bots_asked.remove(&bot.id);
+            } else if (bot.look == crate::model::BotLook::Picture || bot.machine.is_some())
+                && self.bots_asked.insert(bot.id.clone())
             {
                 self.ask_bot(
                     "bot.show",
@@ -10786,6 +10798,7 @@ impl Shell {
             Some(Selection::Bot(id)) => Some(id.clone()),
             _ => None,
         };
+        self.offer_bots(cx);
         let pictures = self.bot_pictures.clone();
         let listed = bots.clone();
         self.bots_section.update(cx, |section, cx| {
@@ -10812,6 +10825,24 @@ impl Shell {
             self.bot_to_open = None;
             self.open(Selection::Bot(made), window, cx);
         }
+    }
+
+    /// The bots as the switcher finds them: those of every machine, each with its role.
+    fn offer_bots(&mut self, cx: &mut Context<Self>) {
+        let mut bots = self.snapshot.bots.clone();
+        for bot in &mut bots {
+            if let Some(role) = self
+                .bot_roles
+                .get(&bot.id)
+                .filter(|_| bot.machine.is_some())
+            {
+                bot.role = role.clone();
+            }
+        }
+        let (pictures, homes) = (self.bot_pictures.clone(), self.snapshot.homes.clone());
+        self.switcher.update(cx, |switcher, cx| {
+            switcher.set_bots(bots, pictures, homes, cx)
+        });
     }
 
     fn bot_head(
@@ -11254,6 +11285,8 @@ impl Shell {
                     .unwrap_or_else(|| "The bot".to_owned());
                 self.bot_settings
                     .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
+                // Its role may be another now: read again with the next list.
+                self.bots_asked.remove(&id);
                 match refused {
                     Some(why) if !open => {
                         toast(Toast::failure("The bot was not changed").detail(why), cx)
@@ -11285,6 +11318,7 @@ impl Shell {
                     self.bot_menus.remove(&id);
                     self.bot_row_menus.remove(&id);
                     self.bot_routines.remove(&id);
+                    self.bot_roles.remove(&id);
                 }
             }
             crate::bots::Then::Settings(id) => {
@@ -11404,7 +11438,14 @@ impl Shell {
                 }
             }
             crate::bots::Then::Shown(id) => {
-                if let Some(picture) = answer.ok().as_ref().and_then(crate::bots::picture_of) {
+                let Ok(shown) = answer else {
+                    return;
+                };
+                if let Some(role) = shown["bot"]["role"].as_str() {
+                    self.bot_roles.insert(id.clone(), role.to_owned());
+                    self.offer_bots(cx);
+                }
+                if let Some(picture) = crate::bots::picture_of(&shown) {
                     self.bot_pictures.insert(id, picture);
                     self.sync_bots(window, cx);
                     self.ring(cx);

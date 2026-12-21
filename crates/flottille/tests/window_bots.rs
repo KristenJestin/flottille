@@ -522,7 +522,7 @@ fn the_settings_rename_a_bot_and_send_only_what_changed(cx: &mut TestAppContext)
 }
 
 /// The window of `user` that signs as its device, for the requests to its other machines.
-fn window_signing<'a>(
+pub fn window_signing<'a>(
     machine: &crate::remote::Machine,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {

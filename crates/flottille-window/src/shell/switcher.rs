@@ -1,7 +1,7 @@
-//! The quick switcher (Ctrl K, or a click on the top bar's search): sessions, projects with their
-//! workspaces, and the window's own actions, found by the words typed. What the window already
-//! holds from the daemon is searched (the tree, the projects); the content of conversations is
-//! not.
+//! The quick switcher (Ctrl K, or a click on the top bar's search): sessions, bots, projects with
+//! their workspaces, and the window's own actions, found by the words typed. What the window
+//! already holds from the daemon is searched (the tree, the bots, the projects); the content of
+//! conversations is not.
 //!
 //! This is the data and the logic: what matches, in which order, which result is marked and what
 //! choosing it does. The look is `gpui_design_system::Modal::search` over `ListRow`s.
@@ -9,11 +9,12 @@
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gpui_design_system::fuzzy::{self, Match};
 use gpui_design_system::motion::MODAL;
 use gpui_design_system::{
-    EmptyLine, Field, Icon, Item, ListRow, Listing, Type, icon, meta, palette, presence,
+    EmptyLine, Field, Icon, Item, ListRow, Listing, MarkSize, Type, icon, meta, palette, presence,
     section_label, space,
 };
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -26,16 +27,23 @@ use gpui_kit::{
 };
 
 use super::{Selection, Shell, now_ms};
-use crate::model::{Snapshot, ago};
+use crate::model::{Bot, Home, Snapshot, ago};
 use crate::project_settings::{field_frame, styled_input};
 use crate::settings::{COMPACTION, Reveal, SECTIONS};
-use crate::tree::place_name;
+use crate::tree::{machine_mark, place_name};
 
-/// The most results of each group while something is typed, and the recent sessions shown while
-/// nothing is.
+/// The most results of each group while something is typed, and the recent sessions, and the bots
+/// visited, shown while nothing is.
 const SESSIONS: usize = 8;
+const BOTS: usize = 6;
 const PROJECTS: usize = 6;
 const RECENT: usize = 6;
+
+/// How many words of a bot's role find it: what it is for is said first.
+const ROLE_WORDS: usize = 12;
+
+/// A bot's look on its row, the side of its square.
+const AVATAR: f32 = 16.;
 
 /// What the window offers to do, besides opening something. One list: a new screen adds its entry
 /// in [`actions`] (and its arm in [`Do::run`]).
@@ -50,6 +58,10 @@ pub enum Do {
     SettingsAt(Reveal),
     /// That project's own settings.
     ProjectSettings(String),
+    /// The dialog that makes a bot.
+    NewBot,
+    /// The settings of the bot of that id.
+    BotSettings(String),
     /// The services of the machine.
     Services,
     /// What is new since the version last run, the dialog.
@@ -68,8 +80,20 @@ pub struct Action {
     pub then: Do,
 }
 
-/// Every action the switcher offers, in the order it lists them, for the projects there are.
-pub fn actions(projects: &[String], features: &[(String, String)]) -> Vec<Action> {
+impl Action {
+    /// Its result's key: a bot's settings by the bot's id, as a bot may have the name of another
+    /// machine's, or of a project.
+    fn key(&self) -> String {
+        match &self.then {
+            Do::BotSettings(id) => bot_settings_key(id),
+            _ => action_key(&self.title),
+        }
+    }
+}
+
+/// Every action the switcher offers, in the order it lists them, for the projects and the bots
+/// there are.
+pub fn actions(projects: &[String], features: &[(String, String)], bots: &[Bot]) -> Vec<Action> {
     let mut found = vec![
         Action {
             title: "New session".into(),
@@ -82,6 +106,12 @@ pub fn actions(projects: &[String], features: &[(String, String)]) -> Vec<Action
             words: "register folder repository",
             icon: Icon::Folder,
             then: Do::AddProject,
+        },
+        Action {
+            title: "New bot".into(),
+            words: "create",
+            icon: glyphs::BOT,
+            then: Do::NewBot,
         },
         Action {
             title: "Notifications".into(),
@@ -138,6 +168,12 @@ pub fn actions(projects: &[String], features: &[(String, String)]) -> Vec<Action
         icon: Icon::Settings,
         then: Do::ProjectSettings(project.clone()),
     }));
+    found.extend(bots.iter().map(|bot| Action {
+        title: format!("Settings of {}", bot.name),
+        words: "bot preferences options",
+        icon: Icon::Settings,
+        then: Do::BotSettings(bot.id.clone()),
+    }));
     found
 }
 
@@ -146,6 +182,8 @@ impl Do {
         match self {
             Do::NewSession => shell.new_session(window, cx),
             Do::AddProject => shell.add_project(window, cx),
+            Do::NewBot => shell.new_bot(window, cx),
+            Do::BotSettings(id) => shell.open_bot_settings(id, window, cx),
             Do::Settings => shell.open(Selection::Settings, window, cx),
             Do::Services => shell.open(Selection::Services, window, cx),
             Do::WhatsNew => shell.open(Selection::WhatsNew, window, cx),
@@ -230,6 +268,7 @@ fn corpus(snapshot: &Snapshot, hidden: &[String]) -> Vec<Target> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {
     Sessions,
+    Bots,
     Projects,
     Actions,
 }
@@ -238,6 +277,7 @@ impl Group {
     fn heading(self) -> &'static str {
         match self {
             Group::Sessions => "Sessions",
+            Group::Bots => "Bots",
             Group::Projects => "Projects",
             Group::Actions => "Actions",
         }
@@ -246,6 +286,7 @@ impl Group {
     fn key(self) -> &'static str {
         match self {
             Group::Sessions => "sessions",
+            Group::Bots => "bots",
             Group::Projects => "projects",
             Group::Actions => "actions",
         }
@@ -270,13 +311,15 @@ struct Found {
     icon: Icon,
     /// A session's: its state when it has one, how long ago it was active.
     session: Option<(Option<AgentState>, String)>,
+    /// The bot it is, whose look it leads with.
+    bot: Option<Bot>,
     then: Then,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Entry {
     Heading(Group),
-    Result(Found),
+    Result(Box<Found>),
 }
 
 impl Entry {
@@ -297,9 +340,18 @@ pub fn row_id(key: &str) -> ElementId {
     ElementId::Name(format!("switcher-row-{key}").into())
 }
 
-/// The key of the session result `session`, of a project, of a workspace, of an action.
+/// The key of the session result `session`, of a bot, of its settings, of a project, of a
+/// workspace, of an action.
 pub fn session_key(session: &str) -> String {
     format!("session-{session}")
+}
+
+pub fn bot_key(bot: &str) -> String {
+    format!("bot-{bot}")
+}
+
+pub fn bot_settings_key(bot: &str) -> String {
+    format!("bot-settings-{bot}")
 }
 
 pub fn project_key(project: &str) -> String {
@@ -330,6 +382,13 @@ pub struct Switcher {
     field: Entity<InputState>,
     query: String,
     corpus: Vec<Target>,
+    /// The bots of every machine, a hidden one too, each with its role.
+    bots: Vec<Bot>,
+    /// The bots' pictures, and the machines as the sidebar marks them, for the bots' rows.
+    pictures: HashMap<String, Arc<gpui_kit::Image>>,
+    homes: Vec<Home>,
+    /// When the page of each bot was last opened in this window.
+    visited: HashMap<String, u64>,
     actions: Vec<Action>,
     /// The projects and the features the actions are made for.
     projects: Vec<String>,
@@ -356,8 +415,13 @@ impl Switcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field =
-            cx.new(|cx| styled_input("a session's title, a project, an action…", window, cx));
+        let field = cx.new(|cx| {
+            styled_input(
+                "a session's title, a bot, a project, an action…",
+                window,
+                cx,
+            )
+        });
         let subscription =
             cx.subscribe_in(
                 &field,
@@ -378,9 +442,13 @@ impl Switcher {
             field,
             query: String::new(),
             corpus: Vec::new(),
+            bots: Vec::new(),
+            pictures: HashMap::new(),
+            homes: Vec::new(),
+            visited: HashMap::new(),
             projects: Vec::new(),
             features: Vec::new(),
-            actions: actions(&[], &[]),
+            actions: actions(&[], &[], &[]),
             entries: Vec::new(),
             list: Listing::default(),
             marked: None,
@@ -441,7 +509,7 @@ impl Switcher {
 
     fn results(&self) -> impl Iterator<Item = &Found> {
         self.entries.iter().filter_map(|entry| match entry {
-            Entry::Result(found) => Some(found),
+            Entry::Result(found) => Some(&**found),
             Entry::Heading(_) => None,
         })
     }
@@ -450,7 +518,7 @@ impl Switcher {
     pub fn set_features(&mut self, features: Vec<(String, String)>, cx: &mut Context<Self>) {
         if self.features != features {
             self.features = features;
-            self.actions = actions(&self.projects, &self.features);
+            self.actions = actions(&self.projects, &self.features, &self.bots);
             if self.open {
                 self.refresh(cx);
             }
@@ -467,7 +535,7 @@ impl Switcher {
             .filter(|name| !hidden.contains(name))
             .collect();
         self.projects = projects;
-        self.actions = actions(&self.projects, &self.features);
+        self.actions = actions(&self.projects, &self.features, &self.bots);
         let corpus = corpus(snapshot, hidden);
         if self.corpus != corpus {
             self.corpus = corpus;
@@ -475,6 +543,30 @@ impl Switcher {
                 self.refresh(cx);
             }
         }
+    }
+
+    /// The bots of every machine, their pictures and the machines, as the last read says them.
+    pub fn set_bots(
+        &mut self,
+        bots: Vec<Bot>,
+        pictures: HashMap<String, Arc<gpui_kit::Image>>,
+        homes: Vec<Home>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bots != bots || self.pictures.len() != pictures.len() || self.homes != homes {
+            self.bots = bots;
+            self.pictures = pictures;
+            self.homes = homes;
+            self.actions = actions(&self.projects, &self.features, &self.bots);
+            if self.open {
+                self.refresh(cx);
+            }
+        }
+    }
+
+    /// The page of the bot `id` opened: it is among the recent pages.
+    pub fn visited(&mut self, id: &str) {
+        self.visited.insert(id.to_owned(), now_ms());
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -614,8 +706,9 @@ impl Switcher {
     }
 
     /// The results as they are, each read again from the daemon's last read: a session's state
-    /// and how long ago it was active; one that is gone leaves, and its group's heading with it
-    /// when it was the last. Nothing comes in and nothing moves until something is typed.
+    /// and how long ago it was active, a bot's look; one that is gone leaves, and its group's
+    /// heading with it when it was the last. Nothing comes in and nothing moves until something
+    /// is typed.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let now = now_ms();
         let known: HashMap<String, &Target> = self
@@ -630,8 +723,17 @@ impl Switcher {
             match entry {
                 Entry::Heading(group) => kept.push(Entry::Heading(group)),
                 Entry::Result(mut found) => {
+                    let bot = found.bot.as_ref().map(|bot| bot.id.clone());
                     let alive = match (&found.then, known.get(&found.key)) {
                         (Then::Do(action), _) => projects.contains(action),
+                        _ if bot.is_some() => {
+                            found.bot = self
+                                .bots
+                                .iter()
+                                .find(|known| Some(&known.id) == bot.as_ref())
+                                .cloned();
+                            found.bot.is_some()
+                        }
                         (
                             _,
                             Some(Target::Session {
@@ -737,19 +839,45 @@ impl Switcher {
         };
         let sessions = best(sessions, if query.is_empty() { RECENT } else { SESSIONS });
         let projects = best(projects, PROJECTS);
+        // With nothing typed, the bots visited are among the recent pages, the last one first.
+        let mut bots: Vec<(u64, Found)> = self
+            .bots
+            .iter()
+            .filter_map(|bot| {
+                let visited = self.visited.get(&bot.id).copied();
+                if query.is_empty() && visited.is_none() {
+                    return None;
+                }
+                let role: Vec<&str> = bot.role.split_whitespace().take(ROLE_WORDS).collect();
+                let found = fuzzy::find(query, &bot.name, &role.join(" "))?;
+                Some((visited.unwrap_or(0), built_bot(bot, &found)))
+            })
+            .collect();
+        bots.sort_by(|(a_at, a), (b_at, b)| b.score.cmp(&a.score).then(b_at.cmp(a_at)));
+        bots.truncate(if query.is_empty() { RECENT } else { BOTS });
+        let bots = bots.into_iter().map(|(_, found)| found).collect();
         let mut actions: Vec<Found> = self
             .actions
             .iter()
             .filter_map(|action| {
                 let found = fuzzy::find(query, &action.title, action.words)?;
                 Some(Found {
-                    key: action_key(&action.title),
+                    key: action.key(),
                     score: found.score,
                     title: action.title.clone(),
                     pieces: found.pieces(&action.title),
-                    line: String::new(),
+                    line: match &action.then {
+                        Do::BotSettings(id) => self
+                            .bots
+                            .iter()
+                            .find(|bot| &bot.id == id)
+                            .map(bot_line)
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    },
                     icon: action.icon,
                     session: None,
+                    bot: None,
                     then: Then::Do(action.then.clone()),
                 })
             })
@@ -760,6 +888,7 @@ impl Switcher {
         let mut entries = Vec::new();
         for (group, found) in [
             (Group::Sessions, sessions),
+            (Group::Bots, bots),
             (Group::Projects, projects),
             (Group::Actions, actions),
         ] {
@@ -767,7 +896,11 @@ impl Switcher {
                 continue;
             }
             entries.push(Entry::Heading(group));
-            entries.extend(found.into_iter().map(Entry::Result));
+            entries.extend(
+                found
+                    .into_iter()
+                    .map(|found| Entry::Result(Box::new(found))),
+            );
         }
         entries
     }
@@ -813,12 +946,36 @@ fn built(target: &Target, found: &Match, now: u64) -> Found {
         line,
         icon,
         session,
+        bot: None,
         then,
     }
 }
 
+/// What a bot's row says under its name: the machine it runs on, when it is another.
+fn bot_line(bot: &Bot) -> String {
+    match &bot.machine {
+        Some(machine) => format!("bot on {machine}"),
+        None => "bot".to_owned(),
+    }
+}
+
+/// The result of a bot that matched.
+fn built_bot(bot: &Bot, found: &Match) -> Found {
+    Found {
+        key: bot_key(&bot.id),
+        score: found.score,
+        title: bot.name.clone(),
+        pieces: found.pieces(&bot.name),
+        line: bot_line(bot),
+        icon: glyphs::BOT,
+        session: None,
+        bot: Some(bot.clone()),
+        then: Then::Open(Selection::Bot(bot.id.clone())),
+    }
+}
+
 impl Render for Switcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let at = cx.background_executor().now();
         let reduce = cx.reduce_motion();
@@ -876,14 +1033,38 @@ impl Render for Switcher {
                                     meta(SharedString::from(ago.clone()), cx),
                                 ))
                         });
+                        let leading = match &found.bot {
+                            Some(bot) => {
+                                let picture = self.pictures.get(&bot.id).cloned();
+                                div()
+                                    .id(ElementId::Name(format!("switcher-bot-{}", bot.id).into()))
+                                    .child(crate::bots::avatar(bot, AVATAR, picture, window, cx))
+                                    .test_support()
+                                    .into_any_element()
+                            }
+                            None => icon(found.icon)
+                                .size(px(14.))
+                                .text_color(p.mute)
+                                .into_any_element(),
+                        };
+                        // A bot of another machine carries that machine's mark, as a session's row
+                        // of the sidebar does.
+                        let machine = found.bot.as_ref().and_then(|bot| {
+                            let machine = bot.machine.as_ref()?;
+                            let home = self.homes.iter().find(|home| &home.machine == machine)?;
+                            let id = format!("switcher-machine-{}", bot.id);
+                            let id = ElementId::Name(id.into());
+                            Some(machine_mark(id, home, MarkSize::Small, None))
+                        });
                         ListRow::new(row_id(&key), found.title.clone())
                             .pieces(found.pieces.clone())
-                            .leading(icon(found.icon).size(px(14.)).text_color(p.mute))
+                            .leading(leading)
                             .when_some(
                                 (!found.line.is_empty()).then(|| found.line.clone()),
                                 |row, line| row.line(line),
                             )
                             .when_some(trailing, |row, trailing| row.trailing(trailing))
+                            .when_some(machine, |row, machine| row.trailing(machine))
                             .marked(marked.as_deref() == Some(found.key.as_str()))
                             .on_click(move |_, window, cx| {
                                 on_click
@@ -906,7 +1087,7 @@ impl Render for Switcher {
         let key_with = this.clone();
         crate::dialogs::modal(
             SWITCHER,
-            "Go to a session, a project or an action",
+            "Go to a session, a bot, a project or an action",
             self.open,
             cx,
         )
@@ -928,7 +1109,7 @@ impl Render for Switcher {
         .scroll(&self.scroll)
         .above(Field::new(
             SWITCHER_FIELD,
-            "Go to a session, a project or an action",
+            "Go to a session, a bot, a project or an action",
             field_frame("switcher-input", &self.field, cx),
         ))
         .children(rows)

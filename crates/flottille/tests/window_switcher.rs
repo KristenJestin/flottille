@@ -12,7 +12,8 @@ use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::shell::Selection;
 use flottille_window::shell::switcher::{
-    SWITCHER, Switcher, action_key, project_key, row_id, session_key, workspace_key,
+    SWITCHER, Switcher, action_key, bot_key, bot_settings_key, project_key, row_id, session_key,
+    workspace_key,
 };
 use flottille_window::state::AgentState;
 use flottille_window::state::icon_id;
@@ -908,4 +909,217 @@ fn a_routine_s_run_is_found_only_once_it_needs_the_user_or_is_written_to(cx: &mu
         "written to, it is the user's"
     );
     std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// A bot named `name` made through the daemon, its role `role`: its id.
+fn bot(user: &User, name: &str, role: &str) -> String {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": name, "look": {"colour": "#4f8cf7"}, "role": role, "default": false}),
+        )
+        .unwrap();
+    made["bot"]["id"].as_str().unwrap().to_owned()
+}
+
+fn bot_listed(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    until(shell, cx, "the bot is a row of the sidebar", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(flottille_window::bots::bot_row_id(id))
+                .is_some()
+        })
+    });
+    settle(cx);
+}
+
+/// What the switcher lists for `query`, opened anew.
+fn listed(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    query: &str,
+) -> Vec<(String, Vec<String>)> {
+    if is_open(shell, cx) {
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+    open_with_keys(shell, cx);
+    if !query.is_empty() {
+        cx.simulate_input(query);
+    }
+    settle(cx);
+    said(shell, cx)
+}
+
+fn row_line(cx: &mut VisualTestContext, key: &str) -> Option<String> {
+    let id = format!("switcher-row-{key}-line");
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+#[gpui_kit::test]
+fn typing_part_of_a_bot_s_name_lists_it_under_bots_and_enter_opens_its_page(
+    cx: &mut TestAppContext,
+) {
+    let world = world();
+    let id = bot(&world.user, "Harbourmaster", "");
+    let (shell, cx) = ready(&world, cx);
+    bot_listed(&shell, cx, &id);
+
+    let said = listed(&shell, cx, "harbo");
+    let headings: Vec<&str> = said.iter().map(|(heading, _)| heading.as_str()).collect();
+    assert_eq!(
+        headings,
+        ["Sessions", "Bots", "Projects", "Actions"],
+        "{said:?}"
+    );
+    assert_eq!(titles(&said, "Bots"), ["Harbourmaster"]);
+    // Its conversation is no session: only the project's own is one.
+    assert_eq!(titles(&said, "Sessions"), ["Write the release notes"]);
+
+    assert_eq!(
+        titles(&listed(&shell, cx, "master"), "Bots"),
+        ["Harbourmaster"]
+    );
+    assert_eq!(marked(&shell, cx), Some(bot_key(&id)));
+    assert!(
+        cx.update(|window, _| window.try_find(format!("switcher-bot-{id}")).is_some()),
+        "its look is drawn"
+    );
+    assert_eq!(pending_frames(cx), 0, "at rest, nothing is drawn");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(!is_open(&shell, cx));
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Bot(id))
+    );
+}
+
+#[gpui_kit::test]
+fn a_bot_is_found_by_its_role_s_first_words(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let id = bot(
+        &user,
+        "Ada",
+        "Watches the nightly builds and says which one broke, and never merges anything alone, zebra.",
+    );
+    let (shell, cx) = window(&user, cx);
+    bot_listed(&shell, cx, &id);
+    assert_eq!(titles(&listed(&shell, cx, "nightly"), "Bots"), ["Ada"]);
+    assert!(
+        titles(&listed(&shell, cx, "zebra"), "Bots").is_empty(),
+        "the end of a role finds nothing"
+    );
+}
+
+#[gpui_kit::test]
+fn a_bot_of_another_machine_is_found_as_this_one_s_and_shows_its_machine(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    project(&pc.user, "app");
+    project(&server.user, "app");
+    let here = bot(&pc.user, "Bo", "Sorts the inbox.");
+    let there = bot(&server.user, "Ada", "Watches the nightly builds.");
+    let (shell, cx) = crate::window_bots::window_signing(&pc, cx);
+    bot_listed(&shell, cx, &here);
+    bot_listed(&shell, cx, &there);
+
+    let said = listed(&shell, cx, "ada");
+    assert_eq!(titles(&said, "Bots"), ["Ada"]);
+    assert!(titles(&said, "Sessions").is_empty(), "{said:?}");
+    assert_eq!(
+        row_line(cx, &format!("bot-{there}")).as_deref(),
+        Some("bot on server")
+    );
+    let mark = format!("switcher-machine-{there}");
+    assert!(cx.update(|window, _| window.try_find(mark).is_some()));
+
+    // Its role, which this machine's list does not hold, is read from its own.
+    until(&shell, cx, "it is found by its role", |cx| {
+        titles(&listed(&shell, cx, "nightly"), "Bots") == ["Ada"]
+    });
+
+    // This machine's says none.
+    assert_eq!(titles(&listed(&shell, cx, "inbox"), "Bots"), ["Bo"]);
+    assert_eq!(row_line(cx, &format!("bot-{here}")).as_deref(), Some("bot"));
+    let mark = format!("switcher-machine-{here}");
+    assert!(cx.update(|window, _| window.try_find(mark).is_none()));
+
+    listed(&shell, cx, "ada");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Bot(there))
+    );
+}
+
+#[gpui_kit::test]
+fn an_empty_query_lists_a_bot_just_visited(cx: &mut TestAppContext) {
+    let world = world();
+    let ada = bot(&world.user, "Ada", "");
+    let bo = bot(&world.user, "Bo", "");
+    let (shell, cx) = ready(&world, cx);
+    bot_listed(&shell, cx, &bo);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Selection::Project("app".into()), window, cx)
+    });
+    settle(cx);
+    assert!(!titles(&listed(&shell, cx, ""), "Bots").contains(&"Bo".to_owned()));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    for id in [&ada, &bo] {
+        std::thread::sleep(Duration::from_millis(20));
+        cx.update(|window, cx| window.click(flottille_window::bots::bot_row_id(id), cx));
+        settle(cx);
+    }
+    let said = listed(&shell, cx, "");
+    assert_eq!(
+        titles(&said, "Bots"),
+        ["Bo", "Ada"],
+        "the last visited first"
+    );
+    assert_eq!(
+        titles(&said, "Sessions"),
+        ["Write the release notes", "Fix the login bug"],
+        "a bot is no session"
+    );
+}
+
+#[gpui_kit::test]
+fn a_bot_s_settings_are_an_action_even_with_a_project_s_name(cx: &mut TestAppContext) {
+    let user = user();
+    // A bot may have a project's name: each has its own settings.
+    project(&user, "app");
+    let id = bot(&user, "app", "");
+    let (shell, cx) = window(&user, cx);
+    bot_listed(&shell, cx, &id);
+
+    listed(&shell, cx, "settings of app");
+    cx.update(|window, cx| window.click(row_id(&bot_settings_key(&id)), cx));
+    until(&shell, cx, "the bot's settings open", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell.bot_settings_dialog().read(cx).bot_id() == Some(id.as_str())
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn new_bot_is_an_action(cx: &mut TestAppContext) {
+    let world = world();
+    let (shell, cx) = ready(&world, cx);
+    listed(&shell, cx, "new bot");
+    assert_eq!(marked(&shell, cx), Some(action_key("New bot")));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(shell.read_with(cx, |shell, cx| shell.new_bot_dialog().read(cx).is_open()));
 }

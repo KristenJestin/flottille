@@ -643,6 +643,9 @@ what waits for it waits there; it comes back by itself with its machine.
   the count left out at none), its mark on the right (a spinner while it works, the pulsing dot
   while it needs the user, the dashed ring while its machine is off, nothing idle). A right click
   on the row opens the same menu as its page's "⋯", from the same code (#2042).
+- **The quick switcher** (Ctrl K) finds it under **Bots**, by its name or the first words of its role
+  (`docs/design.md` §10). The role of a bot of another machine is read from its machine
+  (`bot.show`) once it is listed and its machine is on.
 - **Its state** is said in the prototype's words, on its row and its page's header: `Working` (its
   own turn, or a session it launched works), `Idle`, `Needs you` (a question or a held request of
   its waits for the user, or a session it launched needs them), and `server is off` while its
