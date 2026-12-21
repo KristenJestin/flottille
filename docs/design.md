@@ -1309,6 +1309,12 @@ After the per-session part, before the project layer, comes the list of the proj
 with the tool `skill_read`: what knowledge skills hold in other tools): a name and one line each,
 never the content (`skills.md`).
 
+**The instructions and the tools are the same at every start of a conversation**, byte for byte,
+until it is compacted or the user changes what they are made of (a role, a rule, a project's
+forge): a process released after its idle minutes and started again resumes on the very system
+prompt its cache holds. What varies from one start to the next is never in it but given in a
+prompt: the digest of the memory (`memory.md`), a bot's notebook (`bots.md`, "Its notebook").
+
 A project's **commands** (`commands.md`) are what slash commands hold in other tools, see
 `reference/multi-repo-case.md`: `/name` sends a command's instructions, after a header that says
 the workspace, its repositories by dependency level and the project's pull requests.
