@@ -29,6 +29,53 @@ pub const KINDS: &[&str] = &[
     "incident",
 ];
 
+/// The sounds Flottille ships, softest first: what the settings call each, and what a client does.
+pub const SOUNDS: [(&str, &str); 5] = [
+    ("soft-chime", "Soft chime"),
+    ("glass", "Glass"),
+    ("pop", "Pop"),
+    ("bell", "Bell"),
+    ("tick", "Tick"),
+];
+
+/// The sound until the user chooses one, and what stands in for the desktop's where it plays none.
+pub const DEFAULT_SOUND: &str = SOUNDS[0].0;
+
+/// The desktop's own sound, played by its notification server.
+pub const DESKTOP_SOUND: &str = "desktop";
+
+/// No sound: what rings is only seen.
+pub const NO_SOUND: &str = "none";
+
+/// What can have a sound of its own: each kind, and a bot's message, which is a report in all
+/// else (`kind_of`).
+pub const SOUND_KINDS: &[&str] = &[
+    "request",
+    "question",
+    "told",
+    "report",
+    "failure",
+    "pull_request",
+    "ticket",
+    "paused",
+    "vault",
+    "daemon",
+    "routine",
+    "incident",
+];
+
+/// What a client calls a sound; `None` for what is none.
+pub fn sound_label(sound: &str) -> Option<&'static str> {
+    match sound {
+        DESKTOP_SOUND => Some("The desktop's own"),
+        NO_SOUND => Some("None"),
+        sound => SOUNDS
+            .iter()
+            .find(|(name, _)| *name == sound)
+            .map(|(_, label)| *label),
+    }
+}
+
 /// The days, Monday first: the order of `Quiet::days`.
 pub const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
@@ -70,6 +117,7 @@ pub fn label(kind: &str) -> &'static str {
         "request" => "Request",
         "question" => "Question",
         "report" => "Report",
+        "told" => "Bot's message",
         "failure" => "Failure",
         "pull_request" => "Pull request",
         "ticket" => "Ticket",
@@ -114,9 +162,14 @@ pub struct SoundSettings {
     pub on: bool,
     /// From 0 to 100.
     pub volume: u8,
+    /// The sound of every kind that has none of its own: one of `SOUNDS`, the desktop's or none.
+    pub choice: String,
     /// The kinds that ring without a sound (`false`); the others follow `on`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<String, bool>,
+    /// The sound of a kind (`SOUND_KINDS`) that has its own; the others have `choice`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub own: BTreeMap<String, String>,
 }
 
 impl Default for SoundSettings {
@@ -124,7 +177,9 @@ impl Default for SoundSettings {
         SoundSettings {
             on: true,
             volume: 100,
+            choice: DEFAULT_SOUND.into(),
             kinds: BTreeMap::new(),
+            own: BTreeMap::new(),
         }
     }
 }
@@ -283,7 +338,7 @@ impl Settings {
     }
 
     /// Whether the settings can be kept: each kind known, a kind that waits for the user never
-    /// Off, a volume from 0 to 100, a range that is a range, days that are days.
+    /// Off, a volume from 0 to 100, sounds that exist, a range that is a range, days that are days.
     pub fn check(&self) -> Result<(), String> {
         let levels = |what: &str, levels: &BTreeMap<String, Level>| {
             for (kind, level) in levels {
@@ -316,6 +371,28 @@ impl Settings {
             return Err(format!(
                 "{FILE}: sound.kinds.{kind}: not a kind of notification"
             ));
+        }
+        if sound_label(&self.sound.choice).is_none() {
+            return Err(format!(
+                "{FILE}: sound.choice: {} is not a sound: {}, {DESKTOP_SOUND} or {NO_SOUND}",
+                self.sound.choice,
+                SOUNDS.map(|(name, _)| name).join(", ")
+            ));
+        }
+        for (kind, sound) in &self.sound.own {
+            if !SOUND_KINDS.contains(&kind.as_str()) {
+                return Err(format!(
+                    "{FILE}: sound.own.{kind}: not a kind of notification"
+                ));
+            }
+            // A kind with no sound is `kinds`' to say: it is said once.
+            if sound == NO_SOUND || sound_label(sound).is_none() {
+                return Err(format!(
+                    "{FILE}: sound.own.{kind}: {sound} is not a sound of a kind: {} or \
+                     {DESKTOP_SOUND}",
+                    SOUNDS.map(|(name, _)| name).join(", ")
+                ));
+            }
         }
         let (from, to) = (minute_of(&self.quiet.from), minute_of(&self.quiet.to));
         match (from, to) {
@@ -370,6 +447,17 @@ impl Settings {
                 .get(kind_of(row_kind))
                 .copied()
                 .unwrap_or(true)
+    }
+
+    /// The sound a notification of `row_kind` rings with, `None` when it rings silently.
+    pub fn sound_of(&self, row_kind: &str) -> Option<&str> {
+        let kind = match row_kind {
+            "told" => "told",
+            other => kind_of(other),
+        };
+        let sound = self.sound.own.get(kind).unwrap_or(&self.sound.choice);
+        (self.sounds(row_kind) && self.sound.volume > 0 && sound != NO_SOUND)
+            .then_some(sound.as_str())
     }
 
     /// The volume sounds play at, from 0 to 1.
@@ -441,6 +529,9 @@ mod tests {
             ("[kinds]\nreport = \"loud\"\n", "loud"),
             ("[sound]\nvolume = 101\n", "sound.volume"),
             ("[sound.kinds]\nnonsense = false\n", "sound.kinds.nonsense"),
+            ("[sound]\nchoice = \"foghorn\"\n", "foghorn"),
+            ("[sound.own]\nnonsense = \"bell\"\n", "sound.own.nonsense"),
+            ("[sound.own]\nreport = \"none\"\n", "sound.own.report"),
             ("[quiet]\nfrom = \"25:00\"\n", "quiet"),
             ("[quiet]\nfrom = \"9:00\"\n", "quiet"),
             ("[quiet]\nfrom = \"10:00\"\nto = \"10:00\"\n", "same time"),
@@ -460,6 +551,7 @@ mod tests {
         settings.kinds.insert("report".into(), Level::Centre);
         settings.sound.volume = 40;
         settings.sound.kinds.insert("report".into(), false);
+        settings.sound.own.insert("request".into(), "bell".into());
         settings.quiet.on = true;
         settings.quiet.days = vec!["mon".into(), "fri".into()];
         settings.do_not_disturb = DoNotDisturb {
@@ -490,6 +582,39 @@ mod tests {
         settings.sound.on = true;
         settings.sound.volume = 25;
         assert_eq!(settings.volume(), 0.25);
+    }
+
+    #[test]
+    fn a_kind_rings_with_its_own_sound_or_the_default_and_none_is_silent() {
+        let mut settings = Settings::default();
+        for kind in ["request", "report", "told", "unchecked", "x"] {
+            assert_eq!(settings.sound_of(kind), Some("soft-chime"), "{kind}");
+        }
+        settings.sound.choice = NO_SOUND.into();
+        settings.sound.own.insert("told".into(), "pop".into());
+        settings.sound.own.insert("daemon".into(), "tick".into());
+        assert_eq!(settings.sound_of("request"), None);
+        assert_eq!(settings.sound_of("unchecked"), Some("tick"));
+        // A bot's message has a sound apart from a session's report, and its silence.
+        assert_eq!(settings.sound_of("told"), Some("pop"));
+        assert_eq!(settings.sound_of("report"), None);
+        settings.sound.kinds.insert("report".into(), false);
+        assert_eq!(settings.sound_of("told"), None);
+        settings.sound.kinds.clear();
+        settings.sound.volume = 0;
+        assert_eq!(settings.sound_of("told"), None);
+    }
+
+    #[test]
+    fn each_kind_can_have_a_sound_and_each_sound_has_a_label() {
+        for kind in KINDS {
+            assert!(SOUND_KINDS.contains(kind), "{kind}");
+        }
+        for kind in SOUND_KINDS {
+            assert_ne!(label(kind), "Other", "{kind}");
+        }
+        assert_eq!(sound_label(DEFAULT_SOUND), Some("Soft chime"));
+        assert_eq!(sound_label("foghorn"), None);
     }
 
     fn quiet(from: &str, to: &str, days: &[&str]) -> Quiet {

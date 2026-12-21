@@ -7,7 +7,7 @@
 //! could silence the user's own gate.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use flottille_core::notification_settings::{
     DAYS, KINDS, Level, LocalTime, Settings, local_time, may_be_off, minute_of,
@@ -76,7 +76,7 @@ pub fn muted(settings: &Settings) -> bool {
 
 /// The settings as the protocol says them: every kind with what it does, so that no client keeps
 /// its own list of defaults.
-fn said(settings: &Settings) -> Value {
+fn said(daemon: &Daemon, settings: &Settings) -> Value {
     let now = now_ms();
     let kinds: BTreeMap<&str, &str> = KINDS
         .iter()
@@ -93,7 +93,14 @@ fn said(settings: &Settings) -> Value {
         .collect();
     json!({
         "kinds": kinds,
-        "sound": {"on": settings.sound.on, "volume": settings.sound.volume, "kinds": sounds},
+        "sound": {
+            "on": settings.sound.on,
+            "volume": settings.sound.volume,
+            "choice": settings.sound.choice,
+            "kinds": sounds,
+            "own": settings.sound.own,
+            "desktop": daemon.rings.desktop_sounds(),
+        },
         "quiet": {
             "on": settings.quiet.on,
             "from": settings.quiet.from,
@@ -129,7 +136,13 @@ struct Set {
 struct SoundSet {
     on: Option<bool>,
     volume: Option<u64>,
+    choice: Option<String>,
     kinds: Option<BTreeMap<String, bool>>,
+    /// Kind by sound, or `default` for the sound of every kind.
+    own: Option<BTreeMap<String, String>>,
+    /// Plays once what was chosen: a kind's own, else the sound of every kind.
+    #[serde(default)]
+    preview: bool,
 }
 
 #[derive(Deserialize)]
@@ -153,8 +166,8 @@ fn invalid(message: impl Into<String>) -> Failure {
 }
 
 /// `settings` with what `set` changes; nothing is kept here, the caller writes the file once the
-/// whole of it is checked.
-fn apply(daemon: &Daemon, settings: &mut Settings, set: Set) -> Result<(), Failure> {
+/// whole of it is checked. Answers the sound to play once, when a preview is asked for.
+fn apply(daemon: &Daemon, settings: &mut Settings, set: Set) -> Result<Option<String>, Failure> {
     let Set {
         project,
         kinds,
@@ -223,6 +236,7 @@ fn apply(daemon: &Daemon, settings: &mut Settings, set: Set) -> Result<(), Failu
             }
         }
     }
+    let mut preview = None;
     if let Some(sound) = sound {
         if let Some(on) = sound.on {
             settings.sound.on = on;
@@ -242,6 +256,21 @@ fn apply(daemon: &Daemon, settings: &mut Settings, set: Set) -> Result<(), Failu
                 false => settings.sound.kinds.insert(kind, false),
             };
         }
+        if let Some(choice) = sound.choice {
+            settings.sound.choice = choice;
+        }
+        let mut heard = None;
+        for (kind, own) in sound.own.into_iter().flatten() {
+            if own == "default" {
+                settings.sound.own.remove(&kind);
+            } else {
+                heard = Some(own.clone());
+                settings.sound.own.insert(kind, own);
+            }
+        }
+        preview = sound
+            .preview
+            .then(|| heard.unwrap_or_else(|| settings.sound.choice.clone()));
     }
     if let Some(quiet) = quiet {
         if let Some(on) = quiet.on {
@@ -273,7 +302,8 @@ fn apply(daemon: &Daemon, settings: &mut Settings, set: Set) -> Result<(), Failu
         settings.do_not_disturb.on = on;
         settings.do_not_disturb.until = dnd.until.filter(|_| on);
     }
-    settings.check().map_err(invalid)
+    settings.check().map_err(invalid)?;
+    Ok(preview)
 }
 
 /// Writes `settings` to the file and tells the clients, answering what they now say.
@@ -284,7 +314,7 @@ fn save(daemon: &Daemon, settings: &Settings) -> Result<Value, Failure> {
         .map_err(|e| Failure::new("unavailable", format!("{}: {e}", paths.config.display())))?;
     providers::write_in_place(&paths.notifications(), &text)
         .map_err(|e| Failure::new("unavailable", format!("notifications.toml: {e}")))?;
-    let answer = said(settings);
+    let answer = said(daemon, settings);
     daemon
         .emit("notifications.settings_changed", answer.clone())
         .map_err(|error| Failure::new("unavailable", error.to_string()))?;
@@ -315,12 +345,12 @@ pub fn forget_project(daemon: &Daemon, name: &str) {
 }
 
 /// Answers a `notifications.settings` or `notifications.set_settings` request of the user.
-pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failure> {
+pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, Failure> {
     let paths = &daemon.paths;
     match method {
         "notifications.settings" => {
             let settings = read(paths).map_err(|e| Failure::new("invalid-config", e))?;
-            Ok(said(&settings))
+            Ok(said(daemon, &settings))
         }
         "notifications.set_settings" => {
             let set: Set = serde_json::from_value(params)?;
@@ -331,8 +361,12 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut settings = read(paths).map_err(|e| Failure::new("invalid-config", e))?;
-            apply(daemon, &mut settings, set)?;
-            save(daemon, &settings)
+            let preview = apply(daemon, &mut settings, set)?;
+            let answer = save(daemon, &settings)?;
+            if let Some(sound) = preview {
+                crate::rings::preview(daemon, &sound, settings.volume());
+            }
+            Ok(answer)
         }
         method => Err(Failure::new(
             "unknown-method",

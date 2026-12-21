@@ -78,19 +78,31 @@ fn request_of(changes: &Changes, now: u64) -> std::result::Result<Option<Value>,
         params.insert("kinds".into(), kinds);
     }
     let mut sound = serde_json::Map::new();
-    if let Some(on) = &changes.sound {
-        sound.insert("on".into(), json!(on == "on"));
+    match changes.sound.as_deref() {
+        None => {}
+        Some(word @ ("on" | "off")) => {
+            sound.insert("on".into(), json!(word == "on"));
+        }
+        Some(choice) => {
+            sound.insert("choice".into(), json!(choice));
+        }
     }
     if let Some(volume) = changes.volume {
         sound.insert("volume".into(), json!(volume));
     }
-    if !changes.sound_kinds.is_empty() {
-        let kinds = pairs("--sound-kind", &changes.sound_kinds, |word| match word {
-            "on" => Ok(json!(true)),
-            "off" => Ok(json!(false)),
-            word => Err(format!("a kind's sound is on or off, not `{word}`")),
-        })?;
+    // On or off is whether the kind rings with a sound, any other word which one.
+    let (switched, own): (Vec<_>, Vec<_>) = changes
+        .sound_kinds
+        .iter()
+        .cloned()
+        .partition(|pair| pair.ends_with("=on") || pair.ends_with("=off"));
+    if !switched.is_empty() {
+        let kinds = pairs("--sound-kind", &switched, |word| Ok(json!(word == "on")))?;
         sound.insert("kinds".into(), kinds);
+    }
+    if !own.is_empty() {
+        let own = pairs("--sound-kind", &own, |word| Ok(json!(word)))?;
+        sound.insert("own".into(), own);
     }
     if !sound.is_empty() {
         params.insert("sound".into(), Value::Object(sound));
@@ -166,7 +178,11 @@ fn level_words(level: &str) -> &str {
 /// The settings in words: each kind and what it does (a project's own, when one is asked), the
 /// sound, the quiet hours and Do not disturb.
 fn settings_text(said: &Value, project: Option<&str>) -> String {
-    use flottille_core::notification_settings::{KINDS, label, local_time};
+    use flottille_core::notification_settings::{KINDS, label, local_time, sound_label};
+    let named = |sound: &Value| {
+        let sound = sound.as_str().unwrap_or_default();
+        sound_label(sound).unwrap_or(sound).to_owned()
+    };
     let own = project.map(|project| &said["projects"][project]);
     let mut out = match project {
         Some(project) => format!("Notifications of {project}\n"),
@@ -191,9 +207,16 @@ fn settings_text(said: &Value, project: Option<&str>) -> String {
             }
         ));
     }
+    for (kind, own) in said["sound"]["own"].as_object().into_iter().flatten() {
+        out.push_str(&format!("Sound of {}: {}\n", label(kind), named(own)));
+    }
     let sound = &said["sound"];
     out.push_str(&match sound["on"] == true {
-        true => format!("Sound: on, volume {}\n", sound["volume"]),
+        true => format!(
+            "Sound: on, {}, volume {}\n",
+            named(&sound["choice"]),
+            sound["volume"]
+        ),
         false => "Sound: off\n".to_owned(),
     });
     let quiet = &said["quiet"];
@@ -307,7 +330,8 @@ mod tests {
         let mut changes = nothing();
         changes.project = Some("app".into());
         changes.kinds = vec!["report=centre".into(), "ticket=default".into()];
-        changes.sound_kinds = vec!["report=off".into()];
+        changes.sound = Some("glass".into());
+        changes.sound_kinds = vec!["report=off".into(), "request=bell".into()];
         changes.volume = Some(70);
         changes.quiet = Some("22:00-08:00".into());
         changes.days = vec!["mon".into(), "tue".into()];
@@ -319,7 +343,8 @@ mod tests {
             params,
             json!({"project": "app",
                 "kinds": {"report": "centre", "ticket": "default"},
-                "sound": {"volume": 70, "kinds": {"report": false}},
+                "sound": {"choice": "glass", "volume": 70, "kinds": {"report": false},
+                    "own": {"request": "bell"}},
                 "quiet": {"on": true, "from": "22:00", "to": "08:00", "days": ["mon", "tue"]},
                 "do_not_disturb": {"on": true, "until": 3_601_000}})
         );
@@ -339,7 +364,7 @@ mod tests {
             assert!(request_of(&changes, 0).is_err());
         }
         let mut changes = nothing();
-        changes.sound_kinds = vec!["report=loud".into()];
+        changes.sound_kinds = vec!["report".into()];
         assert!(request_of(&changes, 0).is_err());
     }
 
