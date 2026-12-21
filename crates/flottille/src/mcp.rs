@@ -978,8 +978,10 @@ const SERVED: [Definition; 43] = [
             (title; to_do). update moves it (state: to_do, in_progress, waiting_for_you, done, \
             dropped), links its pull and its ticket: done only with proof, the link of what \
             proves it (a merged pull request, a green run, a closed ticket); dropped only with \
-            reason, one line said in your conversation. attach adds sessions you work with; a \
-            session you launch with task is attached by itself. reopen puts a task done or \
+            reason, one line said in your conversation. attach adds sessions you work with: one \
+            you did not launch works for you from then on, reporting and asking to you, until \
+            detach or the task's end gives it back; a session you launch with task is attached \
+            by itself. reopen puts a task done or \
             dropped back in the list. Its card is posted in your conversation when work starts \
             and updates by itself. Answered at once.",
         read_only: false,
@@ -987,11 +989,11 @@ const SERVED: [Definition; 43] = [
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["add", "update", "attach", "reopen"]},
-                "task": {"type": "integer", "description": "update, attach, reopen: the task's id."},
+                "action": {"type": "string", "enum": ["add", "update", "attach", "detach", "reopen"]},
+                "task": {"type": "integer", "description": "update, attach, detach, reopen: the task's id."},
                 "title": {"type": "string", "description": "One line, what the work is."},
                 "state": {"type": "string", "enum": ["to_do", "in_progress", "waiting_for_you", "done", "dropped"]},
-                "sessions": {"type": "array", "items": {"type": "string"}, "description": "Ids of sessions to attach."},
+                "sessions": {"type": "array", "items": {"type": "string"}, "description": "Ids of sessions to attach or detach."},
                 "pull": {"type": "string", "description": "Its pull request: a link or a number."},
                 "ticket": {"type": "string", "description": "Its ticket: a key or a link."},
                 "proof": {"type": "string", "description": "done: the link of what proves it."},
@@ -2320,6 +2322,21 @@ impl Server {
         if let Some(grant) = tokens.grants.get_mut(&digest) {
             *grant = Arc::new(Grant {
                 launched: false,
+                ..(**grant).clone()
+            });
+        }
+    }
+
+    /// A bot took the agent's session, attached to its task, or gave it back (`launched`): its
+    /// running session's grant says it as one started now would.
+    pub fn launched(&self, agent: &str, launched: bool) {
+        let mut tokens = self.tokens.lock().unwrap();
+        let Some(digest) = tokens.by_agent.get(agent).cloned() else {
+            return;
+        };
+        if let Some(grant) = tokens.grants.get_mut(&digest) {
+            *grant = Arc::new(Grant {
+                launched,
                 ..(**grant).clone()
             });
         }

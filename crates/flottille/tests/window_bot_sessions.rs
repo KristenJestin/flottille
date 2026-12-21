@@ -14,7 +14,7 @@ use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::tree::{session_detach_id, session_id, session_pin_id};
-use gpui_kit::test::{ClickOptions, TestWindowExt};
+use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{Entity, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 use serde_json::json;
 
@@ -268,4 +268,67 @@ fn the_bot_s_message_in_its_session_reads_from_the_bot(cx: &mut TestAppContext) 
         label(cx, format!("row-{at}-relayed-from")).as_deref(),
         Some("from Ada")
     );
+}
+
+#[gpui_kit::test]
+fn a_users_session_attached_to_a_bot_s_task_says_in_one_line_that_the_bot_leads_it_and_when_it_is_back(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let session = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Fix the login."}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first turn", || {
+        user.call("agent.show", json!({"agent": session})).unwrap()["agent"]["state"] == "idle"
+    });
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| {
+        present(cx, session_id(&session))
+    });
+    cx.update(|window, cx| window.click(session_id(&session), cx));
+    settle(&shell, cx);
+
+    let attached = mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": task, "sessions": [session]}),
+    );
+    assert!(!attached.error, "{}", attached.text);
+
+    let line = "Ada leads this session now, for its task \"Fix the login\": its reports and \
+        questions go to Ada.";
+    until(&shell, cx, "the line saying the bot leads it", |cx| {
+        cx.update(|window, _| window.try_find_by_label(line).is_some())
+    });
+
+    let detached = mcp.call(
+        "bot_task",
+        json!({"action": "detach", "task": task, "sessions": [session]}),
+    );
+    assert!(!detached.error, "{}", detached.text);
+
+    until(&shell, cx, "the line saying it is back", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find_by_label("Ada no longer leads this session: it is the user's again.")
+                .is_some()
+        })
+    });
 }

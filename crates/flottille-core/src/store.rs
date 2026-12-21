@@ -5158,6 +5158,16 @@ impl Store {
         Ok(())
     }
 
+    /// The session `id` records `launched_by` as the agent that started it, `led` by it or not: a
+    /// bot takes a session attached to its task, and gives it back (`docs/bots.md`, "Its tasks").
+    pub fn set_launcher(&mut self, id: &str, launched_by: Option<&str>, led: bool) -> Result<()> {
+        self.connection.execute(
+            "UPDATE agents SET launched_by = ?2, led = ?3 WHERE id = ?1",
+            params![id, launched_by, led],
+        )?;
+        Ok(())
+    }
+
     /// The bot of another machine that led the session of the launch `launch` was removed: the
     /// launch no longer leads it nor says a bot, as one the user took is.
     pub fn release_launch(&mut self, machine: &str, launch: &str) -> Result<()> {

@@ -1855,12 +1855,19 @@ pub(crate) async fn serve_call(
         Err(refused) => Err(refused),
         // No agent's call: whether its pilot still follows a session it leads here, and the close
         // of the tree of what its agent started here, which its end ends.
-        Ok(daemon) if call.tool == FOLLOWING || call.tool == TASK_TAKEN || closes(&call) => {
+        Ok(daemon)
+            if call.tool == FOLLOWING
+                || call.tool == TASK_TAKEN
+                || call.tool == GIVEN_BACK
+                || closes(&call) =>
+        {
             called(&daemon, &remote, &from, *call)
         }
         // What a led session's workspace holds that is not saved, for its pilot's End
         // confirmation: read here, where it is.
         Ok(daemon) if call.tool == LOSSES => losses_here(&daemon, &remote, &from, &call).await,
+        // A bot there attached a session of the user's here to its task.
+        Ok(daemon) if call.tool == TAKEN => taken_here(&daemon, &remote, &from, *call).await,
         Ok(daemon) => session_call(&daemon, &remote, &from, *call).await,
     };
     received.answer(answer_of(answer, "a call"));
@@ -1968,6 +1975,11 @@ fn called(
     if call.tool == FOLLOWING {
         return following_said(daemon, &launch, &agent, &caller, &name, &args)
             .map(|text| json!({"text": text}));
+    }
+    if call.tool == GIVEN_BACK {
+        let pilot = format!("{}@{}", launch.caller, launch.machine);
+        crate::bot_sessions::give_back(daemon, &agent, &pilot);
+        return Ok(json!({"text": format!("{} is given back.", named(&agent))}));
     }
     if call.tool == TASK_TAKEN {
         let task = args["task"]
@@ -2221,6 +2233,211 @@ fn taken_by(daemon: &Daemon, holder: &str, task: u64, session: &str, machine: Op
     crate::subscriptions::hand_to_session(daemon, holder, task, &stand_in);
 }
 
+/// The call a bot's machine makes of the machine of a session the bot attached to its task, which
+/// it did not launch: the bot leads it from now on (#2127). No agent's tool, its daemon's.
+const TAKEN: &str = "taken";
+/// The call that gives such a session back: the bot let it go.
+const GIVEN_BACK: &str = "given-back";
+
+/// The bot `bot` of this machine attached `session`, a session of another machine it did not
+/// launch, to its task titled `task`: it leads it from now on, as if it had launched it there. Its
+/// following lives here, as one of a session it launched there does, under a launch made for it;
+/// that machine is told by a call kept until it takes it, and plays it through the same code as
+/// a session of the bot's own machine (`bot_sessions::take`).
+pub(crate) fn take_there(daemon: &Arc<Daemon>, bot: &str, task: &str, session: &str) {
+    if led_elsewhere(daemon, bot, session).is_some() {
+        return;
+    }
+    let Some(away) = sessions_elsewhere(daemon, None)
+        .into_iter()
+        .find(|away| away.users && away.session.id == session)
+    else {
+        return;
+    };
+    let Ok(Some(caller)) = daemon.read(|store| store.agent(bot)) else {
+        return;
+    };
+    let launch = Launch {
+        way: "out".into(),
+        machine: away.machine.clone(),
+        launch: flottille_core::agent::new_id().unwrap_or_default(),
+        caller: bot.to_owned(),
+        kind: "led".into(),
+        project: away.session.project.clone(),
+        state: "started".into(),
+        request: None,
+        agent: Some(session.to_owned()),
+        workspace: None,
+        workspace_id: None,
+        asked: json!({"kind": "led", "title": away.session.title, "taken": true}),
+        at: now_ms(),
+    };
+    let recorded = daemon.write(|store| store.record_launch(&launch).map(|()| ((), None)));
+    if let Err(error) = recorded.map_err(|error| error.to_string()).and_then(|()| {
+        crate::subscriptions::lead_elsewhere(
+            daemon,
+            bot,
+            session,
+            &away.session.title,
+            &away.machine,
+        )
+    }) {
+        eprintln!("flottille daemon: task \"{task}\": {error}");
+        return;
+    }
+    let id = format!(
+        "call-{}",
+        flottille_core::agent::new_id().unwrap_or_default()
+    );
+    let call = call_of(
+        daemon,
+        &caller,
+        caller.tools.clone(),
+        id.clone(),
+        (&launch.launch, session),
+        TAKEN,
+        &json!({"task": task}),
+    );
+    let message = MachineMessage::Call(Box::new(call));
+    if let Err(why) = keep(
+        daemon,
+        &launch.machine,
+        &launch.launch,
+        &away.name,
+        id,
+        &message,
+        false,
+        false,
+    ) {
+        eprintln!(
+            "flottille daemon: task \"{task}\": {} is not told: {why}",
+            away.name
+        );
+    }
+}
+
+/// The bot `bot` of this machine lets go `session`, a session of another machine it took for its
+/// task (`take_there`): its following here ends, and that machine gives it back by the same code
+/// as this one (`bot_sessions::give_back`), told by a call kept until it takes it. Nothing for a
+/// session it launched there, which it keeps leading.
+pub(crate) fn give_back_there(daemon: &Arc<Daemon>, bot: &str, session: &str) {
+    let Some(launch) =
+        led_elsewhere(daemon, bot, session).filter(|launch| launch.asked["taken"] == true)
+    else {
+        return;
+    };
+    for following in crate::subscriptions::following(daemon, bot, Some(session)) {
+        crate::subscriptions::end(daemon, &following, "given back");
+    }
+    if let Err(why) = keep_call(daemon, &launch, GIVEN_BACK, &json!({})) {
+        eprintln!(
+            "flottille daemon: session {session} stays led on {}: {why}",
+            machine_name(daemon, &launch)
+        );
+    }
+    let _ = daemon.write(|store| {
+        store
+            .hand_launch("out", &launch.machine, &launch.launch)
+            .map(|()| ((), None))
+    });
+}
+
+/// The bot of the machine of `from` attached `call.agent`, a session of the user's here, to its
+/// task: its launch is recorded here as that of a session it led from the start, its caller stood
+/// in for, and the session is taken by the same code as on the bot's own machine
+/// (`bot_sessions::take`). Only a runner runs a bot.
+async fn taken_here(
+    daemon: &Arc<Daemon>,
+    remote: &Arc<Remote>,
+    from: &PublicKey,
+    call: Call,
+) -> Result<Value, Refused> {
+    let name = remote
+        .name_of(from)
+        .ok_or_else(|| "it is no machine of the user's".to_owned())?;
+    let machine = hex(from.as_bytes());
+    if !an_id(&call.id) || !an_id(&call.launch) || !agent_word(&call.caller) || !an_id(&call.agent)
+    {
+        return Err(
+            "a call, its launch, its caller and its session are named by short words"
+                .to_owned()
+                .into(),
+        );
+    }
+    let Some(bot) = &call.bot else {
+        return Err("only a bot takes a session for its task".to_owned().into());
+    };
+    bot.check()?;
+    let members = {
+        let remote = remote.clone();
+        crate::timings::spawn_blocking(move || remote.members())
+            .await
+            .map_err(|_| Refused::Now("the member list could not be read".to_owned()))?
+            .map_err(Refused::Now)?
+            .0
+    };
+    let member = members
+        .by_machine(from)
+        .ok_or_else(|| "it is no member's machine".to_owned())?;
+    if member.role != flottille_link::Role::Runner {
+        return Err(format!(
+            "{name} is a {}: only a runner runs a bot",
+            member.role.word()
+        )
+        .into());
+    }
+    let args: Value = serde_json::from_str(&call.arguments)
+        .map_err(|_| "the call's arguments are not JSON".to_owned())?;
+    let task = args["task"]
+        .as_str()
+        .filter(|task| one_line(task, flottille_link::TITLE_LIMIT))
+        .ok_or_else(|| "a task is named by its title, one line".to_owned())?;
+    let session = daemon
+        .read(|store| store.agent(&call.agent))
+        .map_err(|error| Refused::Now(error.to_string()))?
+        .ok_or_else(|| format!("there is no session {}", call.agent))?;
+    if !crate::tree::users_session(daemon, &session) {
+        return Err(format!(
+            "{} is no session of the user's: a bot works on the user's sessions only",
+            named(&session)
+        )
+        .into());
+    }
+    let mode = crate::launches::mode_taken(&call.mode, member.role);
+    let launch = Launch {
+        way: "in".into(),
+        machine,
+        launch: call.launch.clone(),
+        caller: call.caller.clone(),
+        kind: "led".into(),
+        project: session.project.clone(),
+        state: "started".into(),
+        request: None,
+        agent: Some(session.id.clone()),
+        workspace: None,
+        workspace_id: None,
+        asked: json!({"from": name, "mode": mode.as_str(), "taken": true, "asked": {
+            "launch": call.launch, "caller": call.caller, "tree": call.tree, "kind": "led",
+            "project": call.project, "title": session.title, "tools": call.tools, "bot": bot}}),
+        at: now_ms(),
+    };
+    // A call sent again finds its launch recorded: the session was taken already.
+    let known = daemon
+        .write(|store| {
+            store
+                .add_launch(&launch, usize::MAX, usize::MAX)
+                .map(|refused| (refused.is_some(), None))
+        })
+        .map_err(|error| Refused::Now(error.to_string()))?;
+    if known {
+        return Ok(json!({"text": format!("{} is led by the bot already.", named(&session))}));
+    }
+    let stand_in = pilot_stand_in(daemon, &launch, &session.project, mode).map_err(Refused::Now)?;
+    crate::bots::stood_in(daemon, &stand_in, Some(bot));
+    crate::bot_sessions::take(daemon, &session, &stand_in, task);
+    Ok(json!({"text": format!("{} works for the bot now.", named(&session))}))
+}
+
 /// The bot `bot` of this machine is removed: each machine that runs a session it leads is told,
 /// kept until it takes it, and releases it there (`bot_sessions::release`).
 pub(crate) fn bot_removed(daemon: &Arc<Daemon>, bot: &str) {
@@ -2233,6 +2450,27 @@ pub(crate) fn bot_removed(daemon: &Arc<Daemon>, bot: &str) {
 /// more. Nothing is sent: that bot is gone.
 pub(crate) fn released(daemon: &Daemon, session: &Agent) {
     if let Some(launch) = launch_here(daemon, &session.id).filter(|launch| launch.kind == "led") {
+        let _ = daemon.write(|store| {
+            store
+                .release_launch(&launch.machine, &launch.launch)
+                .map(|()| ((), None))
+        });
+    }
+}
+
+/// The bot of another machine stood in for here as `pilot` gave `session` back (#2127): the
+/// launch that made it lead it here leads it no more. Nothing for a pilot of this machine.
+pub(crate) fn let_go(daemon: &Daemon, session: &Agent, pilot: &str) {
+    let Some((caller, machine)) = pilot.split_once('@') else {
+        return;
+    };
+    let launches = daemon
+        .read(|store| store.launches("in", Some(machine), LaunchFilter::Agent(&session.id)))
+        .unwrap_or_default();
+    for launch in launches
+        .iter()
+        .filter(|launch| launch.caller == caller && launch.kind == "led")
+    {
         let _ = daemon.write(|store| {
             store
                 .release_launch(&launch.machine, &launch.launch)
