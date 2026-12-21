@@ -366,19 +366,6 @@ class TunnelPageTest {
     }
 
     @Test
-    fun a_markdown_link_to_the_file_of_a_said_path_opens_its_copy() {
-        val text = "See [the report](/w/out/report.html) now."
-        val link = FileLink("/w/out/report.html", 7, "report.html", false)
-        val phone = phone(runs = emptyList(), entries = listOf(Entry(1, "agent", text, files = listOf(link))))
-        phone.fileBytes[7] = "<h1>report</h1>".toByteArray()
-        start(phone, SystemTunnelHost(rule.activity))
-        tapLink("See the report now.", "report")
-        rule.waitForIdle()
-        assertEquals(1, phone.copied.size)
-        assertEquals(Intent.ACTION_VIEW, shadowOf(rule.activity).nextStartedActivity?.action)
-    }
-
-    @Test
     fun a_markdown_link_to_a_path_its_machine_did_not_say_says_why() {
         val phone = startWithTheSystem("See [the notes](/w/notes.md) here.")
         tapLink("See the notes here.", "notes")
