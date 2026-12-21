@@ -262,6 +262,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         && cfg!(debug_assertions)
         && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
     {
+        // Its `ms` is asked as the other ones' is, unused: sent with none, as the catalogue's test
+        // sends every method, it is refused rather than freezing the daemon.
+        let _: Advance = serde_json::from_value(params)?;
         daemon.deadlock();
         return Ok(json!({}));
     }
