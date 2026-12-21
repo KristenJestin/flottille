@@ -2465,6 +2465,49 @@ pub fn questions_to_user(
     open.len()
 }
 
+/// The bot `from` that led `session` gave it back to `to`, the pilot that leads it again
+/// (#2127): its questions still open to the bot are asked again of `to` (`agent.asked` to the
+/// pilot, `moved_from` the bot), which closes the bot's, and `to` is woken by them as by any ask
+/// of a session it leads, wherever it runs. How many went.
+pub fn questions_to_pilot(daemon: &Arc<Daemon>, session: &Agent, from: &str, to: &str) -> usize {
+    if session.parent_here().is_some() || !session.waiting_on_answer || session.state.is_final() {
+        return 0;
+    }
+    let open = unanswered_to(daemon, &session.id, "pilot").unwrap_or_default();
+    for question in &open {
+        let asked = json!({"agent": session.id, "question": question["question"],
+            "questions": question["questions"], "to": "pilot", "pilot": to, "moved_from": from});
+        let _ = daemon.write(|store| {
+            let (_, event) = store.change_agent(
+                &session.id,
+                AgentChange::default(),
+                Some(("agent.asked", asked.clone())),
+            )?;
+            Ok(((), event))
+        });
+    }
+    if !open.is_empty() {
+        let said: Vec<String> = open
+            .iter()
+            .map(|question| {
+                format!(
+                    "> {}",
+                    question["question"]
+                        .as_str()
+                        .unwrap_or("(several questions)")
+                )
+            })
+            .collect();
+        crate::subscriptions::wake_pilots(
+            daemon,
+            session,
+            "asked you: its question was open to the bot that led it, which let it go.",
+            &said.join("\n"),
+        );
+    }
+    open.len()
+}
+
 /// What a session its pilot no longer reads is told of its questions that went to the user.
 pub fn moved_said(moved: usize) -> String {
     match moved {

@@ -6,7 +6,9 @@
 
 use crate::remote_bot_sessions::task_for;
 use crate::remote_deliveries::script;
-use crate::remote_launch::{Machine, a_while, allowing, eventually, pc_and_server, server_user};
+use crate::remote_launch::{
+    Machine, a_while, allowing, done, eventually, id_in, launched, pc_and_server, server_user,
+};
 
 use crate::common::mcp::{Mcp, server_of};
 use flottille_core::store::Store;
@@ -14,11 +16,17 @@ use serde_json::json;
 
 /// The bot Ada of `pc`, in Full, once it answered its first message: its id and its MCP session.
 fn bot(pc: &Machine) -> (String, Mcp) {
+    bot_named(pc, "Ada")
+}
+
+/// The bot `name` of `machine`, in Full, once it answered its first message: its id and its MCP
+/// session.
+fn bot_named(pc: &Machine, name: &str) -> (String, Mcp) {
     let made = pc
         .user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "full"}),
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": "full"}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -145,4 +153,230 @@ fn a_users_session_on_another_machine_attached_to_a_bots_task_reports_to_the_bot
         .unwrap();
     a_while();
     assert_eq!(wakes(&pc, &bot).len(), wakes_before);
+}
+
+/// What the server's fake agents play: the user's session answers, and reports, asks or fails
+/// when told to.
+fn server_script(server: &Machine) {
+    script(
+        server,
+        json!([
+            {"when": "Cover the logout.", "do": [{"say": "Covered."}]},
+            {"when": "Report now.", "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": "The logout is covered."}}},
+                {"say": "Reported."}
+            ]},
+            {"when": "Ask now.", "do": [
+                {"mcp": {"tool": "ask", "arguments": {"question": "Cover the timeout too?"}}},
+                {"say": "I asked."}
+            ]},
+            {"when": "Fail now.", "do": [{"die": 4}]},
+            {"when": "your last turn was cut", "do": [{"die": 4}]}
+        ]),
+    );
+}
+
+/// The bot of `pc` attaches `session` of `server` to its task, once `pc` lists it, and leads it
+/// there.
+fn attached_there(pc: &Machine, server: &Machine, mcp: &Mcp, bot: &str, task: u64, session: &str) {
+    eventually("the bot attaches it", || {
+        !mcp.call(
+            "bot_task",
+            json!({"action": "attach", "task": task, "sessions": [session]}),
+        )
+        .error
+    });
+    eventually("the bot its pilot there", || {
+        server.agent(session)["bot"] == bot
+    });
+    let _ = pc;
+}
+
+/// A session of the user's on the server, attached to the task of the bot Ada of `pc`.
+fn taken_there() -> (
+    crate::remote_launch::TestHub,
+    Machine,
+    Machine,
+    String,
+    Mcp,
+    u64,
+    String,
+) {
+    let (hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    server_script(&server);
+    let (bot, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Cover the logout");
+    let session = users_session_on(&server);
+    attached_there(&pc, &server, &mcp, &bot, task, &session);
+    (hub, pc, server, bot, mcp, task, session)
+}
+
+fn send_there(server: &Machine, session: &str, text: &str) {
+    server
+        .user
+        .call("agent.send", json!({"agent": session, "message": text}))
+        .unwrap();
+}
+
+#[test]
+fn its_ask_on_another_machine_goes_to_the_bot_through_the_link() {
+    let (_hub, pc, server, bot, _, _, session) = taken_there();
+
+    send_there(&server, &session, "Ask now.");
+
+    eventually("the question's wake", || !wakes(&pc, &bot).is_empty());
+    let woken = wakes(&pc, &bot).remove(0);
+    assert!(woken.contains("asked you"), "{woken}");
+    assert!(woken.contains("Cover the timeout too?"), "{woken}");
+    let asked = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_agent_events(&session, "agent.asked", 1)
+        .unwrap();
+    assert_eq!(asked[0].data["to"], "pilot", "{:?}", asked[0].data);
+}
+
+#[test]
+fn its_end_on_another_machine_wakes_the_bot() {
+    let (_hub, pc, server, bot, _, _, session) = taken_there();
+    eventually("idle there", || server.agent(&session)["state"] == "idle");
+
+    server
+        .user
+        .call("agent.stop", json!({"agent": session}))
+        .unwrap();
+
+    eventually("the end's wake", || {
+        wakes(&pc, &bot).iter().any(|woken| woken.contains("ended"))
+    });
+}
+
+#[test]
+fn its_failure_on_another_machine_wakes_the_bot_with_why() {
+    let (_hub, pc, server, bot, _, _, session) = taken_there();
+    eventually("idle there", || server.agent(&session)["state"] == "idle");
+
+    send_there(&server, &session, "Fail now.");
+
+    eventually("the failure's wake", || {
+        wakes(&pc, &bot)
+            .iter()
+            .any(|woken| woken.contains("failed"))
+    });
+}
+
+#[test]
+fn the_task_ending_gives_a_session_of_another_machine_back() {
+    let (_hub, _pc, server, _, mcp, task, session) = taken_there();
+
+    let done = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": task, "state": "done",
+            "proof": "https://forge.example/app/pull/12"}),
+    );
+
+    assert!(!done.error, "{}", done.text);
+    eventually("given back there", || {
+        server.agent(&session)["led_by"].is_null()
+    });
+    eventually("the session told", || {
+        delivered(&server, &session, "pilot").len() == 2
+    });
+}
+
+#[test]
+fn a_session_another_machine_s_agent_handed_tells_that_agent_each_time_through_its_launch() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    server_script(&server);
+    pc.wait_for_offer("server", 12);
+    let (root, root_mcp) = pc.root("full");
+    let answer = launched(
+        &root_mcp,
+        json!({"kind": "handed", "machine": "server", "title": "Logout",
+            "brief": "Cover the logout."}),
+    );
+    let session = id_in(done(&answer));
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+    let (bot, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Cover the logout");
+
+    attached_there(&pc, &server, &mcp, &bot, task, &session);
+
+    eventually("its launcher told", || {
+        delivered(&pc, &root, "pilot-changed").len() == 1
+    });
+    let told = delivered(&pc, &root, "pilot-changed").remove(0);
+    assert!(
+        told.contains("the bot Ada leads the session \"Logout\""),
+        "{told}"
+    );
+
+    let detached = mcp.call(
+        "bot_task",
+        json!({"action": "detach", "task": task, "sessions": [session]}),
+    );
+
+    assert!(!detached.error, "{}", detached.text);
+    eventually("its launcher told again", || {
+        delivered(&pc, &root, "pilot-changed").len() == 2
+    });
+    let told = delivered(&pc, &root, "pilot-changed").remove(0);
+    assert!(
+        told.contains("the bot Ada let the session \"Logout\""),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_session_another_machine_s_bot_led_goes_back_to_that_bot() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    server_script(&server);
+    pc.wait_for_offer("server", 12);
+    let (ada, ada_mcp) = bot(&pc);
+    let ada_task = task_for(&ada_mcp, "Cover the logout");
+    let answer = launched(
+        &ada_mcp,
+        json!({"kind": "led", "machine": "server", "task": ada_task, "title": "Logout",
+            "brief": "Cover the logout."}),
+    );
+    let session = id_in(done(&answer));
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+    // Bea, a bot of the server, attaches it to a task of hers.
+    let (bea, bea_mcp) = bot_named(&server, "Bea");
+    let bea_task = task_for(&bea_mcp, "Review the logout");
+    let attached = bea_mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": bea_task, "sessions": [session]}),
+    );
+    assert!(!attached.error, "{}", attached.text);
+    assert_eq!(server.agent(&session)["bot"], bea.as_str());
+    eventually("Ada told on her machine", || {
+        delivered(&pc, &ada, "pilot-changed").len() == 1
+    });
+    // Its report wakes Bea, not Ada.
+    send_there(&server, &session, "Report now.");
+    eventually("Bea woken", || !wakes(&server, &bea).is_empty());
+    a_while();
+    assert!(wakes(&pc, &ada).is_empty(), "{:?}", wakes(&pc, &ada));
+
+    let detached = bea_mcp.call(
+        "bot_task",
+        json!({"action": "detach", "task": bea_task, "sessions": [session]}),
+    );
+
+    assert!(!detached.error, "{}", detached.text);
+    // Ada leads it again, through her launch there, and is told so.
+    assert_eq!(server.agent(&session)["bot"], ada.as_str());
+    eventually("Ada told again", || {
+        delivered(&pc, &ada, "pilot-changed").len() == 2
+    });
+    eventually("idle there", || server.agent(&session)["state"] == "idle");
+    send_there(&server, &session, "Report now.");
+    eventually("Ada woken through the link", || {
+        !wakes(&pc, &ada).is_empty()
+    });
+    assert!(wakes(&pc, &ada)[0].contains("it reported"));
 }

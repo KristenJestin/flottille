@@ -106,10 +106,15 @@ fn lines(user: &User, session: &str) -> Vec<String> {
 
 /// The bot Ada, in Full, once it answered its first message: its id and its MCP session.
 fn bot(user: &User) -> (String, Mcp) {
+    bot_named(user, "Ada")
+}
+
+/// The bot `name`, in Full, once it answered its first message: its id and its MCP session.
+fn bot_named(user: &User, name: &str) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "full"}),
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": "full"}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -409,7 +414,7 @@ fn a_session_another_session_handed_goes_back_to_it_each_move_told_it_in_one_lin
     attach(&mcp, task, &session);
 
     assert_eq!(shown(&user, &session)["led_by"], bot.as_str());
-    let told = delivered(&user, &launcher, "pilot");
+    let told = delivered(&user, &launcher, "pilot-changed");
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(
         told[0].contains("the bot Ada leads the session \"Docs\""),
@@ -425,7 +430,7 @@ fn a_session_another_session_handed_goes_back_to_it_each_move_told_it_in_one_lin
     assert!(!detached.error, "{}", detached.text);
     // Handed, it is the user's to talk to again, its launcher recorded as before.
     assert!(shown(&user, &session)["led_by"].is_null());
-    let told = delivered(&user, &launcher, "pilot");
+    let told = delivered(&user, &launcher, "pilot-changed");
     assert_eq!(told.len(), 2, "{told:?}");
     assert!(
         told[0].contains("the bot Ada let the session \"Docs\""),
@@ -434,4 +439,110 @@ fn a_session_another_session_handed_goes_back_to_it_each_move_told_it_in_one_lin
     );
     let launched_by: Option<String> = store(&user).agent(&session).unwrap().unwrap().launched_by;
     assert_eq!(launched_by.as_deref(), Some(launcher.as_str()));
+}
+
+fn detach(mcp: &Mcp, task: u64, session: &str) {
+    let detached = mcp.call(
+        "bot_task",
+        json!({"action": "detach", "task": task, "sessions": [session]}),
+    );
+    assert!(!detached.error, "{}", detached.text);
+}
+
+#[test]
+fn a_second_bot_takes_it_and_gives_it_back_to_the_first_which_gives_it_back_to_the_user() {
+    let user = user();
+    script(&user);
+    let (ada, ada_mcp) = bot(&user);
+    let (bea, bea_mcp) = bot_named(&user, "Bea");
+    let ada_task = task(&ada_mcp);
+    let bea_task = task(&bea_mcp);
+    let session = users_session(&user);
+    attach(&ada_mcp, ada_task, &session);
+
+    attach(&bea_mcp, bea_task, &session);
+
+    assert_eq!(shown(&user, &session)["led_by"], bea.as_str());
+    let told = delivered(&user, &ada, "pilot-changed");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("the bot Bea leads the session"),
+        "{}",
+        told[0]
+    );
+
+    detach(&bea_mcp, bea_task, &session);
+
+    assert_eq!(shown(&user, &session)["led_by"], ada.as_str());
+    let told = delivered(&user, &ada, "pilot-changed");
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(
+        told[0].contains("the bot Bea let the session"),
+        "{}",
+        told[0]
+    );
+    // Ada leads it again: its report wakes Ada.
+    let wakes_before = wakes(&user, &ada).len();
+    send(&user, &session, "Report now.");
+    eventually("the report's wake", || {
+        wakes(&user, &ada).len() > wakes_before
+    });
+
+    detach(&ada_mcp, ada_task, &session);
+
+    assert!(shown(&user, &session)["led_by"].is_null());
+}
+
+#[test]
+fn the_first_bot_letting_it_go_while_the_second_leads_it_never_gets_it_back() {
+    let user = user();
+    script(&user);
+    let (_, ada_mcp) = bot(&user);
+    let (bea, bea_mcp) = bot_named(&user, "Bea");
+    let ada_task = task(&ada_mcp);
+    let bea_task = task(&bea_mcp);
+    let session = users_session(&user);
+    attach(&ada_mcp, ada_task, &session);
+    attach(&bea_mcp, bea_task, &session);
+
+    detach(&ada_mcp, ada_task, &session);
+
+    assert_eq!(shown(&user, &session)["led_by"], bea.as_str());
+    detach(&bea_mcp, bea_task, &session);
+    assert!(shown(&user, &session)["led_by"].is_null());
+}
+
+#[test]
+fn a_question_open_to_the_bot_goes_to_whoever_leads_it_again() {
+    let user = user();
+    script(&user);
+    let (ada, ada_mcp) = bot(&user);
+    let (bea, bea_mcp) = bot_named(&user, "Bea");
+    let ada_task = task(&ada_mcp);
+    let bea_task = task(&bea_mcp);
+    let session = users_session(&user);
+    attach(&ada_mcp, ada_task, &session);
+    attach(&bea_mcp, bea_task, &session);
+    send(&user, &session, "Ask now.");
+    eventually("its question to Bea", || {
+        store(&user)
+            .last_agent_events(&session, "agent.asked", 1)
+            .unwrap()
+            .first()
+            .is_some_and(|asked| asked.data["pilot"] == bea.as_str())
+    });
+    let wakes_before = wakes(&user, &ada).len();
+
+    detach(&bea_mcp, bea_task, &session);
+
+    let asked = store(&user)
+        .last_agent_events(&session, "agent.asked", 1)
+        .unwrap();
+    assert_eq!(asked[0].data["to"], "pilot", "{:?}", asked[0].data);
+    assert_eq!(asked[0].data["pilot"], ada.as_str());
+    assert_eq!(asked[0].data["moved_from"], bea.as_str());
+    eventually("Ada woken by it", || {
+        wakes(&user, &ada).len() > wakes_before
+    });
+    assert!(wakes(&user, &ada)[0].contains("Cover the timeout too?"));
 }

@@ -686,7 +686,9 @@ dropped.
 Two events of the conversation of a session a bot attached to its task without having launched it
 (`docs/bots.md`, "Its tasks"), on the machine the session runs on: `bot.took` `{"bot", "task",
 "before", "led", "line"}`, the bot leads it now, `before` and `led` what led it until then;
-`bot.gave_back` `{"bot", "before", "line"}`, the bot let it go. `line` is the one line the window
+`bot.gave_back` `{"bot", "before", "line"}`, the bot let it go. `bot.let_go` `{"bot"}`, never
+drawn, says a bot let it go while another bot that took it after led it: nothing changes for the
+session, and it is never given back to that bot. `line` is the one line the window
 draws: `Ada leads this session now, for its task "Fix the login": its reports and questions go to
 Ada.`, `Ada no longer leads this session: it is the user's again.`
 

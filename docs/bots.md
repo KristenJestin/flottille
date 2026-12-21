@@ -239,14 +239,19 @@ task, but a note, a memory or a routine.
   another session handed to the user) is led by the bot from then on, as if it had launched it: its
   `report`, its `ask`, its end and its failure wake the bot, and its questions go to it. The
   session is told once that it works for the bot now (a `pilot` delivery), and its previous
-  launcher in one line: an agent still running by a `pilot` delivery, the user by a line of the
-  session's conversation (`bot.took`). **Detached, or once no open task of the bot holds it**
-  (the task done or dropped), it goes back to what led it before, told the same way
-  (`bot.gave_back`); a question still open to the bot goes to the user. A session the bot launched
-  stays led by it. **Machines are one**: a session of another machine is taken there by the same
-  code, the bot's machine recording a launch of it as for one it launched there (its following
-  here, its wakes through the link), told by a call kept until that machine takes it; detaching it
-  gives it back there the same way.
+  launcher in one line (`pilot-changed`), wherever it runs: an agent of this machine by a
+  delivery, one of another machine through its launch, as a wake crosses, the user by a line of
+  the session's conversation (`bot.took`). What led it stops leading it until it is given back:
+  a pilot of another machine keeps its launch, held. **Detached, or once no open task of the bot
+  holds it** (the task done or dropped), it goes back to what led it before, told the same way
+  (`bot.gave_back`), that pilot leading it again (a pilot of another machine through its launch);
+  a question still open to the bot goes to whoever leads it again, the user when nobody does.
+  Bots that take it in turn stack: each gives it back to the one before; one that lets it go
+  while another leads it leaves the stack (`bot.let_go`), and is never given it back. A session
+  the bot launched stays led by it. **Machines are one**: a session of another machine is taken
+  there by the same code, the bot's machine recording a launch of it as for one it launched there
+  (its following here, its wakes through the link), told by a call kept until that machine takes
+  it; detaching it gives it back there the same way.
 - **Its card**: the first change that starts work on it (a state past `to do`, a session
   attached) posts the task's card in the bot's conversation (`bot.task_card`); the card is drawn
   from the task as it is now, so it updates in place. **A drop is said** in the conversation, one

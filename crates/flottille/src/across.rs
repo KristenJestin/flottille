@@ -229,13 +229,73 @@ fn an_id(id: &str) -> bool {
 
 // The machine the session runs on.
 
-/// The launch that started the agent `agent` here for an agent of another machine.
+/// The launch that started the agent `agent` here for an agent of another machine. A session a
+/// bot took for its task has the bot's launch beside the one that started it (#2127): the one
+/// that leads it now is the one, held or handed ones only when none leads it.
 fn launch_here(daemon: &Daemon, agent: &str) -> Option<Launch> {
-    daemon
+    let launches: Vec<Launch> = daemon
         .read(|store| store.launches("in", None, LaunchFilter::Agent(agent)))
         .ok()?
         .into_iter()
-        .find(|launch| launch.state != "refused")
+        .filter(|launch| launch.state != "refused")
+        .collect();
+    let leading = launches.iter().position(|launch| launch.kind != "handed");
+    launches.into_iter().nth(leading.unwrap_or(0))
+}
+
+/// The launch here of `session` whose caller is `stand_in` (`<agent>@<machine's key>`), not
+/// refused, whatever its kind.
+fn launch_of(daemon: &Daemon, session: &str, stand_in: &str) -> Option<Launch> {
+    let (caller, machine) = stand_in.split_once('@')?;
+    daemon
+        .read(|store| store.launches("in", Some(machine), LaunchFilter::Agent(session)))
+        .ok()?
+        .into_iter()
+        .rev()
+        .find(|launch| launch.caller == caller && launch.state != "refused")
+}
+
+/// Tells `stand_in`, the agent of another machine that started `session` here, one line: a
+/// delivery of `kind` through its launch, kept until that machine takes it, as a wake crosses.
+/// Told whether its launch leads the session or not: a bot that takes or gives back the session
+/// says it to whoever started it (#2127). False when it started no launch of it here.
+pub(crate) fn tell_starter(
+    daemon: &Arc<Daemon>,
+    session: &str,
+    stand_in: &str,
+    kind: &str,
+    body: &str,
+) -> bool {
+    let Some(launch) = launch_of(daemon, session, stand_in) else {
+        return false;
+    };
+    kept_for_caller(
+        daemon,
+        &launch,
+        None,
+        kind,
+        body,
+        approval::BETWEEN_TURNS,
+        false,
+        false,
+    );
+    true
+}
+
+/// The led launch here of `session` by `stand_in`, a pilot of another machine, is held while a
+/// bot that took the session leads it (#2127), or given back to lead it again (`lead`), or let
+/// go for good. Nothing for a pilot of this machine.
+pub(crate) fn hold(daemon: &Daemon, session: &str, stand_in: &str, held: Option<bool>) {
+    let Some(launch) = launch_of(daemon, session, stand_in) else {
+        return;
+    };
+    let _ = daemon.write(|store| {
+        match held {
+            None => store.hold_launch(&launch.machine, &launch.launch),
+            Some(lead) => store.unhold_launch(&launch.machine, &launch.launch, lead),
+        }
+        .map(|()| ((), None))
+    });
 }
 
 /// Whether `agent` is a child an agent of another machine launched here: it reports to that
@@ -2467,13 +2527,11 @@ pub(crate) fn let_go(daemon: &Daemon, session: &Agent, pilot: &str) {
     let launches = daemon
         .read(|store| store.launches("in", Some(machine), LaunchFilter::Agent(&session.id)))
         .unwrap_or_default();
-    for launch in launches
-        .iter()
-        .filter(|launch| launch.caller == caller && launch.kind == "led")
-    {
+    for launch in launches.iter().filter(|launch| launch.caller == caller) {
         let _ = daemon.write(|store| {
             store
                 .release_launch(&launch.machine, &launch.launch)
+                .and_then(|()| store.unhold_launch(&launch.machine, &launch.launch, false))
                 .map(|()| ((), None))
         });
     }
