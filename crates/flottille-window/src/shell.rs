@@ -536,6 +536,8 @@ pub struct Shell {
     /// While Settings or a project's settings are open as a modal, the page under it and its
     /// machine: closing the modal goes back to it as it was (#1145).
     behind: Option<(Option<String>, Option<Selection>)>,
+    /// The reads of a machine (`None`: this one) that failed alone, said once each.
+    not_read_said: HashSet<(Option<String>, String)>,
     /// The pages in the shell's fields are not those of the page shown: a machine's that is not
     /// in front, taking what it was answered ([`Shell::on_pages`]).
     aside: bool,
@@ -1310,6 +1312,7 @@ impl Shell {
             nothing: Snapshot::default(),
             selected_on: None,
             behind: None,
+            not_read_said: HashSet::new(),
             aside: false,
             closing: HashSet::new(),
             read: None,
@@ -1365,6 +1368,7 @@ impl Shell {
         self.machines
             .update(cx, |section, cx| section.news(news, window, cx));
         self.say_held(cx);
+        self.say_build(cx);
         self.forget_gone_machines(window, cx);
         // A key a page could not read (a locked keyring) is read again at each news of the
         // machines, as the bells' is: its pages ask again (#1981).
@@ -1959,6 +1963,18 @@ impl Shell {
         }
     }
 
+    /// The line over the pages of the machine in front when it runs another build than this one
+    /// (`docs/remote.md`, "The version"): what this window reads of it may be missing or hidden.
+    fn say_build(&mut self, cx: &mut Context<Self>) {
+        let said = self.front.as_deref().and_then(|front| {
+            let read = self.machines.read(cx).machines()?;
+            read.machine(front)?
+                .build_line(read.this_version.as_deref()?)
+        });
+        self.main
+            .update(cx, |main, cx| main.set_machine_build(said, cx));
+    }
+
     /// The online machine among the homes of the row `row`, while this machine has no such
     /// project (#1439): a project of that name on a machine the row does not mark is another
     /// project, and is never reached from it.
@@ -2337,6 +2353,7 @@ impl Shell {
                 .reach_with(connect);
         }
         self.say_held(cx);
+        self.say_build(cx);
         let settings = self.settings.clone();
         self.main
             .update(cx, |main, cx| main.set_settings(settings, cx));
@@ -4237,6 +4254,32 @@ impl Shell {
         }
     }
 
+    /// A read of a machine that failed alone (an answer past what a link carries) left the rest
+    /// of what the window shows of it: a toast says what is missing, once for each.
+    fn say_not_read(&mut self, update: &Update, cx: &mut Context<Self>) {
+        let (machine, snapshot) = match update {
+            Update::Snapshot(snapshot, _) => (None, snapshot),
+            Update::Machine { machine, update } => match update.as_ref() {
+                Update::Snapshot(snapshot, _) => (Some(machine.clone()), snapshot),
+                _ => return,
+            },
+            _ => return,
+        };
+        for why in &snapshot.not_read {
+            if !self.not_read_said.insert((machine.clone(), why.clone())) {
+                continue;
+            }
+            let title = match &machine {
+                Some(machine) => format!("Part of {machine} could not be read"),
+                None => "Part of this machine could not be read".to_owned(),
+            };
+            gpui_design_system::toast(
+                gpui_design_system::Toast::failure(title).detail(why.clone()),
+                cx,
+            );
+        }
+    }
+
     /// The "Ended" group at the bottom of the tree, once a session ended.
     pub fn ended(&self) -> Option<&Entity<EndedNode>> {
         self.ended.as_ref()
@@ -4261,6 +4304,7 @@ impl Shell {
         if self.answer_a_launch_shown(&update, window, cx) {
             return;
         }
+        self.say_not_read(&update, cx);
         match update {
             Update::Machine { machine, update } => self.apply_of(machine, *update, window, cx),
             // This machine's: what fills its pages goes to them, wherever they wait.
@@ -5691,6 +5735,16 @@ impl Shell {
                         page.appearance_answered(Ok(appearance), false, cx)
                     });
                 }
+            }
+            // A choice not kept is said even when a read asked since overtook its answer: that
+            // read shows what the daemon keeps, and the toast says why.
+            Outcome::Appearance {
+                seq,
+                written: true,
+                shown: Err(why),
+            } if seq != self.appearance_asked => {
+                self.settings
+                    .update(cx, |page, cx| page.appearance_answered(Err(why), true, cx));
             }
             Outcome::Appearance { seq, .. } if seq != self.appearance_asked => {}
             Outcome::Appearance { written, shown, .. } => {
