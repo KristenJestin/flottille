@@ -31,6 +31,8 @@ mod window_bot_tell;
 mod window_browser;
 #[path = "../window_cards.rs"]
 mod window_cards;
+#[path = "../window_catch_up.rs"]
+mod window_catch_up;
 #[path = "../window_charts.rs"]
 mod window_charts;
 #[path = "../window_code_colours.rs"]
