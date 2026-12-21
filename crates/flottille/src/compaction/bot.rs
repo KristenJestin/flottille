@@ -197,6 +197,9 @@ fn start(daemon: &Arc<Daemon>, agent: &str) -> bool {
         return false;
     }
     phases.insert(agent.to_owned(), Phase::Remembering);
+    // `remember` reads where the bot's sessions stand, whether each compacts: under the phases'
+    // lock it would wait for itself (#2102).
+    drop(phases);
     remember(daemon, agent);
     true
 }

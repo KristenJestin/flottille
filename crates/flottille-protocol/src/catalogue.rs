@@ -350,6 +350,7 @@ pub const METHODS: &[(&str, Class)] = &[
     // The tests' own, answered only when the daemon runs with their variable.
     ("test.hold", Drive),
     ("test.wait", Drive),
+    ("test.deadlock", Drive),
     ("test.advance", Drive),
     ("test.restart", Drive),
     ("test.travel", Drive),

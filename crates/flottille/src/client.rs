@@ -573,10 +573,19 @@ impl Daemon {
         while Instant::now() < deadline && !all.iter().all(|process| process.ended()) {
             std::thread::sleep(POLL);
         }
-        for process in all.iter().filter(|process| !process.ended()) {
+        // The daemon last: it may be the one ending itself (`end_itself`).
+        for process in all.iter().rev().filter(|process| !process.ended()) {
             process.signal(libc::SIGKILL);
         }
         processes.len()
+    }
+}
+
+/// The daemon ends itself and the processes it ran, as `daemon stop` ends one that does not
+/// answer: its watchdog, once it waits for itself (`watchdog`). `sessions` is `Paths::sessions`.
+pub fn end_itself(sessions: PathBuf) {
+    if let Some(daemon) = Daemon::open(std::process::id(), sessions) {
+        daemon.end();
     }
 }
 

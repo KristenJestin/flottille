@@ -52,6 +52,11 @@ with `flottille daemon: watchdog:`:
 
 When it answers again, it says so, and it would report the next time it is stuck.
 
+A daemon stuck while a thread waits for a lock it holds itself (the line `it waits for itself`
+of the named locks) never answers again: the watchdog says so, then ends it with the processes
+it ran, as `daemon stop` ends one that does not answer, so that the next command starts a new
+one (#2102).
+
 The gate's verdict on an agent's call (`mcp::judged_off`) is made on the blocking pool, off the
 runtime's thread: it reads the file system (a folder walked for a secret, paths resolved), and
 asks git whether a branch is pushed, 5 s at most (`PUSHED_WAIT`), a git that does not answer
