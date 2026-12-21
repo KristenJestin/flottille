@@ -350,7 +350,10 @@ fn the_window_says_the_store_is_being_updated(cx: &mut TestAppContext) {
         !shell.read_with(cx, |shell, cx| shell.top().read(cx).updating())
     });
     settle(cx);
-    assert_eq!(offline_said(cx).as_deref(), Some("reconnecting…"));
+    assert_eq!(
+        offline_said(cx).as_deref(),
+        Some(flottille_window::shell::RECONNECTING)
+    );
 }
 
 /// A daemon that finishes before it goes, its bots compacting, a new one starting after it: the
@@ -383,7 +386,10 @@ fn the_window_says_it_restarts_while_the_daemon_finishes(cx: &mut TestAppContext
         !shell.read_with(cx, |shell, cx| shell.top().read(cx).finishing())
     });
     settle(cx);
-    assert_eq!(offline_said(cx).as_deref(), Some("reconnecting…"));
+    assert_eq!(
+        offline_said(cx).as_deref(),
+        Some(flottille_window::shell::RECONNECTING)
+    );
 }
 
 #[gpui_kit::test]

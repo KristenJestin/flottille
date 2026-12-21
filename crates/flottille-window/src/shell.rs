@@ -141,6 +141,10 @@ struct JustStarted {
     status: Entity<Status>,
 }
 
+/// The top bar while the window cannot reach Flottille: the one place that says so, for every
+/// page, whose conversation may be behind until the link caught up again (#2103).
+pub const RECONNECTING: &str = "reconnecting… what is shown may be behind";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
     Project(String),
@@ -9727,7 +9731,7 @@ impl Render for TopBar {
                     } else if self.finishing {
                         "Restarting in a moment…"
                     } else {
-                        "reconnecting…"
+                        RECONNECTING
                     })
                 }),
                 move |said| {

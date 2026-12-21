@@ -157,6 +157,18 @@ pub fn seconds(duration: Duration) -> String {
     format!("{:.1} s", duration.as_secs_f64())
 }
 
+/// Whether a thread waits for a lock it holds: it waits for ever, and on the runtime's thread the
+/// daemon with it.
+pub fn waits_for_itself() -> bool {
+    let table = table();
+    table.waiting.values().any(|(key, waiter)| {
+        table
+            .held
+            .get(key)
+            .is_some_and(|holder| holder.thread.id() == waiter.thread.id())
+    })
+}
+
 /// Every lock held and waited for now, the longest first, one per line.
 pub fn report() -> Vec<String> {
     let now = Instant::now();
