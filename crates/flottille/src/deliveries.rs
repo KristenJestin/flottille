@@ -32,7 +32,7 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 17] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 18] = [
     "instructions",
     crate::memory::digest::KIND,
     "brief",
@@ -50,6 +50,7 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 17] = [
     crate::bot_tasks::STALE,
     crate::bot_tell::REMINDER,
     crate::bot_handoff::KIND,
+    crate::bots::NOTEBOOK_KIND,
 ];
 
 const MARK: &str = "[flottille:";
@@ -562,6 +563,30 @@ pub struct Prompt {
     pub deliveries: Vec<String>,
 }
 
+impl Prompt {
+    /// This prompt, then `next`, as one: each delivery keeps its section, its pictures and what
+    /// was typed of it, in order.
+    pub fn then(mut self, next: Prompt) -> Prompt {
+        let at = self.text.len() + 2;
+        self.text = format!("{}\n\n{}", self.text, next.text);
+        self.places
+            .extend(next.places.into_iter().map(|place| place + at));
+        self.images.extend(next.images);
+        let typed = |typed: Value, count: usize| match typed {
+            Value::Null => vec![Value::Null; count],
+            Value::Array(typed) => typed,
+            other => vec![other],
+        };
+        if !(self.typed.is_null() && next.typed.is_null()) {
+            let mut all = typed(self.typed, self.deliveries.len());
+            all.extend(typed(next.typed, next.deliveries.len()));
+            self.typed = Value::Array(all);
+        }
+        self.deliveries.extend(next.deliveries);
+        self
+    }
+}
+
 /// The agent's queued deliveries as one prompt, taken: those that start a session first, then the
 /// others in their order. `None` when there is none, or the agent has ended.
 pub fn pump(daemon: &Daemon, agent: &str) -> Option<Prompt> {
@@ -785,6 +810,38 @@ pub fn fall_back(daemon: &Daemon) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_then_another_keeps_each_deliverys_section_picture_and_typed_text() {
+        let notebook = Prompt {
+            text: "[flottille:notebook]\nWaiting for #12.".into(),
+            images: Vec::new(),
+            places: Vec::new(),
+            typed: Value::Null,
+            deliveries: vec!["notebook-b1-1-replay".into()],
+        };
+        let text = "[flottille:user]\nlook [Image 1: a.png]";
+        let woke = Prompt {
+            text: text.into(),
+            images: vec!["a.png".into()],
+            places: vec![text.len()],
+            typed: json!([{"text": "/look", "commands": ["look"]}]),
+            deliveries: vec!["user-1".into()],
+        };
+
+        let both = notebook.then(woke);
+
+        assert!(both.text[..both.places[0]].ends_with("[Image 1: a.png]"));
+        assert_eq!(both.images, ["a.png"]);
+        assert_eq!(both.deliveries, ["notebook-b1-1-replay", "user-1"]);
+        assert_eq!(
+            both.typed,
+            json!([null, {"text": "/look", "commands": ["look"]}])
+        );
+        let sections = flottille_core::prompt::sections(&both.text);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].0, "notebook");
+    }
 
     fn paths_in(dir: &std::path::Path) -> Paths {
         Paths {

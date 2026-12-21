@@ -1,7 +1,7 @@
 //! A bot's compaction (`docs/bots.md`, "Its compaction"), invisible: once at rest past the
 //! threshold of `docs/design.md` §5.8, the bot is sent a turn of its own that files its memory,
 //! brings its notebook and its tasks up to date, and answers with its checkpoint in fixed
-//! sections; its new session starts from its instructions (its notebook in them), that checkpoint,
+//! sections; its new session starts from its instructions, its notebook, that checkpoint,
 //! the user's most recent messages within a budget and its latest messages. Nothing of it is shown: its events are
 //! kept, marked `quiet`, for `history` and for the next compaction. A compaction that fails
 //! changes nothing: the bot goes on in its session.
@@ -106,6 +106,17 @@ pub fn taking(daemon: &Daemon, agent: &Agent, kinds: &[(String, String)]) {
         true => hushed.insert(agent.id.clone()),
         false => hushed.remove(&agent.id),
     };
+}
+
+/// Whether the bot's next turn is quiet, as `taking` said.
+pub fn is_quiet(daemon: &Daemon, agent: &str) -> bool {
+    daemon.compactions.quiet.lock().unwrap().contains(agent)
+}
+
+/// The bot's next turn is not quiet: what it takes besides a prompt it took already is all its
+/// compaction's (`taking`), but that prompt is not.
+pub fn not_quiet(daemon: &Daemon, agent: &str) {
+    daemon.compactions.quiet.lock().unwrap().remove(agent);
 }
 
 /// The bot's turn ended: the end of its memory-first turn, or, at rest past the threshold, the
@@ -714,8 +725,8 @@ pub(super) fn body(daemon: &Daemon, agent: &str, checkpoint: &str, kept: u64) ->
         daemon,
         agent,
         "Your conversation was compacted by Flottille: this new session starts from your \
-         instructions (your notebook is in them), the checkpoint you wrote at the end of your \
-         last session, the most recent messages the user wrote to you and your latest messages.",
+         instructions, your notebook, the checkpoint you wrote at the end of your last session, \
+         the most recent messages the user wrote to you and your latest messages.",
         Some(checkpoint),
         kept,
     )
@@ -735,7 +746,7 @@ pub fn fresh_body(daemon: &Daemon, agent: &str, reason: &str, kept: u64) -> Stri
         agent,
         &format!(
             "Flottille started you again in a new session: {reason}. It starts from your \
-             instructions (your notebook is in them), {from}, the most recent messages the user \
+             instructions, your notebook, {from}, the most recent messages the user \
              wrote to you and your latest messages."
         ),
         checkpoint.as_deref(),

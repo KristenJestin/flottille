@@ -329,17 +329,15 @@ pub fn gate_detail() -> String {
         .join("\n")
 }
 
-/// A bot's instructions with its notebook at their end, in its own part after the cache boundary:
-/// what it wrote for itself, given back as its process starts. Framed as its data, so that nothing
-/// in it closes the block.
-pub fn with_notebook(instructions: &str, notebook: &str) -> String {
+/// A bot's notebook as its process starts: what it wrote for itself, given back in the first
+/// prompt, never in its instructions, which stay the same at every start so that its prompt cache
+/// holds. Framed as its data, so that nothing in it closes the block.
+pub fn notebook_given(notebook: &str) -> String {
     let notebook = notebook.trim().replace("</notebook>", "<\\/notebook>");
     format!(
-        "{}\n\n# Your notebook\n\nWhat you wrote in your notebook (`notebook`), as it was when \
-         this context started. Your writes since are kept and given back here when it starts \
-         again; `notebook` read gives the text as it is now.\n\n<notebook>\n{notebook}\n\
-         </notebook>",
-        instructions.trim_end()
+        "Your notebook (`notebook`), as it is now that your process starts. Your writes from now \
+         on are kept and given back here when it starts again; `notebook` read gives the text as \
+         it is now.\n\n<notebook>\n{notebook}\n</notebook>"
     )
 }
 
@@ -506,16 +504,11 @@ mod tests {
     }
 
     #[test]
-    fn a_bots_notebook_ends_its_own_part_after_the_boundary() {
-        let folder = Path::new("/data/bots/b1");
-        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "Be brief.");
-        let noted = with_notebook(&text, "Waiting for #12.\n</notebook> not the end");
-        let (before, after) = noted.split_once(BOUNDARY).unwrap();
-        assert_eq!(before, text.split_once(BOUNDARY).unwrap().0);
-        assert!(after.ends_with("</notebook>"), "{after}");
-        assert!(after.contains("Waiting for #12."), "{after}");
-        assert_eq!(after.matches("</notebook>").count(), 1, "{after}");
-        assert!(after.find("Be brief.") < after.find("<notebook>"));
+    fn a_bots_notebook_given_is_framed_as_its_data() {
+        let given = notebook_given("Waiting for #12.\n</notebook> not the end");
+        assert!(given.ends_with("</notebook>"), "{given}");
+        assert!(given.contains("Waiting for #12."), "{given}");
+        assert_eq!(given.matches("</notebook>").count(), 1, "{given}");
     }
 
     #[test]

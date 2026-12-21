@@ -355,10 +355,11 @@ for, its next steps. No types. The user can read it and never has to.
   (`docs/tools.md`, "The tree's tools"): `write` replaces the whole text; a text over the cap is
   refused, saying its size and the cap, so that the bot prunes, and the text kept is unchanged. No
   other agent has the tool, and no method writes it for the user.
-- **In its context, after the cache boundary**, at the end of its own part of its instructions,
-  never in the shared part, framed as its data (`<notebook>`). It is **given back only when its
-  process starts**: after a restart, or on the new session of a compaction. A write goes to the
-  store; the context keeps the copy it was given, so that its prompt cache holds.
+- **In the first prompt after its process starts**, before what woke it, framed as its data
+  (`<notebook>`): after a restart, or on the new session of a compaction. **Never in its
+  instructions**, which stay byte for byte the same at every start (`docs/design.md` §8), so that
+  a restart reads its conversation from the prompt cache. A write goes to the store; the context
+  keeps the copy it was given, and the next start gives the text as it is then.
 - **`bot.notebook`** reads it (`docs/protocol.md`), on the bot's machine.
 - **Its compaction** asks it to bring its notebook up to date first ("Its compaction").
 
@@ -442,8 +443,8 @@ session resumed after its cache expired**).
 - **The checkpoint** has fixed sections, in this order: Goal, Waiting for the user, Open tasks,
   Next, Done, Decisions, Constraints, Exact names and identifiers, Not verified. Flottille keeps
   each section of the bot's answer, `None.` under one it left out or empty, masked.
-- **The new session** starts from its instructions (the role, the rules, the tools, cached; then
-  its notebook, `Its notebook`), and its first message: the checkpoint
+- **The new session** starts from its instructions (the role, the rules, the tools, cached), and its
+  first message: its notebook ("Its notebook"), the checkpoint
   (`<checkpoint>`), the messages the user wrote to it since it started, word for word with their
   date (`<user_messages>`), and its latest messages as they were (the tokens kept of §5.8).
 - **The user's messages have a budget**: a tenth of its context window (20k tokens while the
@@ -464,7 +465,7 @@ session resumed after its cache expired**).
   must grow by a tenth of its window before the next one.
 - **A lost session comes back the same way**: a bot whose session cannot be loaded or is stuck
   (`docs/design.md` §5.5) starts a new one as after its compaction, with no compactor and no
-  memory-first turn: its instructions (its notebook in them), its digest built again as of then
+  memory-first turn: its instructions, its notebook, its digest built again as of then
   (`docs/memory.md`, "A bot's memory"), the checkpoint of its last
   compaction (none when it was never compacted), the most recent messages the user wrote to it
   within their budget and its latest messages. Nothing of it is shown, and it is not a compaction (`compacted_at` stays).
