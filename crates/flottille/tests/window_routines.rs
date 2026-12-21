@@ -1513,7 +1513,10 @@ fn a_project_with_routines_running_and_unread_results_shows_no_routines_row(
         "no Routines row under the project"
     );
     assert!(!present(cx, "project-routines-counts-app"));
-    assert!(!present(cx, &format!("session-{session}")), "no row of the run");
+    assert!(
+        !present(cx, &format!("session-{session}")),
+        "no row of the run"
+    );
     std::fs::write(user.path("fake/release"), "").unwrap();
 }
 
