@@ -151,6 +151,8 @@ mod window_this_machine_behind;
 mod window_timings;
 #[path = "../window_title_rule.rs"]
 mod window_title_rule;
+#[path = "../window_told_centre.rs"]
+mod window_told_centre;
 #[path = "../window_tunnels.rs"]
 mod window_tunnels;
 #[path = "../window_unconfigured.rs"]

@@ -1218,6 +1218,8 @@ pub struct BellItem {
     pub needs_you: bool,
     /// An outside service's incident: its page, which a click opens with the system's handler.
     pub link: Option<String>,
+    /// A bot's message: the event it is, where a click shows it in the bot's conversation.
+    pub event: Option<u64>,
 }
 
 impl BellItem {
@@ -1235,6 +1237,7 @@ impl BellItem {
             resolved: row["resolved"] == true,
             needs_you: row["needs_you"] == true,
             link: row["link"].as_str().map(str::to_owned),
+            event: row["event"].as_u64(),
         })
     }
 
