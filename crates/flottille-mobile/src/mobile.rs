@@ -121,7 +121,7 @@ pub trait Listener: Send + Sync {
 /// The mobile core.
 #[derive(uniffi::Object)]
 pub struct Core {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
 }
 
