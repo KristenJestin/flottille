@@ -2624,10 +2624,14 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   that project's children cap (refused above it, with the cap's sentence, never queued), and its
   held calls go to the user, never to the bot. Its `report` is delivered to the bot as its next
   message, and it ends with it; a turn that ends without one ends it too, and the bot is told it
-  ended without a report. Answered at once: `Launched "<title>" (agent …), which reads only, in main
-  of project app. …`. A child without a title, or with an empty one, is refused before anything is
-  made; `workspace`, `new_workspace`, `machine`, `task` and the other session arguments are not
-  taken for it. The `helper` tool, which did this before, is gone. A `led` one works for the bot: its instructions name the bot it reports
+  ended without a report. It is launched by the very code a session's child is (`tree::launch`), its
+  depth, its provider, its title and its place checked alike: answered at once, `Launched "<title>"
+  (agent …) on …, in main, the project folder of project app. It reads only; …`. A child without a
+  title, or with an empty one or one on several lines, is refused before anything is made, as are
+  `workspace` and `new_workspace` (a child's place is its parent's: here, main of the project),
+  `task` and `role`. **`machine`** starts it on another machine as a session's child is, in a copy
+  of main of the project, where it is the same agent (read only, no question, its report waking the
+  bot through the link). The `helper` tool, which did this before, is gone. A `led` one works for the bot: its instructions name the bot it reports
   to and asks, and leave About you out (`docs/bots.md`, "The sessions it launches"). It takes
   `project`, a project of the scope: judged in the bot's mode as a launch in its own project would
   be, never held for the user every time, the session in the bot's mode there. With `machine`,

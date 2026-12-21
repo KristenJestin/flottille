@@ -482,10 +482,14 @@ Short agents of its own, for a short read: a lookup, a summary, reading many fil
 sessions**, started through the same mechanism a session starts its children with (#2125; they were
 helpers, with a tool of their own, until then).
 
-- **Started with `agent_launch {"kind": "child", "title", "brief", project?, model?, effort?}`**
-  (`docs/tools.md`, "A bot's sessions"), answered at once. **`title` is required**: its short name,
+- **Started with `agent_launch {"kind": "child", "title", "brief", project?, model?, effort?,
+  machine?}`** (`docs/tools.md`, "A bot's sessions"), answered at once, through the very code a
+  session's child is launched by: the depth, the provider, the title and the place are checked
+  alike, and `machine` starts it on another machine, in a copy of main of the project, where it is
+  the same agent ("Machines are one"). **`title` is required**: its short name,
   one line, given by the bot (`Read the open pull requests`), never the first words of its brief;
-  a launch without one, or with an empty one, is refused before anything is made.
+  a launch without one, or with an empty one or one on several lines, is refused before anything
+  is made.
 - **Where and on what**: in the main checkout of the project it names, a project of the bot's
   scope (the only one of its scope when left out, "A project when a call names none"), through the same runner
   as every agent (bare mode, the gate on every call, in the bot's mode). Its model is the one
