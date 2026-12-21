@@ -47,10 +47,13 @@ const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// The events `agent.show` gives at once.
 const PAGE: usize = 1000;
-/// What a page read backwards (`before`, the window's) holds at most, in bytes of its events'
-/// data: a thousand events of long tool outputs are tens of megabytes, which the window waited
-/// for to open a conversation (#1531).
+/// What a page read backwards (`before`, the window's) holds at most, in bytes of the whole
+/// answer: a thousand events of long tool outputs are tens of megabytes, which the window waited
+/// for to open a conversation (#1531). The agent and each event count whole, not their data alone:
+/// a page read from another machine comes in one frame of the link, and one past it never came,
+/// so a long conversation (a bot's) showed nothing there (#2105).
 const PAGE_BYTES: usize = 1_000_000;
+const _: () = assert!(PAGE_BYTES < flottille_link::FRAME_LIMIT);
 
 /// `agent.unqueue`'s and `agent.send_now`'s parameters: a message that waits for the root.
 /// `images` asks for its pictures back.
@@ -707,11 +710,18 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     break (events, more);
                 }
             };
+            let mut shown = agent.to_json();
+            shown["tools_outdated"] = daemon.mcp.outdated(&agent.id).into();
+            shown["tools_reload"] = reloading(daemon, &agent.id).into();
+            shown["led_by"] = json!(agent.launched_by.as_ref().filter(|_| agent.led));
+            shown["bot"] = json!(crate::bot_sessions::bot_of(daemon, &agent));
+            shown["launched_from"] = crate::launches::launched_from_shown(daemon, &agent.id);
+            shown["quota"] = crate::quota::shown(daemon, &agent);
             if asked.before.is_some() {
-                // The newest events that fit, one at least.
-                let (mut from, mut bytes) = (events.len(), 0);
+                // The newest events that fit beside the agent, one at least.
+                let (mut from, mut bytes) = (events.len(), shown.to_string().len());
                 while from > 0 {
-                    let size = events[from - 1].data.to_string().len();
+                    let size = serde_json::to_string(&events[from - 1]).map_or(0, |e| e.len());
                     if from < events.len() && bytes + size > PAGE_BYTES {
                         break;
                     }
@@ -723,13 +733,6 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     more = true;
                 }
             }
-            let mut shown = agent.to_json();
-            shown["tools_outdated"] = daemon.mcp.outdated(&agent.id).into();
-            shown["tools_reload"] = reloading(daemon, &agent.id).into();
-            shown["led_by"] = json!(agent.launched_by.as_ref().filter(|_| agent.led));
-            shown["bot"] = json!(crate::bot_sessions::bot_of(daemon, &agent));
-            shown["launched_from"] = crate::launches::launched_from_shown(daemon, &agent.id);
-            shown["quota"] = crate::quota::shown(daemon, &agent);
             Ok(json!({"agent": shown, "events": events, "more": more}))
         }
         method => Err(Failure::new(
