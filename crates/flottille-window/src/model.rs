@@ -1220,6 +1220,8 @@ pub struct BellItem {
     pub needs_you: bool,
     /// An outside service's incident: its page, which a click opens with the system's handler.
     pub link: Option<String>,
+    /// A bot's message: the event it is, where a click shows it in the bot's conversation.
+    pub event: Option<u64>,
 }
 
 impl BellItem {
@@ -1231,12 +1233,17 @@ impl BellItem {
             kind: text(row, "kind"),
             session: row["session"].as_str().map(str::to_owned),
             label: text(row, "title"),
-            detail: text(row, "excerpt"),
+            // An agent's text is shown as its words, never its raw Markdown.
+            detail: flottille_core::notification::shown(
+                row["kind"].as_str().unwrap_or_default(),
+                &text(row, "excerpt"),
+            ),
             at: number(row, "at"),
             read: !row["read_at"].is_null(),
             resolved: row["resolved"] == true,
             needs_you: row["needs_you"] == true,
             link: row["link"].as_str().map(str::to_owned),
+            event: row["event"].as_u64(),
         })
     }
 
@@ -1353,6 +1360,7 @@ impl LinkShown {
 pub struct Rang {
     /// The notification's number in the centre.
     pub id: u64,
+    pub kind: String,
     pub session: Option<String>,
     pub title: String,
     pub excerpt: String,
@@ -1385,9 +1393,14 @@ impl Rang {
         let data = &event.data;
         Some(Rang {
             id: data["id"].as_u64()?,
+            kind: data["kind"].as_str().unwrap_or_default().to_owned(),
             session: data["session"].as_str().map(str::to_owned),
             title: data["title"].as_str()?.to_owned(),
-            excerpt: data["excerpt"].as_str().unwrap_or_default().to_owned(),
+            // An agent's text is shown as its words, never its raw Markdown.
+            excerpt: flottille_core::notification::shown(
+                data["kind"].as_str().unwrap_or_default(),
+                data["excerpt"].as_str().unwrap_or_default(),
+            ),
             request: data["request"].as_u64(),
             whole: data["whole"].as_str().map(str::to_owned),
             waited: data["waited"].as_u64().unwrap_or_default() as usize,
