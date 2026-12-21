@@ -594,7 +594,9 @@ agent wrote is data.
    its notice not seen yet. Or when the user asks (`agent.compact`, `flottille agent compact`, the
    session's menu), at once between turns or once the turn ended, whatever the sizes; one asked
    while the compactor works is refused. The tokens kept word for word (50,000 at most) are never
-   more than a quarter of the size that compacts the agent.
+   more than a quarter of the size that compacts the agent. A bot compacts its own way, at a
+   ceiling of its own in tokens whatever its window, 120,000 by default (`docs/bots.md`, "Its
+   compaction"); a session's threshold and maximum size are not changed by it.
 2. **The summary**: the compactor is given the conversation since the last compaction as Flottille
    recorded it, thinking left out and each tool's input and result cut to its first 500
    characters; the previous summary, to update rather than start over; and what only Flottille

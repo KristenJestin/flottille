@@ -87,6 +87,8 @@ pub struct Bot {
     pub stale_days: u32,
     /// Its page shows its work beside what it tells (`docs/bots.md`, "What the user sees").
     pub show_work: bool,
+    /// The size of its context, in tokens, past which it compacts at rest.
+    pub ceiling: u64,
 }
 
 /// What a bot's avatar is.
@@ -177,6 +179,9 @@ impl Bot {
                 .and_then(|days| u32::try_from(days).ok())
                 .unwrap_or(flottille_core::bot::STALE_DAYS),
             show_work: value["show_work"] == true,
+            ceiling: value["ceiling"]
+                .as_u64()
+                .unwrap_or(flottille_core::bot::CEILING),
         })
     }
 

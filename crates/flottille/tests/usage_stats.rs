@@ -1330,10 +1330,70 @@ fn a_report_of_another_call_or_past_the_next_fifty_is_not_the_reason() {
 }
 
 const DAY: u64 = 24 * HOUR;
+const WEEK: u64 = 7 * DAY;
 
-/// `usage.stats` over the last `days` days, of every project, split by day.
-fn stats_over(user: &User, days: u64) -> Value {
-    let until = now() + HOUR;
+/// The time a weekly test runs at, and the zone its daemon's machine is in (#2082): a week
+/// starts on a Monday there, so the turns are placed from that start, never from now alone.
+struct Clock {
+    at: u64,
+    zone: &'static str,
+}
+
+impl Clock {
+    /// Now, on a machine in UTC.
+    fn now() -> Clock {
+        Clock {
+            at: now(),
+            zone: "UTC",
+        }
+    }
+
+    /// `local` (`2026-12-20T23:30`) on a machine in `zone`.
+    fn at(local: &str, zone: &'static str) -> Clock {
+        let at = format!("{local}[{zone}]")
+            .parse::<jiff::Zoned>()
+            .unwrap()
+            .timestamp()
+            .as_millisecond();
+        Clock {
+            at: at as u64,
+            zone,
+        }
+    }
+
+    /// `user`, whose daemon's machine is in the clock's zone.
+    fn user(&self, user: User) -> User {
+        user.with_env("TZ", self.zone)
+    }
+
+    /// An instant of the week `weeks` weeks before the clock's: as far into that week as half the
+    /// time the clock is into its own, so in that week whatever the day and hour.
+    fn weeks_back(&self, weeks: u64) -> u64 {
+        let zone = jiff::tz::TimeZone::get(self.zone).unwrap();
+        let day = jiff::Timestamp::from_millisecond(self.at as i64)
+            .unwrap()
+            .to_zoned(zone.clone())
+            .date();
+        let monday = day
+            .checked_sub(jiff::Span::new().days(day.weekday().to_monday_zero_offset()))
+            .unwrap()
+            .to_zoned(zone)
+            .unwrap()
+            .timestamp()
+            .as_millisecond() as u64;
+        self.at - weeks * WEEK - (self.at - monday) / 2
+    }
+
+    /// The end of a period that holds the clock's week and no later one: a millisecond past the
+    /// clock, so that a turn placed on a clock at Monday 00:00:00.000 is inside it (`until` is not).
+    fn until(&self) -> u64 {
+        self.at + 1
+    }
+}
+
+/// `usage.stats` over the `days` days to the clock, of every project, split by day.
+fn stats_over(user: &User, clock: &Clock, days: u64) -> Value {
+    let until = clock.until();
     user.call(
         "usage.stats",
         json!({"since": until - days * DAY, "until": until, "by": "day"}),
@@ -1364,27 +1424,27 @@ fn close(value: &Value, expected: f64) -> bool {
 #[test]
 fn the_weekly_trend_shows_each_week_s_cost_per_merged_task_cache_share_failure_share_and_refusals()
 {
-    let user = forge_user();
+    let clock = Clock::now();
+    let user = clock.user(forge_user());
     three_tasks(&user);
-    let (now, week) = (now(), 7 * DAY);
     write(
         &user,
         &[
             Row {
-                at: Some(now - 2 * week - HOUR),
+                at: Some(clock.weeks_back(2)),
                 ..spent("app", Some("login"), "s1", "s1", 1000)
             },
             Row {
-                at: Some(now - 2 * week - HOUR),
+                at: Some(clock.weeks_back(2)),
                 ..spent("app", Some("search"), "s2", "s2", 1000)
             },
             Row {
-                at: Some(now - week - HOUR),
+                at: Some(clock.weeks_back(1)),
                 cache_read: Some(4000),
                 ..spent("app", Some("login"), "s1", "s1", 600)
             },
             Row {
-                at: Some(now - HOUR),
+                at: Some(clock.weeks_back(0)),
                 ..spent("app", Some("login"), "s1", "s1", 500)
             },
         ],
@@ -1396,13 +1456,37 @@ fn the_weekly_trend_shows_each_week_s_cost_per_merged_task_cache_share_failure_s
         "run",
         None,
         "refused",
-        now - 2 * week - HOUR,
+        clock.weeks_back(2),
     );
-    served_call_at(&user, "s1", None, "run", None, "refused", now - week - HOUR);
-    served_call_at(&user, "s1", None, "run", None, "refused", now - week - HOUR);
-    served_call_at(&user, "s1", None, "run", None, "failed", now - week - HOUR);
+    served_call_at(
+        &user,
+        "s1",
+        None,
+        "run",
+        None,
+        "refused",
+        clock.weeks_back(1),
+    );
+    served_call_at(
+        &user,
+        "s1",
+        None,
+        "run",
+        None,
+        "refused",
+        clock.weeks_back(1),
+    );
+    served_call_at(
+        &user,
+        "s1",
+        None,
+        "run",
+        None,
+        "failed",
+        clock.weeks_back(1),
+    );
 
-    let stats = stats_over(&user, 22);
+    let stats = stats_over(&user, &clock, 22);
 
     let all = stats["weeks"].as_array().unwrap();
     // Every week from the first that had a turn, the oldest first, each named by its Monday.
@@ -1445,35 +1529,35 @@ fn the_weekly_trend_shows_each_week_s_cost_per_merged_task_cache_share_failure_s
 
 #[test]
 fn a_week_with_another_tuning_is_marked() {
-    let user = User::new();
-    let (now, week) = (now(), 7 * DAY);
+    let clock = Clock::now();
+    let user = clock.user(User::new());
     write(
         &user,
         &[
             Row {
-                at: Some(now - 2 * week - HOUR),
+                at: Some(clock.weeks_back(2)),
                 tuning: "filters",
                 ..spent("app", Some("a"), "s1", "s1", 100)
             },
             Row {
-                at: Some(now - week - HOUR),
+                at: Some(clock.weeks_back(1)),
                 tuning: "filters",
                 ..spent("app", Some("a"), "s1", "s1", 100)
             },
             Row {
-                at: Some(now - HOUR),
+                at: Some(clock.weeks_back(0)),
                 tuning: "filters,outline",
                 ..spent("app", Some("a"), "s1", "s1", 100)
             },
             Row {
-                at: Some(now - HOUR),
+                at: Some(clock.weeks_back(0)),
                 tuning: "filters",
                 ..spent("app", Some("a"), "s1", "s1", 100)
             },
         ],
     );
 
-    let stats = stats_over(&user, 22);
+    let stats = stats_over(&user, &clock, 22);
 
     let weeks = worked_weeks(&stats);
     assert_eq!(weeks.len(), 3, "{stats}");
@@ -1639,32 +1723,72 @@ fn the_costliest_tasks_list_their_causes_and_open_their_session() {
 /// not the thousands of empty ones before; an empty week between two is kept.
 #[test]
 fn a_period_from_the_start_lists_the_weeks_from_the_first_turn() {
-    let user = User::new();
-    let (now, week) = (now(), 7 * DAY);
-    write(
-        &user,
-        &[
-            Row {
-                at: Some(now - 3 * week - HOUR),
-                ..spent("app", Some("a"), "s1", "s1", 100)
-            },
-            Row {
-                at: Some(now - HOUR),
-                ..spent("app", Some("a"), "s1", "s1", 100)
-            },
-        ],
-    );
-
-    let stats = user
-        .call(
-            "usage.stats",
-            json!({"since": 0, "until": now + HOUR, "by": "day"}),
-        )
-        .unwrap();
+    let stats = from_the_start(&Clock::now());
 
     let weeks = stats["weeks"].as_array().unwrap();
     assert_eq!(weeks.len(), 4, "{stats}");
     assert_eq!(worked_weeks(&stats).len(), 2, "{stats}");
     // The week after a week with no turn has nothing to change from.
     assert_eq!(weeks[3]["change"], Value::Null, "{stats}");
+}
+
+/// #2082: a turn three weeks back and one this week, over a period from the start of time to the
+/// clock.
+fn from_the_start(clock: &Clock) -> Value {
+    let user = clock.user(User::new());
+    write(
+        &user,
+        &[
+            Row {
+                at: Some(clock.weeks_back(3)),
+                ..spent("app", Some("a"), "s1", "s1", 100)
+            },
+            Row {
+                at: Some(clock.weeks_back(0)),
+                ..spent("app", Some("a"), "s1", "s1", 100)
+            },
+        ],
+    );
+    user.call(
+        "usage.stats",
+        json!({"since": 0, "until": clock.until(), "by": "day"}),
+    )
+    .unwrap()
+}
+
+/// #2082: the same turns give the same weeks at the last hour of a week and the first of the
+/// next, in UTC and in a zone ahead of it, each named by its Monday in the machine's zone.
+#[test]
+fn the_weekly_trend_is_the_same_at_the_edges_of_a_week_in_utc_and_ahead_of_it() {
+    for zone in ["UTC", "Asia/Tokyo"] {
+        for (local, mondays) in [
+            (
+                "2026-12-20T23:30",
+                ["2026-11-23", "2026-11-30", "2026-12-07", "2026-12-14"],
+            ),
+            (
+                "2026-12-21T00:30",
+                ["2026-11-30", "2026-12-07", "2026-12-14", "2026-12-21"],
+            ),
+        ] {
+            let stats = from_the_start(&Clock::at(local, zone));
+
+            let weeks: Vec<&str> = stats["weeks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|week| week["week"].as_str().unwrap())
+                .collect();
+            assert_eq!(weeks, mondays, "{local} in {zone}: {stats}");
+            let worked: Vec<Value> = worked_weeks(&stats)
+                .iter()
+                .map(|week| week["week"].clone())
+                .collect();
+            assert_eq!(
+                worked,
+                [json!(mondays[0]), json!(mondays[3])],
+                "{local} in {zone}: {stats}"
+            );
+        }
+    }
 }
