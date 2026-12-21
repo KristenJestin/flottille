@@ -136,6 +136,10 @@ pub fn bot_off(name: &str, machine: &str) -> String {
     format!("{name} runs on {machine}, which is off: what you write waits for it there.")
 }
 
+/// Over the composer while the page's link cannot reach Flottille: what it shows may be behind.
+pub const CUT: &str =
+    "Flottille cannot be reached: this conversation may be behind until it is back.";
+
 pub const SEND: &str = "Send";
 /// The line of the digest on a bot's page, what it was given folded under it.
 pub const BOTS_DIGEST: &str = "What it remembers";
@@ -639,6 +643,9 @@ pub struct SessionPage {
     read: bool,
     /// How many times a conversation was read and its rows made again.
     histories: usize,
+    /// Its link cannot reach Flottille, with why: the conversation may be behind until it is
+    /// back and caught up.
+    cut: Option<String>,
     /// The pictures sent to the shown agent, read back from the daemon by name, and the names
     /// asked for.
     pictures: HashMap<String, Arc<gpui_kit::Image>>,
@@ -905,6 +912,7 @@ impl SessionPage {
             pages: 1,
             read: false,
             histories: 0,
+            cut: None,
             pictures: HashMap::new(),
             asked_pictures: HashSet::new(),
             memory_notes: HashMap::new(),
@@ -2040,6 +2048,7 @@ impl SessionPage {
     fn relink(&mut self) {
         self.link = None;
         self.read = false;
+        self.cut = None;
         self.link = Some(session_link::spawn(
             self.follow.connect.clone(),
             self.follow.updates.clone(),
@@ -2773,6 +2782,7 @@ impl SessionPage {
                 | SessionUpdate::Earlier { .. }
                 | SessionUpdate::EarlierFailed(_)
                 | SessionUpdate::HistoryFailed(_)
+                | SessionUpdate::Cut(_)
                 | SessionUpdate::Live(_)
         );
         // While a launch of another machine is shown, its link fills the conversation; it says
@@ -2860,6 +2870,12 @@ impl SessionPage {
                     false => self
                         .conversation
                         .update(cx, |view, cx| view.unread(why, cx)),
+                }
+            }
+            SessionUpdate::Cut(why) => {
+                if self.cut != why {
+                    self.cut = why;
+                    cx.notify();
                 }
             }
             // One row added or drawn again: nothing else is looked at.
@@ -4328,6 +4344,12 @@ impl Render for SessionPage {
         let older =
             older_tools(self.root().filter(|_| root && self.bot.is_none())).map(SharedString::from);
         let after_turn = (root && self.reloads_after_turn()).then_some(RELOADS_AFTER_TURN.into());
+        let bot_off_said = self.bot.as_ref().and_then(|head| {
+            let machine = head.bot.machine.as_deref()?;
+            (head.bot.state == "offline")
+                .then(|| SharedString::from(bot_off(&head.bot.name, machine)))
+        });
+        let bot_off = bot_off_said.is_some();
         let reloader = cx.entity().downgrade();
         let reloading = self.reloading;
         // A bot's helpers: each says it reads in a quiet line over the composer, and folds away
@@ -4423,16 +4445,30 @@ impl Render for SessionPage {
             .children(helpers)
             // A bot whose machine is off: said over its composer while it is, folding away once
             // it is back.
+            .child(presence_of("bot-off-line", bot_off_said, move |said| {
+                div()
+                    .id("bot-off")
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .pb(space::SM)
+                    .mono(12.)
+                    .text_color(p.faint)
+                    .aria_label(said.clone())
+                    .child(crate::bots::off_mark(p.faint))
+                    .child(div().min_w_0().child(said))
+                    .test_support()
+                    .into_any_element()
+            }))
+            // Its link cannot reach Flottille: never a conversation that may be behind shown as
+            // live. Said over its composer, folding away once it caught up; a bot whose machine
+            // is off says it on its own line above.
             .child(presence_of(
-                "bot-off-line",
-                self.bot.as_ref().and_then(|head| {
-                    let machine = head.bot.machine.as_deref()?;
-                    (head.bot.state == "offline")
-                        .then(|| SharedString::from(bot_off(&head.bot.name, machine)))
-                }),
+                "session-cut-line",
+                (self.cut.is_some() && !bot_off).then(|| SharedString::from(CUT)),
                 move |said| {
                     div()
-                        .id("bot-off")
+                        .id("session-cut")
                         .flex()
                         .items_center()
                         .gap(space::SM)
