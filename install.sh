@@ -2,6 +2,7 @@
 # Installs Flottille from a release, into ~/.local/bin, without root (docs/releases.md):
 #   curl -fsSL https://raw.githubusercontent.com/KristenJestin/flottille/main/install.sh | sh
 #   … | sh -s -- --channel beta
+#   … | sh -s -- --channel next
 #   … | sh -s -- --channel alpha --branch feat/46-packages
 #   … | sh -s -- --version 0.3.0-beta.12
 # The archive's SHA-256 sum is checked before anything is installed; `flot` is a link to
@@ -50,6 +51,14 @@ published() {
 latest_published() {
   published "$1" | awk '$3 ~ /\/download\/v[0-9.]*-beta\.[0-9]*\// { print }' |
     sort -k 1,1 -k 2,2V | tail -n 1 | cut -d ' ' -f 3
+}
+
+# The next channel's archive in a list of releases of the API: the one published last of the
+# highest next line (`0.7.0-next.N` over `0.6.0-next.N`), ties going to the higher version.
+latest_next() {
+  published "$1" | awk '$2 ~ /^[0-9]+\.[0-9]+\.[0-9]+-next\.[0-9]+$/ {
+      line = $2; sub(/\.[0-9]+-next\..*$/, "", line); print line, $0
+    }' | sort -k 1,1V -k 2,2 -k 3,3V | tail -n 1 | cut -d ' ' -f 4
 }
 
 # The version of the release an archive's address is of, without its pre-release: `0.4.4` for
@@ -264,6 +273,10 @@ main() {
         fi
         url=$(highest_of "$url" "$stable")
         ;;
+      next)
+        read_api "$api/releases?per_page=100" "$answer" || : >"$answer"
+        url=$(latest_next "$answer")
+        ;;
       alpha)
         [ -n "$branch" ] || fail "the alpha channel needs --branch <name>"
         # Each byte but ASCII letters, digits and dashes is a dash, as CI names the alpha.
@@ -273,7 +286,7 @@ main() {
         url=$(highest_alpha "$answer" "$slug")
         [ -n "$url" ] || fail "there is no alpha release for $branch"
         ;;
-      *) fail "the channel is stable, beta or alpha" ;;
+      *) fail "the channel is stable, beta, alpha or next" ;;
     esac
   fi
   [ -n "$url" ] || fail "there is no $channel release for Linux x86_64"

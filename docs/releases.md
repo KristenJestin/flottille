@@ -8,7 +8,7 @@ Every branch that matters publishes its own build, with a version that says wher
 | `main` | stable | `0.3.0` | a GitHub release, tagged `v0.3.0` |
 | `dev` | beta | `0.3.0-beta.12` | a pre-release, tagged `v0.3.0-beta.12` |
 | `stable/X.Y` | rc (`install.sh` offers none: its builds install by `--version`) | `0.3.2-rc.1`, then `0.3.2` | a pre-release per push, tagged `v0.3.2-rc.1`; its release, marked latest when above the latest (see "Stable lines") |
-| `next/X.Y` | next (`install.sh` offers none: its builds install by `--version`) | `0.5.0-next.7` | a pre-release per push and per merge of dev, tagged `v0.5.0-next.7` (see "The next version") |
+| `next/X.Y` | next | `0.5.0-next.7` | a pre-release per push and per merge of dev, tagged `v0.5.0-next.7` (see "The next version") |
 | `feat/*`, `fix/*` | alpha | `0.3.0-alpha.feat-46-packages.4` | a pre-release per push to its pull request, once that run's `verify` passed, tagged `v0.3.0-alpha.feat-46-packages.4` like a beta, all deleted with the branch |
 
 Nothing is published anywhere but GitHub's releases of the repository. **Releases are immutable**
@@ -18,10 +18,12 @@ changed, so each build is its own release, an alpha's too.
 **Each line has a pre-release name of its own**: `-beta.N` is `dev`'s alone, `-rc.N` a stable
 line's (a release candidate), `-next.N` the next version's. The beta channel (`install.sh
 --channel beta`, `flottille update --channel beta`) reads `-beta.` releases and the latest stable
-release, nothing else (below), so a line's build never takes it over; and two lines never publish the same version. There is no
-channel for `-rc.` and `-next.` (none for now): each is installed by its version
-(`--version 0.5.0-next.7`). Their binaries say their own channel, `rc` or `next`, and
-`flottille update` with no flag stays on the line (see "Updating").
+release, nothing else (below), so a line's build never takes it over; and two lines never publish the same version.
+**The next channel** (`install.sh --channel next`, `flottille update --channel next`, **Next** in
+the window) reads `-next.` releases only: the one published last of the highest next line
+(`0.7.0-next.N` over `0.6.0-next.N` when both exist). There is no channel for `-rc.`: an rc is
+installed by its version (`--version 0.3.2-rc.1`). Their binaries say their own channel, `rc` or
+`next`, and `flottille update` with no flag stays on the line (see "Updating").
 
 ## Releasing
 
@@ -544,6 +546,7 @@ as applied today):
 ```
 curl -fsSL https://raw.githubusercontent.com/KristenJestin/flottille/main/install.sh | sh
 curl -fsSL https://raw.githubusercontent.com/KristenJestin/flottille/dev/install.sh | sh -s -- --channel beta
+curl -fsSL https://raw.githubusercontent.com/KristenJestin/flottille/dev/install.sh | sh -s -- --channel next
 curl -fsSL https://raw.githubusercontent.com/KristenJestin/flottille/dev/install.sh | sh -s -- --channel alpha --branch feat/46-packages
 ```
 
@@ -554,6 +557,7 @@ one each release's notes name, of its own commit.
 function called on its last line, so a download cut short runs nothing. It reads the channel's
 release from GitHub's API (stable: the latest release; beta: the `-beta.` pre-release published
 last, not the highest version (below), or the latest release when its version is above that beta's;
+next: the `-next.` pre-release published last of the highest next line;
 alpha: the **highest version** among the branch's alphas,
 `*-alpha.<slug>.<n>` of the 100 newest releases, the slug whole so that `feat-a` never takes
 `feat-a-b`'s), downloads
@@ -614,17 +618,19 @@ entry and the icons: to remove Flottille by hand, delete `flottille` and `flot` 
 
 ## Updating
 
-`flottille update [--channel stable|beta|alpha] [--branch <name>] [--version <X.Y.Z[-pre]>]
+`flottille update [--channel stable|beta|alpha|next] [--branch <name>] [--version <X.Y.Z[-pre]>]
 [--force]` replaces the binary it runs from with the channel's latest build (the most recently
 published, see "Installing"; an alpha's, the highest version of its branch; **the beta channel's
-is the highest version of its latest beta and the latest stable**): by default the channel last chosen with `--channel` (and, for alpha,
+is the highest version of its latest beta and the latest stable**; the next channel's, the
+latest of the highest next line): by default the channel last chosen with `--channel` (and, for alpha,
 its branch), else the one it was built on (a `local` build takes stable) and the branch it was
 built from. A build of a line stays on it: an `rc` build takes the next rc of its line, then that
 line's stable release, and later its next fix's rc; a `next` build takes the next `-next.N` of
 its line, then dev's betas from that version on once the line is merged into dev (a beta of
 the line is not "older" than its last next, though it sorts below it); a build of a line reads the releases page by
-page, 100 at a time, until the page of its own version (at most ten pages), as dev's betas fill the first ones. `--channel` (stable, beta
-or alpha) leaves the line, and is remembered as ever; `--branch` goes with `--channel alpha` only. It reads the releases as `install.sh` does, with the user's own `curl`
+page, 100 at a time, until the page of its own version (at most ten pages), as dev's betas fill the first ones. `--channel` (stable, beta,
+alpha or next) leaves the line, and is remembered as ever (a next build that chose next follows
+the highest next line, and no longer dev's betas once its line is merged); `--branch` goes with `--channel alpha` only. It reads the releases as `install.sh` does, with the user's own `curl`
 spawned without a shell, checks the archive's SHA-256 sum (a wrong one replaces nothing), unpacks
 it with `tar` in a folder beside the binary and renames the new binary over the old one: the file
 is the old one or the new one, never half of one.
@@ -644,9 +650,12 @@ is the old one or the new one, never half of one.
   memory, not a setting, so it is not in the configuration. A plain `flottille update` stays on it,
   so `--channel alpha --branch feat/specs` then `--channel beta` goes there and back. `install.sh`
   does not write it: after installing another channel by hand, say `--channel` once. A choice
-  remembered wins over the build's line, and `--channel` offers no rc and no next: to follow the
-  line again, delete `$XDG_STATE_HOME/flottille/update-channel.json` (`~/.local/state/flottille/`
+  remembered wins over the build's line, and `--channel` offers no rc: to follow an rc's line
+  again, delete `$XDG_STATE_HOME/flottille/update-channel.json` (`~/.local/state/flottille/`
   when `XDG_STATE_HOME` is not set).
+- **Leaving next** for stable or beta installs that channel's latest only when it is newer than
+  this build, as for any channel: an older one is refused without `--force`, which says that the
+  store is not migrated down. The window says it on the Update row (below).
 - **The beta channel never lags behind stable.** It takes the highest version, by version (as the
   comparison below does), of its latest beta and the latest stable release: `0.4.4` is above
   `0.4.4-beta.36`, so a beta machine takes `0.4.4` once it is out, and a later `0.4.5-beta.1`,
@@ -714,14 +723,17 @@ is the old one or the new one, never half of one.
   that fails waits for the next check.
 - **The window says it**: the update's button of the top bar, left of Search, there only while something is to say: a build waits, downloads or is ready, the restart waits for Flottille to be idle, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
   channel checked, the state of the update and its actions. **The channel is a choice there**,
-  Stable or Beta, in the segmented control of the Channel row: choosing one remembers it, as
+  Stable, Beta or Next, in the segmented control of the Channel row, with the line **Next is the
+  version after the stable one, built on every change** under it: choosing one remembers it, as
   `--channel` does, and checks for an update at once, the result fading in on the Update row (it
-  acts at once, as the page's other choices do: no dialog; #1145 may change that). Going from beta
-  back to stable with the installed beta newer than the latest stable changes nothing: the Update
-  row says **This build is newer than stable X: it stays until a newer one is out**, and a stable
-  above this build is offered as any update. **An alpha stays in the command line**
+  acts at once, as the page's other choices do; what it finds is downloaded and applied as any
+  update, Restart to update asking in the one dialog). Going from beta or next back to stable (or
+  from next to beta) with the installed build newer than that channel's latest changes nothing:
+  the Update row says **This build is newer than stable X: it stays until a newer one is out, as
+  the store is not migrated down**, and a build above this one is offered as any update. A next
+  build that chose no channel shows Next, following its line. **An alpha stays in the command line**
   (`--channel alpha --branch <name>`, for trying a pull request): a binary on one shows
-  `alpha · <branch>` (an rc or a next, its channel) and **Use Stable** and **Use Beta**, which
+  `alpha · <branch>` (an rc, its channel) and **Use Stable**, **Use Beta** and **Use Next**, which
   forget the branch. While it downloads, the Update row
   shows a progress bar (the share received, `69.7 MB of 93.1 MB` beside it, an indeterminate
   stripe when the server does not say the size) and **Cancel** (`update.cancel`: the download

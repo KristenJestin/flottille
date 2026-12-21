@@ -390,8 +390,8 @@ enum Command {
     },
     /// Replace Flottille with the latest build of a channel, its sum checked first
     Update {
-        /// stable, beta or alpha; the one last chosen, or this build's, by default
-        #[arg(long, value_parser = ["stable", "beta", "alpha"])]
+        /// stable, beta, alpha or next; the one last chosen, or this build's, by default
+        #[arg(long, value_parser = ["stable", "beta", "alpha", "next"])]
         channel: Option<String>,
         /// The branch whose alpha to take (`feat/46-packages`), with `--channel alpha`; by default
         /// the branch last chosen with alpha, else this build's

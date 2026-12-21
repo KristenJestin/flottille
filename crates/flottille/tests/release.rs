@@ -1782,7 +1782,7 @@ fn three_channels(releases: &Releases, programs: &Path) {
 }
 
 /// `install.sh` with these arguments, for a throwaway home.
-fn install(home: &Path, releases: &Releases, args: &[&str]) -> Output {
+pub(crate) fn install(home: &Path, releases: &Releases, args: &[&str]) -> Output {
     Command::new("sh")
         .arg(tool("install.sh"))
         .args(args)
@@ -1878,7 +1878,7 @@ fn install_sh_says_when_a_branch_has_no_alpha() {
 
 /// Betas as (version, when published), listed in that order, as the API lists them: not
 /// necessarily the order they were published in.
-fn betas(releases: &Releases, programs: &Path, published: &[(&str, &str)]) {
+pub(crate) fn betas(releases: &Releases, programs: &Path, published: &[(&str, &str)]) {
     let made: Vec<serde_json::Value> = published
         .iter()
         .map(|(version, at)| {
@@ -1904,7 +1904,7 @@ const STRAY: [(&str, &str); 3] = [
 ];
 
 /// The version a program installed in `home` says it stands for.
-fn installed_version(home: &Path) -> String {
+pub(crate) fn installed_version(home: &Path) -> String {
     let said = Command::new(home.join(".local/bin/flottille"))
         .arg("--version")
         .output()

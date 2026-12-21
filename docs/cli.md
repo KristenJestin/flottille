@@ -309,13 +309,15 @@ The file: ~/.local/state/flottille/timings.jsonl
 
 Replaces Flottille with the latest build of a channel (`docs/releases.md`): the one published
 last, not the highest version (the beta channel's is the highest version of its latest beta and
-the latest stable release, which it takes while staying on the beta channel). `--channel stable`, `beta` or `alpha` moves to that channel, and with
+the latest stable release, which it takes while staying on the beta channel; the next channel's
+is the latest build of the highest next line, `X.Y.0-next.N`). `--channel stable`, `beta`, `alpha` or `next` moves to that channel, and with
 `--channel alpha`, `--branch <name>` names the branch (by default the one last chosen, else the
 one this build came from); the channel last chosen is remembered, so a plain `flottille update`
 stays on it (by default the channel this build is on; a local build takes stable). `--channel`
-offers no rc and no next, so a build of one of those lines that chose a channel goes back to its
-line by deleting `update-channel.json` in `$XDG_STATE_HOME/flottille/` (`~/.local/state/flottille/`
-by default).
+offers no rc, so an rc build that chose a channel goes back to its line by deleting
+`update-channel.json` in `$XDG_STATE_HOME/flottille/` (`~/.local/state/flottille/` by default).
+Leaving next for stable or beta takes that channel's latest only when it is newer: an older one is
+refused, as below.
 `--version <X.Y.Z[-pre]>` installs that release exactly, of any channel (not with `--channel`
 or `--branch`), and is refused with the nearest published versions when it does not exist. The
 archive's SHA-256 sum is checked before anything is replaced. It refuses while the daemon runs:
@@ -352,6 +354,10 @@ $ flottille update --when-idle
 Flottille restarts to apply it once no agent works.
 $ flottille update --auto install
 Flottille installs its updates by itself once no agent works.
+$ flottille update --channel next
+~/.local/bin/flottille is now 0.4.0-next.7.
+$ flottille update --channel beta
+0.3.0-beta.12 is the latest of beta, but older than this 0.4.0-next.7: --force goes to it (the store is not migrated down, and an older build refuses a store a newer one migrated).
 ```
 
 ### `flottille changes [--since <version>] [--json]`

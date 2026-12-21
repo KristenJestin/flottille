@@ -528,11 +528,11 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
             }
             if channel
                 .as_deref()
-                .is_some_and(|channel| !matches!(channel, "stable" | "beta"))
+                .is_some_and(|channel| !matches!(channel, "stable" | "beta" | "next"))
             {
                 return Err(Failure::new(
                     "invalid-params",
-                    "channel is \"stable\" or \"beta\": an alpha is chosen with \
+                    "channel is \"stable\", \"beta\" or \"next\": an alpha is chosen with \
                      `flottille update --channel alpha --branch <name>`",
                 ));
             }

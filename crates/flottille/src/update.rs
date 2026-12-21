@@ -115,6 +115,7 @@ pub fn run(
     // A version says nothing of the channel: it is neither read from nor written to the memory.
     let chosen = channel.is_some();
     let kept = remembered(paths);
+    let line = !chosen && kept.channel.is_none();
     let (channel, branch) = followed(&kept, channel, branch);
     if !chosen && wanted.is_none() && kept.channel.is_some() {
         match (channel.as_str(), branch.as_deref()) {
@@ -135,7 +136,7 @@ pub fn run(
     }
     let url = match &wanted {
         Some(version) => exact_url(version)?,
-        None => archive_url(&channel, branch.as_deref())?,
+        None => archive_url(&channel, branch.as_deref(), line)?,
     };
     let name = url.rsplit('/').next().unwrap_or_default().to_owned();
     let version = version_of(&name);
@@ -462,8 +463,29 @@ fn highest_of(beta: Option<String>, stable: Option<String>) -> Option<String> {
     }
 }
 
-/// The address of the channel's latest archive for this machine.
-fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
+/// The archive the next channel takes: the build published last of the highest next line
+/// (`0.7.0-next.N` over `0.6.0-next.N`), as the beta channel takes its latest, not its highest
+/// number. A draft has no date and is not published: it is not offered.
+fn latest_next(releases: &[Value]) -> Option<String> {
+    releases
+        .iter()
+        .filter_map(|release| Some((release["published_at"].as_str()?, release)))
+        .flat_map(|(at, release)| {
+            archives(release)
+                .into_iter()
+                .filter_map(move |url| Some((at, version_of(url.rsplit('/').next()?)?, url)))
+        })
+        .filter(|(_, version, _)| version.pre.as_str().starts_with("next."))
+        .max_by(|a, b| {
+            ((a.1.major, a.1.minor), a.0, &a.1).cmp(&((b.1.major, b.1.minor), b.0, &b.1))
+        })
+        .map(|(_, _, url)| url)
+}
+
+/// The address of the channel's latest archive for this machine. `line` says that nothing was
+/// chosen: an rc or a next build then follows its own line, where the next channel chosen takes
+/// the newest next line's latest build.
+fn archive_url(channel: &str, branch: Option<&str>, line: bool) -> Result<String> {
     let found = match channel {
         "stable" => {
             let release = json(&format!("{}/releases/latest", api()))?
@@ -512,7 +534,13 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
             };
             Some(url)
         }
-        // The build's own line: it says its channel, which `--channel` does not offer.
+        "next" if !line => latest_next(
+            json(&format!("{}/releases?per_page=100", api()))?
+                .unwrap_or_default()
+                .as_array()
+                .map_or(&[], Vec::as_slice),
+        ),
+        // The build's own line: it says its channel, rc or next, and no choice took it elsewhere.
         "rc" | "next" => {
             let this = Version::parse(VERSION)?;
             along_line_paged(&this, |page| {
@@ -523,7 +551,7 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
                 )
             })?
         }
-        _ => return Err("the channel is stable, beta or alpha".into()),
+        _ => return Err("the channel is stable, beta, alpha or next".into()),
     };
     found.ok_or_else(|| format!("there is no {channel} release for Linux x86_64").into())
 }
@@ -737,8 +765,9 @@ pub struct Checked {
 
 /// The channel's latest build against this one: what the daemon checks.
 pub fn checked(paths: &Paths) -> Result<Checked> {
-    let (channel, branch) = followed(&remembered(paths), None, None);
-    let url = archive_url(&channel, branch.as_deref())?;
+    let kept = remembered(paths);
+    let (channel, branch) = followed(&kept, None, None);
+    let url = archive_url(&channel, branch.as_deref(), kept.channel.is_none())?;
     let new = version_of(url.rsplit('/').next().unwrap_or_default())
         .ok_or("the latest release holds no archive of Flottille")?;
     let this = Version::parse(VERSION)?;
@@ -749,11 +778,11 @@ pub fn checked(paths: &Paths) -> Result<Checked> {
     })
 }
 
-/// Remembers `channel`, stable or beta, for the updates to come, as `--channel` does once an update
-/// succeeds: what the window's choice does, the branch of an alpha forgotten with it.
+/// Remembers `channel`, stable, beta or next, for the updates to come, as `--channel` does once an
+/// update succeeds: what the window's choice does, the branch of an alpha forgotten with it.
 pub fn choose(paths: &Paths, channel: &str) -> Result<()> {
-    if !matches!(channel, "stable" | "beta") {
-        return Err("the channel is stable or beta".into());
+    if !matches!(channel, "stable" | "beta" | "next") {
+        return Err("the channel is stable, beta or next".into());
     }
     remember(
         paths,
@@ -773,8 +802,9 @@ pub fn stage(
     progress: &dyn Fn(u64, Option<u64>),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Version> {
-    let (channel, branch) = followed(&remembered(paths), None, None);
-    let url = archive_url(&channel, branch.as_deref())?;
+    let kept = remembered(paths);
+    let (channel, branch) = followed(&kept, None, None);
+    let url = archive_url(&channel, branch.as_deref(), kept.channel.is_none())?;
     let this = Version::parse(VERSION)?;
     match version_of(url.rsplit('/').next().unwrap_or_default()) {
         Some(new) if new != this && !is_older(&new, &this) => {}
