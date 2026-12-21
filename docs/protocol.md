@@ -3807,16 +3807,19 @@ result:
   the others are.
 - `state`: `working` (a turn runs), `at_rest`, or `offline` (its process died or failed, or its
   machine is off: it comes back by itself).
+- `thinking`: whether its turn streams a thought (`agent.thought`), from its last thought until it
+  acts again (`agent.message`, `agent.tool_call`, `agent.plan`); `false` out of a turn.
 - `appearance`: the look as another program draws it, its kind first and nothing left to a
   default: `{"kind": "face", "head", "colour", "mouth"}` (`mouth` `true` or `false`),
   `{"kind": "icon", "icon", "colour"}` (`colour` `null` for an icon kept before it had one),
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
 - `expression`: what the window's face of the bot shows now, by the window's own mapping
-  (`flottille_core::bot::face_expression`): `awake` at rest, `thinking` in a turn, `asking` while a
-  question of its waits for the user (as the bell says it), `offline`; `loading` for a state not
-  read. Given whatever its look; `bot.state` says each change of it. The face's other
-  expressions (`asleep`, `busy`, `done`, `error`, `blocked`) are said by no state of a bot today
-  (`docs/reference/face.md`).
+  (`flottille_core::bot::face_expression`): `awake` at rest, `busy` in a turn, `thinking` while
+  its turn streams a thought, `asking` while a question of its waits for the user (as the bell
+  says it), `offline`; `loading` for a state not read. It is the bot's own: the window also shows
+  `busy` while a session the bot launched works, which the daemon does not count. Given whatever
+  its look; `bot.state` says each change of it. The face's other expressions (`asleep`, `done`,
+  `error`, `blocked`) are said by no state of a bot today (`docs/reference/face.md`).
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.

@@ -21,7 +21,8 @@ use serde_json::json;
 fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
-        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+        {"when": "Fix the login.", "do": [{"say": "On it."}]},
+        {"when": "Keep at it.", "do": [{"hold": "release"}, {"say": "Done."}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
@@ -188,6 +189,42 @@ fn the_bots_row_says_its_state_and_how_many_sessions_it_launched_are_open(cx: &m
     user.call("agent.stop", json!({"agent": session})).unwrap();
     until(&shell, cx, "none open", |cx| {
         label(cx, line.clone()).as_deref() == Some("idle")
+    });
+}
+
+#[gpui_kit::test]
+fn a_bot_at_rest_while_a_session_it_launched_works_shows_busy(cx: &mut TestAppContext) {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    user.call(
+        "bot.set",
+        json!({"bot": bot, "look": {"face": {"head": "dome", "colour": "teal"}}}),
+    )
+    .unwrap();
+    let session = launched(&user, &mcp);
+    let (shell, cx) = window(&user, cx);
+    let face = flottille_window::bots::row_face_id(&bot);
+    until(&shell, cx, "its face awake", |cx| {
+        label(cx, face.clone()).as_deref() == Some("Awake")
+    });
+
+    // The session it launched works, the bot at rest: its face is busy, as its row says working.
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Keep at it."}),
+    )
+    .unwrap();
+    until(&shell, cx, "its face busy", |cx| {
+        label(cx, face.clone()).as_deref() == Some("Busy")
+    });
+    assert_eq!(
+        user.call("bot.show", json!({"bot": bot})).unwrap()["bot"]["state"],
+        "at_rest"
+    );
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    until(&shell, cx, "its face awake again", |cx| {
+        label(cx, face.clone()).as_deref() == Some("Awake")
     });
 }
 

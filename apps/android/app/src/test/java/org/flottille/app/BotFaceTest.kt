@@ -93,7 +93,9 @@ class BotFaceTest {
         val phone = start(listOf(ada))
         face("Awake")
         for ((bot, said) in listOf(
-            ada.copy(state = "working") to "Thinking",
+            ada.copy(state = "working") to "Busy",
+            ada.copy(state = "working", thinking = true) to "Thinking",
+            ada.copy(state = "working") to "Busy",
             ada.copy(state = "working", waiting = 1) to "Asking",
             ada.copy(state = "at_rest", waiting = 1) to "Asking",
             ada.copy(state = "offline", waiting = 1) to "Offline",
@@ -110,6 +112,9 @@ class BotFaceTest {
         rule.waitForIdle()
         face("Awake", where = "top-bar")
         phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working")))
+        rule.waitForIdle()
+        face("Busy", where = "top-bar")
+        phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working", thinking = true)))
         rule.waitForIdle()
         face("Thinking", where = "top-bar")
     }

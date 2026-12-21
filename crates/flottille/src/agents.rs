@@ -2965,6 +2965,7 @@ impl acp::Events for Recorder {
         if data["replay"] == true {
             return;
         }
+        crate::bots::heard(&self.daemon, &self.agent, name);
         {
             let mut waiting = self.daemon.waiting_provider.lock().unwrap();
             if name == "agent.provider_wait" {

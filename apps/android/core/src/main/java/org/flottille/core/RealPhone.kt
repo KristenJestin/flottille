@@ -249,7 +249,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
             )
         },
         bots = bots.map {
-            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.faceHead, it.faceColour, it.faceMouth, it.showWork)
+            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.faceHead, it.faceColour, it.faceMouth, it.showWork, it.thinking)
         },
         listed = listed.map { ListedProject(it.machine, it.name, it.last.toLong()) },
         workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },

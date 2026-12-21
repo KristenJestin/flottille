@@ -228,6 +228,8 @@ pub struct BotView {
     pub default: bool,
     /// Its questions that wait for the user.
     pub waiting: u32,
+    /// Its turn streams a thought: its face thinks (`docs/bots.md`, "Its face").
+    pub thinking: bool,
     /// Its page shows its work beside what it tells the user (`docs/bots.md`, "What the user
     /// sees"): its ⋯'s switch, remembered per bot.
     pub show_work: bool,
@@ -541,6 +543,7 @@ struct BotHeld {
     name: String,
     look: Value,
     state: String,
+    thinking: bool,
     default: bool,
     show_work: bool,
     created: u64,
@@ -554,6 +557,7 @@ impl BotHeld {
             name: text(&bot["name"]),
             look: bot["look"].clone(),
             state: bot["state"].as_str().unwrap_or("at_rest").to_owned(),
+            thinking: bot["thinking"] == true,
             default: bot["default"] == true,
             show_work: bot["show_work"] == true,
             created: bot["created_at"].as_u64().unwrap_or_default(),
@@ -1151,6 +1155,7 @@ impl View {
                     .and_then(|id| self.bots.get_mut(&(machine.to_owned(), id.to_owned())))
                 {
                     held.state = text(&data["state"]);
+                    held.thinking = data["thinking"] == true;
                 }
                 if let Some(followed) = &mut self.followed
                     && followed.machine == machine
@@ -1725,6 +1730,7 @@ impl View {
                         .iter()
                         .filter(|((of, _), ask)| of == machine && ask.agent == *id)
                         .count() as u32,
+                    thinking: linked && held.thinking,
                 }
             })
             .collect()
@@ -3856,6 +3862,30 @@ mod tests {
                 "data": {"bot": bot("b1", "Ada", "at_rest", 10)}}),
         );
         assert!(!view.state().bots[0].show_work);
+    }
+
+    #[test]
+    fn a_bot_s_thought_is_carried_until_it_acts() {
+        let mut view = linked_to(&["server"]);
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        assert!(!view.state().bots[0].thinking);
+
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.state", "at": 30, "data": {"bot": "b1",
+                "state": "working", "expression": "thinking", "thinking": true}}),
+        );
+        assert!(view.state().bots[0].thinking, "its turn streams a thought");
+
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.state", "at": 31, "data": {"bot": "b1",
+                "state": "working", "expression": "busy", "thinking": false}}),
+        );
+        assert!(!view.state().bots[0].thinking, "it acts again");
     }
 
     /// A bot's page, followed, with `events` as its machine gives them.

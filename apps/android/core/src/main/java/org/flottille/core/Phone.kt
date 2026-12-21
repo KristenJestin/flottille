@@ -90,7 +90,8 @@ data class OpenedTunnel(val tunnel: Tunnel, val url: String)
  * [machine]. Its look is one of [colour] (`#rrggbb`), [icon] (a name of the window's set), a
  * [picture] ([Phone.botPicture]) or a face, [faceHead] in [faceColour] by their names (`dome`,
  * `teal`; empty for another look), with a mouth when [faceMouth]. [state] is `working`, `at_rest` or `offline`; [default] marks the
- * bot the app opens on; [waiting] counts its questions to the user; [showWork] is its ⋯'s "Show its work".
+ * bot the app opens on; [waiting] counts its questions to the user; [showWork] is its ⋯'s "Show its work";
+ * [thinking] while its turn streams a thought (its face thinks).
  */
 data class Bot(
     val machine: String,
@@ -106,6 +107,7 @@ data class Bot(
     val faceColour: String = "",
     val faceMouth: Boolean = false,
     val showWork: Boolean = false,
+    val thinking: Boolean = false,
 )
 
 /**

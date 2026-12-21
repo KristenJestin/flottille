@@ -4,6 +4,38 @@
 h squircle dome pill circle hexagon tv bean egg eared cloud
 c grey:8b8f98 red:e5534b orange:f0883e yellow:e3b341 green:57ab5a teal:39c5bb blue:4f8cf7 purple:a371f7
 f 7b4fd6:123,79,214 12ab34:21.857142857142865,207.64285714285714,63.14285714285715 1a1a2e:82.875,82.875,146.625 a0c4ff:112.19999999999999,166.31368421052633,255 000000:114.75,114.75,114.75 ffffff:183.6,183.6,183.6
+e working 0 0 0 busy
+e working 1 0 0 asking
+e working 0 1 0 thinking
+e working 1 1 0 asking
+e working 0 0 1 busy
+e working 1 0 1 asking
+e working 0 1 1 thinking
+e working 1 1 1 asking
+e at_rest 0 0 0 awake
+e at_rest 1 0 0 asking
+e at_rest 0 1 0 awake
+e at_rest 1 1 0 asking
+e at_rest 0 0 1 busy
+e at_rest 1 0 1 asking
+e at_rest 0 1 1 busy
+e at_rest 1 1 1 asking
+e offline 0 0 0 offline
+e offline 1 0 0 offline
+e offline 0 1 0 offline
+e offline 1 1 0 offline
+e offline 0 0 1 offline
+e offline 1 0 1 offline
+e offline 0 1 1 offline
+e offline 1 1 1 offline
+e - 0 0 0 loading
+e - 1 0 0 asking
+e - 0 1 0 loading
+e - 1 1 0 asking
+e - 0 0 1 loading
+e - 1 0 1 asking
+e - 0 1 1 loading
+e - 1 1 1 asking
 n CHANGE 0.5
 n TO_ASLEEP 1.6
 n TO_OFFLINE 1.3

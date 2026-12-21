@@ -548,10 +548,19 @@ expression follows the bot's state:
 | The bot | Its face |
 |---|---|
 | at rest | awake |
-| in a turn | thinking |
+| working: in its turn, or at rest while a session it launched works | busy |
+| its turn streams a thought (`agent.thought`), until it acts again | thinking |
 | a question of its waits for the user | asking |
 | offline | offline |
 | its state not read yet | loading |
+
+Working is the busy face, whatever makes it working: the bot's own turn, or a session it launched
+that works while the bot rests, as its row and its header say Working (#2042). It thinks only
+while its turn streams a thought, and is busy again once it acts (a message, a tool call, a plan).
+The mapping is one, `flottille_core::bot::face_expression`: the window draws it, the daemon says it
+(`expression`), and the phone ports it, held to the fixture's table of it (its `e` lines,
+`docs/reference/face.md`). The daemon and the phone count no session the bot launched: the
+expression they say is the bot's own turn's.
 
 A bot is always on and at rest most of the time, so at rest its face is awake: its eyes open on
 the resting look, blinking calmly and glancing now and then, its head following (an expression of
@@ -606,7 +615,7 @@ too, by its look and expression as data, a still the window's code draws (`flott
 or a port of its own held to the fixture of its version, which each release carries
 (`docs/reference/face.md`). It is still in the Bots
 section's rows (22 dp) and alive on the bot's page (its header, 30 dp); its expression follows the
-bot's state as in the window, and a screen reader hears the state once, in the words beside it.
+bot's state as in the window (the sessions it launched aside), and a screen reader hears the state once, in the words beside it.
 What a frame costs: a frame of a face draws its own layer again and recomposes nothing around it.
 A face keeps its drawing and its paths while what they are built from does not change, so a still
 face between its blinks and glances builds nothing and asks for no frame. An alive face moves on every frame, so it builds

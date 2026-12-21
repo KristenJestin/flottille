@@ -250,19 +250,53 @@ pub fn shown(daemon: &Daemon, bot: &Bot) -> Value {
     let state = state(daemon, &bot.id);
     shown["state"] = state.as_str().into();
     shown["expression"] = expression(daemon, &bot.id, state).into();
+    shown["thinking"] = thinking(daemon, &bot.id, state).into();
     shown["appearance"] = bot.look.appearance();
     shown
 }
 
 /// What the bot's face shows in its `state`: the window's mapping, its question waiting as the
-/// bell says it (`tree::asks_the_user`).
+/// bell says it (`tree::asks_the_user`), thinking while its turn streams a thought. The sessions
+/// it launched are each machine's to show: the bot's own expression says none.
 fn expression(daemon: &Daemon, id: &str, state: BotState) -> &'static str {
     let waiting = daemon
         .read(|store| store.agent(id))
         .ok()
         .flatten()
         .is_some_and(|agent| crate::tree::asks_the_user(daemon, &agent));
-    flottille_core::bot::face_expression(state.as_str(), waiting)
+    flottille_core::bot::face_expression(
+        state.as_str(),
+        waiting,
+        thinking(daemon, id, state),
+        false,
+    )
+}
+
+/// What the agent `agent` streams, as its process says it, before what records it holds a piece
+/// back (a short thought is recorded only once it ends): a thought starts the bot's thinking, a
+/// message, a tool call or a plan ends it. Any agent is followed, so that a piece costs no read of
+/// the store; a bot's state is said when it changes.
+pub fn heard(daemon: &Daemon, agent: &str, name: &str) {
+    let changed = match name {
+        "agent.thought" => daemon
+            .bots
+            .thinking
+            .lock()
+            .unwrap()
+            .insert(agent.to_owned()),
+        "agent.message" | "agent.tool_call" | "agent.plan" => {
+            daemon.bots.thinking.lock().unwrap().remove(agent)
+        }
+        _ => false,
+    };
+    if changed && is_bot(daemon, agent) {
+        say_state(daemon, agent);
+    }
+}
+
+/// Whether the bot streams a thought in its own turn: from its last thought until it acts again.
+pub fn thinking(daemon: &Daemon, id: &str, state: BotState) -> bool {
+    state == BotState::Working && daemon.bots.thinking.lock().unwrap().contains(id)
 }
 
 /// What the bot is doing, read from its agent record: `offline` while its process is dead and not
@@ -1384,6 +1418,8 @@ pub struct Bots {
     dead: std::sync::Mutex<HashMap<String, u64>>,
     /// The state and the expression each bot was last said to be in.
     said: std::sync::Mutex<HashMap<String, (BotState, &'static str)>>,
+    /// The bots whose turn streams a thought: since its last thought, until it acts again.
+    thinking: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The stand-ins of the bots of other machines that called here, with the scope their last
     /// call carried (`stood_in`).
     stand_ins: std::sync::Mutex<HashMap<String, Scope>>,
@@ -1432,6 +1468,12 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
             }
             _ => {}
         }
+        // A turn starts or ends: what it thought is behind it.
+        if let Some("agent.prompted" | "agent.turn_ended") =
+            event.as_ref().map(|event| event.name.as_str())
+        {
+            daemon.bots.thinking.lock().unwrap().remove(&agent);
+        }
         say_state(&daemon, &agent);
     }
 }
@@ -1445,7 +1487,8 @@ fn say_state(daemon: &Daemon, id: &str) {
     if was != Some(now) {
         let _ = daemon.emit(
             "bot.state",
-            json!({"bot": id, "state": state.as_str(), "expression": now.1}),
+            json!({"bot": id, "state": state.as_str(), "expression": now.1,
+                "thinking": thinking(daemon, id, state)}),
         );
     }
 }

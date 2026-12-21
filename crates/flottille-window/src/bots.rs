@@ -84,11 +84,22 @@ pub fn page_face_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-page-face-{id}").into())
 }
 
-/// What a bot's face says for its state, and whether a question of its waits: the core's mapping
+/// What a bot's face says for its state, whether a question of its waits, whether its turn
+/// streams a thought and whether a session it launched works: the core's mapping
 /// (`flottille_core::bot::face_expression`), which the daemon says to every client too.
-pub fn face_expression(state: &str, waiting: bool) -> Expression {
-    Expression::named(flottille_core::bot::face_expression(state, waiting))
-        .unwrap_or(Expression::Loading)
+pub fn face_expression(
+    state: &str,
+    waiting: bool,
+    thinking: bool,
+    launched_working: bool,
+) -> Expression {
+    Expression::named(flottille_core::bot::face_expression(
+        state,
+        waiting,
+        thinking,
+        launched_working,
+    ))
+    .unwrap_or(Expression::Loading)
 }
 
 /// The head named `name`, a squircle for a name it does not know.
@@ -111,12 +122,14 @@ pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
 
 /// The bot's face, when its look is one: `id` its element. Still, with its events, wherever it
 /// is (`docs/bots.md`, "Its face"); a view of its own, so that what it moves redraws it alone
-/// where GPUI can ([`Face::view`]).
+/// where GPUI can ([`Face::view`]). `working`: its status says it works, through a session it
+/// launched too (#2042), and its face is busy then.
 pub fn face(
     bot: &Bot,
     id: ElementId,
     size: FaceSize,
     waiting: bool,
+    working: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -132,7 +145,7 @@ pub fn face(
         id,
         face_head(head),
         face_shade(colour),
-        face_expression(&bot.state, waiting),
+        face_expression(&bot.state, waiting, bot.thinking, working),
     )
     .size(size)
     .mouth(*mouth)
@@ -287,7 +300,7 @@ pub fn avatar(
     cx: &mut App,
 ) -> AnyElement {
     let id = avatar_face_id(&bot.id);
-    if let Some(face) = face(bot, id, FaceSize::of_side(size), false, window, cx) {
+    if let Some(face) = face(bot, id, FaceSize::of_side(size), false, false, window, cx) {
         return face;
     }
     let p = palette(cx);
@@ -605,6 +618,7 @@ impl Render for BotsSection {
                 row_face_id(&bot.id),
                 FaceSize::Row,
                 waiting > 0,
+                status == BotStatus::Working,
                 window,
                 cx,
             )
@@ -3158,6 +3172,7 @@ pub fn header(
         page_face_id(&bot.id),
         FaceSize::Medium,
         waiting,
+        *status == BotStatus::Working,
         window,
         cx,
     );

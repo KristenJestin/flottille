@@ -282,12 +282,12 @@ class PhoneViewTest {
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b1", name = "Ada", colour = "#4f8cf7", icon = "", picture = false,
                     state = "working", default = true, waiting = 2u, faceHead = "", faceColour = "", faceMouth = false,
-                    showWork = false,
+                    showWork = false, thinking = true,
                 ),
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b2", name = "Bea", colour = "", icon = "", picture = false,
                     state = "at_rest", default = false, waiting = 0u, faceHead = "dome", faceColour = "teal", faceMouth = true,
-                    showWork = true,
+                    showWork = true, thinking = false,
                 ),
             ),
         ).copy(

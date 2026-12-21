@@ -16,7 +16,9 @@ fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_BOT_BACK_MS", "1500");
     user.fake_script(json!({"turns": [
         {"when": "hello", "do": [{"say": "Hello from the bot."}]},
-        {"when": "hold on", "do": [{"hold": "release"}, {"say": "Released."}]}
+        {"when": "hold on", "do": [{"hold": "release"}, {"say": "Released."}]},
+        {"when": "ponder", "do": [{"think": "Which file first?"}, {"hold": "thought"},
+            {"say": "Reading the export."}, {"hold": "release"}, {"say": "Done."}]}
     ]}));
     user
 }
@@ -170,7 +172,7 @@ fn a_bot_at_rest_shows_awake() {
 }
 
 #[test]
-fn a_bot_in_a_turn_shows_thinking() {
+fn a_bot_in_a_turn_shows_busy() {
     let user = user();
     project(&user);
     let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
@@ -181,7 +183,60 @@ fn a_bot_in_a_turn_shows_thinking() {
     eventually("the bot in a turn", || {
         listed(&user, &id)["state"] == "working"
     });
-    assert_eq!(expression(&user, &id), "thinking");
+    assert_eq!(expression(&user, &id), "busy");
+    assert_eq!(listed(&user, &id)["thinking"], false);
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("the bot back at rest, awake", || {
+        expression(&user, &id) == "awake"
+    });
+}
+
+#[test]
+fn a_bot_streaming_a_thought_shows_thinking_then_busy_when_it_acts() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+    user.call("bot.send", json!({"bot": id, "message": "ponder"}))
+        .unwrap();
+    eventually("the bot thinking in its turn", || {
+        expression(&user, &id) == "thinking"
+    });
+    assert_eq!(listed(&user, &id)["thinking"], true);
+    let shown = user.call("bot.show", json!({"bot": id})).unwrap();
+    assert_eq!(shown["bot"]["expression"], "thinking");
+
+    // It acts again: busy, its thought behind it.
+    std::fs::write(user.path("fake").join("thought"), "").unwrap();
+    eventually("the bot busy once it speaks", || {
+        expression(&user, &id) == "busy"
+    });
+    assert_eq!(listed(&user, &id)["thinking"], false);
+    // From the first event: each change is a `bot.state` that says it.
+    let watch = user.watch(&["--after", "0"]);
+    let thought = std::cell::Cell::new(false);
+    let said: Vec<Value> = watch
+        .until(|event| {
+            let its = event["name"] == "bot.state" && event["data"]["bot"] == id;
+            if its && event["data"]["expression"] == "thinking" {
+                thought.set(true);
+            }
+            its && thought.get() && event["data"]["expression"] == "busy"
+        })
+        .into_iter()
+        .filter(|event| event["name"] == "bot.state" && event["data"]["bot"] == id)
+        .map(|event| event["data"].clone())
+        .collect();
+    let [.., thought, acted] = &said[..] else {
+        panic!("{said:?}")
+    };
+    assert_eq!(
+        (&thought["expression"], &thought["thinking"]),
+        (&json!("thinking"), &json!(true)),
+        "{said:?}"
+    );
+    assert_eq!(acted["state"], "working", "{said:?}");
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
     eventually("the bot back at rest, awake", || {

@@ -354,6 +354,10 @@ pub struct LightBot {
     /// before still reads the list of a bot that never turned it on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_work: bool,
+    /// Its turn streams a thought (its face thinks): said only while it does, so that a machine of
+    /// before still reads the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thinking: bool,
 }
 
 /// The most bots a list names.

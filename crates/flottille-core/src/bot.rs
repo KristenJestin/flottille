@@ -76,16 +76,26 @@ pub const FACE_EXPRESSIONS: [&str; 10] = [
     "awake",
 ];
 
-/// What a bot's face says, of [`FACE_EXPRESSIONS`], for its state ([`BotState::as_str`]) and
-/// whether a question of its waits for the user: awake at rest (a bot is always on, its face
-/// lives), thinking in a turn, asking while its question waits, offline; loading while its state
-/// is not read. Its compaction is not seen. No state of a bot says asleep. The window draws it,
-/// and the daemon says it (`expression` of a bot, `bot.state`): one mapping for both.
-pub fn face_expression(state: &str, waiting: bool) -> &'static str {
+/// What a bot's face says, of [`FACE_EXPRESSIONS`], for its state ([`BotState::as_str`]), whether
+/// a question of its waits for the user, whether it streams a thought in its own turn and whether
+/// a session it launched works: awake at rest (a bot is always on, its face lives), busy while it
+/// works, in its turn or through a session it launched, thinking while its turn streams a thought,
+/// asking while its question waits, offline; loading while its state is not read. Its compaction
+/// is not seen. No state of a bot says asleep. The window draws it, the phone ports it (held to
+/// the face's fixture), and the daemon says it (`expression` of a bot, `bot.state`): one mapping
+/// for all.
+pub fn face_expression(
+    state: &str,
+    waiting: bool,
+    thinking: bool,
+    launched_working: bool,
+) -> &'static str {
     match state {
         "offline" => "offline",
         _ if waiting => "asking",
-        "working" => "thinking",
+        "working" if thinking => "thinking",
+        "working" => "busy",
+        "at_rest" if launched_working => "busy",
         "at_rest" => "awake",
         _ => "loading",
     }
@@ -520,17 +530,40 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_bots_face_is_awake_at_rest_thinking_in_a_turn_asking_while_it_waits_and_offline() {
-        assert_eq!(face_expression("at_rest", false), "awake");
-        assert_eq!(face_expression("working", false), "thinking");
-        assert_eq!(face_expression("at_rest", true), "asking");
-        assert_eq!(face_expression("working", true), "asking");
-        assert_eq!(face_expression("offline", false), "offline");
-        assert_eq!(face_expression("offline", true), "offline");
-        assert_eq!(face_expression("", false), "loading");
-        for state in [BotState::Working, BotState::AtRest, BotState::Offline] {
-            for waiting in [false, true] {
-                assert!(FACE_EXPRESSIONS.contains(&face_expression(state.as_str(), waiting)));
+    fn a_working_bot_is_busy() {
+        assert_eq!(face_expression("working", false, false, false), "busy");
+        assert_eq!(face_expression("working", false, false, true), "busy");
+    }
+
+    #[test]
+    fn a_bot_that_streams_a_thought_in_its_turn_is_thinking() {
+        assert_eq!(face_expression("working", false, true, false), "thinking");
+        assert_eq!(face_expression("working", false, true, true), "thinking");
+        // A thought said of a turn that ended is no more.
+        assert_eq!(face_expression("at_rest", false, true, false), "awake");
+        assert_eq!(face_expression("at_rest", false, true, true), "busy");
+    }
+
+    #[test]
+    fn a_bot_at_rest_while_a_session_it_launched_works_is_busy() {
+        assert_eq!(face_expression("at_rest", false, false, true), "busy");
+    }
+
+    #[test]
+    fn a_bots_face_is_awake_at_rest_asking_while_it_waits_offline_and_loading_unread() {
+        assert_eq!(face_expression("at_rest", false, false, false), "awake");
+        assert_eq!(face_expression("at_rest", true, false, false), "asking");
+        assert_eq!(face_expression("working", true, true, true), "asking");
+        assert_eq!(face_expression("offline", false, false, false), "offline");
+        assert_eq!(face_expression("offline", true, true, true), "offline");
+        assert_eq!(face_expression("", false, false, false), "loading");
+        assert_eq!(face_expression("", false, true, true), "loading");
+        for state in ["working", "at_rest", "offline", ""] {
+            for inputs in 0..8 {
+                let [waiting, thinking, launched] = [1, 2, 4].map(|bit| inputs & bit != 0);
+                assert!(
+                    FACE_EXPRESSIONS.contains(&face_expression(state, waiting, thinking, launched))
+                );
             }
         }
     }

@@ -69,6 +69,8 @@ pub struct Bot {
     pub look: BotLook,
     /// `working`, `at_rest` or `offline`.
     pub state: String,
+    /// Whether its turn streams a thought: its face thinks.
+    pub thinking: bool,
     pub mode: String,
     /// Its scope (`docs/bots.md`, "Its scope"): `None` for all projects, else the projects it
     /// covers. A light list of another machine says none, read with `bot.show` when its settings
@@ -151,6 +153,7 @@ impl Bot {
             role: text("role").unwrap_or_default(),
             look,
             state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
+            thinking: value["thinking"] == true,
             mode: text("mode").unwrap_or_default(),
             scope: match &value["scope"] {
                 Value::String(all) if all == "all" => None,

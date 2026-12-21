@@ -189,6 +189,18 @@ class FaceFixtureTest {
     private fun close(a: Double, b: Double, tolerance: Double) = abs(a - b) <= tolerance * maxOf(abs(a), 1.0)
 
     @Test
+    fun a_bots_face_follows_its_state_as_the_cores_mapping_says() {
+        val lines = fixture.filter { it.startsWith("e ") }
+        assertEquals("every input of the mapping: 4 states, 8 of the rest", 32, lines.size)
+        for (line in lines) {
+            val words = line.split(' ')
+            val state = if (words[1] == "-") "" else words[1]
+            val ours = org.flottille.app.faceExpression(state, words[2] == "1", words[3] == "1", words[4] == "1")
+            assertEquals(line, expressionNamed(words[5]), ours)
+        }
+    }
+
+    @Test
     fun the_phones_heads_and_palette_are_the_cores() {
         val heads = fixture.first { it.startsWith("h ") }.split(' ').drop(1)
         assertEquals("the core's heads (FACE_HEADS), in its order", heads, Head.entries.map { it.key })
