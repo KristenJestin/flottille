@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use common::User;
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
-use flottille_window::session::{CUT, SessionPage};
-use flottille_window::shell::Selection;
+use flottille_window::session::SessionPage;
+use flottille_window::shell::{RECONNECTING, Selection};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
@@ -140,15 +140,6 @@ fn until(
 fn present(cx: &mut VisualTestContext, id: &str) -> bool {
     let id = id.to_owned();
     cx.update(|window, _| window.try_find(id).is_some())
-}
-
-fn height(cx: &mut VisualTestContext, id: &str) -> f32 {
-    let id = id.to_owned();
-    cx.update(|window, _| {
-        window
-            .try_find(id)
-            .map_or(0., |found| f32::from(found.bounds().size.height))
-    })
 }
 
 fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
@@ -311,8 +302,12 @@ fn a_session_page_shows_what_the_session_said_after_the_daemon_restarts(cx: &mut
     });
 }
 
+/// Every sign the window has that Flottille is out of reach: the top bar's, the main area's
+/// banner, a bot's machine that is off.
+const OFFLINE_SIGNS: [&str; 3] = ["offline", "not-answering-banner", "bot-off"];
+
 #[gpui_kit::test]
-fn a_page_whose_daemon_cannot_be_reached_says_it_is_offline_then_catches_up(
+fn while_the_daemon_is_cut_exactly_one_offline_sign_shows_then_the_page_catches_up(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -328,39 +323,37 @@ fn a_page_whose_daemon_cannot_be_reached_says_it_is_offline_then_catches_up(
     };
     let (shell, cx) = window_through(&user, connect, cx);
     let page = bot_page(&shell, cx);
-    assert!(
-        !present(cx, "session-cut"),
-        "a page that follows says nothing"
-    );
+    let signs = |cx: &mut VisualTestContext| -> Vec<&str> {
+        OFFLINE_SIGNS
+            .into_iter()
+            .filter(|sign| present(cx, sign))
+            .collect()
+    };
+    assert!(signs(cx).is_empty(), "a window that follows says nothing");
 
     down.store(true, Ordering::SeqCst);
     kill_daemon(&user);
-    // Never a stale conversation shown as live: the page says it is behind.
-    until(&shell, cx, "the page says it is offline", |cx| {
-        present(cx, "session-cut")
+    // Never a stale conversation shown as live: the top bar says it, once, for every page.
+    until(&shell, cx, "the window says it is offline", |cx| {
+        present(cx, "offline")
     });
-    // It unfolds and fades in, as everything that appears in the window does.
-    let first = height(cx, "session-cut-line");
     for _ in 0..40 {
         step(&shell, cx);
     }
-    let unfolded = height(cx, "session-cut-line");
-    assert!(
-        first < unfolded,
-        "the line unfolds: {first} then {unfolded}"
-    );
-    assert_eq!(label(cx, "session-cut").as_deref(), Some(CUT));
+    assert_eq!(signs(cx), ["offline"], "one sign, the top bar's");
+    assert_eq!(label(cx, "offline").as_deref(), Some(RECONNECTING));
     // While the window cannot reach it, the bot answers.
     user.call("bot.send", json!({"bot": id, "message": "again"}))
         .unwrap();
     eventually("its answer", || told(&user, &id) == 2);
     assert!(!says(&page, cx, AGAIN));
+    assert_eq!(signs(cx), ["offline"], "still one sign");
 
     down.store(false, Ordering::SeqCst);
     until(&shell, cx, "its answer caught up", |cx| {
         says(&page, cx, AGAIN)
     });
-    until(&shell, cx, "the line folded away", |cx| {
-        !present(cx, "session-cut")
+    until(&shell, cx, "the sign folded away", |cx| {
+        signs(cx).is_empty()
     });
 }

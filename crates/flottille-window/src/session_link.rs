@@ -544,10 +544,6 @@ pub enum SessionUpdate {
     },
     /// The history could not be read, with why: the link goes on trying.
     HistoryFailed(String),
-    /// The link lost Flottille after the conversation was shown and could not reach it again at
-    /// once, with why: what the page shows may be behind. `None` once it is back and caught up
-    /// from the last event it held.
-    Cut(Option<String>),
     /// The page of the shown agent's events before those shown, oldest first
     /// ([`SessionLink::earlier`]); `earlier` when older ones remain.
     Earlier {
@@ -958,21 +954,6 @@ struct Resume {
     last: Option<u64>,
     read: bool,
     known: Known,
-    /// A connection broke since the link last caught up: one more that fails says it is cut.
-    broke: bool,
-    /// The page was told the link is cut.
-    cut: bool,
-}
-
-impl Resume {
-    /// A connection could not follow: the second failure in a row, the conversation shown, says
-    /// the link is cut. A connection that breaks once and comes back at once says nothing.
-    fn failed(&mut self) -> bool {
-        let say = self.read && self.broke && !self.cut;
-        self.cut |= say;
-        self.broke = true;
-        say
-    }
 }
 
 /// What the place's slow parts last said: a place read again shows them while it asks again.
@@ -1050,12 +1031,9 @@ impl Link {
                 }
                 Err(why) => why.to_string(),
             };
-            // A page of earlier events asked for says why it does not come; a conversation
-            // shown that can no longer be followed says it may be behind.
+            // A page of earlier events asked for says why it does not come.
             if !resume.read {
                 self.send(SessionUpdate::HistoryFailed(broke));
-            } else if !self.requests_only && resume.failed() {
-                self.send(SessionUpdate::Cut(Some(broke)));
             }
             if began.elapsed() >= HEALTHY {
                 retry = FIRST_RETRY;
@@ -1087,11 +1065,6 @@ impl Link {
                 return Ok(());
             }
             resume.read = true;
-        }
-        // Subscribed after the last event it held, the events missed come next: it follows again.
-        resume.broke = false;
-        if std::mem::take(&mut resume.cut) && !self.send(SessionUpdate::Cut(None)) {
-            return Ok(());
         }
         if self.conversation_only {
             return self.follow_conversation(&mut conn, tree, resume);

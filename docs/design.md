@@ -109,9 +109,6 @@ child, and a child never asks the user anything: what it needs goes to its paren
   written with the code). Every event has a sequence number and is stored: a client that drops
   its connection resumes from the last number it saw (`flottille watch --after <n>`), which is
   what a window reopening, a status bar restarting or, later, a phone on a flaky network need.
-  A page of the window catches its conversation up so after the daemon restarts; while it cannot
-  reach the daemon again, a line over its composer says the conversation may be behind, never a
-  stale one shown as live, and folds away once it caught up.
 - **Building blocks**: Rust 2024, tokio, `rusqlite` (bundled), `serde`/`serde_json`, `clap`,
   `agent-client-protocol` (the official ACP crate) for the agent side, `rmcp` (the official MCP
   crate) for the MCP server, GPUI Fast with gpui-kit for the window (see `reference/gpui.md`).
