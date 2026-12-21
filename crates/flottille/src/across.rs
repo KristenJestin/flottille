@@ -2194,6 +2194,9 @@ fn taken_by(daemon: &Daemon, holder: &str, task: u64, session: &str, machine: Op
                 .zip(key_of(machine))
                 .and_then(|(remote, key)| remote.name_of(&key))
                 .unwrap_or_else(|| "another machine".to_owned());
+            // No call of the session's made it here, so nothing says its project or mode: it
+            // takes the bot's, whose task it serves. It is given no tool: it only receives what
+            // the bot held, which reaches the session on its machine.
             let agent = stand_in_agent(
                 daemon,
                 id,
