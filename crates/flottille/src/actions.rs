@@ -2682,10 +2682,12 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
     if root && !is_root(daemon, grant) {
         return Err(Outcome::Refused(CHILD_ROOTS.into()));
     }
-    // A bot's launch on another machine names the project whose checkout is copied there.
+    // A bot's launch on another machine names the project whose checkout is copied there, and
+    // its own agent the project of its scope it reads in: a bot has no project of its own.
+    let bot = crate::bots::is_bot(daemon, &grant.agent);
     let mut checked = args.clone();
-    if !args["machine"].is_null()
-        && crate::bots::is_bot(daemon, &grant.agent)
+    if bot
+        && (!args["machine"].is_null() || !root)
         && let Some(checked) = checked.as_object_mut()
     {
         checked.remove("project");
@@ -2695,6 +2697,10 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
         grant.place.workspace.as_deref(),
         &checked,
     )?;
+    // A child says nothing to the user, a bot's as any other.
+    if bot && !root {
+        return Ok(Vec::new());
+    }
     // Judged by the machine it starts on, with its own words.
     if !args["machine"].is_null() {
         return Ok(Vec::new());

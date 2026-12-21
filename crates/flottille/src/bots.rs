@@ -26,8 +26,8 @@ use crate::roles;
 
 type Answer = Result<Value, Failure>;
 
-/// The tools of a root a bot has not: it has no child (`agent_launch` starts sessions only, its
-/// helpers are its short reads), answers no request of the gate's (they stay the user's), titles
+/// The tools of a root a bot has not: it directs no child (its agents are its short reads, which
+/// report and end), answers no request of the gate's (they stay the user's), titles
 /// no session and reports to nobody. It ends a session of its scope with `agent_stop`.
 const LEFT_OUT: [&str; 6] = [
     "agent_send",
@@ -180,9 +180,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let asked: Named = serde_json::from_value(params)?;
             let bot = find(daemon, &asked.bot)?;
             crate::bot_sessions::bot_removed(daemon, &bot.id);
-            stop_helpers(daemon, &bot.id);
+            stop_children(daemon, &bot.id);
             crate::agents::tell(daemon, &bot.id, crate::agents::Order::Stop);
-            // Its process and its helpers' go before what they had: a write of their last words
+            // Its process and its agents' go before what they had: a write of their last words
             // would find nothing.
             let ids = crate::tree::ids(daemon, &bot.id)?;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -509,7 +509,6 @@ fn with_bot_tools(
         (true, SESSIONS),
         (true, crate::bot_tell::TOOL),
         (true, NOTEBOOK),
-        (true, HELPER),
         (true, crate::bot_tasks::TOOL),
         (true, crate::bot_history::TOOL),
         (true, CREATE),
@@ -613,11 +612,6 @@ pub fn forget_stand_ins(daemon: &Daemon) {
     }
 }
 
-/// What a bot's launch of a child is refused with.
-const NO_CHILD: &str = "refused: a bot is the parent of no session: agent_launch starts a session \
-    for the user, {\"kind\": \"led\"} that wakes you when it reports, asks, ends or fails; for a \
-    short read of your own, use helper";
-
 /// The refusal of a call outside the scope.
 fn outside(scope: &Scope, project: &str) -> String {
     let said = scope.said();
@@ -632,7 +626,7 @@ fn outside(scope: &Scope, project: &str) -> String {
 fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
     let key = match tool {
         "forge" | "workspace" | "routine" | "sessions" | "session_read" | "session_send"
-        | "agent_launch" | HELPER => "project",
+        | "agent_launch" => "project",
         "tickets" => "in_project",
         _ => return None,
     };
@@ -678,12 +672,10 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     {
         return Some(why);
     }
-    // A bot is the parent of no session: what it starts is a session for the user.
-    if tool == "agent_launch" && !crate::tree::starts_session(args) && !args["kind"].is_null() {
-        return Some(NO_CHILD.to_owned());
-    }
-    // What a bot launches serves one of its tasks, which the session is attached to.
+    // A session a bot launches serves one of its tasks, which it is attached to; its own agents
+    // serve none.
     if tool == "agent_launch"
+        && crate::tree::starts_session(args)
         && !crate::across::is_stand_in(caller)
         && let Some(why) = crate::bot_tasks::launch_refusal(daemon, caller, args)
     {
@@ -721,14 +713,7 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
 const NO_PROJECT_YET: &str = "refused: there is no project yet: the user adds a project first";
 
 /// The tools of a bot that act in a project, which it names unless its scope has only one.
-const TAKE_A_PROJECT: [&str; 6] = [
-    "forge",
-    "tickets",
-    "workspace",
-    "routine",
-    HELPER,
-    "agent_launch",
-];
+const TAKE_A_PROJECT: [&str; 5] = ["forge", "tickets", "workspace", "routine", "agent_launch"];
 
 /// The call of a bot's `forge`, `workspace`, `routine` or `tickets`, which names a project of its
 /// scope: the grant of that project's main checkout, and the arguments without the project, so that the
@@ -1197,39 +1182,26 @@ pub fn notebook_given(daemon: &Daemon, agent: &Agent) -> Option<crate::deliverie
     crate::deliveries::pump_joining(daemon, &agent.id, &[], Some(NOTEBOOK_KIND))
 }
 
-// Its helpers.
+// Its agents.
 
-/// The tool only a bot has: a helper, a one-shot agent of its own for a short read
-/// (`docs/bots.md`, "Its helpers").
-pub const HELPER: &str = "helper";
-/// The tools of a worker a helper has not: no one answers its questions.
-const HELPER_LEFT_OUT: [&str; 3] = ["ask", "ask_user", "ask_parent"];
-/// The reason a helper ends with its bot.
+/// The tools of a worker a bot's agent has not: no one answers its questions.
+const CHILD_LEFT_OUT: [&str; 3] = ["ask", "ask_user", "ask_parent"];
+/// The reason a bot's agent ends with its bot.
 const ITS_BOT_REMOVED: &str = "its bot was removed";
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HelperCall {
-    brief: String,
-    /// The project it reads in, a project of the bot's scope: filled in when its scope has only
-    /// one (`with_defaults`).
-    #[serde(default)]
-    project: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    effort: Option<String>,
+/// Whether `agent` is one of a bot's agents: a child of a bot's agent record, or of the stand-in
+/// of a bot of another machine.
+pub fn is_bot_child(daemon: &Daemon, agent: &Agent) -> bool {
+    match (agent.parent_here(), agent.parent.as_deref()) {
+        (Some(parent), _) => is_bot(daemon, parent),
+        // Launched here by a bot of another machine: its stand-in acts as that bot.
+        (None, Some(parent)) => acts_as_bot(daemon, parent),
+        (None, None) => false,
+    }
 }
 
-/// Whether `agent` is a bot's helper: a child of a bot's agent record.
-pub fn is_helper(daemon: &Daemon, agent: &Agent) -> bool {
-    agent
-        .parent_here()
-        .is_some_and(|parent| is_bot(daemon, parent))
-}
-
-/// The agents a list of sessions shows, a bot's helpers left out: they are no session.
-pub fn without_helpers(daemon: &Daemon, agents: &mut Vec<Agent>) {
+/// The agents a list of sessions shows, a bot's agents left out: they are no session.
+pub fn without_bot_children(daemon: &Daemon, agents: &mut Vec<Agent>) {
     let bots: std::collections::HashSet<String> = daemon
         .read(|store| store.bots())
         .unwrap_or_default()
@@ -1245,130 +1217,49 @@ pub fn without_helpers(daemon: &Daemon, agents: &mut Vec<Agent>) {
     }
 }
 
-/// A worker's tools as a helper has them: no question to anyone.
-pub fn helper_tools(provider: &crate::providers::Provider, tools: &mut Vec<String>) {
+/// A worker's tools as a bot's agent has them: no question to anyone.
+pub fn child_tools(provider: &crate::providers::Provider, tools: &mut Vec<String>) {
     tools.retain(|tool| {
         provider
             .tool_of(tool)
-            .is_none_or(|t| !HELPER_LEFT_OUT.contains(&t))
+            .is_none_or(|t| !CHILD_LEFT_OUT.contains(&t))
     });
 }
 
-/// The first words of a brief, on one line: six at most, cut with an ellipsis: what the bot's
-/// page says of a running helper.
-pub fn first_words(brief: &str) -> String {
-    const WORDS: usize = 6;
-    let words: Vec<&str> = brief.split_whitespace().collect();
-    let mut line = words
+/// The smallest model of `provider`, while this machine's provider offers it: what a bot's agent
+/// runs on when the bot has no helpers' model.
+pub fn smallest(daemon: &Daemon, provider: &str) -> Option<String> {
+    crate::providers::SMALLEST
         .iter()
-        .take(WORDS)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if words.len() > WORDS {
-        line = line.trim_end_matches([',', ';', ':', '.']).to_owned();
-        line.push('…');
-    }
-    line
+        .find(|(of, _)| *of == provider)
+        .map(|(_, model)| (*model).to_owned())
+        .filter(|model| crate::providers::lacks(daemon, provider, Some(model)).is_none())
 }
 
-/// `helper`: the bot starts a helper, answered at once: a read-only worker of its own, on its
-/// helper model, in the main checkout of the project it names, counted in that project's children
-/// cap. Its
-/// report comes to the bot as its next message, and it ends with it.
-pub fn helper(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
-    let asked: HelperCall = match crate::mcp::arguments(HELPER, args) {
-        Ok(asked) => asked,
-        Err(refused) => return refused,
-    };
-    let (bot, record) =
-        match daemon.read(|store| Ok((store.bot(&grant.agent)?, store.agent(&grant.agent)?))) {
-            Ok((Some(bot), Some(record))) => (bot, record),
-            Ok(_) => return Outcome::Refused("refused: only a bot has helpers".into()),
-            Err(error) => return Outcome::Failed(error.to_string()),
-        };
-    if asked.brief.trim().is_empty() {
-        return Outcome::Invalid("refused: the brief is empty: say what the helper reads".into());
+/// A bot's agent, made and written as any child is, but with a worker's tools less its questions,
+/// and read only before its first call can be made: the flag a read-only routine's session has.
+/// The same on the bot's machine and on the one it was launched on (`docs/bots.md`, "Its agents").
+pub fn child_created(
+    daemon: &Arc<Daemon>,
+    project: &Project,
+    new: crate::agents::New,
+) -> Result<Agent, Failure> {
+    let mut child = crate::agents::made(daemon, project, new)?;
+    if let Ok(provider) = crate::providers::of(&child) {
+        child_tools(provider, &mut child.tools);
     }
-    let Some(named) = asked.project.as_deref().map(str::trim) else {
-        return Outcome::Invalid("refused: name the project the helper reads in".into());
-    };
-    let project = match projects::load_project(daemon, named) {
-        Ok(project) => project,
-        Err(failure) => return Outcome::Refused(format!("refused: {}", failure.message)),
-    };
-    // The smallest model of its provider when the bot has no helper model, while this machine's
-    // provider offers it; else the provider's default.
-    // Its helper effort goes with its helper model, when the call names neither.
-    let effort = match (&asked.model, &asked.effort) {
-        (None, None) => bot.models.helpers_effort.clone(),
-        _ => asked.effort.clone(),
-    };
-    let model = asked.model.or(bot.models.helpers.clone()).or_else(|| {
-        crate::providers::SMALLEST
-            .iter()
-            .find(|(provider, _)| *provider == record.provider)
-            .map(|(_, model)| (*model).to_owned())
-            .filter(|model| {
-                crate::providers::lacks(daemon, &record.provider, Some(model)).is_none()
-            })
-    });
-    // Taken first, and held until the helper is written: a launch above the cap is refused, as
-    // `agent_launch`'s is, never queued.
-    let _slot = match crate::tree::Slot::take(daemon, &project.name, project.max_children) {
-        Ok(slot) => slot,
-        Err(refused) => return refused,
-    };
-    let brief = crate::mcp::masked(asked.brief.trim(), &grant.place);
-    let made = crate::agents::made(
-        daemon,
-        &project,
-        crate::agents::New {
-            id: None,
-            workspace: None,
-            preparing: false,
-            role: &roles::HELPER,
-            parent: Some((bot.id.clone(), 0)),
-            title: Some(first_words(&brief)),
-            brief: brief.clone(),
-            provider: Some(record.provider.clone()),
-            model,
-            effort,
-            gate_mode: Some(crate::judge::mode(daemon, &bot.id)),
-            launched_by: None,
-            led: false,
-            launched: None,
-            account: None,
-        },
-    );
-    let mut helper = match made {
-        Ok(helper) => helper,
-        Err(failure) => return Outcome::Refused(format!("refused: {}", failure.message)),
-    };
-    if let Ok(provider) = crate::providers::of(&helper) {
-        helper_tools(provider, &mut helper.tools);
+    crate::agents::write_new(daemon, &child)?;
+    if let Err(error) = daemon.read(|store| store.set_read_only(&child.id)) {
+        crate::tree::stop_tree(daemon, &child.id, "it could not be made read only");
+        return Err(error.into());
     }
-    if let Err(failure) = crate::agents::write_new(daemon, &helper) {
-        return Outcome::Refused(format!("refused: {}", failure.message));
-    }
-    // Read only before its first call can be made: the flag a read-only routine's session has.
-    if let Err(error) = daemon.read(|store| store.set_read_only(&helper.id)) {
-        crate::tree::stop_tree(daemon, &helper.id, "it could not be made read only");
-        return Outcome::Failed(error.to_string());
-    }
-    crate::tree::brief(daemon, &helper);
-    Outcome::Done(format!(
-        "Your helper {} reads ({}). Its report comes to you as a message, and it ends with it; \
-         go on meanwhile.",
-        helper.id,
-        first_words(&brief)
-    ))
+    Ok(child)
 }
 
-/// The bot's helpers end with it, before its rows go.
-fn stop_helpers(daemon: &Arc<Daemon>, bot: &str) {
-    for helper in crate::tree::descendants(daemon, bot) {
-        crate::tree::stop_tree(daemon, &helper.id, ITS_BOT_REMOVED);
+/// The bot's agents end with it, before its rows go.
+fn stop_children(daemon: &Arc<Daemon>, bot: &str) {
+    for child in crate::tree::descendants(daemon, bot) {
+        crate::tree::stop_tree(daemon, &child.id, ITS_BOT_REMOVED);
     }
 }
 

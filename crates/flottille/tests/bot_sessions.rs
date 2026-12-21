@@ -199,23 +199,6 @@ fn a_bot_launches_a_led_session_a_root_of_its_project_in_the_sidebar_the_user_s_
 }
 
 #[test]
-fn a_bot_launches_no_child_it_is_the_parent_of_no_session() {
-    let user = user();
-    project(&user, "app");
-    let (_, mcp) = bot(&user, "Ada", "full");
-
-    let (answer, _) = launch(
-        &user,
-        &mcp,
-        json!({"kind": "child", "title": "worker", "brief": "Write the tests."}),
-    );
-
-    assert!(answer.error, "{}", answer.text);
-    assert!(answer.text.contains("helper"), "{}", answer.text);
-    assert!(requests(&user).is_empty());
-}
-
-#[test]
 fn turn_ends_that_neither_report_nor_ask_do_not_wake_the_bot() {
     let user = user();
     user.fake_script(json!({"turns": [
@@ -803,7 +786,7 @@ fn a_bot_s_session_runs_on_the_session_model_of_its_settings() {
 }
 
 #[test]
-fn a_bot_s_agent_launch_offers_sessions_only_that_wake_it_when_their_work_ends() {
+fn a_bot_s_agent_launch_offers_sessions_that_wake_it_when_their_work_ends_and_its_agents() {
     let user = user();
     project(&user, "app");
     let (_, mcp) = bot(&user, "Ada", "full");
@@ -830,6 +813,6 @@ fn a_bot_s_agent_launch_offers_sessions_only_that_wake_it_when_their_work_ends()
     );
     assert_eq!(
         tool["inputSchema"]["properties"]["kind"]["enum"],
-        json!(["led", "handed"])
+        json!(["led", "handed", "child"])
     );
 }

@@ -49,11 +49,11 @@ pub const LAUNCHED: Role = Role {
     project_layer: true,
 };
 
-/// The role of a bot's helper (`docs/bots.md`, "Its helpers"): a worker by its name and its tools,
+/// The role of a bot's agent (`docs/bots.md`, "Its agents"): a worker by its name and its tools,
 /// which reads only, asks no one and ends with its report to the bot.
-pub const HELPER: Role = Role {
+pub const BOT_CHILD: Role = Role {
     name: WORKER,
-    template: include_str!("../roles/helper.md"),
+    template: include_str!("../roles/bot-child.md"),
     project_layer: true,
 };
 
@@ -295,7 +295,7 @@ pub fn bot_instructions(rules: &Rules, about: &About, folder: &Path, role_text: 
     let mut text = format!(
         "{shared}\n\n---\n\n{}\n\n{BOUNDARY}\n\nYou work for no project: your own folder is \
          {}. You act on the projects of your scope through the sessions you launch; a call of \
-         forge, tickets, workspace, routine, helper or agent_launch names its project, unless \
+         forge, tickets, workspace, routine or agent_launch names its project, unless \
          your scope has only one.",
         BOT.template.trim_end(),
         folder.display()
