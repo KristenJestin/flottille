@@ -966,6 +966,41 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_project(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_bot(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    user.call("bot.hide", json!({"bot": id})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().bots.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    let row = format!("hidden-bot-row-{id}");
+    until(&shell, cx, "the hidden bot is listed", |cx| {
+        cx.update(|window, _| window.try_find(row.clone()).is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_the_findings_with_their_kinds(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     assert!(user.run(&["developer", "on"]).status.success());

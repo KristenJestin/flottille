@@ -342,7 +342,7 @@ fn a_hidden_project_comes_back_from_settings(cx: &mut TestAppContext) {
     settle(&shell, cx);
     assert_eq!(
         label(cx, "hidden-projects-title").as_deref(),
-        Some("Hidden projects"),
+        Some("Hidden"),
         "the section is on General"
     );
     assert!(

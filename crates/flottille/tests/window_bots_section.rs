@@ -202,8 +202,8 @@ fn entries(cx: &mut VisualTestContext, menu: &str, keys: &[&str]) -> Vec<Option<
         .collect()
 }
 
-const ENTRIES: [&str; 7] = [
-    "settings", "notebook", "tasks", "routines", "memory", "default", "remove",
+const ENTRIES: [&str; 8] = [
+    "settings", "notebook", "tasks", "routines", "memory", "default", "hide", "remove",
 ];
 
 #[gpui_kit::test]
@@ -402,6 +402,7 @@ fn a_right_click_on_a_bots_row_opens_its_menu(cx: &mut TestAppContext) {
             Some("Routines (0)".to_owned()),
             Some("Memory".to_owned()),
             Some("Mark as default".to_owned()),
+            Some("Hide on this machine".to_owned()),
             Some("Remove bot…".to_owned()),
         ]
     );
