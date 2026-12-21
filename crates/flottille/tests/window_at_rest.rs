@@ -194,15 +194,9 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_question_waiting(
     user.call("bot.send", json!({"bot": bot, "message": "ship it"}))
         .unwrap();
     let (shell, cx) = window(&user, cx);
-    let line = gpui_kit::ElementId::Name(format!("bot-row-line-{bot}").into());
+    let dot = gpui_kit::ElementId::Name(format!("bot-row-{bot}-mark").into());
     until(&shell, cx, "its row says it needs you", |cx| {
-        cx.update(|window, _| {
-            window
-                .try_find(line.clone())
-                .and_then(|found| found.label().map(str::to_owned))
-                .as_deref()
-                == Some("needs you")
-        })
+        cx.update(|window, _| window.try_find(dot.clone()).is_some())
     });
     until(&shell, cx, "its card on its page", |cx| {
         shell.read_with(cx, |s, cx| {

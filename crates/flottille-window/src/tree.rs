@@ -353,6 +353,11 @@ pub fn session_unread_id(id: &str) -> ElementId {
     ElementId::Name(format!("unread-session-{id}").into())
 }
 
+/// The small dot that says something new waits to be seen: a session's row's, and a bot's.
+pub fn unread_dot(cx: &App) -> gpui_kit::Div {
+    div().size(px(6.)).rounded_full().bg(palette(cx).acc)
+}
+
 /// The element id of the one mark at the right of a session's row, a state or the unread dot:
 /// its label and its tooltip say what it means.
 pub fn session_mark_id(id: &str) -> ElementId {
@@ -2795,7 +2800,6 @@ impl Render for SessionRow {
         if let Some(words) = words.filter(|words| !words.is_empty()) {
             self.words = words;
         }
-        let p = palette(cx);
         let unread = presence(
             ElementId::Name(format!("session-unread-fade-{}", self.id).into()),
             trailing_now == Trailing::Unread,
@@ -2806,7 +2810,7 @@ impl Render for SessionRow {
                 .justify_center()
                 .w(px(14.))
                 .h(px(MARK))
-                .child(div().size(px(6.)).rounded_full().bg(p.acc))
+                .child(unread_dot(cx))
                 .test_support(),
         );
         let draft = presence(

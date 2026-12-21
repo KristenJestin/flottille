@@ -140,10 +140,8 @@ fn the_bots_section_sits_above_the_projects(cx: &mut TestAppContext) {
         "the Bots section at {bots}, the projects at {projects}"
     );
     assert!(present(cx, flottille_window::bots::new_bot_id()));
-    assert_eq!(
-        label(cx, flottille_window::bots::bot_state_id(&id)).as_deref(),
-        Some("idle")
-    );
+    // Its state is its mark's to say: no word (#2112).
+    assert!(!present(cx, flottille_window::bots::bot_state_id(&id)));
 }
 
 #[gpui_kit::test]
