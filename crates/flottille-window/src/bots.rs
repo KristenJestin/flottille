@@ -342,20 +342,26 @@ pub fn off_mark(ink: gpui_kit::Hsla) -> gpui_kit::Div {
 /// How wide a bot's mark is: the state icon's box.
 const MARK: f32 = 16.;
 
-/// What a bot's state draws beside its words, as the prototype does: the spinner while it works,
-/// the pulsing dot while it needs the user (`icon`, the state icon that follows its status), the
-/// dashed ring while its machine is off, nothing while it is idle. Each unfolds and fades in, and
-/// folds away and fades out, over `PANEL`; the icon swaps one state for the other itself.
+/// The one mark a bot's row ends with, its state said once (#2112): the dashed ring while its
+/// machine is off, the pulsing dot while it needs the user, the spinner while it works when its look
+/// is no face (a face says it), else the unread dot while a message it told waits to be seen
+/// (`unread`), else nothing. Each unfolds and fades in, and folds away and fades out, over `PANEL`,
+/// one taking the other's place; the icon swaps one state for the other itself.
 pub fn status_mark(
     scope: &str,
     status: &BotStatus,
+    face: bool,
+    unread: bool,
     icon: Option<Entity<StateIcon>>,
-    gap: gpui_kit::Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let moving = matches!(status, BotStatus::Working | BotStatus::NeedsYou);
     let off = matches!(status, BotStatus::Off(_));
+    let moving = match status {
+        BotStatus::NeedsYou => true,
+        BotStatus::Working => !face,
+        _ => false,
+    };
     let shown = fade(
         ElementId::Name(format!("{scope}-mark-fade").into()),
         moving,
@@ -370,65 +376,84 @@ pub fn status_mark(
         window,
         cx,
     );
+    let new = fade(
+        ElementId::Name(format!("{scope}-unread-fade").into()),
+        unread && !off && !moving,
+        PANEL,
+        window,
+        cx,
+    );
     let faint = palette(cx).faint;
+    let slot = |id: String, t: f32| {
+        div()
+            .id(ElementId::Name(id.into()))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .w(px(MARK * t))
+            .opacity(t)
+    };
     div()
         .flex_none()
         .flex()
         .items_center()
         .when_some(icon.filter(|_| shown > 0.0), |d, icon| {
             d.child(
-                div()
-                    .id(ElementId::Name(format!("{scope}-mark").into()))
-                    .flex_none()
-                    .overflow_hidden()
-                    .w(px(MARK * shown))
-                    .mr(gap * shown)
-                    .opacity(shown)
+                slot(format!("{scope}-mark"), shown)
                     .child(icon)
                     .test_support(),
             )
         })
         .when(ringed > 0.0, |d| {
             d.child(
-                div()
-                    .id(ElementId::Name(format!("{scope}-off").into()))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .w(px(MARK * ringed))
-                    .mr(gap * ringed)
-                    .opacity(ringed)
+                slot(format!("{scope}-off"), ringed)
                     .child(off_mark(faint))
+                    .test_support(),
+            )
+        })
+        .when(new > 0.0, |d| {
+            d.child(
+                slot(format!("{scope}-unread"), new)
+                    .aria_label(SharedString::from(UNREAD))
+                    .child(crate::tree::unread_dot(cx))
                     .test_support(),
             )
         })
         .into_any_element()
 }
 
-/// A bot's state in its words, which cross-fade as they change: `Working` in its page's header,
-/// `working` on its row (`in_line`).
-fn state_words(id: &str, status: &BotStatus, in_line: bool, cx: &App) -> AnyElement {
-    let word = SharedString::from(match in_line {
-        true => status.in_line(),
-        false => status.word(),
-    });
-    let ink = palette(cx).faint;
-    let state = bot_state_id(id);
-    let change = ElementId::Name(format!("{}-change-{in_line}", state).into());
-    changing(change, word, move |word| {
-        div()
-            .id(state)
-            .flex_none()
-            .whitespace_nowrap()
-            .aria_label(word.clone())
-            .text_color(ink)
-            .child(word)
-            .test_support()
-            .into_any_element()
-    })
-    .into_any_element()
+/// What the unread dot of a bot's row means.
+const UNREAD: &str = "Something new";
+
+/// While its machine, another, is off, the bot's page's header names it (`server is off`): its state
+/// is otherwise its face's or its row's mark's to say (#2112). The words fade in and out over
+/// `PANEL`.
+fn off_words(bot: &Bot, status: &BotStatus, window: &mut Window, cx: &mut App) -> AnyElement {
+    let off = matches!(status, BotStatus::Off(Some(_)));
+    let t = fade(
+        ElementId::Name(format!("bot-page-off-fade-{}", bot.id).into()),
+        off,
+        PANEL,
+        window,
+        cx,
+    );
+    let Some(machine) = bot.machine.as_deref().filter(|_| t > 0.0) else {
+        return div().into_any_element();
+    };
+    let word = SharedString::from(format!("{machine} is off"));
+    div()
+        .id(bot_state_id(&bot.id))
+        .flex_none()
+        .whitespace_nowrap()
+        .text_size(px(12.5))
+        .text_color(palette(cx).faint)
+        .opacity(t)
+        .aria_label(word.clone())
+        .child(word)
+        .test_support()
+        .into_any_element()
 }
 
 /// What the Bots section shows of a bot beside its look: its status, how many sessions it
@@ -437,6 +462,8 @@ fn state_words(id: &str, status: &BotStatus, in_line: bool, cx: &App) -> AnyElem
 pub struct Shown {
     pub status: BotStatus,
     pub launched: Launched,
+    /// A message it told waits to be seen: an unread notification of its conversation.
+    pub unread: bool,
     pub icon: Entity<StateIcon>,
     pub menu: Entity<Menu>,
 }
@@ -445,6 +472,7 @@ impl PartialEq for Shown {
     fn eq(&self, other: &Self) -> bool {
         self.status == other.status
             && self.launched == other.launched
+            && self.unread == other.unread
             && self.icon == other.icon
             && self.menu == other.menu
     }
@@ -574,11 +602,13 @@ impl Render for BotsSection {
                 .as_ref()
                 .map(|shown| shown.launched)
                 .unwrap_or_default();
+            let is_face = matches!(bot.look, BotLook::Face { .. });
             let mark = status_mark(
                 &format!("bot-row-{}", bot.id),
                 &status,
+                is_face,
+                shown.as_ref().is_some_and(|shown| shown.unread),
                 shown.as_ref().map(|shown| shown.icon.clone()),
-                gpui_kit::Pixels::ZERO,
                 window,
                 cx,
             );
@@ -604,31 +634,31 @@ impl Render for BotsSection {
                 .justify_center()
                 .child(leading)
                 .test_support();
-            // Its state, then how many sessions it launched are open: `idle · 2 sessions`.
-            let said = SharedString::from(launched.line(&status));
-            let count = match launched.open {
-                0 => None,
-                1 => Some(" · 1 session".to_owned()),
-                n => Some(format!(" · {n} sessions")),
-            };
-            let sessions = changing(
-                ElementId::Name(format!("bot-row-sessions-{}", bot.id).into()),
-                SharedString::from(count.clone().unwrap_or_default()),
-                move |count| div().flex_none().child(count).into_any_element(),
+            // How many sessions it launched are open, its state being its mark's to say (#2112):
+            // the line unfolds with the first and folds away with the last, the count cross-fading.
+            let line_id = bot_row_line_id(&bot.id);
+            let changes = ElementId::Name(format!("bot-row-sessions-{}", bot.id).into());
+            let ink = p.faint;
+            let line = gpui_design_system::presence_of(
+                ElementId::Name(format!("bot-row-line-block-{}", bot.id).into()),
+                launched.said().map(SharedString::from),
+                move |said| {
+                    changing(changes, said.clone(), move |count| {
+                        div()
+                            .id(line_id)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .mono(12.)
+                            .text_color(ink)
+                            .aria_label(count.clone())
+                            .child(count)
+                            .test_support()
+                            .into_any_element()
+                    })
+                    .into_any_element()
+                },
             );
-            let line = div()
-                .id(bot_row_line_id(&bot.id))
-                .min_w_0()
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .mono(12.)
-                .text_color(p.faint)
-                .aria_label(said)
-                .child(state_words(&bot.id, &status, true, cx))
-                .child(sessions)
-                .test_support();
             let mut line_row =
                 TreeRow::new(bot_row_id(&bot.id), SharedString::from(bot.name.clone()))
                     .leading(leading)
@@ -3036,8 +3066,9 @@ pub fn picture_of(shown: &Value) -> Option<Arc<gpui_kit::Image>> {
     )))
 }
 
-/// The bot's page header, as the prototype draws it: its avatar at 40 px, its name, its state
-/// (its mark and its word), then Settings and its ⋯. A face is still there, with its events
+/// The bot's page header, as the prototype draws it: its avatar at 40 px, its name (and its
+/// machine while it is off: its state is otherwise its face's or its row's to say, #2112), then
+/// Settings and its ⋯. A face is still there, with its events
 /// (blinks, glances, changes), not alive: a face's frames redraw it alone only where GPUI can draw
 /// the view around it again from its last frame, and a page with a composer cannot be (its slash
 /// menu is a deferred draw, which `gpui-fast` will not splice around), so an alive face would
@@ -3049,7 +3080,6 @@ pub fn header(
     picture: Option<Arc<gpui_kit::Image>>,
     waiting: bool,
     status: &BotStatus,
-    icon: Option<Entity<StateIcon>>,
     menu: Option<Entity<Menu>>,
     window: &mut Window,
     cx: &mut App,
@@ -3113,15 +3143,7 @@ pub fn header(
                 .child(name)
                 .test_support(),
         )
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .text_size(px(12.5))
-                .child(status_mark("bot-page", status, icon, space::SM, window, cx))
-                .child(state_words(&bot.id, status, false, cx)),
-        )
+        .child(off_words(bot, status, window, cx))
         .child(div().flex_1())
         .child(
             div()

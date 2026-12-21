@@ -498,19 +498,25 @@ fn what_is_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_once_
         heights.iter().any(|h| *h > 0. && *h < full),
         "it unfolds: {heights:?}"
     );
-    // Said once in its own words: its header and its row say its machine is off.
     assert_eq!(
         label(cx, "bot-off").as_deref(),
         Some("Ada runs on server, which is off: what you write waits for it there.")
     );
-    for (place, scope) in [("header", "bot-header"), ("row", "bots-section")] {
-        assert_eq!(
-            state_in(cx, scope, &state).as_deref(),
-            Some("server is off"),
-            "its {place}"
-        );
-    }
-    // The dashed ring on its row.
+    // Its header names the machine once; its row says it by the dashed ring alone (#2112).
+    assert_eq!(
+        state_in(cx, "bot-header", &state).as_deref(),
+        Some("server is off")
+    );
+    assert_eq!(
+        cx.update(|window, _| window.find_all_by_label("server is off").len()),
+        1,
+        "said once"
+    );
+    assert_eq!(
+        state_in(cx, "bots-section", &state),
+        None,
+        "no word on its row"
+    );
     assert!(present(cx, format!("bot-row-{id}-off")), "the off ring");
 
     // Written while it is off: it waits here, marked as a message that waits.
@@ -553,8 +559,8 @@ fn what_is_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_once_
     }
     assert_eq!(heights.last(), Some(&0.), "it folds away: {heights:?}");
     assert!(!present(cx, "bot-off"));
-    until(&shell, cx, "the bot's state again", |cx| {
-        state_in(cx, "bot-header", &state).as_deref() != Some("server is off")
+    until(&shell, cx, "the header's words leave", |cx| {
+        state_in(cx, "bot-header", &state).is_none()
     });
     settle(&shell, cx);
     assert!(

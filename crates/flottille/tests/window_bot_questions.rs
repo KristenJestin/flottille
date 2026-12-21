@@ -319,30 +319,22 @@ fn a_message_in_the_bots_composer_answers_every_open_ask(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn a_bot_whose_question_waits_says_needs_you_on_its_row_and_its_header(cx: &mut TestAppContext) {
+fn a_bot_whose_question_waits_says_needs_you_by_its_row_s_dot_alone(cx: &mut TestAppContext) {
     let user = user();
     let (id, shell, cx) = asked(&user, "ship it", 1, cx);
-    let state = flottille_window::bots::bot_state_id(&id);
-    let said = |cx: &mut VisualTestContext, scope: &'static str| {
-        let state = state.clone();
-        cx.update(|window, _| {
-            window
-                .within(scope)
-                .try_find(state)
-                .and_then(|found| found.label().map(str::to_owned))
-        })
-    };
-
-    until(&shell, cx, "the row says it needs you", |cx| {
-        said(cx, "bots-section").as_deref() == Some("needs you")
-    });
-    assert_eq!(said(cx, "bot-header").as_deref(), Some("Needs you"));
-    // Its pulsing dot on the row, which leaves with the state.
+    // Its pulsing dot on the row, which leaves with the state: no word, row or header (#2112).
     let dot = gpui_kit::ElementId::Name(format!("bot-row-{id}-mark").into());
     let drawn = |cx: &mut VisualTestContext| {
         let dot = dot.clone();
         cx.update(|window, _| window.try_find(dot).is_some())
     };
+    until(&shell, cx, "the row's dot", &drawn);
+    settle(&shell, cx);
+    let state = flottille_window::bots::bot_state_id(&id);
+    assert!(
+        cx.update(|window, _| window.try_find(state).is_none()),
+        "no state in words"
+    );
     assert!(drawn(cx), "the needs-you dot on the row");
 
     for ask in asks(&shell, cx) {
@@ -355,11 +347,7 @@ fn a_bot_whose_question_waits_says_needs_you_on_its_row_and_its_header(cx: &mut 
         .unwrap();
     }
 
-    until(&shell, cx, "it no longer needs you", |cx| {
-        said(cx, "bots-section").as_deref() != Some("needs you")
-    });
-    settle(&shell, cx);
-    assert!(!drawn(cx), "the dot left with the state");
+    until(&shell, cx, "the dot left with the state", |cx| !drawn(cx));
     let row = cx.update(|window, _| {
         window
             .try_find(flottille_window::bots::bot_row_id(&id))
@@ -440,16 +428,9 @@ fn another_machines_bot_asks_and_its_card_answered_here_reaches_it(cx: &mut Test
     until(&shell, cx, "the bell's group, under the bot", |cx| {
         shell.read_with(cx, |s, cx| s.bell_sessions(cx)) == ["Ada"]
     });
-    let state = flottille_window::bots::bot_state_id(&id);
+    let dot = gpui_kit::ElementId::Name(format!("bot-row-{id}-mark").into());
     until(&shell, cx, "the row says it needs you", |cx| {
-        cx.update(|window, _| {
-            window
-                .within("bots-section")
-                .try_find(state.clone())
-                .and_then(|found| found.label().map(str::to_owned))
-        })
-        .as_deref()
-            == Some("needs you")
+        cx.update(|window, _| window.try_find(dot.clone()).is_some())
     });
     click(&shell, cx, "bell");
     until(&shell, cx, "its group's title and avatar", |cx| {

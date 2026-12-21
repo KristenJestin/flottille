@@ -33,6 +33,8 @@ mod window_bot_dialogs;
 mod window_bot_face;
 #[path = "../window_bot_sessions.rs"]
 mod window_bot_sessions;
+#[path = "../window_bot_state_once.rs"]
+mod window_bot_state_once;
 #[path = "../window_bots.rs"]
 mod window_bots;
 #[path = "../window_bots_section.rs"]

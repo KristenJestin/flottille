@@ -714,9 +714,8 @@ pub struct BotHead {
     pub menu: Entity<gpui_design_system::Menu>,
     /// Whether a question of the bot's waits for the user: its face asks.
     pub waiting: bool,
-    /// What it is doing, its header's words, and the icon of its state.
+    /// What it is doing: its header names its machine while it is off.
     pub status: crate::model::BotStatus,
-    pub icon: Entity<crate::state::StateIcon>,
 }
 
 /// Emitted when the user chooses the conversation of an agent of the session.
@@ -4291,7 +4290,7 @@ impl Render for SessionPage {
                 d.child(agents)
             })
             .test_support();
-        // A bot's page says its name, its avatar and its state, Settings and its ⋯: nothing more.
+        // A bot's page says its name and its avatar, Settings and its ⋯: nothing more.
         let header = match self.bot.clone() {
             // It grows to hold the bot's avatar at 40 px.
             Some(head) => div()
@@ -4310,7 +4309,6 @@ impl Render for SessionPage {
                     head.picture,
                     head.waiting,
                     &head.status,
-                    Some(head.icon),
                     Some(head.menu),
                     window,
                     cx,
