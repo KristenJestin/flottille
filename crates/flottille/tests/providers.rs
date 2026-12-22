@@ -1291,28 +1291,6 @@ fn a_disabled_or_unready_codex_is_refused_naming_the_ready_providers() {
         message.contains("the ready providers are claude"),
         "{message}"
     );
-
-    // On PATH, of a version its bare mode was not qualified on.
-    std::fs::write(
-        user.path("bin/codex"),
-        "#!/bin/sh\n[ \"$1\" = --version ] && echo 'codex-cli 0.163.0'\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        user.path("bin/codex"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
-    // Its version is asked once: by the list here, else at its process's start.
-    user.call("provider.list", Value::Null).unwrap();
-
-    let (_, message) = start(&user, json!({"message": "go", "provider": "codex"})).unwrap_err();
-
-    assert!(message.contains("codex is 0.163.0"), "{message}");
-    assert!(
-        message.contains("only 0.162.0 and 0.162.1 were qualified"),
-        "{message}"
-    );
     assert!(agents(&user).is_empty());
 }
 

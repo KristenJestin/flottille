@@ -570,17 +570,23 @@ fn the_warning_goes_once_the_login_is_found_again() {
 
 #[test]
 fn provider_list_tells_the_kind_of_each_warning() {
-    // A Codex of another version the user allows, with no sign-in file, whose listing is refused
-    // for no login: three warnings, of two kinds, said in the same order as `warnings`.
+    // A Codex that offers a tool the user accepted, with no sign-in file, whose
+    // listing is refused for no login: three warnings, of two kinds, said in the same order as
+    // `warnings`.
     let user = signed_out_codex();
     user.write_providers(
-        "[claude]\nenabled = false\n[codex]\nenabled = true\nallow_unqualified_version = true\n",
+        "[claude]\nenabled = false\n[codex]\nenabled = true\naccept_tools = [\"shell_of_tomorrow\"]\n",
     );
-    user.codex_of_version("0.163.0");
+    user.codex_script(json!({"account": Value::Null, "check": {"tools": ["shell_of_tomorrow"]}}));
     assert_eq!(listed(&user, "codex")["ready"], true);
-    eventually("the sign-in line among its warnings", || {
-        warnings_of(&listed(&user, "codex")).contains(&CODEX_SIGN_IN.to_owned())
-    });
+    eventually(
+        "the sign-in line and the check's among its warnings",
+        || {
+            let warnings = warnings_of(&listed(&user, "codex"));
+            warnings.contains(&CODEX_SIGN_IN.to_owned())
+                && warnings.iter().any(|w| w.contains("shell_of_tomorrow"))
+        },
+    );
 
     let codex = listed(&user, "codex");
     let warnings = warnings_of(&codex);
@@ -595,7 +601,7 @@ fn provider_list_tells_the_kind_of_each_warning() {
         let at = warnings.iter().position(|w| w.contains(part)).unwrap();
         kinds[at]
     };
-    assert_eq!(kind_of("0.163.0"), "version", "{codex}");
+    assert_eq!(kind_of("shell_of_tomorrow"), "bare_mode", "{codex}");
     assert_eq!(kind_of("not signed in where"), "sign_in", "{codex}");
     assert_eq!(kind_of(CODEX_SIGN_IN), "sign_in", "{codex}");
     // The strings stay what older clients read.

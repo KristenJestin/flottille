@@ -21,7 +21,8 @@ use gpui_design_system::theme::Shade;
 use gpui_design_system::{
     Button, Chosen, EmptyLine, Field, Fold, Icon, ListCard, Listing, Menu, ModelChoice, Section,
     Segmented, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type as _, awaiting,
-    enter, hoverable, icon, palette, presence, presence_of, space, tipped, toast, turning,
+    changing, enter, hoverable, icon, palette, presence, presence_of, space, tipped, toast,
+    turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1531,6 +1532,34 @@ impl SettingsPage {
             }
         }
         cx.notify();
+    }
+
+    /// The start check of a provider made again: the daemon says Checking… until it is done.
+    fn check_provider(&mut self, name: &str, cx: &mut Context<Self>) {
+        let command = Command::CheckProvider {
+            name: name.to_owned(),
+        };
+        self.shell.perform(command, cx);
+        self.sign_in
+            .update(cx, |section, cx| section.check(name, cx));
+    }
+
+    /// The daemon's answer to a start check asked again: a toast says a refusal.
+    pub fn provider_checked(
+        &mut self,
+        name: &str,
+        refused: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(why) = refused else { return };
+        let title = self
+            .providers
+            .get(name)
+            .map_or_else(|| name.to_owned(), |p| p.title.clone());
+        toast(
+            Toast::failure(format!("{title} was not checked")).detail(why),
+            cx,
+        );
     }
 
     fn flip(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -3187,7 +3216,10 @@ impl SettingsPage {
             this.flip(&name, cx)
         }));
         // By shape as well as colour: a filled dot when its agents can run, a ring otherwise.
-        let state_color = if provider.offered() {
+        let ready = provider.offered() && !provider.checking;
+        let state_color = if provider.checking {
+            p.mute
+        } else if ready {
             p.ok
         } else if provider.enabled {
             p.wait
@@ -3198,30 +3230,89 @@ impl SettingsPage {
             .flex_none()
             .size(px(7.))
             .rounded_full()
-            .when(provider.offered(), |d| d.bg(state_color))
-            .when(!provider.offered(), |d| {
-                d.border_1().border_color(state_color)
-            });
-        let said = SharedString::from(provider.said());
-        let state = div()
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .text_size(px(12.5))
-            .text_color(state_color)
-            .child(mark)
-            // The daemon's sentence wraps rather than run past the row.
-            .child(
-                div()
-                    .id(ElementId::Name(
-                        format!("provider-state-{}", provider.name).into(),
-                    ))
-                    .aria_label(said.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .child(said)
-                    .test_support(),
-            );
+            .when(ready, |d| d.bg(state_color))
+            .when(!ready, |d| d.border_1().border_color(state_color));
+        let state_id = format!("provider-state-{}", provider.name);
+        // Its text, its colour and its mark cross-fade when it changes.
+        let state = changing(format!("{state_id}-text"), provider.said(), move |said| {
+            div()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .text_size(px(12.5))
+                .text_color(state_color)
+                .child(mark)
+                // The daemon's sentence wraps rather than run past the row.
+                .child(
+                    div()
+                        .id(ElementId::Name(state_id.into()))
+                        .aria_label(said.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .child(said)
+                        .test_support(),
+                )
+                .into_any_element()
+        });
+        // A skeleton under the state while its start check runs, as under a sign-in's.
+        let checking = awaiting(
+            format!("provider-checking-{}", provider.name),
+            provider.checking,
+            div().pt(space::SM).child(
+                Skeleton::new(format!("provider-checking-{}-skeleton", provider.name))
+                    .w(px(64.))
+                    .h(px(6.)),
+            ),
+            div(),
+        );
+        // How to accept what it found, by name: the lines to copy, and where they go.
+        let consent = presence_of(
+            format!("provider-accept-{}-block", provider.name),
+            provider.offered_consent().map(SharedString::from),
+            {
+                let name = provider.name.clone();
+                move |lines| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::SM)
+                        .child(div().text_size(px(12.5)).text_color(p.mute).child(
+                            SharedString::from(format!(
+                                "To accept it at your own risk, add this under [{name}] in the providers' \
+ settings file:"
+                            )),
+                        ))
+                        .children(lines.split('\n').enumerate().map(|(at, line)| {
+                            crate::programs::command_row(
+                                format!("provider-accept-{name}-{at}"),
+                                SharedString::from(line.to_owned()),
+                                p,
+                            )
+                        }))
+                        .into_any_element()
+                }
+            },
+        )
+        .space(space::SM);
+        // What it offers is looked at again, its sign-in with it: one Check again on the row.
+        let again = presence(
+            format!("provider-check-{}-block", provider.name),
+            provider.offers_check(),
+            div().flex().child(
+                Button::quiet(
+                    ElementId::Name(format!("provider-check-{}", provider.name).into()),
+                    "Check again",
+                )
+                .on_click(cx.listener({
+                    let name = provider.name.clone();
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.check_provider(&name, cx)
+                    }
+                })),
+            ),
+        )
+        .space(space::SM);
         let version = provider.version.clone().map(|version| {
             let tag = div()
                 .id(ElementId::Name(
@@ -3253,6 +3344,7 @@ impl SettingsPage {
             &self.sign_in,
             &provider.name,
             says_line,
+            !provider.offers_check() && !provider.checking,
             window,
             cx,
         ));
@@ -3337,7 +3429,10 @@ impl SettingsPage {
                     .child(div().flex_1().min_w_0().child(switch))
                     .children(version),
             )
-            .child(state.mt(space::SM))
+            .child(div().mt(space::SM).child(state))
+            .child(checking)
+            .child(consent)
+            .child(again)
             .child(sign_in)
             .child(warning)
             .child(install)

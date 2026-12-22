@@ -622,10 +622,31 @@ expression follows the bot's state:
 | The bot | Its face |
 |---|---|
 | at rest | awake |
-| in a turn | thinking |
-| a question of its waits for the user | asking |
+| working: in its turn, or at rest while a session it launched works (its own agent or a sub-agent of it) | busy |
+| its turn streams a thought (`agent.thought`), until it acts again | thinking |
+| something of it waits for the user: a question, a request held for them, a vault entry asked, its turn over or not | asking |
 | offline | offline |
 | its state not read yet | loading |
+
+Working is the busy face, whatever makes it working: the bot's own turn, or a session it launched
+that works while the bot rests, on its machine or on another as that machine's lists say it, as
+its row and its header say Working (#2042). It thinks only while its turn streams a thought (as
+its process says it, before what records it holds a short piece back), and is busy again once it
+acts (a message, a tool call, a plan); a change between the two is said once it held about a
+second, the last one winning, so that a turn that thinks and acts many times a second says its
+face about once a second.
+
+The expression is one answer, the daemon's (`expression` of a bot, `bot.state`, by the mapping
+`flottille_core::bot::face_expression`): the window, its bell, the phone and `flottille bot face`
+show it and compute none. Another machine shows the one the bot's machine says, sent over the
+link in a message of its own (`faces`, `docs/remote.md`), which a machine of before refuses alone:
+its bots are listed with no face, and a window gives theirs by their state and what its bell
+counts of them, as it did. Faces kept from a machine are forgotten each time it links again, so
+that one gone back to an older version shows no face of before; and when a machine goes off, the
+faces of the bots that lead sessions there are said again. A change of the face alone
+is said to the other machines by that message alone, and a window changes that face alone, with
+no read of the rest; a read begun before it does not undo it. Which sessions work is read only for
+a bot at rest that waits for nothing, once for all the bots.
 
 A bot is always on and at rest most of the time, so at rest its face is awake: its eyes open on
 the resting look, blinking calmly and glancing now and then, its head following (an expression of
@@ -680,7 +701,8 @@ too, by its look and expression as data, a still the window's code draws (`flott
 or a port of its own held to the fixture of its version, which each release carries
 (`docs/reference/face.md`). It is still in the Bots
 section's rows (22 dp) and alive on the bot's page (its header, 30 dp); its expression follows the
-bot's state as in the window, and a screen reader hears the state once, in its row's description.
+bot's state as in the window (the expression the daemon says), and a screen reader hears the state
+once, in its row's description.
 What a frame costs: a frame of a face draws its own layer again and recomposes nothing around it.
 A face keeps its drawing and its paths while what they are built from does not change, so a still
 face between its blinks and glances builds nothing and asks for no frame. An alive face moves on every frame, so it builds

@@ -4,7 +4,8 @@
 //!
 //! Codex has no ACP mode of its own: the bridge drives `codex app-server` on stdio. Codex has no
 //! allowlist of tools either: its bare mode is the switches below, each with the place in
-//! Codex's source that shows what it shuts in `docs/agents.md`, qualified on one version only.
+//! Codex's source that shows what it shuts in `docs/agents.md`. No version is known to hold them:
+//! the installed program is checked by what it offers a model (`codex_check.rs`).
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -17,19 +18,13 @@ use serde_json::{Value, json};
 use crate::claude::BOUNDARY;
 use crate::providers::{self, Env, MCP_SERVER, Program, Provider};
 
-/// The version of `codex` whose bare mode was qualified (`docs/agents.md`).
-pub const CODEX_VERSION: &str = "0.162.0";
-
-/// 0.162.1 changed only Codex's terminal interface: its bare mode holds as 0.162.0's.
-const ALSO_QUALIFIED: [&str; 1] = ["0.162.1"];
-
 /// A tool call waiting on a run sends nothing for a while: Codex's MCP limit must outlast it.
 const TOOL_WAIT_SEC: u64 = 600;
 
 /// The variable `codex app-server` takes for a sign-in (`login/src/auth/manager.rs:1536`):
 /// passed to Codex's process, and a sign-in for `flottille doctor`. `CODEX_API_KEY` is not one:
 /// the app-server does not read it (`app-server/src/lib.rs:550`).
-const SIGN_IN: [&str; 1] = ["CODEX_ACCESS_TOKEN"];
+pub const SIGN_IN: [&str; 1] = ["CODEX_ACCESS_TOKEN"];
 
 /// The machine's own Codex settings, which every `codex app-server` loads and nothing turns off;
 /// `FLOTTILLE_CODEX_MACHINE_SETTINGS` names another folder, for the tests.
@@ -43,9 +38,8 @@ pub static PROVIDER: Provider = Provider {
     name: "codex",
     title: "Codex",
     program: "codex",
-    checked: CODEX_VERSION,
-    also_qualified: &ALSO_QUALIFIED,
-    may_change: "its bare mode was qualified on that version, and may not hold on another",
+    checked: None,
+    may_change: "",
     install: "install Codex and sign in with it first",
     login_file,
     api_keys: &SIGN_IN,
@@ -117,13 +111,20 @@ pub fn folder(paths: &Paths) -> PathBuf {
     paths.data.join("agents/codex")
 }
 
-/// The folders made, and the user's login linked in Codex's own: Codex reads and refreshes it
-/// there itself, Flottille never opens it. The bare mode is the bridge's to set on `codex`.
-fn env(paths: &Paths, _agent: &Agent) -> Result<Env, String> {
+/// The two folders made.
+pub fn make_folders(paths: &Paths) -> Result<(), String> {
     let root = folder(paths);
     for sub in ["codex", "home"] {
         ensure_private_dir(&root.join(sub)).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+/// The folders made, and the user's login linked in Codex's own: Codex reads and refreshes it
+/// there itself, Flottille never opens it. The bare mode is the bridge's to set on `codex`.
+fn env(paths: &Paths, _agent: &Agent) -> Result<Env, String> {
+    make_folders(paths)?;
+    let root = folder(paths);
     if let Some(login) = login_file() {
         link_login(&root.join("codex/auth.json"), &login)
             .map_err(|e| format!("cannot link Codex's login: {e}"))?;
@@ -270,17 +271,21 @@ pub fn configuration(catalogue: Option<&Path>) -> String {
 }
 
 /// Before each start of `codex app-server`: its folders, the catalogue without its own tools and
-/// the configuration that names it, whatever Codex wrote there since.
-pub fn prepare(paths: &Paths, program: &Path) -> Result<(), String> {
-    let root = folder(paths);
-    for sub in ["codex", "home"] {
-        ensure_private_dir(&root.join(sub)).map_err(|e| e.to_string())?;
-    }
+/// the configuration that names it, whatever Codex wrote there since. Refused unless the program
+/// was found bare with exactly these, and is the same one in `folder`, a session's
+/// (`codex_check.rs`).
+pub fn prepare(paths: &Paths, program: &Path, folder: Option<&Path>) -> Result<(), String> {
+    make_folders(paths)?;
+    let root = self::folder(paths);
     let catalogue = crate::codex_catalogue::refreshed(paths, program)?;
     replace(
         &root.join("codex/config.toml"),
         &configuration(Some(&catalogue)),
-    )
+    )?;
+    match crate::codex_check::refusal(paths, program, folder) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
 }
 
 /// `file` holds `text`, whole at any moment: another `codex` may be reading it.
@@ -407,6 +412,21 @@ pub fn withhold(command: &mut std::process::Command) {
             command.env_remove(name);
         }
     }
+}
+
+/// `program` as an agent's, but with none of the user's sign-ins: not their variable, nor their
+/// keyring, and `home` for its `CODEX_HOME`.
+pub fn signed_out(paths: &Paths, program: &Path, home: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    withhold(&mut command);
+    for name in SIGN_IN {
+        command.env_remove(name);
+    }
+    command
+        .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+        .envs(environment(paths))
+        .env("CODEX_HOME", home);
+    command
 }
 
 /// The variables set on `codex`: Flottille's own Codex folder and an empty home, so that none of

@@ -12,7 +12,9 @@
 # - for a changed file of `.github/` or `tools/`, the binaries whose files name its path (the tests
 #   that read `ci.yml`, run `package.sh`…);
 # - the binaries on a line `Tests: <name> <name>…` of the pull request's description (a name that
-#   is a grouped file's, `window_conversation`, runs that file as above);
+#   is a grouped file's, `window_conversation`, runs that file as above). A whole group is run too,
+#   with a warning in the run's summary: it is 1,000 to 3,000 tests on one runner, where the files
+#   that matter take minutes;
 # - for a changed file of the run sandbox (`mounts.rs`, `landlock.rs`, `ssh_owned.rs` and the run
 #   tool `runs.rs` of `crates/flottille/src/`), the file `real_programs` of the tests, which runs
 #   real programs through it (the fakes of the other tests read nothing as a real program does);
@@ -136,6 +138,55 @@ crate_of_binary() {
   done
 }
 
+# Whether $1 is the binary of a group.
+is_group() {
+  local name=$1 main crate
+  for main in crates/*/tests/group/*.rs; do
+    [ -f "$main" ] || continue
+    crate=${main#crates/}
+    if [ "$(group_binary "${crate%%/*}" "$(basename "$main" .rs)")" = "$name" ]; then return 0; fi
+  done
+  return 1
+}
+
+# The files of the group $1 that the pull request concerns, as far as names tell: those it changes,
+# and those named after a source file it changes (`conversation.rs`, `window_conversation`).
+files_to_name() {
+  local name=$1 main crate file path stem found
+  for main in crates/*/tests/group/*.rs; do
+    [ -f "$main" ] || continue
+    crate=${main#crates/}
+    crate=${crate%%/*}
+    [ "$(group_binary "$crate" "$(basename "$main" .rs)")" = "$name" ] || continue
+    while IFS= read -r file; do
+      found=no
+      while IFS= read -r path; do
+        case "$path" in
+          "crates/$crate/tests/$file.rs") found=yes ;;
+          crates/*/src/*.rs)
+            stem=$(basename "$path" .rs)
+            if [ "$stem" = mod ]; then stem=$(basename "$(dirname "$path")"); fi
+            case "$stem" in lib | main | src) continue ;; esac
+            if [[ _${file}_ == *"_${stem}_"* ]]; then found=yes; fi
+            ;;
+        esac
+      done <<< "$files"
+      if [ "$found" = yes ]; then echo "$file"; fi
+    done < <(sed -n -E 's|^#\[path = "\.\./([A-Za-z0-9_]+)\.rs"\]|\1|p' "$main")
+  done
+}
+
+# Says, in the run's annotations and its summary, that `Tests:` names the whole group $1.
+warn_group() {
+  local name=$1 instead said
+  instead=$(files_to_name "$name" | tr '\n' ' ')
+  said="\`Tests:\` names the whole group \`$name\`, 1,000 to 3,000 tests on one runner (30 to 45 minutes): name the test files your change can break"
+  if [ -n "$instead" ]; then said+=", here maybe \`Tests: ${instead% }\`"; fi
+  said+=". The group is run all the same."
+  echo "::warning::$said" >&2
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '### Tests: a whole group\n\n%s\n' "$said" >> "$GITHUB_STEP_SUMMARY"; fi
+}
+
 # Not read as a stream: a failure of git must fail this script, not say "nothing changed".
 # Deleted files are left out: there is nothing of them to run.
 files=$(git diff --name-only --no-renames --diff-filter=AM "$BASE...$HEAD")
@@ -190,7 +241,10 @@ if [ -n "$line" ]; then
           found=yes
         fi
       done
-      if [ "$found" = no ]; then add_binary "$name"; fi
+      if [ "$found" = no ]; then
+        if is_group "$name"; then warn_group "$name"; fi
+        add_binary "$name"
+      fi
     else
       echo "::warning::\`Tests:\` lists \`$name\`, which is not a test binary's name: it is not run." >&2
     fi

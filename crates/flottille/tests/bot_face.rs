@@ -16,9 +16,35 @@ fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_BOT_BACK_MS", "1500");
     user.fake_script(json!({"turns": [
         {"when": "hello", "do": [{"say": "Hello from the bot."}]},
-        {"when": "hold on", "do": [{"hold": "release"}, {"say": "Released."}]}
+        {"when": "hold on", "do": [{"hold": "release"}, {"say": "Released."}]},
+        {"when": "ponder", "do": [{"think": "Which file first?"}, {"hold": "thought"},
+            {"say": "Reading the export."}, {"hold": "release"}, {"say": "Done."}]},
+        {"when": "fifty", "do": fifty_steps()},
+        {"when": "Fix the login.", "do": [{"hold": "release"}, {"say": "Fixed."}]},
+        // A session that hands its work to a sub-agent and rests while it works.
+        {"when": "Fix the signup.", "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child", "title": "Tests",
+                "brief": "Run the signup tests."}}},
+            {"say": "Handed to a helper."}]},
+        {"when": "Run the signup tests.", "do": [{"hold": "release"},
+            {"mcp": {"tool": "report", "arguments": {"text": "Green."}}}, {"say": "Green."}]}
     ]}));
     user
+}
+
+/// A turn that thinks and acts fifty times, then holds until `release`.
+fn fifty_steps() -> Value {
+    let mut steps: Vec<Value> = (0..50)
+        .flat_map(|step| {
+            [
+                json!({"think": format!("Step {step}?")}),
+                json!({"say": format!("Step {step}.")}),
+            ]
+        })
+        .collect();
+    steps.push(json!({"hold": "release"}));
+    steps.push(json!({"say": "Done."}));
+    Value::Array(steps)
 }
 
 fn project(user: &User) {
@@ -170,7 +196,7 @@ fn a_bot_at_rest_shows_awake() {
 }
 
 #[test]
-fn a_bot_in_a_turn_shows_thinking() {
+fn a_bot_in_a_turn_shows_busy() {
     let user = user();
     project(&user);
     let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
@@ -181,10 +207,206 @@ fn a_bot_in_a_turn_shows_thinking() {
     eventually("the bot in a turn", || {
         listed(&user, &id)["state"] == "working"
     });
-    assert_eq!(expression(&user, &id), "thinking");
+    assert_eq!(expression(&user, &id), "busy");
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
     eventually("the bot back at rest, awake", || {
+        expression(&user, &id) == "awake"
+    });
+}
+
+#[test]
+fn a_bot_streaming_a_thought_shows_thinking_then_busy_when_it_acts() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+    user.call("bot.send", json!({"bot": id, "message": "ponder"}))
+        .unwrap();
+    eventually("the bot thinking in its turn", || {
+        expression(&user, &id) == "thinking"
+    });
+    let shown = user.call("bot.show", json!({"bot": id})).unwrap();
+    assert_eq!(shown["bot"]["expression"], "thinking");
+
+    // It acts again: busy, its thought behind it.
+    std::fs::write(user.path("fake").join("thought"), "").unwrap();
+    eventually("the bot busy once it speaks", || {
+        expression(&user, &id) == "busy"
+    });
+    // From the first event: each change is a `bot.state` that says it.
+    let watch = user.watch(&["--after", "0"]);
+    let thought = std::cell::Cell::new(false);
+    let said: Vec<Value> = watch
+        .until(|event| {
+            let its = event["name"] == "bot.state" && event["data"]["bot"] == id;
+            if its && event["data"]["expression"] == "thinking" {
+                thought.set(true);
+            }
+            its && thought.get() && event["data"]["expression"] == "busy"
+        })
+        .into_iter()
+        .filter(|event| event["name"] == "bot.state" && event["data"]["bot"] == id)
+        .map(|event| event["data"].clone())
+        .collect();
+    let [.., thought, acted] = &said[..] else {
+        panic!("{said:?}")
+    };
+    assert_eq!(thought["expression"], "thinking", "{said:?}");
+    assert_eq!(acted["state"], "working", "{said:?}");
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("the bot back at rest, awake", || {
+        expression(&user, &id) == "awake"
+    });
+}
+
+#[test]
+fn a_turn_that_thinks_and_acts_fifty_times_says_its_face_a_few_times() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+
+    user.call("bot.send", json!({"bot": id, "message": "fifty"}))
+        .unwrap();
+    // Its last message is held back until the turn goes on: the one before it, which the last
+    // thought ended, says the steps are through.
+    eventually("its fifty steps", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["data"]["text"] == "Step 48.")
+    });
+    // Each change held about a second, the last winning: what is said settles.
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("the bot back at rest", || expression(&user, &id) == "awake");
+    let watch = user.watch(&["--after", "0"]);
+    // Every event stored since the daemon started, the turn's included.
+    let said: Vec<Value> = watch
+        .within(Duration::from_secs(3))
+        .into_iter()
+        .filter(|event| event["name"] == "bot.state" && event["data"]["bot"] == id)
+        .collect();
+    // From its first turn: awake, busy, awake; this one: busy, maybe a thought or two, awake.
+    assert!(
+        said.len() <= 10,
+        "a turn of fifty thoughts says its face {} times: {said:?}",
+        said.len()
+    );
+}
+
+/// The bot Ada with a face, in `mode`, once it answered: its id and its MCP session.
+fn face_bot_in(user: &User, mode: &str) -> (String, Mcp) {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "teal"}},
+                "mode": mode}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let mcp = talked_to(user, &id);
+    (id, mcp)
+}
+
+/// The bot's task `title`, which a launch serves: its number.
+fn task(mcp: &Mcp, title: &str) -> u64 {
+    let added = mcp.call("bot_task", json!({"action": "add", "title": title}));
+    assert!(!added.error, "{}", added.text);
+    added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// The bot launches the session `title` that leads `brief`, for a task of its.
+fn launch(mcp: &Mcp, title: &str, brief: &str) -> common::mcp::Answer {
+    let task = task(mcp, title);
+    mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "title": title, "brief": brief}),
+    )
+}
+
+#[test]
+fn a_bot_whose_request_waits_for_the_user_after_its_turn_shows_asking() {
+    let user = user();
+    project(&user);
+    let (id, mcp) = face_bot_in(&user, "ask");
+    assert_eq!(expression(&user, &id), "awake");
+
+    // In Ask, its launch is held for the user, its turn long over: asking.
+    let held = launch(&mcp, "Login", "Fix the login.");
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    eventually("asking while its request waits", || {
+        expression(&user, &id) == "asking"
+    });
+    assert_eq!(listed(&user, &id)["state"], "at_rest");
+
+    // Allowed: no longer asking, busy while the session it launched works.
+    let pending = user.call("approval.list", json!({})).unwrap()["requests"][0]["number"].clone();
+    user.call("approval.approve", json!({"number": pending}))
+        .unwrap();
+    eventually("busy once allowed, its session working", || {
+        expression(&user, &id) == "busy"
+    });
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("awake once its session rests", || {
+        expression(&user, &id) == "awake"
+    });
+}
+
+#[test]
+fn a_bot_whose_session_rests_while_its_sub_agent_works_shows_busy() {
+    let user = user();
+    project(&user);
+    let (id, mcp) = face_bot_in(&user, "full");
+    let answer = launch(&mcp, "Signup", "Fix the signup.");
+    assert!(!answer.error, "{}", answer.text);
+
+    // The session handed its work to a sub-agent (held until `release`) and rests: its tree
+    // works, the bot is busy.
+    let session_state = |user: &User| {
+        user.call("agent.list", json!({})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["title"] == "Signup")
+            .map(|agent| agent["state"].as_str().unwrap_or_default().to_owned())
+    };
+    eventually(
+        "the session at rest, the bot busy for its sub-agent",
+        || session_state(&user).as_deref() == Some("idle") && expression(&user, &id) == "busy",
+    );
+    assert_eq!(listed(&user, &id)["state"], "at_rest");
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("awake once its sub-agent is done", || {
+        expression(&user, &id) == "awake"
+    });
+}
+
+#[test]
+fn a_bot_at_rest_while_a_session_it_launched_works_shows_busy() {
+    let user = user();
+    project(&user);
+    let (id, mcp) = face_bot_in(&user, "full");
+    let answer = launch(&mcp, "Login", "Fix the login.");
+    assert!(!answer.error, "{}", answer.text);
+
+    // Its session works, the bot at rest: busy, as the daemon says it to every client.
+    eventually("the bot busy while its session works", || {
+        expression(&user, &id) == "busy"
+    });
+    assert_eq!(listed(&user, &id)["state"], "at_rest");
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("the bot awake once its session rests", || {
         expression(&user, &id) == "awake"
     });
 }

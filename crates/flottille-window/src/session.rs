@@ -4548,10 +4548,13 @@ impl Render for SessionPage {
         let header = match self.bot.clone() {
             // It grows to hold the bot's avatar at 40 px.
             Some(mut head) => {
-                // Its face reads the message with the expression of a turn: only the face moves,
-                // its state stays the one the daemon gives.
-                if listening && head.bot.state == "at_rest" && !head.waiting {
-                    head.bot.state = "working".into();
+                // Its face reads the message with the expression of a turn, busy: only the face
+                // moves, its state stays the one the daemon gives.
+                if listening
+                    && crate::bots::face_of(&head.bot, head.waiting)
+                        == crate::face::Expression::Awake
+                {
+                    head.bot.expression = Some("busy".into());
                 }
                 div()
                     .id("session-header")

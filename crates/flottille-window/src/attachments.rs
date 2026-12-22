@@ -1129,6 +1129,7 @@ impl Attachments {
                             .role(Role::Button)
                             .aria_label(SharedString::from(format!("Open image {}", at + 1)))
                             .track_focus(&focus)
+                            .cursor_pointer()
                             // A press opens it and leaves the focus in the field: only the keys
                             // bring it here.
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -1146,7 +1147,6 @@ impl Attachments {
                                     }
                                 },
                             ))
-                            .cursor_pointer()
                             .on_click(move |_, _, cx| {
                                 viewer
                                     .update(cx, |viewer, cx| viewer.show(attached.clone(), at, cx));

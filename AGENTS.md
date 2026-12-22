@@ -219,7 +219,8 @@ tree), `group_forges` (forges, workspaces, services), `group_tickets` (tickets, 
 CLI, the release and CI files), and the window's `group_window_session` (a conversation),
 `group_window_shell` (the shell, settings, composer) and `group_window_work` (items, specs,
 reviews). Pick by what the file tests; a group that grows far beyond the others' build time is
-split in a pull request of its own. A test is named `<file>::<test>`: to run one file,
+split in a pull request of its own. A pull request's `Tests:` line names the files, never a whole
+group ("When done"). A test is named `<file>::<test>`: to run one file,
 `cargo test -p flottille --test group_<name> <file>::`.
 
 Under `cargo test` the tests of a group share a process: a test never sets an environment
@@ -311,6 +312,7 @@ manual checks the issue asks for, and report the real output. If something fails
 don't claim green.
 
 A pull request's CI runs a fast check: the test binaries whose files it changes and those listed
-on a line `Tests: <binary or file> …` of its description (`docs/releases.md`, "What CI checks").
-List there each binary you ran that CI would not pick up by itself; the whole suite runs on `dev`
-after the merge.
+on a line `Tests: <file> …` of its description (`docs/releases.md`, "What CI checks"). List there
+each test file your change can break that CI would not pick up by itself (`Tests: window_quotes
+bot_tasks`), never a whole group: that is 30 to 45 minutes of one runner, and the run's summary
+warns about it. The whole suite runs on `dev` after the merge.
