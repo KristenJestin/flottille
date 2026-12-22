@@ -16,7 +16,7 @@ use flottille_core::approval;
 use flottille_core::pasted;
 use flottille_core::paths::ensure_private_dir;
 use flottille_core::project::Project;
-use flottille_core::protocol::attached::place;
+use flottille_core::protocol::attached::{Marker, place};
 use flottille_core::protocol::{
     AgentAnswer, AgentFile, AgentImage, AgentName, AgentRun, AgentSend, AgentTrees, FileUpload,
     ImageUpload, TextUpload,
@@ -212,12 +212,13 @@ fn answer(daemon: &Arc<Daemon>, asked: AgentAnswer) -> Answer {
 /// The `agent.*` methods a bot's agent record answers: those of its conversation's page. The
 /// others act on a session, which a bot is not (no stop, no resume, no rename): its own are
 /// `bot.*`.
-const A_BOTS: [&str; 10] = [
+const A_BOTS: [&str; 11] = [
     "agent.show",
     // Its page reads its tree: the bot's record alone, parent of nothing.
     "agent.tree",
     "agent.image",
     "agent.file",
+    "agent.forget_file",
     "agent.read",
     "agent.status",
     "agent.cancel",
@@ -390,6 +391,12 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let mut asked: AgentFile = serde_json::from_value(params)?;
             asked.agent = find(daemon, &asked.agent)?.id;
             crate::show::serve_file(daemon, asked).await
+        }
+        "agent.forget_file" => {
+            let asked: AgentImage = serde_json::from_value(params)?;
+            let agent = find(daemon, &asked.agent)?;
+            refuse_any_child(daemon, &agent, "deletes a file of its messages")?;
+            attached::forget_one(daemon, &agent.id, &asked.name)
         }
         "agent.stop" => {
             let asked: AgentName = serde_json::from_value(params)?;
@@ -3207,8 +3214,8 @@ impl acp::Events for Recorder {
         deliveries::read_image(&self.daemon, &self.agent, name)
     }
 
-    fn documents(&self, text: &str) -> Vec<attached::Document> {
-        attached::documents(&self.daemon.paths, &self.agent, text)
+    fn scans(&self, native_id: &str, takes: bool, scans: Vec<Marker>) -> Vec<attached::Shown> {
+        attached::shown(&self.daemon.paths, &self.agent, native_id, takes, scans)
     }
 
     fn offered(&self, options: &Value, fresh: bool, own_effort: bool) {
@@ -3530,6 +3537,7 @@ mod tests {
             text,
             images: Vec::new(),
             places: Vec::new(),
+            scans: Vec::new(),
             typed: Value::Null,
             deliveries: vec!["user-woke".into()],
         }

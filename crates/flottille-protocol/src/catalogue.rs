@@ -256,6 +256,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("agent.answer", Drive),
     ("agent.image", Read),
     ("agent.file", Read),
+    ("agent.forget_file", Drive),
     ("agent.cancel", Drive),
     ("agent.stop", Drive),
     ("agent.resume", Drive),
@@ -428,6 +429,7 @@ mod tests {
         for method in [
             "agent.send",
             "agent.upload",
+            "agent.forget_file",
             "agent.send_now",
             "agent.answer",
             "agent.cancel",

@@ -2119,6 +2119,18 @@ async fn a_message_with_a_file_is_sent_with_its_name() {
     }
     assert!(arrived == big, "the whole file");
 
+    // A machine from before files could be attached: said older, not in its parser's words.
+    place.runner.refuse_as(
+        "agent.send",
+        "invalid-params",
+        "unknown field `files`, expected one of `agent`, `message`",
+    );
+    let refused = send(vec![file("a.csv", vec![1])]).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("older Flottille: update it"),
+        "{refused}"
+    );
+
     // The window's limits hold before anything is sent.
     let sent = place.runner.taken("agent.send").len();
     let most = 20 * 1024 * 1024;

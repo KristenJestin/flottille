@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::files::{docx, docx_bomb, locked_pdf, pdf, scan};
 use serde_json::{Value, json};
 
 fn base64_of(bytes: &[u8]) -> String {
@@ -86,106 +87,6 @@ fn path_after(text: &str, number: usize, says: &str) -> PathBuf {
     PathBuf::from(&marker[at..])
 }
 
-/// A one-page PDF that says `words`.
-fn pdf(words: &str) -> Vec<u8> {
-    let stream = format!("BT /F1 24 Tf 72 700 Td ({words}) Tj ET");
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
-         /Resources << /Font << /F1 5 0 R >> >> >>"
-            .to_owned(),
-        format!(
-            "<< /Length {} >>\nstream\n{stream}\nendstream",
-            stream.len()
-        ),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
-    ];
-    let mut out = "%PDF-1.4\n".to_owned();
-    let mut offsets = Vec::new();
-    for (n, object) in objects.iter().enumerate() {
-        offsets.push(out.len());
-        out.push_str(&format!("{} 0 obj\n{object}\nendobj\n", n + 1));
-    }
-    let xref = out.len();
-    out.push_str(&format!(
-        "xref\n0 {}\n0000000000 65535 f \n",
-        objects.len() + 1
-    ));
-    for offset in offsets {
-        out.push_str(&format!("{offset:010} 00000 n \n"));
-    }
-    out.push_str(&format!(
-        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-        objects.len() + 1
-    ));
-    out.into_bytes()
-}
-
-/// A Word document that says `words`: a zip of its three parts, stored.
-fn docx(words: &str) -> Vec<u8> {
-    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
-    let parts = [
-        (
-            "[Content_Types].xml",
-            format!(
-                "{head}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
-                 <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-                 <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"
-            ),
-        ),
-        (
-            "_rels/.rels",
-            format!(
-                "{head}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
-                 <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
-            ),
-        ),
-        (
-            "word/document.xml",
-            format!(
-                "{head}<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
-                 <w:body><w:p><w:r><w:t>{words}</w:t></w:r></w:p></w:body></w:document>"
-            ),
-        ),
-    ];
-    let (mut out, mut directory) = (Vec::new(), Vec::new());
-    for (name, part) in &parts {
-        let mut crc = flate2::Crc::new();
-        crc.update(part.as_bytes());
-        let mut common = Vec::new();
-        for field in [20u16, 0, 0, 0, 0x21] {
-            common.extend(field.to_le_bytes());
-        }
-        for field in [crc.sum(), part.len() as u32, part.len() as u32] {
-            common.extend(field.to_le_bytes());
-        }
-        common.extend((name.len() as u16).to_le_bytes());
-        common.extend(0u16.to_le_bytes());
-        let offset = out.len() as u32;
-        out.extend(0x0403_4b50u32.to_le_bytes());
-        out.extend(&common);
-        out.extend(name.as_bytes());
-        out.extend(part.as_bytes());
-        directory.extend(0x0201_4b50u32.to_le_bytes());
-        directory.extend(20u16.to_le_bytes());
-        directory.extend(&common);
-        // No comment, the first disk, no attributes.
-        directory.extend([0u8; 10]);
-        directory.extend(offset.to_le_bytes());
-        directory.extend(name.as_bytes());
-    }
-    let start = out.len() as u32;
-    out.extend(&directory);
-    out.extend(0x0605_4b50u32.to_le_bytes());
-    out.extend([0u8; 4]);
-    out.extend([parts.len() as u16; 2].map(u16::to_le_bytes).concat());
-    out.extend((directory.len() as u32).to_le_bytes());
-    out.extend(start.to_le_bytes());
-    out.extend(0u16.to_le_bytes());
-    out
-}
-
 #[test]
 fn each_file_says_what_of_it_the_agent_reads() {
     let user = User::with_fake_agent();
@@ -235,38 +136,40 @@ fn each_file_says_what_of_it_the_agent_reads() {
     }
 }
 
-#[test]
-fn a_pdf_is_a_document_for_an_agent_that_says_it_takes_one_and_a_file_for_another() {
-    let bytes = pdf("Terms of sale");
-    let message = "sum up [File 1: terms.pdf] please";
+/// The documents among the blocks of a prompt.
+fn documents(blocks: &[Value]) -> Vec<Vec<u8>> {
+    blocks
+        .iter()
+        .filter(|block| block["type"] == "resource")
+        .map(|block| decoded(&block["resource"]["blob"]))
+        .collect()
+}
 
+/// A user whose agent says it takes a PDF, as Flottille's Claude bridge does, and that agent.
+fn takes_pdf() -> (User, String) {
     let user = User::with_fake_agent();
     user.fake_script(json!({"pdf": true}));
     project(&user);
     let agent = idle_agent(&user);
-    let blocks = send(&user, &agent, message, json!([file("terms.pdf", &bytes)]));
-    let kinds: Vec<&str> = blocks.iter().map(|b| b["type"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["text", "resource", "text"], "{blocks:?}");
-    assert!(blocks[0]["text"].as_str().unwrap().ends_with(']'));
-    assert_eq!(blocks[1]["resource"]["mimeType"], "application/pdf");
-    assert_eq!(decoded(&blocks[1]["resource"]["blob"]), bytes);
-    assert_eq!(blocks[2]["text"], " please");
-    // What cannot be read as a PDF stays a file: the provider would refuse the conversation.
+    (user, agent)
+}
+
+#[test]
+fn a_pdf_with_text_is_its_text_and_never_a_document() {
+    let (user, agent) = takes_pdf();
     let blocks = send(
         &user,
         &agent,
-        "and [File 1: broken.pdf]",
-        json!([file("broken.pdf", b"%PDF-1.4\nnot one")]),
+        "sum up [File 1: terms.pdf] please",
+        json!([file("terms.pdf", &pdf("Terms of sale"))]),
     );
-    assert!(blocks.iter().all(|b| b["type"] == "text"), "{blocks:?}");
-
-    // This one says it embeds resources (ACP's `embeddedContext`), and nothing of a PDF.
-    let user = User::with_fake_agent();
-    project(&user);
-    let agent = idle_agent(&user);
-    let blocks = send(&user, &agent, message, json!([file("terms.pdf", &bytes)]));
-    assert!(blocks.iter().all(|b| b["type"] == "text"), "{blocks:?}");
-    let text = path_after(&text_of(&blocks), 1, "its text was extracted, read it at ");
+    assert!(documents(&blocks).is_empty(), "{blocks:?}");
+    let text = text_of(&blocks);
+    assert!(
+        text.contains(" bytes · 1 page · its text was extracted"),
+        "{text}"
+    );
+    let text = path_after(&text, 1, "its text was extracted, read it at ");
     assert!(
         std::fs::read_to_string(text)
             .unwrap()
@@ -275,15 +178,90 @@ fn a_pdf_is_a_document_for_an_agent_that_says_it_takes_one_and_a_file_for_anothe
 }
 
 #[test]
-fn the_claude_bridge_hands_a_pdf_to_claude_as_a_document() {
+fn a_scan_is_shown_to_an_agent_that_takes_a_pdf() {
+    let (user, agent) = takes_pdf();
+    let bytes = scan(3);
+    let blocks = send(
+        &user,
+        &agent,
+        "sum up [File 1: signed.pdf] please",
+        json!([file("signed.pdf", &bytes)]),
+    );
+    let kinds: Vec<&str> = blocks.iter().map(|b| b["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["text", "resource", "text"], "{blocks:?}");
+    let before = blocks[0]["text"].as_str().unwrap();
+    assert!(
+        before.contains(
+            " bytes · 3 pages · no text could be extracted from it (a scan, its pages follow), \
+             the file is at "
+        ) && before.ends_with(']'),
+        "{before}"
+    );
+    assert_eq!(blocks[1]["resource"]["mimeType"], "application/pdf");
+    assert_eq!(documents(&blocks), [bytes]);
+    assert_eq!(blocks[2]["text"], " please");
+
+    // What cannot be read as a PDF is no scan: the provider would refuse the conversation.
+    let blocks = send(
+        &user,
+        &agent,
+        "and [File 1: broken.pdf]",
+        json!([file("broken.pdf", b"%PDF-1.4\nnot one")]),
+    );
+    assert!(documents(&blocks).is_empty(), "{blocks:?}");
+
+    // An agent that says nothing of a PDF, be it that it embeds resources, is told so.
+    let user = User::with_fake_agent();
+    project(&user);
+    let agent = idle_agent(&user);
+    let blocks = send(&user, &agent, "", json!([file("signed.pdf", &scan(1))]));
+    assert!(documents(&blocks).is_empty(), "{blocks:?}");
+    let text = text_of(&blocks);
+    assert!(
+        text.contains("(a scan, not shown: this agent takes no PDF)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_second_scan_over_the_session_s_budget_is_a_file_and_its_marker_says_why() {
+    let (user, agent) = takes_pdf();
+    let first = scan(15);
+    let blocks = send(&user, &agent, "", json!([file("first.pdf", &first)]));
+    assert_eq!(documents(&blocks), [first]);
+
+    let blocks = send(&user, &agent, "", json!([file("second.pdf", &scan(6))]));
+    assert!(documents(&blocks).is_empty(), "{blocks:?}");
+    let text = text_of(&blocks);
+    assert!(
+        text.contains(
+            "(a scan, not shown: a conversation is shown 20 pages and 5 MiB of scans at most, and \
+             this one was shown 15 pages, "
+        ),
+        "{text}"
+    );
+    // What still fits is shown, and one marker's change leaves the other in its place.
+    let small = scan(5);
+    let blocks = send(
+        &user,
+        &agent,
+        "[File 1: big.pdf] then [File 2: small.pdf] end",
+        json!([file("big.pdf", &scan(7)), file("small.pdf", &small)]),
+    );
+    assert_eq!(documents(&blocks), [small]);
+    assert_eq!(blocks.last().unwrap()["text"], " end", "{blocks:?}");
+}
+
+#[test]
+fn the_claude_bridge_hands_a_scan_to_claude_as_a_document() {
     let user = User::with_fake_claude();
     project(&user);
     let agent = idle_agent(&user);
-    let bytes = pdf("Terms of sale");
+    let bytes = scan(2);
     user.call(
         "agent.send",
-        json!({"agent": agent, "message": "sum up [File 1: terms.pdf]",
-            "files": [file("terms.pdf", &bytes)]}),
+        json!({"agent": agent, "message": "sum up [File 1: signed.pdf]",
+            "files": [file("signed.pdf", &bytes)]}),
     )
     .unwrap();
     let sent = || -> Vec<Value> {
@@ -295,9 +273,212 @@ fn the_claude_bridge_hands_a_pdf_to_claude_as_a_document() {
     eventually("claude got the message", || sent().len() == 2);
     let content = sent()[1]["received"]["message"]["content"].clone();
     assert_eq!(content[1]["type"], "document", "{content}");
-    assert_eq!(content[1]["title"], "File 1: terms.pdf");
+    assert_eq!(content[1]["title"], "File 1: signed.pdf");
     assert_eq!(content[1]["source"]["media_type"], "application/pdf");
     assert_eq!(decoded(&content[1]["source"]["data"]), bytes);
+}
+
+/// The processes the user's daemon started to read a file, still there.
+fn readers(user: &User) -> usize {
+    let daemon = user.call("daemon.status", json!({})).unwrap()["pid"]
+        .as_u64()
+        .expect("the daemon says its pid");
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| {
+            let process = entry.ok()?.path();
+            let stat = std::fs::read_to_string(process.join("stat")).ok()?;
+            let parent: u64 = stat.rsplit(") ").next()?.split(' ').nth(1)?.parse().ok()?;
+            let line = std::fs::read(process.join("cmdline")).ok()?;
+            (parent == daemon && String::from_utf8_lossy(&line).contains("read-page")).then_some(())
+        })
+        .count()
+}
+
+#[test]
+fn a_document_that_inflates_without_end_is_a_file_with_no_text() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let agent = idle_agent(&user);
+    let bomb = docx_bomb(80);
+    assert!(bomb.len() < 1024 * 1024, "{} bytes", bomb.len());
+    let blocks = send(
+        &user,
+        &agent,
+        "[File 1: bomb.docx] [File 2: mandate.docx]",
+        json!([
+            file("bomb.docx", &bomb),
+            file("mandate.docx", &docx("until June"))
+        ]),
+    );
+    let text = text_of(&blocks);
+    path_after(
+        &text,
+        1,
+        "no text could be extracted from it, the file is at ",
+    );
+    // The next file is read all the same.
+    path_after(&text, 2, "its text was extracted, read it at ");
+    assert_eq!(readers(&user), 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_parser_that_hangs_is_killed_and_the_message_goes() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_READER_MS", "2000");
+    project(&user);
+    let agent = idle_agent(&user);
+    let begun = Instant::now();
+    // What a debug build's reader takes for a file its parser never ends on.
+    let blocks = send(
+        &user,
+        &agent,
+        "",
+        json!([file("odd.docx", b"\0a parser that hangs")]),
+    );
+    assert!(begun.elapsed() < Duration::from_secs(15), "{begun:?}");
+    path_after(
+        &text_of(&blocks),
+        1,
+        "no text could be extracted from it, the file is at ",
+    );
+    assert_eq!(readers(&user), 0, "nothing of it is left");
+}
+
+#[test]
+fn a_text_that_is_not_utf_8_is_decoded_then_masked() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let agent = idle_agent(&user);
+    // An invented value, shaped as a token.
+    let token = format!("ghp_{}", "InventedValue1".repeat(3));
+    let wide: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain(
+            format!("propriété;{token}\n")
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        )
+        .collect();
+    let mut narrow = b"propri\xe9t\xe9;40 \x80;".to_vec();
+    narrow.extend(token.as_bytes());
+
+    let blocks = send(
+        &user,
+        &agent,
+        "[File 1: wide.csv] [File 2: narrow.csv]",
+        json!([file("wide.csv", &wide), file("narrow.csv", &narrow)]),
+    );
+    let text = text_of(&blocks);
+    let read = |n| std::fs::read_to_string(path_after(&text, n, "read it at ")).unwrap();
+    assert!(read(1).starts_with("propriété;[masked]"), "{}", read(1));
+    assert_eq!(read(2), "propriété;40 €;[masked]");
+}
+
+#[test]
+fn a_secret_in_an_extracted_text_is_masked() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let agent = idle_agent(&user);
+    let token = format!("ghp_{}", "InventedValue1".repeat(3));
+    let blocks = send(
+        &user,
+        &agent,
+        "",
+        json!([file(
+            "keys.docx",
+            &docx(&format!("the key is {token} for now"))
+        )]),
+    );
+    let text = path_after(&text_of(&blocks), 1, "its text was extracted, read it at ");
+    let text = std::fs::read_to_string(text).unwrap();
+    assert!(!text.contains("InventedValue1"), "{text}");
+    assert!(text.contains("the key is [masked]"), "{text}");
+}
+
+#[test]
+fn a_file_behind_a_password_says_so() {
+    let (user, agent) = takes_pdf();
+    // Office wraps such a document in the container of its older formats.
+    let mut word = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    word.resize(2048, 0);
+    let blocks = send(
+        &user,
+        &agent,
+        "[File 1: pay.docx] [File 2: pay.pdf]",
+        json!([file("pay.docx", &word), file("pay.pdf", &locked_pdf())]),
+    );
+    assert!(documents(&blocks).is_empty(), "no provider opens it");
+    let text = text_of(&blocks);
+    for n in [1, 2] {
+        path_after(
+            &text,
+            n,
+            "no text could be extracted from it (it is behind a password), the file is at ",
+        );
+    }
+}
+
+#[test]
+fn two_files_of_one_name_stay_two_files() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let agent = idle_agent(&user);
+    let blocks = send(
+        &user,
+        &agent,
+        "[File 1: notes.txt] and [File 2: notes.txt]",
+        json!([file("notes.txt", b"one"), file("notes.txt", b"two")]),
+    );
+    let text = text_of(&blocks);
+    let read = |n| std::fs::read_to_string(path_after(&text, n, "read it at ")).unwrap();
+    assert_eq!((read(1), read(2)), ("one".to_owned(), "two".to_owned()));
+}
+
+#[test]
+fn a_bot_is_given_a_file_as_a_session_is() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "role": ""}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    user.call(
+        "bot.send",
+        json!({"bot": bot, "message": "read [File 1: shares.csv]",
+            "files": [file("shares.csv", b"alder,40\n")]}),
+    )
+    .unwrap();
+    let said = || {
+        user.received_requests("session/prompt")
+            .iter()
+            .map(|prompt| text_of(prompt["params"]["prompt"].as_array().unwrap()))
+            .find(|text| text.contains("shares.csv"))
+    };
+    eventually("the bot got the message", || said().is_some());
+    let path = path_after(&said().unwrap(), 1, "read it at ");
+    assert!(path.to_str().unwrap().contains(&bot), "{path:?}");
+    assert_eq!(std::fs::read(path).unwrap(), b"alder,40\n");
+}
+
+#[test]
+fn a_name_is_said_with_no_character_that_hides_or_turns_it() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let agent = idle_agent(&user);
+    let blocks = send(
+        &user,
+        &agent,
+        "",
+        json!([file("report\u{202E}fdp.txt", b"x")]),
+    );
+    let text = text_of(&blocks);
+    assert!(text.contains("[File 1: reportfdp.txt · "), "{text}");
 }
 
 #[test]
@@ -429,5 +610,36 @@ fn a_waiting_message_cancelled_removes_its_files_and_edited_keeps_them() {
         kept.exists() && original(&kept).exists(),
         "for the message sent again"
     );
+    // Left out of it, it is deleted; one a message still names is not.
+    let forget = |text: &PathBuf| {
+        let name = original(text);
+        let name = name.file_name().unwrap().to_str().unwrap();
+        user.call("agent.forget_file", json!({"agent": agent, "name": name}))
+    };
+    forget(&kept).unwrap();
+    assert!(!kept.exists() && !original(&kept).exists());
+    let sent = user
+        .call(
+            "agent.send",
+            json!({"agent": agent, "message": "", "files": [file("a.csv", b"x")]}),
+        )
+        .unwrap();
+    let tree = user.call("agent.tree", json!({"agent": agent})).unwrap();
+    let waiting = tree["agents"][0]["queued"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|queued| queued["delivery"] == sent["delivery"])
+        .unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let named = path_after(&waiting, 1, "read it at ");
+    let name = named.file_name().unwrap().to_str().unwrap();
+    let (code, _) = user
+        .call("agent.forget_file", json!({"agent": agent, "name": name}))
+        .unwrap_err();
+    assert_eq!(code, "refused");
+    assert!(named.exists());
     std::fs::write(user.path("work/app/release"), "").unwrap();
 }

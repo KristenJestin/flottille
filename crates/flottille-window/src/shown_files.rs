@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use flottille_core::protocol::attached;
 use gpui_kit::{App, WeakEntity};
 use serde_json::{Value, json};
 
@@ -306,7 +307,7 @@ pub fn open_attached(agent: &str, file: &str, named: &str, cx: &mut App) {
 /// The name a copy of an attached file ends with: the user's, never a path, and its end alone
 /// when it is too long for a file's name.
 fn copy_name(named: &str) -> String {
-    let name: String = named
+    let name: String = attached::shown_name(named)
         .chars()
         .map(|c| if c == '/' || c.is_control() { '_' } else { c })
         .collect();
@@ -545,6 +546,7 @@ mod tests {
     fn a_copy_is_named_as_the_user_named_the_file_and_is_never_a_path() {
         assert_eq!(copy_name("mandate.docx"), "mandate.docx");
         assert_eq!(copy_name("../../x/y.pdf"), ".._.._x_y.pdf");
+        assert_eq!(copy_name("report\u{202E}fdp.exe"), "reportfdp.exe");
         let long = copy_name(&format!("{}.pdf", "é".repeat(200)));
         assert!(long.len() <= 120 && long.ends_with("é.pdf"), "{long}");
     }

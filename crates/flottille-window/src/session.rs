@@ -14047,6 +14047,10 @@ pub struct Accepted {
     pub waits: Option<String>,
 }
 
+/// How long a file of a message taken back is kept once its chip is removed: the removal may be
+/// undone meanwhile.
+const FILE_KEPT: Duration = Duration::from_secs(30);
+
 /// A message sent from the composer and not recorded yet: shown from the moment it is sent, in
 /// the conversation, or under it where a message waits when a turn ran as it was sent.
 #[derive(Clone, Debug)]
@@ -14219,6 +14223,22 @@ impl Reply {
             cx.subscribe(&tokens, |this: &mut Self, _, event: &TokenEvent, cx| {
                 this.attached.chip_changed(event, cx);
                 this.draft_changed(cx);
+                // A file kept from a message taken back is deleted once it is left out, after the
+                // time an undo may take.
+                if let TokenEvent::Removed(id) = event
+                    && let Some(id) = crate::tokens::file_of(id)
+                {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(FILE_KEPT).await;
+                        this.update(cx, |this, _| {
+                            if let Some(name) = this.attached.forget(id) {
+                                this.forget_file(name);
+                            }
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }
             }),
             cx.subscribe_in(
                 &field,
@@ -15219,6 +15239,13 @@ impl Reply {
         }
     }
 
+    fn forget_file(&self, name: String) {
+        self.asks.send(Command::ForgetFile {
+            session: self.session.clone(),
+            name,
+        });
+    }
+
     /// Sends what the field holds to the root agent: it leaves the composer at once and shows as
     /// a message being sent until the daemon records it.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -15234,6 +15261,9 @@ impl Reply {
         }
         if message.is_empty() && self.attached.is_empty() && self.quotes.is_empty() {
             return;
+        }
+        for name in self.attached.forget_all() {
+            self.forget_file(name);
         }
         let key = self.next_pending;
         self.next_pending += 1;

@@ -343,6 +343,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.answer` | drive |
 | `agent.image` | read |
 | `agent.file` | read |
+| `agent.forget_file` | drive |
 | `agent.cancel` | drive |
 | `agent.stop` | drive |
 | `agent.resume` | drive |
@@ -2823,21 +2824,31 @@ alone and never executable, `<ext>` the name's extension when it is 1 to 10 lett
 says in the marker's place what the agent reads of it with its own read tool, which the gate lets
 through:
 
-- a file that is UTF-8 text (plain text, Markdown, CSV, JSON, source), masked as every delivered text
-  is: `[File N: <name> · <bytes> bytes · read it at <path>]`;
-- an office document (Word, Excel, PowerPoint) or a PDF whose text could be extracted (at most 5 MiB
+- a file that is text (plain text, Markdown, CSV, JSON, source), masked as every delivered text is:
+  `[File N: <name> · <bytes> bytes · read it at <path>]`. UTF-16 with a byte order mark, and
+  Windows-1252 for a file named as a text (`.csv`, `.txt`, `.log`...), are written as UTF-8;
+- an office document (Word, Excel, PowerPoint) or a PDF whose text could be extracted (at most 2 MiB
   of it, masked, in 20 s for the whole message), which is written beside it as `<file>.txt`:
-  `[File N: <name> · <bytes> bytes · its text was extracted, read it at <path>.txt]`;
+  `[File N: <name> · <bytes> bytes · its text was extracted, read it at <path>.txt]`, a PDF with
+  its pages first (`· 12 pages ·`). The text is all an agent gets of it, never the PDF;
 - any other: `[File N: <name> · <bytes> bytes · no text could be extracted from it, the file is at
-  <path>]`.
+  <path>]`, with why when it is known (`from it (it is behind a password), the file`).
 
-A PDF is also given as a document block right after its marker, to an agent whose `initialize` says
-it takes one (`docs/agents.md`, "PDFs"): 100 pages and 10 MiB of them in one prompt at most, none
-behind a password; the others are the files their markers say. The markers with no file yet take the
+An office document and a PDF are parsed by a process of its own, the page reader of `web`
+(`docs/tools.md`), which opens no file and no socket, has 512 MiB of memory, and is killed at the
+deadline: 64 MiB inflated, 2,000 parts at most. What it cannot read is a file with no text.
+
+A PDF with pages and no text, a scan, is shown to an agent whose `initialize` says it takes a PDF
+(`docs/agents.md`, "PDFs"): a document block right after its marker, once, in the prompt that brings
+the user's message for the first time, never when a message is given again (a compaction, a session
+that replaces another). One session of the agent's program is shown 20 pages and 5 MiB of scans at
+most, since each stays in its conversation. The marker says what became of it: `(a scan, its pages
+follow)`, or why it is not shown (`(a scan, not shown: this agent takes no PDF)`). The markers with no file yet take the
 files in the order of their numbers; one that has its file already (a message taken back with
 `agent.unqueue` and sent again) keeps it; a file with no marker is marked after the message, and a
 copy of a marker is text. A message carries 20 files at most, 20 MiB each and 50 MiB together
-(`refused` for more, an empty file or bad base64); with files, the message may be empty. The files go
+(`refused` for more, an empty file or bad base64); its name is said without the characters that hide
+or turn a text; with files, the message may be empty. The files go
 with the images of the agent. `agent.start` takes `files` as it takes `images`.
 
 `upload` names the upload of `agent.upload` whose files are the message's pictures, pasted
@@ -2910,6 +2921,12 @@ waiting messages, which stay queued in their order. Refused and not found as `ag
 `{"agent", "name"}`. An image of the agent's, by a name `agent.prompted` gave: `{"mime", "data"}`.
 `not-found` when there is none. A pasted text of the agent's (`agent.send`, `texts`) is given the
 same way, by the file name its marker ends in: `{"mime": "text/plain", "data"}`.
+
+#### `agent.forget_file`
+
+`{"agent", "name"}` → `{"agent", "name"}`. Deletes a file attached to a message taken back
+(`agent.unqueue`) which the user then left out, with its extracted text, by the name its marker
+names. `refused` while a message of the agent's names it, `not-found` for a name of another shape.
 
 #### `agent.file`
 

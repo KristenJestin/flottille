@@ -134,7 +134,7 @@ class PicturesTest {
 
             override fun open(uri: Uri): InputStream? = of(1_000)()
 
-            override fun name(uri: Uri) = if (uri == uri(1)) "shot.png" else "terms.pdf"
+            override fun name(uri: Uri) = if (uri == uri(1)) "shot.png" else "ter\u202Ems.pdf"
         }
         val read = readFiles(listOf(uri(1), uri(2)), reader)
         assertNull(read.refused)

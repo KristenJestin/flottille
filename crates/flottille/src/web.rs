@@ -15,6 +15,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use flottille_core::agent::GateMode;
 use flottille_core::approval::Kind;
+use flottille_core::protocol::attached::MAX_FILE_BYTES;
 use http::{HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Either, Empty, Full};
 use hyper_util::rt::TokioIo;
@@ -63,10 +64,6 @@ fn reader_time() -> Duration {
 
 /// The CPU seconds of a reader in production; a test's shorter time only lowers it.
 const READER_CPU_SECONDS: u64 = 20;
-
-fn reader_cpu_seconds() -> u64 {
-    cpu_seconds_for(reader_time())
-}
 
 /// Never more than `READER_CPU_SECONDS`: the sandbox does not widen with the clock.
 fn cpu_seconds_for(time: Duration) -> u64 {
@@ -786,7 +783,7 @@ impl Net {
             browser: None,
             hosts: Vec::new(),
             // The daemon's own program, even when an update replaced its file since it started.
-            reader: "/proc/self/exe".into(),
+            reader: OWN_PROGRAM.into(),
         }
     }
 }
@@ -1405,18 +1402,42 @@ fn answer(page: &Page, read: Extracted) -> String {
 /// PDF that would take its reader's memory, its stack or its time kills that process, never the
 /// daemon.
 async fn in_reader(net: &Net, kind: Body, page: &Page) -> Result<Extracted, String> {
+    let read = confined(
+        &net.reader,
+        (kind.word(), page.url.as_str()),
+        page.bytes.clone(),
+        reader_time(),
+        READER_ANSWER_BYTES,
+    )
+    .await?;
+    serde_json::from_value(read).map_err(|e| format!("its reader's answer could not be read: {e}"))
+}
+
+/// Flottille's own program, even when an update replaced its file since it started.
+pub const OWN_PROGRAM: &str = "/proc/self/exe";
+
+/// What the reader `reader` makes of `bytes`, asked as a page of that `kind` at that place: a
+/// process of its own, shut in, with a bound on its memory, its processor time and its `time` on
+/// the clock, past which it is killed. `most` is the longest answer taken from it.
+pub async fn confined(
+    reader: &std::path::Path,
+    (kind, whence): (&str, &str),
+    bytes: Vec<u8>,
+    time: Duration,
+    most: u64,
+) -> Result<Value, String> {
     use std::os::unix::process::CommandExt as _;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut command = std::process::Command::new(&net.reader);
+    let mut command = std::process::Command::new(reader);
     command
-        .args([READER, kind.word(), page.url.as_str()])
+        .args([READER, kind, whence])
         .env_clear()
         .current_dir("/")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     // Read here: nothing that allocates runs between fork and exec.
-    let cpu_seconds = reader_cpu_seconds();
+    let cpu_seconds = cpu_seconds_for(time);
     // SAFETY: setrlimit, prctl and unshare are async-signal-safe, and nothing else runs between
     // fork and exec.
     unsafe {
@@ -1461,17 +1482,13 @@ async fn in_reader(net: &Net, kind: Body, page: &Page) -> Result<Extracted, Stri
         });
     }
     let mut input = child.stdin.take().expect("piped");
-    let bytes = page.bytes.clone();
     tokio::spawn(async move {
         let _ = input.write_all(&bytes).await;
     });
     let mut output = child.stdout.take().expect("piped");
-    let done = tokio::time::timeout(reader_time(), async {
+    let done = tokio::time::timeout(time, async {
         let mut said = Vec::new();
-        let read = (&mut output)
-            .take(READER_ANSWER_BYTES)
-            .read_to_end(&mut said)
-            .await;
+        let read = (&mut output).take(most).read_to_end(&mut said).await;
         (read.map(|_| said), child.wait().await)
     })
     .await;
@@ -1480,7 +1497,7 @@ async fn in_reader(net: &Net, kind: Body, page: &Page) -> Result<Extracted, Stri
             let _ = child.start_kill();
             return Err(format!(
                 "its reader took more than {} seconds and was stopped",
-                reader_time().as_secs()
+                time.as_secs()
             ));
         }
         Ok((said, status)) => (said, status),
@@ -1500,8 +1517,7 @@ async fn in_reader(net: &Net, kind: Body, page: &Page) -> Result<Extracted, Stri
         .map_err(|e| format!("its reader's answer could not be read: {e}"))?;
     match answer.get("error").and_then(Value::as_str) {
         Some(why) => Err(why.to_owned()),
-        None => serde_json::from_value(answer["read"].clone())
-            .map_err(|e| format!("its reader's answer could not be read: {e}")),
+        None => Ok(answer["read"].clone()),
     }
 }
 
@@ -1517,7 +1533,8 @@ fn own_network(pid: u32) -> Option<bool> {
 }
 
 /// The reader, run as `flottille read-page <html|pdf> <url>`: the page on its standard input,
-/// what it holds on its standard output, as JSON.
+/// what it holds on its standard output, as JSON. A file attached to a message is read the same
+/// way (`crate::attached`), its extension in the place of the URL.
 pub fn read_page(kind: &str, url: &str) -> std::process::ExitCode {
     use std::io::{Read as _, Write as _};
     if let Err(why) = shut_in() {
@@ -1528,11 +1545,17 @@ pub fn read_page(kind: &str, url: &str) -> std::process::ExitCode {
     }
     let mut bytes = Vec::new();
     let read = std::io::stdin()
-        .take(DOWNLOAD_BYTES as u64)
+        .take(match kind {
+            crate::attached::READ => MAX_FILE_BYTES as u64,
+            _ => DOWNLOAD_BYTES as u64,
+        })
         .read_to_end(&mut bytes);
     let answer = match read {
         Err(error) => {
             serde_json::json!({"error": format!("the page did not reach its reader: {error}")})
+        }
+        Ok(_) if kind == crate::attached::READ => {
+            serde_json::json!({"read": crate::attached::read(url, bytes)})
         }
         Ok(_) => match extracted(kind, bytes, url) {
             Ok(read) => serde_json::json!({ "read": read }),

@@ -404,10 +404,12 @@ impl Attachments {
     /// caret when the owner is next drawn ([`Attachments::place`]).
     fn attach_any<T: 'static>(&mut self, path: &std::path::Path, cx: &mut Context<T>) {
         const MIB: usize = 1024 * 1024;
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "file".to_owned());
+        let name = attached::shown_name(
+            &path
+                .file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default(),
+        );
         let refused = |why: String, cx: &mut Context<T>| {
             toast(Toast::failure(FILE_NOT_ATTACHED).detail(why), cx);
         };
@@ -529,6 +531,25 @@ impl Attachments {
                 }
             }
         }
+    }
+
+    /// The file the removed chip `id` stands for, when it is one the daemon keeps from the message
+    /// taken back: no longer the composer's, an undo does not bring it back.
+    pub fn forget(&mut self, id: u64) -> Option<String> {
+        let at = self
+            .gone_files
+            .iter()
+            .position(|file| file.id == id && matches!(file.held, Held::Kept(_)))?;
+        match self.gone_files.remove(at).held {
+            Held::Kept(file) => file.file_name().map(str::to_owned),
+            Held::Bytes(_) => None,
+        }
+    }
+
+    /// [`Attachments::forget`], of every one of them.
+    pub fn forget_all(&mut self) -> Vec<String> {
+        let ids: Vec<u64> = self.gone_files.iter().map(|file| file.id).collect();
+        ids.into_iter().filter_map(|id| self.forget(id)).collect()
     }
 
     /// Puts in the chips of the pictures attached since the owner was drawn, at the caret. Called

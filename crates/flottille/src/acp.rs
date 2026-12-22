@@ -25,6 +25,7 @@ use agent_client_protocol::schema::v1::{
 };
 use agent_client_protocol::{Agent as AcpAgent, Client, ConnectionTo, ErrorCode, Lines};
 use flottille_core::agent::{Agent, Choices, Used};
+use flottille_core::protocol::attached::Marker;
 use flottille_core::provider;
 use flottille_core::secrets::Secrets;
 use serde_json::{Map, Value, json};
@@ -34,7 +35,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::VERSION;
 use crate::agents::{Order, Turns};
-use crate::attached::Document;
+use crate::attached::Shown;
 use crate::deliveries::{self, Prompt};
 use crate::providers::{self, MCP_SERVER, Provider};
 
@@ -74,16 +75,43 @@ fn interleaved(
     blocks
 }
 
-/// An attached PDF as ACP carries one: a binary resource, its title beside it.
-fn pdf_block(document: Document) -> ContentBlock {
-    let resource = BlobResourceContents::new(document.data, format!("file://{}", document.path))
+/// `text` with each scan's marker saying what became of it, `places` moved with it, and the block
+/// of each scan shown, after its marker.
+fn said_in_place(
+    text: &mut String,
+    places: &mut [usize],
+    scans: Vec<Shown>,
+) -> Vec<(usize, ContentBlock)> {
+    let mut blocks = Vec::new();
+    // From the last, so that the places of the others stay.
+    for scan in scans.into_iter().rev() {
+        let (range, end) = (scan.range.clone(), scan.range.start + scan.said.len());
+        let moved = |place: usize| match place >= range.end {
+            true => place - range.end + end,
+            false => place,
+        };
+        for place in places.iter_mut() {
+            *place = moved(*place);
+        }
+        for (place, _) in &mut blocks {
+            *place = moved(*place);
+        }
+        text.replace_range(range.clone(), &scan.said);
+        if let Some(data) = scan.data {
+            blocks.push((end, pdf_block(scan.title, &scan.path, data)));
+        }
+    }
+    blocks.reverse();
+    blocks
+}
+
+/// A PDF as ACP carries one: a binary resource, its title beside it.
+fn pdf_block(title: String, path: &str, data: String) -> ContentBlock {
+    let resource = BlobResourceContents::new(data, format!("file://{path}"))
         .mime_type("application/pdf".to_owned());
     ContentBlock::Resource(
-        EmbeddedResource::new(EmbeddedResourceResource::BlobResourceContents(resource)).meta(
-            json!({"flottille": {"title": document.title}})
-                .as_object()
-                .cloned(),
-        ),
+        EmbeddedResource::new(EmbeddedResourceResource::BlobResourceContents(resource))
+            .meta(json!({"flottille": {"title": title}}).as_object().cloned()),
     )
 }
 
@@ -153,8 +181,9 @@ pub trait Events: Send + Sync + 'static {
     fn reloading(&self) -> bool;
     /// An image a prompt carries, as its MIME type and its bytes in base64.
     fn image(&self, name: &str) -> Option<(&'static str, String)>;
-    /// The attached PDFs the prompt `text` names that go as documents, in their order.
-    fn documents(&self, text: &str) -> Vec<Document>;
+    /// What becomes of the PDFs with no text a prompt brings, `scans`: each shown to the agent
+    /// once, when it `takes` a PDF and its session `native_id` has room for it.
+    fn scans(&self, native_id: &str, takes: bool, scans: Vec<Marker>) -> Vec<Shown>;
     /// `typed`: the prompt's `Prompt::typed`.
     fn turn_started(&self, text: &str, images: &[String], typed: &Value, deliveries: &[String]);
     /// The message being said ends: the checks of the pictures of the turn's messages still
@@ -585,6 +614,16 @@ async fn drive(
                 held = apply_pending(&cx, &native_id, &mut options, events, &pending).await;
             }
             let mut text = prompt_text(prompt.text)?;
+            let mut places = prompt.places;
+            let documents = if prompt.scans.is_empty() {
+                Vec::new()
+            } else {
+                let (events, native, scans) = (events.clone(), native_id.clone(), prompt.scans);
+                crate::timings::spawn_blocking(move || events.scans(&native, takes_pdf, scans))
+                    .await
+                    .map(|scans| said_in_place(&mut text, &mut places, scans))
+                    .unwrap_or_default()
+            };
             // What cannot go to the agent is said in the text, which the event keeps: the
             // user's words are never lost, and the window shows why a picture is not there.
             // Each image goes where its marker is in the text (`places`).
@@ -597,7 +636,7 @@ async fn drive(
                     if count == 1 { "" } else { "s" }
                 ));
             } else {
-                for (name, place) in prompt.images.into_iter().zip(prompt.places) {
+                for (name, place) in prompt.images.into_iter().zip(places) {
                     match events.image(&name) {
                         Some((mime, data)) => sent.push((name, place, mime, data)),
                         None => notes.push(format!("[image {name} is missing]")),
@@ -608,14 +647,6 @@ async fn drive(
                 text.push_str("\n\n");
                 text.push_str(&note);
             }
-            let documents = if takes_pdf {
-                let (events, text) = (events.clone(), text.clone());
-                crate::timings::spawn_blocking(move || events.documents(&text))
-                    .await
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
             let names: Vec<String> = sent.iter().map(|(name, ..)| name.clone()).collect();
             events.turn_started(&text, &names, &prompt.typed, &prompt.deliveries);
             turns.running = true;
@@ -624,11 +655,7 @@ async fn drive(
                 .map(|(_, place, mime, data)| {
                     (place, ContentBlock::Image(ImageContent::new(data, mime)))
                 })
-                .chain(
-                    documents
-                        .into_iter()
-                        .map(|document| (document.place, pdf_block(document))),
-                )
+                .chain(documents)
                 .collect();
             given.sort_by_key(|(place, _)| *place);
             let blocks = interleaved(&text, given);

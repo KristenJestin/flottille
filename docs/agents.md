@@ -849,8 +849,9 @@ bridge runs one session.
 - **PDFs** (#2132): ACP has no word for a PDF a prompt carries, and an adapter that says
   `embeddedContext` may drop a binary resource without saying so. An agent that takes one says it in
   `agentCapabilities._meta.flottille.pdf: true`, as this bridge does; Flottille then sends an attached
-  PDF as a `resource` block (`application/pdf`, its title in `_meta.flottille.title`), which goes to
-  `claude` as a base64 `document` block. Any other agent reads the text extracted from it.
+  scan, a PDF with no text, as a `resource` block (`application/pdf`, its title in
+  `_meta.flottille.title`), which goes to `claude` as a base64 `document` block, once and within
+  bounds (`docs/protocol.md`, `agent.send`). A PDF with text is its text, for every agent.
 - **A line of `claude`'s output** that is not JSON, or not UTF-8, is skipped.
 - **A turn** is one `user` message written to `claude`. After each `assistant` message (and
   each compaction) the bridge says the context in use as a `usage_update` with a `size` of 0

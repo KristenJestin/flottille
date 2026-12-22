@@ -246,7 +246,7 @@ fun readFiles(uris: List<Uri>, reader: PictureReader): Pictured {
     var unread = 0
     for (uri in uris.take(FileLimits.MOST)) {
         try {
-            val name = (reader.name(uri) ?: uri.lastPathSegment?.substringAfterLast('/')).orEmpty().ifEmpty { "file" }
+            val name = (reader.name(uri) ?: uri.lastPathSegment?.substringAfterLast('/')).orEmpty().filter(::shows).ifEmpty { "file" }
             val left = FileLimits.TOTAL - read.sumOf { it.bytes.size }
             val bytes = reader.open(uri)?.use { readAtMost(it, minOf(FileLimits.BYTES, left)) }
             if (bytes == null) {
@@ -269,6 +269,10 @@ fun readFiles(uris: List<Uri>, reader: PictureReader): Pictured {
     if (unread > 0) said += "$unread file${if (unread > 1) "s" else ""} could not be read"
     return Pictured(read, said.joinToString(". ").ifEmpty { null })
 }
+
+/** Whether a character of a file's name shows as it is: none that hides or turns the others. */
+private fun shows(c: Char): Boolean =
+    c.category !in listOf(CharCategory.FORMAT, CharCategory.CONTROL, CharCategory.LINE_SEPARATOR, CharCategory.PARAGRAPH_SEPARATOR)
 
 /** The pictures an intent shares to the app (an intent filter for images only): their uris. */
 @Suppress("DEPRECATION") // The typed getters need API 33; the app's minimum is 31.

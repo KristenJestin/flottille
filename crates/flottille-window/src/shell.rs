@@ -4893,6 +4893,7 @@ impl Shell {
                     reply.update(cx, |reply, cx| reply.replied(key, answer, cx));
                 }
             }
+            Outcome::FileForgotten => {}
             Outcome::Unqueued {
                 session,
                 delivery,

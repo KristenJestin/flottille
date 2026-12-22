@@ -4,6 +4,7 @@
 pub mod address;
 pub mod attached;
 mod catalogue;
+pub mod hidden;
 pub mod models;
 pub mod prompt;
 pub mod routines;

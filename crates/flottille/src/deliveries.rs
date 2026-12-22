@@ -14,6 +14,7 @@ use flottille_core::agent::{AgentState, new_id};
 use flottille_core::approval::{self, Delivery};
 use flottille_core::paths::Paths;
 use flottille_core::protocol::Event;
+use flottille_core::protocol::attached::Marker;
 use flottille_core::secrets;
 use flottille_core::store::{AgentChange, now_ms};
 use serde_json::{Value, json};
@@ -556,6 +557,9 @@ pub struct Prompt {
     /// For each image, the byte of `text` its block goes after: the end of its marker
     /// (`[Image 1: photo.png]`), where it was put in its message.
     pub places: Vec<usize>,
+    /// The markers, in `text`, of the PDFs with no text that the user's messages taken now for
+    /// the first time brought: what may be shown to the agent (`crate::attached::shown`).
+    pub scans: Vec<Marker>,
     /// For each delivery taken, in order, what was typed, the commands it used and the passages it
     /// quoted (`null` for one sent as written); `null` when none used a command or quoted. The
     /// window shows the typed text, and the quotes above it.
@@ -573,6 +577,10 @@ impl Prompt {
         self.places
             .extend(next.places.into_iter().map(|place| place + at));
         self.images.extend(next.images);
+        self.scans.extend(next.scans.into_iter().map(|mut scan| {
+            scan.range = scan.range.start + at..scan.range.end + at;
+            scan
+        }));
         let typed = |typed: Value, count: usize| match typed {
             Value::Null => vec![Value::Null; count],
             Value::Array(typed) => typed,
@@ -694,22 +702,39 @@ fn take(daemon: &Daemon, agent: &str, before: &[String], kind: Option<&str>) -> 
     } else {
         Value::Null
     };
-    let (mut text, mut places) = (String::new(), Vec::new());
+    let (mut text, mut places, mut scans) = (String::new(), Vec::new(), Vec::new());
     for (at, delivery) in taken.iter().enumerate() {
         if at > 0 {
             text.push_str("\n\n");
         }
         let (rendered, ends) = placed(delivery);
         places.extend(ends.into_iter().map(|end| text.len() + end));
+        if is_fresh(agent, delivery) {
+            let at = text.len();
+            let found = crate::attached::scans(&daemon.paths, agent, &rendered);
+            scans.extend(found.into_iter().map(|mut scan| {
+                scan.range = scan.range.start + at..scan.range.end + at;
+                scan
+            }));
+        }
         text.push_str(&rendered);
     }
     Some(Prompt {
         deliveries: taken.iter().map(|d| d.id.clone()).collect(),
         images: taken.iter().flat_map(|d| d.images.clone()).collect(),
         places,
+        scans,
         typed,
         text,
     })
+}
+
+/// Whether the delivery is a message of the user's given for the first time: not the first
+/// message given again to a session that replaces another, nor anything that replays one.
+fn is_fresh(agent: &str, delivery: &Delivery) -> bool {
+    delivery.kind == approval::USER
+        && !flottille_core::prompt::is_replay(&delivery.id)
+        && (!delivery.id.starts_with("brief-") || delivery.id == format!("brief-{agent}-0"))
 }
 
 /// A delivery as the agent reads it, and where each of its images goes: image `k` after the first
@@ -849,6 +874,7 @@ mod tests {
             text: "[flottille:notebook]\nWaiting for #12.".into(),
             images: Vec::new(),
             places: Vec::new(),
+            scans: Vec::new(),
             typed: Value::Null,
             deliveries: vec!["notebook-b1-1-replay".into()],
         };
@@ -857,6 +883,7 @@ mod tests {
             text: text.into(),
             images: vec!["a.png".into()],
             places: vec![text.len()],
+            scans: Vec::new(),
             typed: json!([{"text": "/look", "commands": ["look"]}]),
             deliveries: vec!["user-1".into()],
         };

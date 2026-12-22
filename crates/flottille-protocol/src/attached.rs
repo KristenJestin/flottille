@@ -3,8 +3,8 @@
 //!
 //! A client sends `[File 1: mandate.docx]` where the chip was and the file's bytes beside the
 //! message; the daemon writes the file in the agent's folder and says in the message where to read
-//! it (`[File 1: mandate.docx · 49152 bytes · its text was extracted, read it at /path]`), which
-//! the conversation reads back as the chip.
+//! it (`[File 1: terms.pdf · 49152 bytes · 12 pages · its text was extracted, read it at /path]`),
+//! which the conversation reads back as the chip.
 
 use std::ops::Range;
 
@@ -19,7 +19,8 @@ const SEPARATOR: &str = " · ";
 /// no text of it could be.
 const READ: &str = "read it at ";
 const EXTRACTED: &str = "its text was extracted, read it at ";
-const NO_TEXT: &str = "no text could be extracted from it, the file is at ";
+const NO_TEXT: &str = "no text could be extracted from it";
+const AT: &str = ", the file is at ";
 /// What the extracted text of a file adds to the file's name.
 const TEXT: &str = ".txt";
 
@@ -76,10 +77,13 @@ pub fn is_file_name(name: &str) -> bool {
         }
 }
 
-/// A name that reads back whole from a marker: no `]`, no line break, no separator.
-fn clean(name: &str) -> String {
+/// The name of a file as it is shown and said: nothing that hides or turns its text (a name that
+/// reads `gpj.exe` the other way), and what reads back whole from a marker, no `]`, no line break,
+/// no separator. `file` when nothing is left of it.
+pub fn shown_name(name: &str) -> String {
     let name: String = name
         .chars()
+        .filter(|c| !crate::hidden::hidden(*c))
         .map(|c| match c {
             ']' => ' ',
             '·' => '-',
@@ -87,33 +91,38 @@ fn clean(name: &str) -> String {
             c => c,
         })
         .collect();
-    name.trim().to_owned()
+    match name.trim() {
+        "" => "file".to_owned(),
+        name => name.to_owned(),
+    }
 }
 
 /// What a client sends where a file's chip was: `[File 1: mandate.docx]`, numbered from 1 in the
 /// order of the message's files.
 pub fn marker(number: usize, name: &str) -> String {
-    format!("{OPEN}{number}: {}]", clean(name))
+    format!("{OPEN}{number}: {}]", shown_name(name))
 }
 
 /// Where the daemon wrote a file of a message, and what of it the agent reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
     pub bytes: usize,
+    /// How many pages a PDF has, when it says so.
+    pub pages: Option<usize>,
     /// The file as the user gave it.
     pub path: String,
     pub text: Text,
 }
 
 /// What an agent reads of an attached file with its own read tool.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Text {
     /// The file itself: it is text.
     Itself,
     /// The text extracted from it, in a file beside it.
     Extracted,
-    /// Nothing: no text could be extracted from it.
-    Nothing,
+    /// Nothing: no text could be extracted from it, and why, when it is known.
+    Nothing(Option<String>),
 }
 
 impl Placed {
@@ -126,14 +135,20 @@ impl Placed {
 /// What the agent reads in the marker's place once the file is written.
 pub fn placed(number: usize, name: &str, file: &Placed) -> String {
     let path = &file.path;
-    let said = match file.text {
+    let said = match &file.text {
         Text::Itself => format!("{READ}{path}"),
         Text::Extracted => format!("{EXTRACTED}{path}{TEXT}"),
-        Text::Nothing => format!("{NO_TEXT}{path}"),
+        Text::Nothing(None) => format!("{NO_TEXT}{AT}{path}"),
+        Text::Nothing(Some(why)) => format!("{NO_TEXT} ({why}){AT}{path}"),
+    };
+    let pages = match file.pages {
+        Some(1) => format!("1 page{SEPARATOR}"),
+        Some(pages) => format!("{pages} pages{SEPARATOR}"),
+        None => String::new(),
     };
     format!(
-        "{OPEN}{number}: {}{SEPARATOR}{} bytes{SEPARATOR}{}]",
-        clean(name),
+        "{OPEN}{number}: {}{SEPARATOR}{} bytes{SEPARATOR}{pages}{}]",
+        shown_name(name),
         file.bytes,
         said.replace(']', " ")
     )
@@ -151,15 +166,31 @@ pub struct Marker {
 
 fn placed_of(bytes: &str, said: &str) -> Option<Placed> {
     let bytes = bytes.strip_suffix(" bytes")?.parse().ok()?;
+    let counted = said.split_once(SEPARATOR).and_then(|(pages, rest)| {
+        let pages = pages
+            .strip_suffix(" pages")
+            .or_else(|| pages.strip_suffix(" page"))?;
+        Some((pages.parse().ok()?, rest))
+    });
+    let (pages, said) = match counted {
+        Some((pages, rest)) => (Some(pages), rest),
+        None => (None, said),
+    };
     let (path, text) = if let Some(path) = said.strip_prefix(READ) {
         (path, Text::Itself)
     } else if let Some(path) = said.strip_prefix(EXTRACTED) {
         (path.strip_suffix(TEXT)?, Text::Extracted)
     } else {
-        (said.strip_prefix(NO_TEXT)?, Text::Nothing)
+        let (why, path) = said.strip_prefix(NO_TEXT)?.split_once(AT)?;
+        let why = match why {
+            "" => None,
+            why => Some(why.strip_prefix(" (")?.strip_suffix(')')?.to_owned()),
+        };
+        (path, Text::Nothing(why))
     };
     Some(Placed {
         bytes,
+        pages,
         path: path.to_owned(),
         text,
     })
@@ -233,6 +264,20 @@ pub fn named(text: &str) -> String {
     shown
 }
 
+/// What a client says when the machine it sent files to refused them, `why`, without knowing what
+/// a file is: one from before #2132, whose parser's words mean nothing to a person. `None` when
+/// the refusal says something of its own.
+pub fn older(why: &str) -> Option<&'static str> {
+    [
+        "unknown field `files`",
+        "unknown field `name`",
+        "unknown variant `file`",
+    ]
+    .iter()
+    .any(|unknown| why.contains(unknown))
+    .then_some("that machine runs an older Flottille: update it to send files to its sessions")
+}
+
 /// `text` with each file `written` (its name and where it is) said where its marker is. The markers
 /// with no file yet take the files in the order of their numbers, the first of a number only (a
 /// copy of a marker is text); one that has its file already (a message taken back and sent again)
@@ -281,6 +326,7 @@ mod tests {
     fn at(path: &str, text: Text) -> Placed {
         Placed {
             bytes: 10,
+            pages: None,
             path: path.into(),
             text,
         }
@@ -326,13 +372,17 @@ mod tests {
     #[test]
     fn a_marker_reads_back_where_it_was_put_whatever_the_agent_reads_of_the_file() {
         for (text, says) in [
+            (
+                Text::Nothing(Some("a scan, 3 at most".into())),
+                "it (a scan, 3 at most), the file is at /f/s-file-1.docx]",
+            ),
             (Text::Itself, "· read it at /f/s-file-1.docx]"),
             (
                 Text::Extracted,
                 "· its text was extracted, read it at /f/s-file-1.docx.txt]",
             ),
             (
-                Text::Nothing,
+                Text::Nothing(None),
                 "· no text could be extracted from it, the file is at /f/s-file-1.docx]",
             ),
         ] {
@@ -346,10 +396,38 @@ mod tests {
             assert_eq!(file.file_name(), Some("s-file-1.docx"));
             assert_eq!(named(&said), "a [File 1: a - b .docx] b");
         }
+        for (pages, says) in [(1, "· 1 page · its"), (12, "· 12 pages · its")] {
+            let file = Placed {
+                pages: Some(pages),
+                ..at("/f/s-file-1.pdf", Text::Extracted)
+            };
+            let said = placed(1, "terms.pdf", &file);
+            assert!(said.contains(says), "{said}");
+            assert_eq!(markers(&said)[0].file.as_ref(), Some(&file));
+        }
         let sent = markers("[File 3: x.csv] [File y: no]");
         assert_eq!(sent.len(), 1);
         assert_eq!((sent[0].number, sent[0].name.as_str()), (3, "x.csv"));
         assert_eq!(sent[0].file, None);
+    }
+
+    #[test]
+    fn a_name_shows_no_hidden_nor_turned_character() {
+        assert_eq!(shown_name("report\u{202E}fdp.exe"), "reportfdp.exe");
+        assert_eq!(shown_name("a\u{200B}b\u{2066}.csv"), "ab.csv");
+        assert_eq!(shown_name("\u{202E}\n"), "file");
+        assert_eq!(shown_name("mandat signé.docx"), "mandat signé.docx");
+    }
+
+    #[test]
+    fn a_machine_that_knows_no_file_is_said_older_in_words() {
+        for why in [
+            "unknown field `files`, expected one of `agent`, `message`",
+            "unknown variant `file`, expected `image` or `text`",
+        ] {
+            assert!(older(why).unwrap().contains("older Flottille: update it"));
+        }
+        assert_eq!(older("file 2 is empty or over 20 MiB"), None);
     }
 
     #[test]

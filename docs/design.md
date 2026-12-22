@@ -2119,12 +2119,15 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   brings it back. The message is sent with each chip as its marker, and the daemon keeps the file in
   the agent's folder and says in the marker's place what the agent reads: the file itself when it is
   text (masked), the text extracted from an office document or a PDF, or that no text could be
-  extracted (`docs/protocol.md`, `agent.send`). A PDF also goes as a document right after its
-  marker to an agent that says it takes one (Claude does). A message carries 20 files at most, 20
+  extracted (`docs/protocol.md`, `agent.send`). A PDF's text is all the agent gets of it; a scan,
+  which has none, is shown as a document once to an agent that takes one (Claude does), 20 pages
+  and 5 MiB a session at most. A message carries 20 files at most, 20
   MiB each, 50 MiB together; one over it, an empty one or a folder is refused in a toast that says
   why. In the conversation a click on the chip opens the file with the system's default handler,
   from a copy on this machine whichever machine the session is on; one a desktop would run (a
-  script, a program) is not opened. A message taken back to be edited keeps its files. A passage of a message of the conversation (the
+  script, a program) is not opened. A message taken back to be edited keeps its files; one whose chip is then removed is
+  deleted when the message is sent again, or 30 s later. A machine that runs a Flottille from before
+  this says to update it, and the message stays to be sent again. A passage of a message of the conversation (the
   agent's, the user's own, a led session's) is answered in place (#1933): selecting it shows a
   **Quote** button by the end of the selection, fading in and away, and standing while it is
   pressed however long (`Ctrl+Shift+Q` does the same), and Quote puts it above the field as a chip (its first words, a × that removes it), the

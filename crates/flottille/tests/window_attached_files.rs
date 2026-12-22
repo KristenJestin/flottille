@@ -503,6 +503,142 @@ fn a_click_on_a_sent_file_s_chip_opens_it_with_the_system_s_handler(cx: &mut Tes
     assert_eq!(mode & 0o111, 0, "nothing executable is handed over");
 }
 
+/// Sends `files` with a message and gives the chip of the first in the conversation.
+fn sent_chip(
+    user: &User,
+    shell: &Entity<Shell>,
+    files: &[PathBuf],
+    cx: &mut VisualTestContext,
+) -> gpui_kit::ElementId {
+    let page = page_of(shell, cx);
+    focus(cx);
+    cx.simulate_input("here: ");
+    drop_on_reply(files, cx);
+    settle(cx);
+    send(shell, user, cx);
+    let placed = |b: &Block| matches!(b, Block::Message { text, .. } if text.contains("[File 1: ") && text.contains(" bytes · "));
+    until(shell, cx, "the daemon recorded the message", |cx| {
+        blocks(&page, cx).iter().any(placed)
+    });
+    settle(cx);
+    let at = blocks(&page, cx).iter().rposition(placed).unwrap();
+    chip(&format!("row-{at}-message-tokens"), 0)
+}
+
+#[gpui_kit::test]
+fn a_script_s_chip_does_not_open_it(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (shell, _reply, cx) = open_session(&user, &lead, cx);
+    let opened: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::default();
+    let kept = opened.clone();
+    shell.update(cx, |s, _| {
+        s.set_opener(Arc::new(move |path: &std::path::Path| {
+            kept.lock().unwrap().push(path.to_owned());
+        }))
+    });
+    let script = file(&user, "clean.sh", b"#!/bin/sh\nrm -r build\n");
+    let token = sent_chip(&user, &shell, &[script], cx);
+    cx.update(|window, cx| window.click(token, cx));
+    until(&shell, cx, "it is said why", |cx| {
+        toasts(&shell, cx)
+            .iter()
+            .any(|(title, _)| title.contains("a .sh file is one a desktop runs"))
+    });
+    assert!(opened.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn files_copied_in_a_file_manager_are_pasted_as_files_not_as_their_paths(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (_shell, reply, cx) = open_session(&user, &lead, cx);
+    focus(cx);
+    let path = file(&user, "shares.csv", NOTES);
+    cx.write_to_clipboard(gpui_kit::ClipboardItem {
+        entries: vec![
+            gpui_kit::ClipboardEntry::String(gpui_kit::ClipboardString::new(
+                path.display().to_string(),
+            )),
+            gpui_kit::ClipboardEntry::ExternalPaths(ExternalPaths([path].into_iter().collect())),
+        ],
+    });
+    cx.simulate_keystrokes("ctrl-v");
+    frames(cx);
+    settle(cx);
+    assert_eq!(pieces(&reply, cx), ["chip:File 1"]);
+    assert_eq!(details(&reply, cx), ["shares.csv · 29 B"]);
+}
+
+#[gpui_kit::test]
+fn a_fifo_is_refused_and_a_link_gives_the_file_it_leads_to(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (shell, reply, cx) = open_session(&user, &lead, cx);
+    let fifo = user.path("pipe.log");
+    let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    // Read, it would wait for ever.
+    drop_on_reply(&[fifo], cx);
+    assert!(pieces(&reply, cx).is_empty());
+    assert_eq!(toasts(&shell, cx)[0].1, "That file could not be read.");
+
+    let link = user.path("latest.csv");
+    std::os::unix::fs::symlink(file(&user, "shares.csv", NOTES), &link).unwrap();
+    drop_on_reply(&[link], cx);
+    settle(cx);
+    assert_eq!(details(&reply, cx), ["latest.csv · 29 B"]);
+}
+
+#[gpui_kit::test]
+fn a_file_taken_back_with_its_message_then_removed_is_deleted(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (shell, reply, cx) = open_session(&user, &lead, cx);
+    // The agent works: what comes next waits.
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "work briefly"}),
+    )
+    .unwrap();
+    eventually("the agent works", || state_of(&user, &lead) == "working");
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(NOTES);
+    let sent = user
+        .call(
+            "agent.send",
+            json!({"agent": lead, "message": "see [File 1: shares.csv]",
+                "files": [{"name": "shares.csv", "data": data}]}),
+        )
+        .unwrap();
+    let folder = user.path(&format!("data/flottille/images/{lead}"));
+    let files = || std::fs::read_dir(&folder).unwrap().count();
+    assert_eq!(files(), 1);
+    shell.update(cx, |shell, cx| {
+        shell.perform(
+            flottille_window::actions::Command::Unqueue {
+                session: lead.clone(),
+                delivery: sent["delivery"].as_str().unwrap().to_owned(),
+                edit: true,
+            },
+            cx,
+        )
+    });
+    until(&shell, cx, "the message is back", |cx| {
+        pieces(&reply, cx).contains(&"chip:File 1".to_owned())
+    });
+    settle(cx);
+    assert_eq!(files(), 1, "kept for the message sent again");
+
+    focus(cx);
+    cx.simulate_keystrokes("end backspace");
+    settle(cx);
+    assert_eq!(pieces(&reply, cx), ["text:see "]);
+    assert_eq!(files(), 1, "an undo may bring it back");
+    cx.executor().advance_clock(Duration::from_secs(31));
+    until(&shell, cx, "the file is deleted", |_| files() == 0);
+}
+
 #[gpui_kit::test]
 fn a_file_s_marker_typed_by_hand_stays_text(cx: &mut TestAppContext) {
     let user = user();

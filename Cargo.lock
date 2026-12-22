@@ -2373,6 +2373,7 @@ dependencies = [
  "bytes",
  "clap",
  "dom_smoothie",
+ "encoding_rs",
  "flate2",
  "flottille-client",
  "flottille-core",

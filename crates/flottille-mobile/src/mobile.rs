@@ -1231,6 +1231,28 @@ impl Inner {
         &self,
         machine: &str,
         method: &str,
+        words: Value,
+        pictures: &[Picture],
+        files: &[AttachedFile],
+    ) -> Result<(), MobileError> {
+        let sent = self
+            .send_with(machine, method, words, pictures, files)
+            .await;
+        // Refused by a machine from before files could be attached, it says so, not what its
+        // parser said.
+        match sent {
+            Err(why) if !files.is_empty() => {
+                Err(attached::older(&why.to_string()).map_or(why, MobileError::new))
+            }
+            sent => sent,
+        }
+    }
+
+    /// [`Inner::send_message`], what it refuses as the machine said it.
+    async fn send_with(
+        &self,
+        machine: &str,
+        method: &str,
         mut words: Value,
         pictures: &[Picture],
         attached: &[AttachedFile],
