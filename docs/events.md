@@ -1449,6 +1449,17 @@ after, whatever ended the turns between. No sign of activity.
 | `agent` | |
 | `upto` | The `seq` of the last `agent.asked` event the wake said: the questions past the wake's character budget, shown only as `[N more]`, count as said too, as requests do. |
 
+#### `agent.reports_said`
+
+The session's reports (`agent.reported`) were said to its leads in a wake, up to `upto`
+(`docs/tools.md`, "Following a session"): the next wake says only those that came after, so that a
+report of a turn that ended without a wake is said once. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `upto` | The `seq` of the last `agent.reported` event the wake said. |
+
 #### `agent.went_quiet`
 
 A session a bot leads ended a turn with neither a report nor a question, with nothing left to wait

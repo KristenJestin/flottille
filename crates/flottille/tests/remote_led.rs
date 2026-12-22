@@ -157,6 +157,30 @@ fn a_led_session_on_another_machine_wakes_its_pilot_when_it_reports() {
 }
 
 #[test]
+fn a_led_session_s_report_reaches_its_pilot_on_another_machine_with_its_text() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let report = format!(
+        "The export is finished.\n\n```sh\nexport --csv\n```\n{}\nThe last line.",
+        "\nOne more point was checked.".repeat(200)
+    );
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": report}}},
+            {"say": "Reported."}
+        ]}]),
+    );
+
+    led_on_server(&pc, &server, "Finish the export.", "auto");
+
+    let woken = prompt_with(&pc, "it reported");
+    // A prompt is read as the JSON it was sent in.
+    let said = Value::from(format!("Its report:\n\n{report}")).to_string();
+    assert!(woken.contains(said.trim_matches('"')), "{woken}");
+    tool_answer(&server, "Your report went to your pilot");
+}
+
+#[test]
 fn a_led_session_on_another_machine_wakes_its_pilot_when_it_ends() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     let (session, _root, _, _mcp) = led_on_server(&pc, &server, "Finish the export.", "auto");

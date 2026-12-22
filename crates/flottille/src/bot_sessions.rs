@@ -69,7 +69,8 @@ pub fn bot_named(daemon: &Daemon, pilot: &str) -> Option<String> {
     }
 }
 
-/// Whether the turn that just ended asked (`ask`) or reported (`report`).
+/// Whether the turn that just ended asked (`ask`) or reported (`report`), or its wake said the
+/// report of a turn before it, cut to take a message.
 fn asked_or_reported(daemon: &Daemon, session: &str) -> bool {
     let seq_of = |name: &str| {
         daemon
@@ -79,7 +80,13 @@ fn asked_or_reported(daemon: &Daemon, session: &str) -> bool {
             .unwrap_or(0)
     };
     let prompted = seq_of("agent.prompted");
-    seq_of("agent.asked") > prompted || seq_of("agent.reported") > prompted
+    [
+        "agent.asked",
+        "agent.reported",
+        crate::subscriptions::REPORTS_SAID,
+    ]
+    .iter()
+    .any(|name| seq_of(name) > prompted)
 }
 
 fn quiet(daemon: &Daemon, id: &str, turns: u32) {
