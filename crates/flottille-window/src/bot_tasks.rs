@@ -1056,7 +1056,7 @@ impl Render for TaskList {
             // Its state's mark: the spinner while it is in progress, the pulsing dot while it waits
             // for the user, a dot in its state's ink else; it fades back in as its state changes.
             let rank = words::task_rail_rank(&task.state, task.stuck_days);
-            let icon = match rank {
+            let state_icon = match rank {
                 0 => Some(self.mark(format!("task:{id}"), AgentState::NeedsYou, cx)),
                 2 => Some(self.mark(format!("task:{id}"), AgentState::Running, cx)),
                 _ => None,
@@ -1064,8 +1064,8 @@ impl Render for TaskList {
             let mark = changing(
                 ElementId::Name(format!("bot-task-{id}-mark").into()),
                 state.clone(),
-                move |_| match icon.clone() {
-                    Some(icon) => div().mt(px(3.)).flex_none().child(icon).into_any_element(),
+                move |_| match state_icon.clone() {
+                    Some(drawn) => div().mt(px(3.)).flex_none().child(drawn).into_any_element(),
                     None => div()
                         .mt(px(6.))
                         .size(px(7.))
@@ -1655,7 +1655,10 @@ mod tests {
             task.watches,
             [Watch {
                 id: "sub-1".into(),
-                named: "ticket ABC-12".into()
+                named: "ticket ABC-12".into(),
+                project: None,
+                kind: None,
+                key: None,
             }]
         );
     }
