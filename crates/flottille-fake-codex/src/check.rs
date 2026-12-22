@@ -22,7 +22,7 @@
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -68,13 +68,11 @@ pub fn serve(dir: &Path, script: &Value, settings: &toml::Table) {
             .unwrap();
     }
     if wrong["leaves"] == true {
-        let left = Command::new("sleep")
-            .arg("600")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn()
+        let left = Command::new("/bin/sh")
+            .args(["-c", "sleep 600 >/dev/null 2>&1 & printf %s $!"])
+            .output()
             .unwrap();
-        std::fs::write(dir.join("left"), left.id().to_string()).unwrap();
+        std::fs::write(dir.join("left"), left.stdout).unwrap();
     }
 
     let mut servers = Value::Null;
