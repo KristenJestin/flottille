@@ -1103,11 +1103,26 @@ fn a_file_and_a_folder_of_another_machine_open_there_from_a_conversation_of_this
             .map(|byte| format!("{byte:02x}"))
             .collect()
     };
-    // The file, kept there as shown for the agent of pc.
+    // The file, kept there as shown for the agent of pc, which is stood in for there.
+    let stand_in = format!("{agent}@{}", hex(&pc));
+    let store = |machine: &Machine| {
+        flottille_core::store::Store::open(&machine.user.path("state/flottille/flottille.db"))
+            .unwrap()
+    };
+    let caller = store(&pc).agent(&agent).unwrap().unwrap();
+    store(&server)
+        .keep_stand_in(
+            &flottille_core::agent::Agent {
+                id: stand_in.clone(),
+                ..caller
+            },
+            64,
+        )
+        .unwrap();
     let report = std::fs::canonicalize(place.join("report.html")).unwrap();
     let kept = say(
         &server,
-        &format!("{agent}@{}", hex(&pc)),
+        &stand_in,
         "agent.shown_elsewhere",
         json!({"kind": "file", "target": report, "shown": "report.html"}),
     );

@@ -932,7 +932,8 @@ too.
   (`machine`, `there`). A client asks the session's machine with `agent.file`, as for any file it
   showed, and that machine asks the other for the chunk (`shown-file`, a daemon's own call), which
   serves it by the rules below as a file of its own: a client of before opens it too. A folder
-  opens in the folder picker of the machine that has it. While that machine is off the file is
+  opens in the folder picker of the machine that has it. What was shown is kept as long as the
+  stand-in is (30 days after its last call). While that machine is off the file is
   refused, saying so.
 - `agent.file` is a `read` method: a `viewer` sees what a session showed as it sees the
   conversation.

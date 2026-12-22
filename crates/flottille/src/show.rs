@@ -514,8 +514,9 @@ pub fn paths(daemon: &Arc<Daemon>, agent: &str, text: &str) -> Vec<Value> {
             Err(_) => continue,
         };
         // The same file written another way (`/w/a.html`, `file:///w/a.html`) is one path.
-        if let Some(id) = file_of(&data)
-            && let Some(same) = said.iter_mut().find(|other| file_of(other) == Some(id))
+        let id = file_of(&data);
+        if id.is_some()
+            && let Some(same) = said.iter_mut().find(|other| file_of(other) == id)
         {
             if let Some(sources) = same["sources"].as_array_mut() {
                 sources.push(path.source.into());
