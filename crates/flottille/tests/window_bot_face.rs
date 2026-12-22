@@ -585,6 +585,46 @@ fn a_bot_in_a_turn_shows_busy_and_thinking_while_it_streams_a_thought(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn a_thought_changes_one_face_and_reads_nothing_again(cx: &mut TestAppContext) {
+    let user = user();
+    let id = made(&user, "Ada", "circle", "red", true);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its page", |cx| present(cx, page_face_id(&id)));
+    let reads = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            shell
+                .seen()
+                .snapshots
+                .load(std::sync::atomic::Ordering::SeqCst)
+        })
+    };
+
+    user.call("bot.send", json!({"bot": id, "message": "ponder"}))
+        .unwrap();
+    until(&shell, cx, "thinking", |cx| {
+        label(cx, row_face_id(&id)).as_deref() == Some("Thinking")
+    });
+    for _ in 0..4 {
+        settle(&shell, cx);
+    }
+    let before = reads(&shell, cx);
+
+    // It acts again: its face alone is busy, in its row and on its page, with no read.
+    std::fs::write(user.path("fake").join("thought"), "").unwrap();
+    until(&shell, cx, "busy", |cx| {
+        label(cx, row_face_id(&id)).as_deref() == Some("Busy")
+            && label(cx, page_face_id(&id)).as_deref() == Some("Busy")
+    });
+    settle(&shell, cx);
+    assert_eq!(reads(&shell, cx), before, "no read of the shell for a face");
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    until(&shell, cx, "awake after its turn", |cx| {
+        label(cx, row_face_id(&id)).as_deref() == Some("Awake")
+    });
+}
+
+#[gpui_kit::test]
 fn the_page_header_asks_while_a_question_of_its_bot_waits(cx: &mut TestAppContext) {
     let user = user();
     let id = made(&user, "Ada", "circle", "red", true);

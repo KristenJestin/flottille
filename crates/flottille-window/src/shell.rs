@@ -4658,9 +4658,9 @@ impl Shell {
                     .bots
                     .iter_mut()
                     .find(|bot| bot.id == face.bot && bot.machine == face.machine)
-                    && bot.expression != face.expression
+                    && bot.expression.as_deref() != Some(face.expression.as_str())
                 {
-                    bot.expression = face.expression;
+                    bot.expression = Some(face.expression);
                     self.sync_bots(window, cx);
                 }
             }
@@ -10208,6 +10208,7 @@ impl Render for BellList {
         let at = cx.background_executor().now();
         let (entries, more) = shown(&self.entries, self.earlier);
         self.list.sync(entries, at, cx.reduce_motion());
+        let questions = questions_of(&self.rows);
         let now = now_ms();
         let list = div()
             .id("bell-list")
@@ -10250,159 +10251,161 @@ impl Render for BellList {
                         header_shell.update(cx, |shell, _| shell.read_all()).ok();
                     }),
             );
-        let rows: Vec<AnyElement> = self
-            .list
-            .rows()
-            .map(|row| {
-                let content = match row.value {
-                    Entry::Group {
-                        session,
-                        title,
-                        project,
-                        unread,
-                        bot,
-                        ..
-                    } => {
-                        let key = session.as_deref().unwrap_or("flottille");
-                        let faded = fade(
-                            ElementId::Name(format!("bell-group-{key}-unread").into()),
-                            *unread > 0,
-                            HOVER,
-                            window,
-                            cx,
-                        );
-                        div()
-                            .id(bell_group_id(key))
-                            .px(space::SM)
-                            .pt(space::MD)
-                            .pb(space::XS)
-                            .flex()
-                            .items_baseline()
-                            .gap(space::SM)
-                            .min_w_0()
-                            .when_some(bot.as_ref(), |d, bot| {
-                                let picture = self.pictures.get(&bot.id).cloned();
-                                d.child(
-                                    div()
-                                        .id(ElementId::Name(
-                                            format!("bell-group-{key}-avatar").into(),
-                                        ))
-                                        .flex_none()
-                                        .self_center()
-                                        .child(crate::bots::avatar(bot, 14., picture, window, cx))
-                                        .test_support(),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(bell_group_title_id(key))
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.5))
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .text_color(mix(p.mute, p.text, faded))
-                                    .aria_label(SharedString::from(title.clone()))
-                                    .child(SharedString::from(title.clone()))
-                                    .test_support(),
-                            )
-                            .when(!project.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(11.))
-                                        .text_color(p.faint)
-                                        .child(SharedString::from(project.clone())),
-                                )
-                            })
-                            .test_support()
-                            .into_any_element()
-                    }
-                    Entry::Told(told) => {
-                        let shell = self.shell.clone();
-                        let session = told.session.clone();
-                        let key = told_key(&told.session);
-                        let unread = fade(
-                            ElementId::Name(format!("{key}-unread").into()),
-                            !told.read,
-                            HOVER,
-                            window,
-                            cx,
-                        );
-                        let ink = mix(p.faint, p.acc, unread);
-                        let words = told.newest.detail.clone();
-                        let below =
+        let rows: Vec<AnyElement> =
+            self.list
+                .rows()
+                .map(|row| {
+                    let content = match row.value {
+                        Entry::Group {
+                            session,
+                            title,
+                            project,
+                            unread,
+                            bot,
+                            ..
+                        } => {
+                            let key = session.as_deref().unwrap_or("flottille");
+                            let faded = fade(
+                                ElementId::Name(format!("bell-group-{key}-unread").into()),
+                                *unread > 0,
+                                HOVER,
+                                window,
+                                cx,
+                            );
                             div()
-                                .min_w_0()
+                                .id(bell_group_id(key))
+                                .px(space::SM)
+                                .pt(space::MD)
+                                .pb(space::XS)
                                 .flex()
-                                .flex_col()
-                                .when(!words.is_empty(), |d| {
+                                .items_baseline()
+                                .gap(space::SM)
+                                .min_w_0()
+                                .when_some(bot.as_ref(), |d, bot| {
+                                    let picture = self.pictures.get(&bot.id).cloned();
+                                    let waiting = questions.contains_key(&bot.id);
                                     d.child(
                                         div()
-                                            .id(ElementId::Name(format!("{key}-line").into()))
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .text_size(px(12.))
-                                            .text_color(p.mute)
-                                            .aria_label(SharedString::from(words.clone()))
-                                            .child(SharedString::from(words.clone()))
+                                            .id(ElementId::Name(
+                                                format!("bell-group-{key}-avatar").into(),
+                                            ))
+                                            .flex_none()
+                                            .self_center()
+                                            .child(crate::bots::avatar(
+                                                bot, 14., picture, waiting, window, cx,
+                                            ))
                                             .test_support(),
                                     )
-                                });
-                        let when = crate::model::ago(now, told.newest.at);
-                        ListRow::new(
-                            ElementId::Name(key.clone().into()),
-                            SharedString::from(told_label(told)),
-                        )
-                        .leading(
-                            icon(Icon::Text)
-                                .size(px(14.))
-                                .text_color(ink)
-                                .into_any_element(),
-                        )
-                        .below(below)
-                        .trailing(
-                            div()
-                                .id(ElementId::Name(format!("{key}-time").into()))
-                                .text_size(px(11.))
-                                .text_color(p.faint)
-                                .aria_label(SharedString::from(when.clone()))
-                                .child(SharedString::from(when))
-                                .test_support(),
-                        )
-                        .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
-                        .on_click(move |_, window, cx| {
-                            shell
-                                .update(cx, |shell, cx| shell.choose_told(&session, window, cx))
-                                .ok();
-                        })
-                        .into_any_element()
-                    }
-                    Entry::Row(BellRow { item, .. }) => {
-                        let shell = self.shell.clone();
-                        let key = item.key.clone();
-                        // Read or unread moves: the ink and the fill fade over `HOVER`.
-                        let unread = fade(
-                            ElementId::Name(format!("bell-{}-unread", item.key).into()),
-                            !item.read,
-                            HOVER,
-                            window,
-                            cx,
-                        );
-                        // Answered, its glyph gives way to a check: the two cross-fade.
-                        let done = fade(
-                            ElementId::Name(format!("bell-{}-resolved", item.key).into()),
-                            item.resolved,
-                            HOVER,
-                            window,
-                            cx,
-                        );
-                        let ink = mix(p.faint, p.acc, unread);
-                        let leading =
-                            div()
+                                })
+                                .child(
+                                    div()
+                                        .id(bell_group_title_id(key))
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(mix(p.mute, p.text, faded))
+                                        .aria_label(SharedString::from(title.clone()))
+                                        .child(SharedString::from(title.clone()))
+                                        .test_support(),
+                                )
+                                .when(!project.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(11.))
+                                            .text_color(p.faint)
+                                            .child(SharedString::from(project.clone())),
+                                    )
+                                })
+                                .test_support()
+                                .into_any_element()
+                        }
+                        Entry::Told(told) => {
+                            let shell = self.shell.clone();
+                            let session = told.session.clone();
+                            let key = told_key(&told.session);
+                            let unread = fade(
+                                ElementId::Name(format!("{key}-unread").into()),
+                                !told.read,
+                                HOVER,
+                                window,
+                                cx,
+                            );
+                            let ink = mix(p.faint, p.acc, unread);
+                            let words = told.newest.detail.clone();
+                            let below =
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .when(!words.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .id(ElementId::Name(format!("{key}-line").into()))
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .text_size(px(12.))
+                                                .text_color(p.mute)
+                                                .aria_label(SharedString::from(words.clone()))
+                                                .child(SharedString::from(words.clone()))
+                                                .test_support(),
+                                        )
+                                    });
+                            let when = crate::model::ago(now, told.newest.at);
+                            ListRow::new(
+                                ElementId::Name(key.clone().into()),
+                                SharedString::from(told_label(told)),
+                            )
+                            .leading(
+                                icon(Icon::Text)
+                                    .size(px(14.))
+                                    .text_color(ink)
+                                    .into_any_element(),
+                            )
+                            .below(below)
+                            .trailing(
+                                div()
+                                    .id(ElementId::Name(format!("{key}-time").into()))
+                                    .text_size(px(11.))
+                                    .text_color(p.faint)
+                                    .aria_label(SharedString::from(when.clone()))
+                                    .child(SharedString::from(when))
+                                    .test_support(),
+                            )
+                            .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
+                            .on_click(move |_, window, cx| {
+                                shell
+                                    .update(cx, |shell, cx| shell.choose_told(&session, window, cx))
+                                    .ok();
+                            })
+                            .into_any_element()
+                        }
+                        Entry::Row(BellRow { item, .. }) => {
+                            let shell = self.shell.clone();
+                            let key = item.key.clone();
+                            // Read or unread moves: the ink and the fill fade over `HOVER`.
+                            let unread = fade(
+                                ElementId::Name(format!("bell-{}-unread", item.key).into()),
+                                !item.read,
+                                HOVER,
+                                window,
+                                cx,
+                            );
+                            // Answered, its glyph gives way to a check: the two cross-fade.
+                            let done = fade(
+                                ElementId::Name(format!("bell-{}-resolved", item.key).into()),
+                                item.resolved,
+                                HOVER,
+                                window,
+                                cx,
+                            );
+                            let ink = mix(p.faint, p.acc, unread);
+                            let leading = div()
                                 .relative()
                                 .size(px(14.))
                                 .child(div().absolute().inset_0().opacity(1. - done).child(
@@ -10416,59 +10419,59 @@ impl Render for BellList {
                                         .child(icon(Icon::Check).size(px(14.)).text_color(ink)),
                                 )
                                 .into_any_element();
-                        let line = |id: ElementId, text: &str, ink| {
-                            div()
-                                .id(id)
+                            let line = |id: ElementId, text: &str, ink| {
+                                div()
+                                    .id(id)
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.))
+                                    .text_color(ink)
+                                    .aria_label(SharedString::from(text.to_owned()))
+                                    .child(SharedString::from(text.to_owned()))
+                                    .test_support()
+                            };
+                            let below = div()
                                 .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(12.))
-                                .text_color(ink)
-                                .aria_label(SharedString::from(text.to_owned()))
-                                .child(SharedString::from(text.to_owned()))
-                                .test_support()
-                        };
-                        let below = div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .when(!item.detail.is_empty(), |d| {
-                                d.child(line(bell_line_id(&item.key), &item.detail, p.mute))
-                            });
-                        let when = crate::model::ago(now, item.at);
-                        ListRow::new(
-                            ElementId::Name(format!("bell-{}", item.key).into()),
-                            SharedString::from(label_of(item)),
-                        )
-                        .leading(leading)
-                        .below(below)
-                        .trailing(
-                            div()
-                                .id(ElementId::Name(format!("bell-{}-time", item.key).into()))
-                                .text_size(px(11.))
-                                .text_color(p.faint)
-                                .aria_label(SharedString::from(when.clone()))
-                                .child(SharedString::from(when))
-                                .test_support(),
-                        )
-                        .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
-                        .on_click(move |_, window, cx| {
-                            shell
-                                .update(cx, |shell, cx| shell.choose(&key, window, cx))
-                                .ok();
-                        })
-                        .into_any_element()
-                    }
-                };
-                Item::new(
-                    ElementId::Name(format!("bell-item-{}", row.key).into()),
-                    row.placement,
-                    content,
-                )
-                .into_any_element()
-            })
-            .collect();
+                                .flex()
+                                .flex_col()
+                                .when(!item.detail.is_empty(), |d| {
+                                    d.child(line(bell_line_id(&item.key), &item.detail, p.mute))
+                                });
+                            let when = crate::model::ago(now, item.at);
+                            ListRow::new(
+                                ElementId::Name(format!("bell-{}", item.key).into()),
+                                SharedString::from(label_of(item)),
+                            )
+                            .leading(leading)
+                            .below(below)
+                            .trailing(
+                                div()
+                                    .id(ElementId::Name(format!("bell-{}-time", item.key).into()))
+                                    .text_size(px(11.))
+                                    .text_color(p.faint)
+                                    .aria_label(SharedString::from(when.clone()))
+                                    .child(SharedString::from(when))
+                                    .test_support(),
+                            )
+                            .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
+                            .on_click(move |_, window, cx| {
+                                shell
+                                    .update(cx, |shell, cx| shell.choose(&key, window, cx))
+                                    .ok();
+                            })
+                            .into_any_element()
+                        }
+                    };
+                    Item::new(
+                        ElementId::Name(format!("bell-item-{}", row.key).into()),
+                        row.placement,
+                        content,
+                    )
+                    .into_any_element()
+                })
+                .collect();
         let (on_shell, how_shell) = (self.shell.clone(), cx.entity().downgrade());
         let how = self.how_long;
         let dnd = crate::notification_settings::DoNotDisturb::block(
@@ -10888,12 +10891,13 @@ impl Shell {
                 bot.role = role.clone();
             }
         }
+        let waiting = self.bots_section.read(cx).all_waiting();
         let (pictures, homes) = (self.bot_pictures.clone(), self.snapshot.homes.clone());
         // Deferred: the switcher itself may be what opened the page that asks this.
         let switcher = self.switcher.clone();
         cx.defer(move |cx| {
             switcher.update(cx, |switcher, cx| {
-                switcher.set_bots(bots, pictures, homes, cx)
+                switcher.set_bots(bots, waiting, pictures, homes, cx)
             });
         });
     }

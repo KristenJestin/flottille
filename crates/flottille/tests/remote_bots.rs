@@ -528,15 +528,15 @@ fn a_machine_of_before_still_lists_the_bots_of_another_while_one_thinks() {
     eventually("thinking on the server", || {
         listed(&server, &id).is_some_and(|bot| bot["expression"] == "thinking")
     });
-    // Its list still comes while the bot thinks: its state, its face by its state alone.
+    // Its list still comes while the bot thinks: its state; no face said, which a client gives by
+    // its state and what its bell counts.
     eventually("the pc lists it working", || {
-        listed(&pc, &id).is_some_and(|bot| bot["state"] == "working" && bot["expression"] == "busy")
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "working" && bot["expression"].is_null())
     });
     std::fs::write(server.user.path("fake").join("thought"), "").unwrap();
     std::fs::write(server.user.path("fake").join("release"), "").unwrap();
     eventually("the pc lists it at rest again", || {
-        listed(&pc, &id)
-            .is_some_and(|bot| bot["state"] == "at_rest" && bot["expression"] == "awake")
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "at_rest" && bot["expression"].is_null())
     });
     // A bot made after it is listed too: the list was never refused.
     let made = server

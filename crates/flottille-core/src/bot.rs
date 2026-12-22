@@ -77,13 +77,14 @@ pub const FACE_EXPRESSIONS: [&str; 10] = [
 ];
 
 /// What a bot's face says, of [`FACE_EXPRESSIONS`], for its state ([`BotState::as_str`]), whether
-/// a question of its waits for the user, whether it streams a thought in its own turn and whether
-/// a session it launched works: awake at rest (a bot is always on, its face lives), busy while it
-/// works, in its turn or through a session it launched, thinking while its turn streams a thought,
-/// asking while its question waits, offline; loading while its state is not read. Its compaction
-/// is not seen. No state of a bot says asleep. The window draws it, the phone ports it (held to
-/// the face's fixture), and the daemon says it (`expression` of a bot, `bot.state`): one mapping
-/// for all.
+/// anything of its tree waits for the user (a question, a request held for them, a vault entry
+/// asked), whether its turn streams a thought and whether a session it launched works (its tree,
+/// on any machine): awake at rest (a bot is always on, its face lives), busy while it works, in
+/// its turn or through a session it launched, thinking while its turn streams a thought, asking
+/// while something waits for the user, offline; loading while its state is not read. Its
+/// compaction is not seen. No state of a bot says asleep. The daemon says it (`expression` of a
+/// bot, `bot.state`), the one answer every client shows; a window gives it by the state alone
+/// only for a bot of a machine of before, which says none.
 pub fn face_expression(
     state: &str,
     waiting: bool,

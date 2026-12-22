@@ -607,9 +607,9 @@ expression follows the bot's state:
 | The bot | Its face |
 |---|---|
 | at rest | awake |
-| working: in its turn, or at rest while a session it launched works | busy |
+| working: in its turn, or at rest while a session it launched works (its own agent or a sub-agent of it) | busy |
 | its turn streams a thought (`agent.thought`), until it acts again | thinking |
-| a question of its waits for the user | asking |
+| something of it waits for the user: a question, a request held for them, a vault entry asked, its turn over or not | asking |
 | offline | offline |
 | its state not read yet | loading |
 
@@ -624,9 +624,14 @@ face about once a second.
 The expression is one answer, the daemon's (`expression` of a bot, `bot.state`, by the mapping
 `flottille_core::bot::face_expression`): the window, its bell, the phone and `flottille bot face`
 show it and compute none. Another machine shows the one the bot's machine says, sent over the
-link in a message of its own (`faces`, `docs/remote.md`), which a machine of before refuses alone
-and then shows the face its state gives. A change of the face alone is said to the other machines
-by that message alone, and a window changes that face alone, with no read of the rest.
+link in a message of its own (`faces`, `docs/remote.md`), which a machine of before refuses alone:
+its bots are listed with no face, and a window gives theirs by their state and what its bell
+counts of them, as it did. Faces kept from a machine are forgotten each time it links again, so
+that one gone back to an older version shows no face of before; and when a machine goes off, the
+faces of the bots that lead sessions there are said again. A change of the face alone
+is said to the other machines by that message alone, and a window changes that face alone, with
+no read of the rest; a read begun before it does not undo it. Which sessions work is read only for
+a bot at rest that waits for nothing, once for all the bots.
 
 A bot is always on and at rest most of the time, so at rest its face is awake: its eyes open on
 the resting look, blinking calmly and glancing now and then, its head following (an expression of

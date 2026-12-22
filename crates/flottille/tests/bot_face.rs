@@ -20,7 +20,14 @@ fn user() -> User {
         {"when": "ponder", "do": [{"think": "Which file first?"}, {"hold": "thought"},
             {"say": "Reading the export."}, {"hold": "release"}, {"say": "Done."}]},
         {"when": "fifty", "do": fifty_steps()},
-        {"when": "Fix the login.", "do": [{"hold": "release"}, {"say": "Fixed."}]}
+        {"when": "Fix the login.", "do": [{"hold": "release"}, {"say": "Fixed."}]},
+        // A session that hands its work to a sub-agent and rests while it works.
+        {"when": "Fix the signup.", "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child", "title": "Tests",
+                "brief": "Run the signup tests."}}},
+            {"say": "Handed to a helper."}]},
+        {"when": "Run the signup tests.", "do": [{"hold": "release"},
+            {"mcp": {"tool": "report", "arguments": {"text": "Green."}}}, {"say": "Green."}]}
     ]}));
     user
 }
@@ -291,34 +298,105 @@ fn a_turn_that_thinks_and_acts_fifty_times_says_its_face_a_few_times() {
     );
 }
 
-#[test]
-fn a_bot_at_rest_while_a_session_it_launched_works_shows_busy() {
-    let user = user();
-    project(&user);
+/// The bot Ada with a face, in `mode`, once it answered: its id and its MCP session.
+fn face_bot_in(user: &User, mode: &str) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
             json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "teal"}},
-                "mode": "full"}),
+                "mode": mode}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
-    let mcp = talked_to(&user, &id);
-    let added = mcp.call(
-        "bot_task",
-        json!({"action": "add", "title": "Fix the login"}),
-    );
+    let mcp = talked_to(user, &id);
+    (id, mcp)
+}
+
+/// The bot's task `title`, which a launch serves: its number.
+fn task(mcp: &Mcp, title: &str) -> u64 {
+    let added = mcp.call("bot_task", json!({"action": "add", "title": title}));
     assert!(!added.error, "{}", added.text);
-    let task: u64 = added.text["Task ".len()..]
+    added.text["Task ".len()..]
         .split_whitespace()
         .next()
         .unwrap()
         .parse()
-        .unwrap();
-    let answer = mcp.call(
+        .unwrap()
+}
+
+/// The bot launches the session `title` that leads `brief`, for a task of its.
+fn launch(mcp: &Mcp, title: &str, brief: &str) -> common::mcp::Answer {
+    let task = task(mcp, title);
+    mcp.call(
         "agent_launch",
-        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
+        json!({"kind": "led", "task": task, "title": title, "brief": brief}),
+    )
+}
+
+#[test]
+fn a_bot_whose_request_waits_for_the_user_after_its_turn_shows_asking() {
+    let user = user();
+    project(&user);
+    let (id, mcp) = face_bot_in(&user, "ask");
+    assert_eq!(expression(&user, &id), "awake");
+
+    // In Ask, its launch is held for the user, its turn long over: asking.
+    let held = launch(&mcp, "Login", "Fix the login.");
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    eventually("asking while its request waits", || {
+        expression(&user, &id) == "asking"
+    });
+    assert_eq!(listed(&user, &id)["state"], "at_rest");
+
+    // Allowed: no longer asking, busy while the session it launched works.
+    let pending = user.call("approval.list", json!({})).unwrap()["requests"][0]["number"].clone();
+    user.call("approval.approve", json!({"number": pending}))
+        .unwrap();
+    eventually("busy once allowed, its session working", || {
+        expression(&user, &id) == "busy"
+    });
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("awake once its session rests", || {
+        expression(&user, &id) == "awake"
+    });
+}
+
+#[test]
+fn a_bot_whose_session_rests_while_its_sub_agent_works_shows_busy() {
+    let user = user();
+    project(&user);
+    let (id, mcp) = face_bot_in(&user, "full");
+    let answer = launch(&mcp, "Signup", "Fix the signup.");
+    assert!(!answer.error, "{}", answer.text);
+
+    // The session handed its work to a sub-agent (held until `release`) and rests: its tree
+    // works, the bot is busy.
+    let session_state = |user: &User| {
+        user.call("agent.list", json!({})).unwrap()["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["title"] == "Signup")
+            .map(|agent| agent["state"].as_str().unwrap_or_default().to_owned())
+    };
+    eventually(
+        "the session at rest, the bot busy for its sub-agent",
+        || session_state(&user).as_deref() == Some("idle") && expression(&user, &id) == "busy",
     );
+    assert_eq!(listed(&user, &id)["state"], "at_rest");
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("awake once its sub-agent is done", || {
+        expression(&user, &id) == "awake"
+    });
+}
+
+#[test]
+fn a_bot_at_rest_while_a_session_it_launched_works_shows_busy() {
+    let user = user();
+    project(&user);
+    let (id, mcp) = face_bot_in(&user, "full");
+    let answer = launch(&mcp, "Login", "Fix the login.");
     assert!(!answer.error, "{}", answer.text);
 
     // Its session works, the bot at rest: busy, as the daemon says it to every client.

@@ -70,7 +70,9 @@ pub struct Bot {
     /// `working`, `at_rest` or `offline`.
     pub state: String,
     /// What its face shows, as its daemon says it (`expression`): the one answer of every client.
-    pub expression: String,
+    /// `None` for a bot of a machine of before, which says none: its face is then given by its
+    /// state and what the bell counts of it ([`crate::bots::face_of`]).
+    pub expression: Option<String>,
     pub mode: String,
     /// Its scope (`docs/bots.md`, "Its scope"): `None` for all projects, else the projects it
     /// covers. A light list of another machine says none, read with `bot.show` when its settings
@@ -153,16 +155,7 @@ impl Bot {
             role: text("role").unwrap_or_default(),
             look,
             state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
-            // A daemon that says none: its state alone gives the face.
-            expression: text("expression").unwrap_or_else(|| {
-                flottille_core::bot::face_expression(
-                    value["state"].as_str().unwrap_or("at_rest"),
-                    false,
-                    false,
-                    false,
-                )
-                .to_owned()
-            }),
+            expression: text("expression"),
             mode: text("mode").unwrap_or_default(),
             scope: match &value["scope"] {
                 Value::String(all) if all == "all" => None,
@@ -2900,6 +2893,26 @@ mod tests {
         let mut bot = Bot::of(&json!({"id": "b1", "name": "Ada", "state": state})).unwrap();
         bot.machine = machine.map(str::to_owned);
         bot
+    }
+
+    #[test]
+    fn a_bot_of_a_machine_of_before_with_an_open_question_asks_as_the_bell_counts_it() {
+        use crate::bots::face_of;
+        use crate::face::Expression;
+        // Its machine says no face: its state gives it, and the bell's count makes it ask.
+        let before = bot_in("at_rest", Some("server"));
+        assert_eq!(before.expression, None);
+        assert_eq!(face_of(&before, true), Expression::Asking);
+        assert_eq!(face_of(&before, false), Expression::Awake);
+        assert_eq!(
+            face_of(&bot_in("working", Some("server")), false),
+            Expression::Busy
+        );
+        // A face its machine says is the one shown, whatever the bell counts.
+        let said = Bot::of(&json!({"id": "b1", "name": "Ada", "state": "at_rest",
+            "expression": "busy"}))
+        .unwrap();
+        assert_eq!(face_of(&said, false), Expression::Busy);
     }
 
     #[test]

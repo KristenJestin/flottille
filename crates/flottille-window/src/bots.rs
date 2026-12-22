@@ -4,7 +4,7 @@
 //! settings of a bot, from its page's "⋯" or its row's menu: role, mode, models,
 //! scope, look, Mark as default and Remove bot…. There is no Stop and no Start: a bot is always on.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_design_system::color::mix;
@@ -84,10 +84,21 @@ pub fn page_face_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-page-face-{id}").into())
 }
 
-/// What a bot's face shows: the expression its daemon says (`expression` of a bot), the one
-/// answer of every client; loading for a name the window does not know.
+/// The expression named `said`; loading for a name the window does not know.
 pub fn face_expression(said: &str) -> Expression {
     Expression::named(said).unwrap_or(Expression::Loading)
+}
+
+/// What a bot's face shows: the expression its daemon says (`expression` of a bot), the one
+/// answer of every client. A bot of a machine of before is said none: its state gives it, asking
+/// while the bell counts something of it waiting for the user (`waiting`).
+pub fn face_of(bot: &Bot, waiting: bool) -> Expression {
+    match &bot.expression {
+        Some(said) => face_expression(said),
+        None => face_expression(flottille_core::bot::face_expression(
+            &bot.state, waiting, false, false,
+        )),
+    }
 }
 
 /// The head named `name`, a squircle for a name it does not know.
@@ -110,11 +121,13 @@ pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
 
 /// The bot's face, when its look is one: `id` its element. Still, with its events, wherever it
 /// is (`docs/bots.md`, "Its face"); a view of its own, so that what it moves redraws it alone
-/// where GPUI can ([`Face::view`]). Its expression is the one its daemon says, wherever it is.
+/// where GPUI can ([`Face::view`]). Its expression is the one its daemon says, wherever it is
+/// ([`face_of`], `waiting` the bell's count for a bot of a machine of before).
 pub fn face(
     bot: &Bot,
     id: ElementId,
     size: FaceSize,
+    waiting: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -130,7 +143,7 @@ pub fn face(
         id,
         face_head(head),
         face_shade(colour),
-        face_expression(&bot.expression),
+        face_of(bot, waiting),
     )
     .size(size)
     .mouth(*mouth)
@@ -287,17 +300,17 @@ pub fn same_pictures(
 }
 
 /// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, still, at
-/// the avatar's size, in the expression its daemon says (asking while a request of the bot's
-/// waits for the user).
+/// the avatar's size, in the expression its daemon says ([`face_of`], `waiting` the bell's count).
 pub fn avatar(
     bot: &Bot,
     size: f32,
     picture: Option<Arc<gpui_kit::Image>>,
+    waiting: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let id = avatar_face_id(&bot.id);
-    if let Some(face) = face(bot, id, FaceSize::of_side(size), window, cx) {
+    if let Some(face) = face(bot, id, FaceSize::of_side(size), waiting, window, cx) {
         return face;
     }
     let p = palette(cx);
@@ -599,6 +612,15 @@ impl BotsSection {
         self.questions.get(id).copied().unwrap_or(0)
     }
 
+    /// The bots a request of which waits for the user.
+    pub fn all_waiting(&self) -> HashSet<String> {
+        self.questions
+            .iter()
+            .filter(|(_, waiting)| **waiting > 0)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// How many requests of each bot wait for the user.
     pub fn set_questions(&mut self, questions: HashMap<String, usize>, cx: &mut Context<Self>) {
         if self.questions != questions {
@@ -625,6 +647,7 @@ impl Render for BotsSection {
             let picture = self.pictures.get(&bot.id).cloned();
             let opens = self.shell.clone();
             let id = bot.id.clone();
+            let waiting = self.questions.get(&bot.id).copied().unwrap_or(0);
             let shown = self.shown.get(&bot.id).cloned();
             let status = shown
                 .as_ref()
@@ -644,8 +667,15 @@ impl Render for BotsSection {
                 cx,
             );
             // A face is drawn at the row's size, still: it only blinks, glances and changes.
-            let leading = face(&bot, row_face_id(&bot.id), FaceSize::Row, window, cx)
-                .unwrap_or_else(|| avatar(&bot, ROW_AVATAR, picture, window, cx));
+            let leading = face(
+                &bot,
+                row_face_id(&bot.id),
+                FaceSize::Row,
+                waiting > 0,
+                window,
+                cx,
+            )
+            .unwrap_or_else(|| avatar(&bot, ROW_AVATAR, picture, waiting > 0, window, cx));
             // 4 px inside the chosen fill, as the prototype's bot row: the row's own inset less
             // a step.
             let leading = div()
@@ -3183,13 +3213,21 @@ pub fn header(
     shell: WeakEntity<Shell>,
     bot: &Bot,
     picture: Option<Arc<gpui_kit::Image>>,
+    waiting: bool,
     status: &BotStatus,
     menu: Option<Entity<Menu>>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let name = SharedString::from(bot.name.clone());
-    let face = face(bot, page_face_id(&bot.id), FaceSize::Medium, window, cx);
+    let face = face(
+        bot,
+        page_face_id(&bot.id),
+        FaceSize::Medium,
+        waiting,
+        window,
+        cx,
+    );
     // A face's head is drawn inside its square with room around it for its moves: its frame
     // comes a step closer to the name, so that the head stands 12 px from it, as the prototype's
     // avatar does.
@@ -3197,7 +3235,7 @@ pub fn header(
         true => -space::XS,
         false => gpui_kit::Pixels::ZERO,
     };
-    let avatar = face.unwrap_or_else(|| avatar(bot, PAGE_AVATAR, picture, window, cx));
+    let avatar = face.unwrap_or_else(|| avatar(bot, PAGE_AVATAR, picture, waiting, window, cx));
     let fade = changed(&"bot-title".into(), &name, window, cx);
     let id = bot.id.clone();
     let settings = Button::icon(bot_settings_button_id(), Icon::Settings, "Settings").on_click(

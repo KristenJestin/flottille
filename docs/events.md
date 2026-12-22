@@ -665,7 +665,8 @@ one. `{"machine"}`: another machine's list of bots changed.
 
 `{"bot", "state", "expression"}`, and `machine` for a bot of another machine: `working`,
 `at_rest` or `offline`, and the expression its face shows (`docs/protocol.md`, "The bot
-methods"). Said when either changes: a question of the bot's that comes or is answered, a thought
+methods"). Said when either changes: something of the bot's that waits for the user (a question,
+a request held for them, a vault entry asked) that comes or is settled, a thought
 that starts or ends in its turn (held about a second, the last change winning), a session it
 launched that starts or stops working, changes the expression alone. A client that holds the bot
 in the same state changes its face alone. Its conversation's events are an agent's

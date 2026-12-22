@@ -8,7 +8,7 @@
 
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_design_system::fuzzy::{self, Match};
@@ -387,6 +387,8 @@ pub struct Switcher {
     corpus: Vec<Target>,
     /// The bots of every machine, a hidden one too, each with its role.
     bots: Vec<Bot>,
+    /// The bots a request of which waits for the user: their faces ask, as in the sidebar.
+    waiting: HashSet<String>,
     /// The bots' pictures, and the machines as the sidebar marks them, for the bots' rows.
     pictures: HashMap<String, Arc<gpui_kit::Image>>,
     homes: Vec<Home>,
@@ -446,6 +448,7 @@ impl Switcher {
             query: String::new(),
             corpus: Vec::new(),
             bots: Vec::new(),
+            waiting: HashSet::new(),
             pictures: HashMap::new(),
             homes: Vec::new(),
             visited: HashMap::new(),
@@ -552,15 +555,18 @@ impl Switcher {
     pub fn set_bots(
         &mut self,
         bots: Vec<Bot>,
+        waiting: HashSet<String>,
         pictures: HashMap<String, Arc<gpui_kit::Image>>,
         homes: Vec<Home>,
         cx: &mut Context<Self>,
     ) {
         if self.bots != bots
+            || self.waiting != waiting
             || !crate::bots::same_pictures(&self.pictures, &pictures)
             || self.homes != homes
         {
             self.bots = bots;
+            self.waiting = waiting;
             self.pictures = pictures;
             self.homes = homes;
             self.actions = actions(&self.projects, &self.features, &self.bots);
@@ -1061,9 +1067,12 @@ impl Render for Switcher {
                         let leading = match &found.bot {
                             Some(bot) => {
                                 let picture = self.pictures.get(&bot.id).cloned();
+                                let waiting = self.waiting.contains(&bot.id);
                                 div()
                                     .id(ElementId::Name(format!("switcher-bot-{}", bot.id).into()))
-                                    .child(crate::bots::avatar(bot, AVATAR, picture, window, cx))
+                                    .child(crate::bots::avatar(
+                                        bot, AVATAR, picture, waiting, window, cx,
+                                    ))
                                     .test_support()
                                     .into_any_element()
                             }

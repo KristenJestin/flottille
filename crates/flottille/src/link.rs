@@ -750,6 +750,12 @@ impl Remote {
             "remote.connected",
             json!({"name": name, "fingerprint": link.peer().fingerprint()}),
         );
+        // The faces it said before are its version's: a machine of before sends none again, and
+        // its bots are shown by their state; one of this version sends them again now.
+        if let Some(daemon) = self.daemon() {
+            let machine: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            forget_faces(&daemon, &machine);
+        }
         tokio::spawn(offer(
             link.clone(),
             self.offered.subscribe(),
@@ -1810,51 +1816,73 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
 /// What the face of each of this machine's bots shows, as its daemon says it (`bot.list`'s
 /// `expression`); `None` when the store cannot be read.
 pub(crate) fn faces_of(daemon: &Daemon) -> Option<flottille_link::FaceList> {
-    let bots = daemon.read(|store| store.bots()).ok()?;
+    daemon.read(|store| store.bots()).ok()?;
     Some(flottille_link::FaceList {
-        faces: bots
-            .iter()
-            .map(|bot| flottille_link::LightFace {
-                bot: bot.id.clone(),
-                expression: crate::bots::expression_of(daemon, &bot.id).to_owned(),
+        faces: crate::bots::faces(daemon)
+            .into_iter()
+            .map(|(bot, expression)| flottille_link::LightFace {
+                bot,
+                expression: expression.to_owned(),
             })
             .take(flottille_link::MOST_BOTS)
             .collect(),
     })
 }
 
-/// Whether a session the bot `bot` of this machine leads on another machine works, as that
-/// machine's lists last said it: one of its sessions `running`, whose pilot is the bot on this
-/// machine. A machine not linked says nothing of it.
-pub(crate) fn led_running_elsewhere(daemon: &Daemon, bot: &str) -> bool {
-    let Ok(remote) = remote_of(daemon) else {
-        return false;
-    };
-    let Some(this) = crate::across::own_name(daemon) else {
-        return false;
-    };
-    let peers = remote.peers().machines;
-    daemon
+/// Forgets the faces the machine `machine` (hexadecimal) said of its bots, when it said any.
+fn forget_faces(daemon: &Daemon, machine: &str) {
+    let kept = daemon
         .read(|store| store.machine_sessions())
         .unwrap_or_default()
         .into_iter()
-        .filter(|(machine, ..)| {
-            peers.iter().any(|peer| hex_of(&peer.key) == *machine) && remote.linked_now(machine)
-        })
-        .any(|(_, _, list, _)| {
-            let sessions: Vec<flottille_link::LightSession> =
-                serde_json::from_value(list["sessions"].clone()).unwrap_or_default();
-            let pilots: Vec<flottille_link::LightPilot> =
-                serde_json::from_value(list["pilots"].clone()).unwrap_or_default();
+        .find(|(kept, ..)| kept == machine);
+    if let Some((_, name, list, _)) = kept
+        && !list["faces"].is_null()
+    {
+        let _ = daemon.write(|store| {
+            store.keep_machine_part(machine, &name, "faces", &Value::Null, now())?;
+            Ok(((), None::<flottille_core::protocol::Event>))
+        });
+    }
+}
+
+/// The bots of this machine a session they lead on another machine works for, as that machine's
+/// lists last said it, read once for them all: one of its sessions `running` (its tree works, its
+/// own agent or a sub-agent), whose pilot is the bot on this machine. A machine not linked says
+/// nothing of it.
+pub(crate) fn led_running_elsewhere(daemon: &Daemon) -> HashSet<String> {
+    let Ok(remote) = remote_of(daemon) else {
+        return HashSet::new();
+    };
+    let Some(this) = crate::across::own_name(daemon) else {
+        return HashSet::new();
+    };
+    let peers = remote.peers().machines;
+    let mut working = HashSet::new();
+    for (machine, _, list, _) in daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default()
+    {
+        if !peers.iter().any(|peer| hex_of(&peer.key) == machine) || !remote.linked_now(&machine) {
+            continue;
+        }
+        let sessions: Vec<flottille_link::LightSession> =
+            serde_json::from_value(list["sessions"].clone()).unwrap_or_default();
+        let pilots: Vec<flottille_link::LightPilot> =
+            serde_json::from_value(list["pilots"].clone()).unwrap_or_default();
+        working.extend(
             pilots
-                .iter()
-                .filter(|pilot| pilot.machine == this && pilot.pilot == bot)
-                .any(|pilot| {
+                .into_iter()
+                .filter(|pilot| pilot.machine == this)
+                .filter(|pilot| {
                     sessions
                         .iter()
                         .any(|session| session.id == pilot.session && session.state == "running")
                 })
-        })
+                .map(|pilot| pilot.pilot),
+        );
+    }
+    working
 }
 
 /// The bots other machines listed, as `bot.list` shows them: each with its machine's name, and
@@ -1898,16 +1926,16 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
             } else {
                 "offline"
             };
-            // What its machine says its face shows; a machine of before says no face, and its
-            // state alone gives one.
-            let expression = faces
-                .iter()
-                .find(|face| face.bot == bot.id)
-                .map(|face| face.expression.as_str())
-                .filter(|_| linked)
-                .unwrap_or_else(|| {
-                    flottille_core::bot::face_expression(state, false, false, false)
-                });
+            // What its machine says its face shows; offline while it is off. A machine of before
+            // says none: a client gives its face by its state and what its bell counts of it.
+            let expression = match linked {
+                true => faces
+                    .iter()
+                    .find(|face| face.bot == bot.id)
+                    .map(|face| Value::from(face.expression.as_str()))
+                    .unwrap_or(Value::Null),
+                false => "offline".into(),
+            };
             bots.push(json!({
                 "id": bot.id,
                 "name": bot.name,
@@ -2514,6 +2542,8 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         crate::across::unlinked(&daemon, &machine, &name);
+        // A session a bot of this machine leads there says nothing any more: their faces.
+        crate::bots::say_states(&daemon);
     }
 }
 
