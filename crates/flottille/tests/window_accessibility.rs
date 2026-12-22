@@ -30,10 +30,10 @@ fn long_reply() -> String {
         .join("\n\n")
 }
 
-/// Taller than the page, but not than what the list draws beyond it.
-fn brief_reply() -> String {
-    (0..20)
-        .map(|n| format!("Line {n} of a short look."))
+/// Taller than the page.
+fn long_thought() -> String {
+    (0..80)
+        .map(|n| format!("Thought {n} of many."))
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -60,7 +60,7 @@ fn script() -> Value {
         {"when": "look at length", "do": [{"say": said}]},
         {"when": "a huge reply", "do": huge},
         {"when": "stream a report", "do": stream},
-        {"when": "look briefly", "do": [{"say": brief_reply()}]},
+        {"when": "think at length", "do": [{"think": long_thought()}, {"say": "Thought through."}]},
         {"when": "launch a helper", "do": [{"mcp": {"tool": "agent_launch",
             "arguments": {"kind": "child", "title": "Helper", "brief": "help me look"}}}]},
         {"when": "help me look", "do": [{"say": "Helped."}]},
@@ -667,22 +667,35 @@ fn a_message_of_another_session_is_read_whole_while_it_is_folded() {
 fn what_is_scrolled_out_of_sight_is_clicked_all_the_same() {
     let user = user();
     let id = session(&user, TITLE);
-    send(&user, &id, "read the file");
-    eventually("the first turn", || is_idle(&user, &id));
-    send(&user, &id, "look briefly");
+    send(&user, &id, "think at length");
+    eventually("the turn", || is_idle(&user, &id));
     let client = on_session(&user, TITLE);
-    client.until("the reply", |c| c.told().contains("Line 19 of"));
+    client.until("the group's line", |c| group_line(c).is_some());
+    client.click(Role::Button, &group_line(&client).unwrap().name);
+    let toggle = |c: &Client| {
+        let nodes = c.nodes();
+        nodes
+            .into_iter()
+            .find(|f| f.node.role() == Role::Button && f.name.starts_with("Thought"))
+    };
+    client.until("the thought", |c| toggle(c).is_some());
     client.settle();
-    let line = group_line(&client).expect("the line of the steps is drawn");
-    let bounds = line.node.bounds().unwrap();
+    client.ask(&toggle(&client).unwrap(), Asked::Click, None);
+    // Taller than the page, it is read from its end: the line that folds it is far above.
+    if client.try_find(Role::Button, "Back to the end").is_some() {
+        client.click(Role::Button, "Back to the end");
+        client.settle();
+    }
+    let above = toggle(&client).expect("the line of the thought in view");
+    assert_eq!(above.node.is_expanded(), Some(true));
+    let bounds = above.node.bounds().unwrap();
     assert!(bounds.y1 < 40., "it is above the conversation: {bounds:?}");
-    client.ask(&line, Asked::Click, None);
-    let line = client
-        .nodes()
-        .into_iter()
-        .find(|f| f.node.role() == Role::Button && f.name == line.name)
-        .expect("the line");
-    assert_eq!(line.node.is_expanded(), Some(true), "it unfolded");
+    client.ask(&above, Asked::Click, None);
+    assert_eq!(
+        toggle(&client).unwrap().node.is_expanded(),
+        Some(false),
+        "it folded"
+    );
 }
 
 /// The cost of a very large reply: it is copied for the one node that tells it.

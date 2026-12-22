@@ -457,7 +457,7 @@ keyboard, which would take the user's focus, a message is sent with the command 
 (`flottille agent send`, `flottille bot send`) and its answer read in the window. That is for an
 agent run outside Flottille: one of Flottille's is refused `flottille` in every mode, and writes
 to another session with its own tools. A
-conversation's list draws only what is near the view: older messages are told once they are
+conversation's list draws only what is in view: older messages are told once they are
 scrolled to.
 
 ## Pitfalls

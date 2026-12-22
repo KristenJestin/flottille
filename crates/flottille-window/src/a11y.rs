@@ -74,7 +74,7 @@ impl<E: StatefulInteractiveElement> Told for E {}
 pub(crate) type LastTold = Rc<Cell<Option<(usize, usize)>>>;
 
 /// A piece of a message of the conversation: an article named by its author, whose text is the
-/// whole message's. A long reply is several items of the list, which draws those near the view
+/// whole message's. A long reply is several items of the list, which draws those in view
 /// alone: the first one drawn is the article, and those after it say no more than what they hold
 /// (a copy button). `row` and `piece` tell the message and its piece from the others, and `text`
 /// copies the message for the one piece that tells it.
