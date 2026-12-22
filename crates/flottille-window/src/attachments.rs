@@ -1503,6 +1503,8 @@ impl Attachments {
                     );
                     let thumb = thumb
                         .track_focus(&focus)
+                        // The hand is a picture's: a file's tile opens nothing.
+                        .when(matches!(tile, Tile::Picture(_)), |d| d.cursor_pointer())
                         // A press leaves the focus in the field: only the keys bring it here.
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_key_down(cx.listener(
