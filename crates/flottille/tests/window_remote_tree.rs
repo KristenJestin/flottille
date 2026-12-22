@@ -3168,17 +3168,28 @@ fn a_bot_s_task_opens_its_session_on_another_machine_from_its_line_and_its_card(
     let session = answer.text[at + 7..at + 19].to_owned();
     let row = elsewhere_id("server", &session);
     let (shell, cx) = window(&pc, cx);
+    // Its line is in the Tasks section of the bot's rail, folded at first (#2124).
+    until(&shell, cx, "the bot's rail", |cx| {
+        present(cx, flottille_window::bot_tasks::TASKS_HEADING.into())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(flottille_window::bot_tasks::TASKS_HEADING, cx));
     until(&shell, cx, "the bot's task", |cx| {
         present(cx, task_line_id(task))
     });
     settle(&shell, cx);
 
-    // From its line in the list.
+    // From its line in the rail.
     cx.update(|window, cx| window.click(task_line_id(task), cx));
     until(&shell, cx, "its session under it", |cx| {
         present(cx, task_session_id(task, &session))
     });
     settle(&shell, cx);
+    // Its row says the machine it runs on, under its title.
+    let facts =
+        gpui_kit::ElementId::NamedChild(Arc::new(task_session_id(task, &session)), "facts".into());
+    let said = label(cx, facts).unwrap_or_default();
+    assert!(said.contains("on server"), "{said}");
     cx.update(|window, cx| window.click(task_session_id(task, &session), cx));
     until(&shell, cx, "its page on server", |cx| {
         shell.read_with(cx, |s, _| {
@@ -3198,4 +3209,114 @@ fn a_bot_s_task_opens_its_session_on_another_machine_from_its_line_and_its_card(
             s.selected() == Some(&Selection::Session(row.clone()))
         })
     });
+}
+
+#[gpui_kit::test]
+fn a_bot_s_agent_on_another_machine_is_in_its_rail(cx: &mut TestAppContext) {
+    let server = runner();
+    server.fake_script(json!({"turns": [
+        {"when": "Read the logs of the deploy", "times": 1, "do": [{"hold": "release"}]}
+    ]}));
+    let (_hub, pc, _server) = pc_and_server_as(server);
+    let (_, mcp) = bot_on(&pc);
+    let (shell, cx) = window(&pc, cx);
+    let toggle = flottille_window::bots::rail_toggle_id();
+    let counts = flottille_window::bots::rail_toggle_counts_id();
+    until(&shell, cx, "the bot's rail", |cx| {
+        present(cx, toggle.clone())
+    });
+    settle(&shell, cx);
+    // The rail closed: its count still follows the server's news.
+    cx.update(|window, cx| window.click(toggle.clone(), cx));
+    settle(&shell, cx);
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "machine": "server", "project": "app",
+            "title": "Read the server's logs", "brief": "Read the logs of the deploy."}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    until(&shell, cx, "its agent counted, the rail closed", |cx| {
+        label(cx, counts.clone()).as_deref() == Some("No task · 1 agent")
+    });
+    // Open, its row is in the bot's own list, the row of one of this machine: its whole title,
+    // its "⋯" (#2124). Machines are one.
+    cx.update(|window, cx| window.click(toggle.clone(), cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(flottille_window::bot_tasks::AGENTS_HEADING, cx));
+    settle(&shell, cx);
+    let key = cx.update(|_, cx| {
+        cx.try_global::<flottille_window::model::RemoteAgents>()
+            .and_then(|found| found.0.first().map(|agent| agent.key.clone()))
+            .expect("its launch is known")
+    });
+    until(&shell, cx, "its row in the rail", |cx| {
+        label(
+            cx,
+            gpui_kit::ElementId::Name(format!("rail-name-{key}").into()),
+        )
+        .as_deref()
+            == Some("Read the server's logs")
+    });
+    assert!(present(
+        cx,
+        gpui_kit::ElementId::Name(format!("rail-agent-more-{key}").into())
+    ));
+    // Its "⋯" stops it there, as one of this machine is stopped here: the count follows.
+    cx.update(|window, cx| {
+        window.click(
+            gpui_kit::ElementId::Name(format!("rail-agent-more-{key}-button").into()),
+            cx,
+        )
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| {
+        window.click(
+            gpui_kit::ElementId::Name(format!("rail-agent-menu-{key}-stop").into()),
+            cx,
+        )
+    });
+    until(&shell, cx, "its agent gone from the count", |cx| {
+        label(cx, counts.clone()).as_deref() == Some("No task")
+    });
+    settle(&shell, cx);
+    assert!(present(cx, "rail-agents-none".into()));
+}
+
+#[gpui_kit::test]
+fn a_bot_of_another_machine_has_its_rail(cx: &mut TestAppContext) {
+    use flottille_window::bot_tasks::{TASKS_HEADING, task_line_id};
+    let (_hub, pc, server) = pc_and_server();
+    let (bot, mcp) = bot_on(&server);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Tidy the logs"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (shell, cx) = window(&pc, cx);
+    until(&shell, cx, "the server's bot", |cx| {
+        shell.read_with(cx, |shell, _| {
+            shell
+                .snapshot()
+                .bots
+                .iter()
+                .any(|b| b.id == bot && b.machine.as_deref() == Some("server"))
+        })
+    });
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&bot, window, cx));
+    until(&shell, cx, "its rail's tasks counted", |cx| {
+        label(cx, format!("{TASKS_HEADING}-count").into()).as_deref() == Some("1")
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(TASKS_HEADING, cx));
+    until(&shell, cx, "its task", |cx| present(cx, task_line_id(task)));
+    assert_eq!(
+        label(cx, task_line_id(task)).as_deref(),
+        Some("Tidy the logs · To do")
+    );
 }

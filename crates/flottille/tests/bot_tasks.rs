@@ -976,6 +976,19 @@ fn a_task_with_two_tickets_and_two_watches() {
         .collect();
     assert!(named.iter().any(|named| named.contains("#5")), "{named:?}");
     assert!(named.iter().any(|named| named.contains("#12")), "{named:?}");
+    // Each says what it follows, which the window opens (#2124).
+    let mut items: Vec<(&str, &str, &str)> = watches
+        .iter()
+        .map(|watch| {
+            (
+                watch["project"].as_str().unwrap(),
+                watch["kind"].as_str().unwrap(),
+                watch["key"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    items.sort();
+    assert_eq!(items, [("app", "pull", "#12"), ("app", "ticket", "#5")]);
     // Each is the bot's, labelled with its task.
     let kept = watches_of(&user, &bot);
     assert_eq!(kept.len(), 2);

@@ -204,7 +204,8 @@ fn the_default_bot_opens_at_start(cx: &mut TestAppContext) {
         label(cx, "bot-title").as_deref() == Some("Ada")
     });
     assert!(present(cx, "bot-header"));
-    assert!(!present(cx, "session-rail"));
+    // The session's rail, its tasks and its agents (#2124).
+    assert!(present(cx, "session-rail"));
 }
 
 #[gpui_kit::test]
@@ -219,7 +220,6 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
     let entries: Vec<Option<String>> = [
         "bot-menu-settings-label",
         "bot-menu-notebook-label",
-        "bot-menu-tasks-label",
         "bot-menu-routines-label",
         "bot-menu-memory-label",
         "bot-menu-default-label",
@@ -234,7 +234,6 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
         [
             Some("Settings…".to_owned()),
             Some("Notebook".to_owned()),
-            Some("Tasks".to_owned()),
             Some("Routines (0)".to_owned()),
             Some("Memory".to_owned()),
             Some("Mark as default".to_owned()),

@@ -2111,26 +2111,28 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
 - **The bot's page** is the session page with the bot's header (its avatar, its name and
-  its machine's mark, whose badge says the machine is off, #2101; no mode, no tree), the light list of its open tasks above the messages (nothing when
-  there is none; a tap on a task unfolds its sessions, each opening its page on its machine; a task
-  that has not moved says `stuck for 4 days` under its line, as the window's does), its
+  its machine's mark, whose badge says the machine is off, #2101; no mode, no tree; its rail's button, `Show the rail: 2 tasks
+  · 1 agent`), its rail as a sheet from that button (#2124, `docs/bots.md`, "Its rail": Tasks then
+  Agents, each folded under its heading and its count; a task's line says its state's mark, its
+  title, its ticket and pull request and its state, `Stuck 4 days` as the window's, and a tap
+  unfolds its sessions, each opening its page on its machine; its agents that run, by the name the
+  bot gave each), nothing of its tasks above the messages, its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
   tasks are read), its ask cards answered in place, and the composer, which sends with `bot.send`.
   Its work (#2087) is drawn only while its **Show its work** is on, as on the window: what it told,
   the user's messages, its cards and Flottille's lines stay; a request stays where it came.
 - **Its ⋯** (#2068), the window's bot menu, for a controller: **Settings…** (its name, role, scope,
   mode, tasks' days and compaction changed, its look, models and machine read), **Notebook** (read
-  only), **Tasks** (its history: done with the proof, dropped with why, from the tasks its page
-  read), **Memory** (its own entries, each removed after a confirmation), **Show its work** (a
+  only), **Memory** (its own entries, each removed after a confirmation), **Show its work** (a
   switch, `bot.set`; its work unfolds and fades in, folds away and fades out, the lines around it
   sliding), **Mark as default** and **Remove bot…** (the one confirmation, then the page
   gives way). A viewer has no ⋯.
 - **Notifications**: a bot's question is a `question` notice naming the bot's id as its session,
   by its kind and ids only, as the gate's requests are; a tap opens the bot's page.
 - **Motion**: a bot's row comes and goes with `animateItem`, its state's words and its mark
-  cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the task list unfolds with
-  its first task and folds away with its last, a task's line unfolds and fades in, folds away when
-  done or dropped, its title and state cross-fade, its chevron turns and its sessions unfold
+  cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the rail's sheet rises and
+  falls, its sections unfold and fold under their headings, a task's line unfolds and fades in,
+  folds away when done or dropped, its mark turns to the spinner while it is in progress, its title and state cross-fade, its chevron turns and its sessions unfold
   (`PANEL`, `ENTER`); a session attached to a task unfolds and fades in under its line and on its
   card, and folds away when it leaves; a card's changed lines cross-fade, its skeleton fades into
   its words and its proof or reason unfolds; a picture fades in over the avatar's colour; another
@@ -2141,8 +2143,8 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   expression is a still and a change jumps. The ⋯ fades and grows in from its corner and goes the
   same way (`PANEL`), its entries' fill and ink fade as they are pressed (`HOVER`), its switch moves
   (`PANEL`); its sheets rise and fall (`PANEL`), their read words cross-fade in over the loading
-  line (`HOVER`), a removed memory entry folds away, a refusal unfolds; a task's `stuck for` line
-  unfolds and folds away, its count cross-fading. The task words are
+  line (`HOVER`), a removed memory entry folds away, a refusal unfolds; a task's `Stuck 4 days`
+  cross-fades with its count. The task words are
   `flottille_protocol::words`, the window's own.
 
 ## Notifications

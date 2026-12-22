@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use flottille_window::Shell;
-use flottille_window::bot_tasks::history_entry_id;
 use flottille_window::bots::{
     bot_memory_entry_id, bot_menu_id, bot_notebook_entry_id, bot_remove_entry_id,
     bot_settings_entry_id, new_bot_id,
@@ -360,21 +359,6 @@ fn the_keys_are_back_after_an_entry_is_saved_in_a_bots_memory(cx: &mut TestAppCo
     assert!(dialog(cx, "bot-memory"));
     escape(&shell, cx);
     the_keys_are_back(&shell, &field, "bot-memory", cx);
-}
-
-#[gpui_kit::test]
-fn the_keys_are_back_after_a_bots_task_history_closed_by_escape(cx: &mut TestAppContext) {
-    closed_by_escape(history_entry_id(), "bot-task-history", cx);
-}
-
-#[gpui_kit::test]
-fn the_keys_are_back_after_a_bots_task_history_closed_by_its_button(cx: &mut TestAppContext) {
-    closed_by_its_button(
-        history_entry_id(),
-        "bot-task-history",
-        "bot-task-history-close",
-        cx,
-    );
 }
 
 #[gpui_kit::test]

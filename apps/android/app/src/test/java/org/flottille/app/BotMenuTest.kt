@@ -110,7 +110,6 @@ class BotMenuTest {
         val entries = listOf(
             "settings" to "Settings…",
             "notebook" to "Notebook",
-            "tasks" to "Tasks",
             "memory" to "Memory",
             "work" to "Show its work",
             "default" to "Mark as default",
@@ -204,21 +203,6 @@ class BotMenuTest {
     }
 
     @Test
-    fun tasks_shows_the_bot_s_task_history() {
-        val done = Task(1, "Ship the export", "done", "Done", open = false, proof = "#7")
-        val dropped = Task(2, "Old idea", "dropped", "Dropped", open = false, reason = "a duplicate")
-        val open = Task(3, "Fix the login", "in_progress", "In progress", open = true)
-        start(phone(tasks = listOf(open, done, dropped)))
-        choose("tasks")
-        rule.onNodeWithTag("bot-task-history").assertIsDisplayed()
-        rule.onNodeWithText("Ada's tasks").assertIsDisplayed()
-        rule.onNodeWithTag("bot-history:1").assertTextContains("Done: #7", substring = true)
-        rule.onNodeWithTag("bot-history:2").assertTextContains("Dropped: a duplicate", substring = true)
-        // An open task is at the top of the conversation, not in its history.
-        rule.onNodeWithTag("bot-history:3").assertDoesNotExist()
-    }
-
-    @Test
     fun memory_lists_the_bot_s_own_memory_and_removes_an_entry() {
         val phone = phone()
         phone.memories["b1"] = listOf(
@@ -288,13 +272,17 @@ class BotMenuTest {
     }
 
     @Test
-    fun a_stale_task_s_line_says_stuck_for_4_days() {
+    fun a_stale_task_s_line_in_the_rail_says_stuck_for_4_days() {
         val stale = Task(1, "Ship the export", "in_progress", "In progress", open = true, stuckDays = 4)
         val moving = Task(2, "Fix the login", "to_do", "To do", open = true)
         val one = Task(3, "Tidy the docs", "to_do", "To do", open = true, stuckDays = 1)
         start(phone(tasks = listOf(stale, moving, one)))
-        rule.onNodeWithTag("task-stuck:1", useUnmergedTree = true).assertTextContains("stuck for 4 days")
-        rule.onNodeWithTag("task-stuck:2", useUnmergedTree = true).assertDoesNotExist()
-        rule.onNodeWithTag("task-stuck:3", useUnmergedTree = true).assertTextContains("stuck for 1 day")
+        rule.onNodeWithTag("open-rail").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("rail-tasks").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-state:1", useUnmergedTree = true).assertTextContains("Stuck 4 days")
+        rule.onNodeWithTag("task-state:2", useUnmergedTree = true).assertTextContains("To do")
+        rule.onNodeWithTag("task-state:3", useUnmergedTree = true).assertTextContains("Stuck 1 day")
     }
 }

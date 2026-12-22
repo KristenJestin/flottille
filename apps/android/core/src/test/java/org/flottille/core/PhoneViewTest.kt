@@ -210,7 +210,7 @@ class PhoneViewTest {
                     org.flottille.core.ffi.Entry(seq = 5uL, kind = "delivery", text = "Done.", images = emptyList(), link = "", delivery = "report", summary = "Report from docs-pass", files = emptyList(), task = 0uL, work = false),
                 ),
                 children = listOf(
-                    org.flottille.core.ffi.ChildView(agent = "c1", title = "Check", doing = "running", role = "worker", depth = 1u),
+                    org.flottille.core.ffi.ChildView(agent = "c1", title = "Check", doing = "running", role = "worker", depth = 1u, led = false, parent = "b1"),
                 ),
                 runs = listOf(org.flottille.core.ffi.RunView(run = "r1", line = "pnpm dev", url = "http://localhost:5173/")),
                 bot = false, tasks = emptyList(), tasksRead = false,
@@ -248,7 +248,7 @@ class PhoneViewTest {
         assertEquals(Entry(3, "user", "look [Image 1: shot.png]", listOf("shot.png")), page.entries.first())
         assertEquals(Entry(4, "link", "The app", emptyList(), "http://localhost:5173/"), page.entries[1])
         assertEquals(Entry(5, "delivery", "Done.", delivery = "report", summary = "Report from docs-pass", files = emptyList()), page.entries.last())
-        assertEquals(Child("c1", "Check", "running", "worker", 1), page.children.single())
+        assertEquals(Child("c1", "Check", "running", "worker", 1, parent = "b1"), page.children.single())
         assertEquals(
             Request(
                 "server", 4, "c1", "connections", "action", "rm -rf build", true, "The judge asks you: x", "It deletes.",
@@ -305,7 +305,8 @@ class PhoneViewTest {
                         sessions = listOf(
                             org.flottille.core.ffi.TaskSessionView(machine = "server", agent = "s1", title = "Export", state = "working", facts = "working"),
                         ),
-                        line = "Sessions · 1 launched · 1 running", pull = "", ticket = "", proof = "", reason = "",
+                        line = "Sessions · 1 launched · 1 running", tickets = listOf("ABC-12"), pulls = listOf("#7"),
+                        watches = listOf("ticket ABC-12 of api"), proof = "", reason = "",
                         stuckDays = 4uL,
                     ),
                 ),
@@ -330,6 +331,7 @@ class PhoneViewTest {
             Task(
                 3, "Add the export", "in_progress", "In progress", true,
                 listOf(TaskSession("server", "s1", "Export", "working", "working")), "Sessions · 1 launched · 1 running",
+                tickets = listOf("ABC-12"), pulls = listOf("#7"), watches = listOf("ticket ABC-12 of api"),
                 stuckDays = 4,
             ),
             page.tasks.single(),

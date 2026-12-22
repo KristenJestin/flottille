@@ -515,6 +515,9 @@ pub struct ProjectItems {
     /// The last read asked (`items.list` or `items.show`), and the `items.list` last applied.
     asked: u64,
     listed_at: u64,
+    /// An item asked from elsewhere (a bot's task, a memory's source) before the list was read:
+    /// its kind's word (`pull`, `ticket`) and its number or key; opened once it is listed.
+    wanted: Option<(String, String)>,
     lists_asked: usize,
     /// An event came: what it changed is read again once they go quiet.
     stale_list: bool,
@@ -556,6 +559,7 @@ impl ProjectItems {
             write_spec,
             asked: 0,
             listed_at: 0,
+            wanted: None,
             lists_asked: 0,
             stale_list: false,
             stale_detail: false,
@@ -691,7 +695,40 @@ impl ProjectItems {
             }
         }
         self.read = Some(read);
+        self.open_wanted(cx);
         cx.notify();
+    }
+
+    /// Opens the detail of the pull request or the ticket `key` (`#212`, `api#212`, `ABC-41`), of
+    /// the kind `word`, now when its list holds it, else once it is read.
+    pub fn open_when_listed(&mut self, word: &str, key: &str, cx: &mut Context<Self>) {
+        self.wanted = Some((word.to_owned(), key.to_owned()));
+        self.open_wanted(cx);
+    }
+
+    fn open_wanted(&mut self, cx: &mut Context<Self>) {
+        let Some((word, key)) = self.wanted.clone() else {
+            return;
+        };
+        let number = key.rsplit('#').next().unwrap_or(&key).to_owned();
+        // Among all that was read, whatever the filters and the search hide: the user asked for
+        // this one.
+        let found = match &self.read {
+            Some(Ok(read)) => read
+                .items
+                .iter()
+                .find(|row| row.kind == word && (row.key == number || row.label() == key))
+                .cloned(),
+            _ => None,
+        };
+        if let Some(row) = found {
+            self.open_detail(row, cx);
+        }
+    }
+
+    /// The item asked by `open_when_listed` is no longer waited for: the user went elsewhere.
+    pub fn forget_wanted(&mut self) {
+        self.wanted = None;
     }
 
     pub fn tab(&self) -> Kind {
@@ -704,6 +741,7 @@ impl ProjectItems {
     }
 
     pub fn choose(&mut self, tab: Kind, cx: &mut Context<Self>) {
+        self.wanted = None;
         self.tab = tab;
         self.specs_chosen = false;
         self.to_the_top();
@@ -747,6 +785,7 @@ impl ProjectItems {
 
     /// Chooses the Specs tab.
     pub fn choose_specs(&mut self, cx: &mut Context<Self>) {
+        self.wanted = None;
         self.specs_chosen = true;
         cx.notify();
     }
@@ -884,6 +923,7 @@ impl ProjectItems {
 
     /// Opens the detail of `row`, and asks the daemon for the rest of it.
     pub fn open_detail(&mut self, row: ItemRow, cx: &mut Context<Self>) {
+        self.wanted = None;
         self.detail = Some(Detail {
             row,
             full: None,
@@ -924,6 +964,7 @@ impl ProjectItems {
     }
 
     pub fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.wanted = None;
         self.detail_open = false;
         cx.notify();
     }

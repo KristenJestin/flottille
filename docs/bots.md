@@ -385,7 +385,7 @@ said was running counts from that session's last known turn, as an ended one doe
   concrete next step, or drop it with its reason`. It must act: carry it on, or drop it with its
   reason.
 - **If it still does not move**, the bot is woken again at each period (`… for 6 days`), and the
-  task's line says `stuck for 6 days`: the days it had not moved at the last wake
+  task's line in the rail says `Stuck 6 days`: the days it had not moved at the last wake
   (`stuck_days`, `bot.tasks`), told to the window with the wake. Any movement starts the count
   again and clears the words.
 - **A task waiting for you** waits on the bot's `ask`, which the reminders of what is unanswered
@@ -808,7 +808,7 @@ what waits for it waits there; it comes back by itself with its machine.
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
 - **Its page is its conversation**: the header says its avatar at 40 px, its name (and the mark
-  of its machine when it is another), then a Settings button and its "⋯"; the
+  of its machine when it is another), then its rail's toggle, a Settings button and its "⋯"; the
   messages; the composer, whose placeholder is `Write to Ada…`. Before anything is said, the page
   says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
   them, and writes here when one lands or needs you.`), which folds away at the first message
@@ -818,6 +818,16 @@ what waits for it waits there; it comes back by itself with its machine.
   work (its steps, its own text, what woke it, the reports it reads, its messages to sessions,
   `↑ to «session»`) shows only with **Show its work**, its ⋯'s switch, remembered per bot; it
   unfolds and folds away at once.
+- **Its work in one line** (#2124), with Show its work off: between two of its messages, a stretch
+  of its work is one quiet line, `Worked 2 min · woken by «Fix the login», which failed ›` (how
+  long since what woke it, to what it told next, else to its last row of work, never the user's
+  message that comes later; `Worked a moment` under a second; what woke it: one of its agents or
+  a session it leads, a watch's event, its timer, another session's message, a routine, a task
+  that does not move), and a
+  click unfolds that stretch alone in place, its chevron turning, and folds it again. A line
+  stands where something woke it: its work answering the user's own message, cards between, has
+  none. With Show its work on, the lines fold away and
+  every stretch is there.
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
   one of its agents: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
@@ -833,8 +843,7 @@ what waits for it waits there; it comes back by itself with its machine.
 - **Its "⋯"** (and its row's menu): Settings… (name, role, mode, models, after how many days a task
   counts as not moving, scope, look, and the machine it
   runs on; its scope offers the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
-  nothing of it is on its page), Tasks (its task history: each task done with its proof, each
-  dropped with its reason, the latest first, read from its machine), `Routines (n)` (how many
+  nothing of it is on its page), `Routines (n)` (how many
   routines it owns: it opens the Routines of their project, showing its own with `Show all`; they
   stay in its settings too), Memory (its own memory, read
   from its machine: the list and actions of a project's Memory tab, its entries alone), Show its
@@ -851,24 +860,61 @@ what waits for it waits there; it comes back by itself with its machine.
   "Something else…". The bell gathers them with every other notification, grouped under the
   bot's avatar and name, and a click opens its page; its row's pulsing dot says it needs the
   user.
-- **Its tasks on its page**: above the messages, the light list of its open tasks, one line each
-  (its title, its state), its sessions folded under it (each with its state and its pull request,
-  a link to its page, its whole title wrapped); past 240 px it scrolls in its own frame, never over
-  the conversation; **nothing at all when there is none** (no empty state, no frame). A task
-  done or dropped leaves it; its card stays in the conversation. The task's card in the
+- **Its rail** (#2124): the session's rail, the same column at the right of its page, the same
+  look, the same drawer in a narrower window, a sheet on the phone; no other kind of panel. Its
+  header's toggle (`Hide the rail`, `Show the rail`), filled while the rail is open, closes and
+  opens it, its column easing to nothing and back, what it holds sliding and fading with it; while
+  it is closed (and in a narrower window while its drawer is), what it holds is said inside the
+  toggle (`2 tasks · 1 agent`, the words unfolding), and a click on them opens it. Closed, nothing
+  of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
+  (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
+  fails, open by default; until the window read it, the column is not drawn. In a narrower window
+  the toggle opens the drawer. Two sections, **everything folded at first**, each heading saying its
+  count (the maintainer: so that it does not take a mile):
+  - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
+    progress, what is to do (the oldest first among equals): its line says its state's mark (the
+    spinner while it is in progress, the pulsing dot while it waits for the user, a filled dot when
+    it does not move, a hollow one to do), its title, its tickets and pull requests (`ABC-12,
+    #409`) and its state in the prototype's small tinted pill, uppercase (`WAITING FOR YOU`, `STUCK 3
+    DAYS`, `IN PROGRESS` in blue, `TO DO`), a chevron; every mark in one box, so that every title
+    starts on one line. A ticket or a pull request is a link: its page when
+    known, else its detail in its project's lists, whatever their filters and search hide (a
+    colleague's merged pull request); one not read yet opens once its list is, unless the user
+    went elsewhere meanwhile. A click on the line unfolds under it its
+    sessions, each a row that opens its page on two lines as the prototype draws it (its short
+    title, then `{project} · {model} · {state} · on {machine} · {pull request}` on one line, never
+    starting with a separator, the model cut first, then a long project's name; its pull request a link; its mark on the right,
+    none at rest, both fading in and out; `No session yet.` when none) and
+    what it watches, an eye and its words, each a row that opens what it follows in its project's
+    lists. A task done or dropped leaves the rail, folding away: its card in the conversation is
+    its history. `No open task.` when none.
+  - **Agents**: its own agents (#2125), those it started on another machine included, never a
+    session it leads nor what is under one: each by the short name the bot gave it, wrapped whole,
+    then what it runs on and does, and its "⋯" (Open its conversation, Stop) on a right click and
+    as a button at the row's right end on hover and while it is open, whose click is its own; one
+    that ends leaves the list, folding away. **Machines are one**: one of another machine has the
+    same row (its machine's mark, `laptop · running`), its Stop sent to that machine as the page
+    sends one of this machine's. `No agent running.` while none runs. The same list gives the
+    count and the toggle's words.
+
+  A task's line unfolds and fades in, its title, its tickets and its state cross-fade, its sessions
+  fold and unfold under it, its order slides, a task done folds away.
+- **Its tasks' cards**: the task's card in the
   conversation says its title (wrapped on words at the card's width), its state,
-  `Sessions · 2 launched · 2 running` and `launched by Ada`, each session as a row that opens its
+  `Sessions · 2 launched · 1 running` (running counts the sessions that work now; none running is
+  not said, and a card with no session has no such line) and `launched by Ada`, each session as a
+  row that opens its
   page (its mark: a spinner while it works, a check once it ended, a dot while it waits for the
   user, a cross when it failed; its title, then `{project} · {model}`; on the right its pull
   request as a link that opens it in the default browser, else its ticket, and the pill
   `COMPLETED`, `FAILED` or `NEEDS YOU`, else its state in words), a row for each of its tickets
   (`Ticket ABC-12`), its pull requests (`Pull request #7`, a link when its page is known) and its
   watches (`Watching ticket #5: commented`), each unfolding as it comes and folding away as it
-  leaves, its proof or its reason; it updates in place; until the task is read, its state and its count are skeletons. A task's line unfolds
-  and fades in, its title and its state cross-fade, its sessions fold and unfold
-  under it, a task that has not moved says `stuck for 6 days` under its title in the quiet ink
-  (the words unfold, cross-fade as the count changes and fold away when it moves), a task done or dropped folds away; the list comes with its first task and leaves with
-  its last; the card's changed lines cross-fade.
+  leaves, its proof or its reason; it updates in place; until the task is read, its state and its
+  count are skeletons. The card's changed lines cross-fade. While its task is open its header says
+  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks unfold, the
+  rail scrolls to the task, unfolds it and rings its line. A task done or dropped is no longer in
+  the rail: a click on its card opens its last session.
 - **A bot another bot created** says it once, at the top of its conversation, in the quiet ink:
   `Created by Ada`; the line unfolds and fades in with the conversation, as every line of it does.
 - **Its page has no mode, model or compaction control**: they are its settings' business.

@@ -202,6 +202,15 @@ pub fn bot_row_menu_id(id: &str) -> String {
     format!("bot-row-menu-{id}")
 }
 
+/// The toggle of a bot's page's header that opens and closes its rail (#2124), and what it says
+/// the rail holds while it is closed (`2 tasks · 1 agent`).
+pub fn rail_toggle_id() -> ElementId {
+    "bot-rail-toggle".into()
+}
+pub fn rail_toggle_counts_id() -> ElementId {
+    "bot-rail-toggle-counts".into()
+}
+
 pub fn bot_state_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-state-{id}").into())
 }
@@ -276,8 +285,6 @@ pub enum Then {
     Projects(Box<Bot>),
     /// `bot.notebook` of this bot on its machine, read to show it.
     Notebook(String),
-    /// `bot.tasks` of this bot on its machine, read to show its task history.
-    Tasks(String),
     /// `routine.list` of the bot's machine, read for the routines its settings list.
     Routines(String),
     /// `routine.list` of the bot's machine, read for how many routines it owns, which its menus
@@ -3299,8 +3306,8 @@ impl Render for BotMemory {
 }
 
 /// The menu of a bot: its page's ⋯ (`row` false) or its row's, which a right click opens (`row`
-/// true), the same entries from this one code: its settings, its notebook (read only), its task
-/// history, its routines (`routines` of them, which open the Routines showing its own), its
+/// true), the same entries from this one code: its settings, its notebook (read only), its
+/// routines (`routines` of them, which open the Routines showing its own), its
 /// memory, Show its work (`show_work`), Mark as default, and Remove bot… as the danger entry,
 /// after a line; no Stop, no Start.
 pub fn menu(
@@ -3318,8 +3325,7 @@ pub fn menu(
     };
     let entry = |key: &str| ElementId::Name(format!("{prefix}-{key}").into());
     let (work, w) = (shell.clone(), bot.to_owned());
-    let (settings, notebook, tasks, owned, memory, default, hide, remove) = (
-        shell.clone(),
+    let (settings, notebook, owned, memory, default, hide, remove) = (
         shell.clone(),
         shell.clone(),
         shell.clone(),
@@ -3329,16 +3335,7 @@ pub fn menu(
         shell,
     );
     let id = |_: ()| bot.to_owned();
-    let (a, n, t, r, m, b, h, c) = (
-        id(()),
-        id(()),
-        id(()),
-        id(()),
-        id(()),
-        id(()),
-        id(()),
-        id(()),
-    );
+    let (a, n, r, m, b, h, c) = (id(()), id(()), id(()), id(()), id(()), id(()), id(()));
     cx.new(|cx| {
         let menu = Menu::new(ElementId::Name(prefix.clone().into()), "Bot actions", cx);
         let menu = match row {
@@ -3362,16 +3359,6 @@ pub fn menu(
             move |_, cx| {
                 notebook
                     .update(cx, |shell, cx| shell.open_bot_notebook(&n, cx))
-                    .ok();
-            },
-        )
-        .entry(
-            entry("tasks"),
-            crate::bot_tasks::HISTORY_ENTRY,
-            Some(Icon::Clock),
-            move |_, cx| {
-                tasks
-                    .update(cx, |shell, cx| shell.open_bot_tasks(&t, cx))
                     .ok();
             },
         )
@@ -3472,6 +3459,7 @@ pub fn header(
     waiting: bool,
     home: Option<&crate::model::Home>,
     menu: Option<Entity<Menu>>,
+    rail: Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -3556,6 +3544,7 @@ pub fn header(
                 .flex()
                 .items_center()
                 .gap(space::XS)
+                .children(rail)
                 .child(settings)
                 .when_some(menu, |d, menu| d.child(menu)),
         )

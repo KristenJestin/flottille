@@ -43,7 +43,7 @@ import org.robolectric.annotation.Config
 /**
  * The bots on the phone (#1969, `docs/remote.md`, "The Android app"; `docs/bots.md`): the Bots
  * section heading Sessions, the app opening on the default bot's page, its conversation with its
- * light task list, its task cards and its ask cards. One test for each scenario of the issue.
+ * task cards and its ask cards, its open tasks in its rail. One test for each scenario of the issue.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", application = android.app.Application::class)
@@ -277,15 +277,18 @@ class BotsTest {
     }
 
     @Test
-    fun a_task_added_by_the_bot_appears_in_the_light_list_its_sessions_folded_under_it() {
+    fun a_task_added_by_the_bot_appears_in_its_rail_its_sessions_folded_under_it() {
         val phone = phone()
         start(phone)
-        // No task: no list, no frame.
+        // Nothing above the conversation: the rail is a sheet from the header.
         rule.onNodeWithTag("bot-tasks").assertDoesNotExist()
 
         phone.state.value = phone.state.value.copy(conversation = adaPage(tasks = listOf(export)))
         rule.waitForIdle()
-        rule.onNodeWithTag("bot-tasks").assertIsDisplayed()
+        rule.onNodeWithTag("open-rail").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("rail-tasks").performClick()
+        rule.waitForIdle()
         rule.onNodeWithText("Add the export", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithTag("task-state:3", useUnmergedTree = true).assertTextContains("In progress")
         // Its sessions are folded under it; a tap unfolds them, and one opens its page.
@@ -317,8 +320,12 @@ class BotsTest {
         rule.waitForIdle()
         rule.onNodeWithTag("task-card-state:3", useUnmergedTree = true).assertTextContains("Done")
         rule.onNodeWithTag("task-card-end:3", useUnmergedTree = true).assertTextContains("https://forge.example.net/app/pull/7")
-        // Done, it leaves the light list, the last one taking the list with it.
-        rule.onNodeWithTag("bot-tasks").assertDoesNotExist()
+        // Done, it leaves the rail.
+        rule.onNodeWithTag("open-rail").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("rail-tasks").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("task:3").assertDoesNotExist()
     }
 
     @Test
@@ -346,6 +353,11 @@ class BotsTest {
     fun switching_pages_cross_fades_the_page_leaving_staying_drawn() {
         val phone = phone(page = adaPage(tasks = listOf(export)))
         start(phone)
+        // Its task in its rail, the sheet of its header (#2124).
+        rule.onNodeWithTag("open-rail").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("rail-tasks").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("task:3").performClick()
         rule.waitForIdle()
 
