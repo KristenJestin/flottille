@@ -1491,3 +1491,36 @@ fn a_bot_due_for_compaction_with_a_session_on_a_task_goes_into_remember_without_
     assert!(asked.contains("Login fix"), "{asked}");
     assert!(!log_of(&user).contains(WAITS_FOR_ITSELF));
 }
+
+#[test]
+fn the_memory_first_turn_lists_the_agents_that_wait_for_the_bot() {
+    let user = user();
+    let mut script = script(remembers());
+    script["turns"].as_array_mut().unwrap().insert(
+        0,
+        json!({"when": "Read the export code.", "times": 1, "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": "Which export?"}}},
+            {"say": "Waiting."}]}),
+    );
+    user.fake_script(script);
+    let id = bot(&user);
+    let mcp = talked_to(&user, &id);
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Find the CSV writer", "brief": "Read the export code."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    eventually("the bot asked", || {
+        prompts(&user).iter().any(|p| p.contains("Which export?"))
+    });
+
+    send(&user, &id, "FULL");
+    compacted(&user, &id);
+
+    let asked = prompts(&user)
+        .into_iter()
+        .find(|p| p.contains(MEMORY_FIRST))
+        .unwrap();
+    assert!(asked.contains("Find the CSV writer"), "{asked}");
+    assert!(asked.contains("waiting for its parent's answer"), "{asked}");
+}

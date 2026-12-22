@@ -405,6 +405,40 @@ fn a_bots_agent_is_listed_by_its_title_as_a_sessions_child_and_no_line_is_over_i
 }
 
 #[gpui_kit::test]
+fn a_write_of_a_bots_agent_in_ask_is_a_card_in_the_bots_conversation(cx: &mut TestAppContext) {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hello."}]},
+        {"when": "Read the export code", "times": 1, "do": [
+            {"mcp": {"tool": "fs_write", "arguments": {"path": "NOTES.md", "content": "a"}}},
+            {"hold": "release"}]}
+    ]}));
+    let (id, mcp) = bot(&user);
+    user.call("bot.set", json!({"bot": id, "mode": "ask"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    read(&shell, &page, cx);
+
+    let asked = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Find the CSV writer",
+            "brief": "Read the export code and say where the CSV is written."}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+
+    let requests = || user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    eventually("the write held", || requests()[0].is_object());
+    let number = requests()[0]["number"].as_u64().unwrap();
+    until(&shell, cx, "its card", |cx| {
+        present(cx, format!("allow-{number}"))
+    });
+    // On the bot's own page, still.
+    assert_eq!(page.read_with(cx, |p, _| p.shown().to_owned()), id);
+    assert!(present(cx, "bot-header"));
+}
+
+#[gpui_kit::test]
 fn the_report_card_names_its_session_by_title_and_opens_it(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);

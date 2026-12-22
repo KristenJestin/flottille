@@ -1334,7 +1334,7 @@ pub const BOT_LAUNCH: Definition = Definition {
     description: "kind (required): led, a session of the user's that you pilot, which asks you its \
         questions and wakes you when it reports, asks, ends or fails, or goes idle without \
         reporting, never at each end of its turns; child, an agent of yours for a short read, \
-        which reads only and whose report comes to you as a message. task (required for led): the \
+        which reads and reports to you. task (required for led): the \
         id of the task it serves. title: its short name, one line. Answered at once; never poll. The brief is all \
         it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
         \"workspace\": \"login\"} machine: one of project machines. project: a project of your \
@@ -1383,10 +1383,10 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     reminded once, then wakes you. It never ends with you. task (required for led): the id of \
     your task it serves (bot_task add makes one), which it is attached to; a launch without one \
     is refused. child: an agent of yours for a short read (a lookup, a summary, many files): a \
-    title, its short name, one line (\"Read the open pull requests\"), and a brief; it reads only \
-    (every write is refused), in main of project, on your helpers' model unless you name model \
-    and effort, counted in the project's children cap; its report comes to you as a message, and \
-    it ends with it; anything long or that writes is a session. A session is judged in your \
+    title, its short name, one line (\"Read the open pull requests\"), and a brief; it reads and \
+    reports, judged in your mode, in main of project, on your helpers' model unless you name model \
+    and effort, counted in the project's children cap; its question comes to you (answer with \
+    agent_send) as its report does, and it ends with its report; anything long or that writes is a session. A session is judged in your \
     mode, in workspace (main is the project \
     folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
     never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
@@ -1585,7 +1585,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 6] = [
+const BOT_ON_DEMAND: [(&str, &str); 8] = [
     (
         "run",
         "Runs one line, without a shell: shell syntax is refused. {\"line\": \"git -C <folder> \
@@ -1617,6 +1617,16 @@ const BOT_ON_DEMAND: [(&str, &str); 6] = [
         "history",
         "Searches the exact text of your whole conversation, kept when your context is compacted. \
          {\"action\": \"search\", \"words\": \"csv export\"}.",
+    ),
+    (
+        "agent_send",
+        "Writes to an agent of yours (kind child), to answer its question.",
+    ),
+    (
+        "bot_create",
+        "Creates a bot of the user's: theirs, it does not report to you. Its scope and mode are \
+         at most yours, and yours when left out. look: {\"face\": {\"head\": \"dome\", \
+         \"colour\": \"teal\"}}. machine: one of project machines.",
     ),
 ];
 
@@ -2548,10 +2558,6 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
     // A bot has a root's tools but those it has no use of, and those of its scope.
     if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
         crate::bots::bot_tools(daemon, provider, &bot, &mut tools);
-    }
-    // A bot's agent has a worker's tools less its questions: no one answers them.
-    if crate::bots::is_bot_child(daemon, agent) {
-        crate::bots::child_tools(provider, &mut tools);
     }
     // A routine's session keeps the tool of its result, which its role alone does not give.
     if crate::routines::is_run(daemon, &agent.id) {
@@ -6001,6 +6007,8 @@ mod tests {
 
     #[test]
     fn a_bot_lists_short_what_it_uses_at_the_margin_and_a_session_whole() {
+        let names: HashSet<&str> = BOT_ON_DEMAND.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names.len(), BOT_ON_DEMAND.len(), "a tool is there twice");
         for (name, short) in BOT_ON_DEMAND {
             let definition = definition(name).unwrap();
             let bot = bot_tool(definition);
