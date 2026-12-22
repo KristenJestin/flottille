@@ -54,7 +54,8 @@
 //! | `{"permission": {"tool": "Bash", "input": {}}}` | a `can_use_tool` control request, the answer recorded |
 //! | `{"compaction": true}` | a `compacting` status, then a `compact_boundary` |
 //! | `{"retry": true}` | an `api_retry` message: the provider is overloaded (`{"retry": "rate_limit"}`: that error instead) |
-//! | `{"limit": "five_hour"}` | a `rate_limit_event` rejected for that limit, then the synthetic message Claude Code writes, with its `error`; the result is an error with its text |
+//! | `{"rate_limit": {"status": "allowed", "unifiedWindows": {…}}}` | a `rate_limit_event` with that `rate_limit_info`, as it is |
+//! | `{"limit": "five_hour"}` | a `rate_limit_event` rejected for that limit, then the synthetic message Claude Code writes, with its `error`; the result is an error with its text; `"windows"` beside it is its `unifiedWindows` |
 //! | `{"garbage": true}` | a line on its output that is not UTF-8 |
 //! | `{"context": 45000}` | the input tokens the following messages count, so the context in use: 100 by default |
 //! | `{"wait": 500}` | waits that many milliseconds; an interrupt ends the turn |
@@ -477,11 +478,20 @@ impl Fake {
                     "attempt": 1, "max_retries": 10, "retry_delay_ms": 500, "error_status": 529,
                     "error": step["retry"].as_str().unwrap_or("overloaded")}),
                 );
-            } else if let Some(kind) = step["limit"].as_str() {
+            } else if let Some(info) = step.get("rate_limit") {
                 self.send(
                     json!({"type": "rate_limit_event", "session_id": self.session,
-                    "uuid": "u-limit", "rate_limit_info": {"status": "rejected",
-                        "rateLimitType": kind, "resetsAt": 1792950000}}),
+                    "uuid": "u-limit", "rate_limit_info": info}),
+                );
+            } else if let Some(kind) = step["limit"].as_str() {
+                let mut info = json!({"status": "rejected", "rateLimitType": kind,
+                    "resetsAt": 1792950000});
+                if let Some(windows) = step.get("windows") {
+                    info["unifiedWindows"] = windows.clone();
+                }
+                self.send(
+                    json!({"type": "rate_limit_event", "session_id": self.session,
+                    "uuid": "u-limit", "rate_limit_info": info}),
                 );
                 let text = "You've hit your limit · resets 3pm";
                 self.send(json!({"type": "assistant", "parent_tool_use_id": null,
