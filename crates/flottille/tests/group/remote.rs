@@ -29,6 +29,8 @@ mod mcp;
 mod remote_accounts;
 #[path = "../remote_asks.rs"]
 mod remote_asks;
+#[path = "../remote_bot_attached_sessions.rs"]
+mod remote_bot_attached_sessions;
 #[path = "../remote_bot_reads.rs"]
 mod remote_bot_reads;
 #[path = "../remote_bot_scope.rs"]

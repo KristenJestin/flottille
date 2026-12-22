@@ -1805,7 +1805,9 @@ impl Conversation {
                 }));
                 changes
             }
-            "bot.task_dropped" => {
+            // A task dropped; a bot that leads this session now, attached to its task, or gave
+            // it back (#2127).
+            "bot.task_dropped" | "bot.took" | "bot.gave_back" => {
                 let mut changes = self.close(Some(event.at));
                 changes.extend(self.push(Block::Notice {
                     kind: TASK_KIND.into(),

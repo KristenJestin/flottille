@@ -32,7 +32,7 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 19] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 20] = [
     "instructions",
     crate::memory::digest::KIND,
     "brief",
@@ -52,6 +52,7 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 19] = [
     crate::bot_handoff::KIND,
     crate::bots::NOTEBOOK_KIND,
     crate::across::ANSWERED_LATE,
+    crate::bot_sessions::PILOT_KIND,
 ];
 
 const MARK: &str = "[flottille:";

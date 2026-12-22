@@ -5241,6 +5241,47 @@ impl Store {
         Ok(())
     }
 
+    /// The session `id` records `launched_by` as the agent that started it, `led` by it or not: a
+    /// bot takes a session attached to its task, and gives it back (`docs/bots.md`, "Its tasks").
+    pub fn set_launcher(&mut self, id: &str, launched_by: Option<&str>, led: bool) -> Result<()> {
+        self.connection.execute(
+            "UPDATE agents SET launched_by = ?2, led = ?3 WHERE id = ?1",
+            params![id, launched_by, led],
+        )?;
+        Ok(())
+    }
+
+    /// The led launch `launch` of `machine` is held while a bot that took its session for a task
+    /// leads it (#2127): it leads it no more until `unhold_launch` gives it back.
+    pub fn hold_launch(&mut self, machine: &str, launch: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET kind = 'handed', asked = json_set(asked, '$.held', json('true')) \
+             WHERE way = 'in' AND machine = ?1 AND launch = ?2 AND kind = 'led'",
+            params![machine, launch],
+        )?;
+        Ok(())
+    }
+
+    /// The launch `launch` of `machine` held by `hold_launch` is held no more: it leads its
+    /// session again when `lead`, otherwise it is released as one the user took is.
+    pub fn unhold_launch(&mut self, machine: &str, launch: &str, lead: bool) -> Result<()> {
+        let set = match lead {
+            true => "kind = 'led', asked = json_remove(asked, '$.held')",
+            false => {
+                "asked = json_set(json_remove(asked, '$.held', '$.asked.bot'), '$.detached', \
+                 json('true'))"
+            }
+        };
+        self.connection.execute(
+            &format!(
+                "UPDATE launches SET {set} WHERE way = 'in' AND machine = ?1 AND launch = ?2 \
+                 AND json_extract(asked, '$.held') = 1"
+            ),
+            params![machine, launch],
+        )?;
+        Ok(())
+    }
+
     /// The bot of another machine that led the session of the launch `launch` was removed: the
     /// launch no longer leads it nor says a bot, as one the user took is.
     pub fn release_launch(&mut self, machine: &str, launch: &str) -> Result<()> {
