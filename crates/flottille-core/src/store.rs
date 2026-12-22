@@ -1886,6 +1886,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
+        "bot_apart",
+        r#"
+    -- A bot set apart from the user's others (`docs/bots.md`, "Bots between them"): it writes to
+    -- none and takes no message of theirs.
+    ALTER TABLE bots ADD COLUMN apart INTEGER NOT NULL DEFAULT 0;
+"#,
+    ),
+    (
         "bot_task_handoff",
         r#"
     -- A stopped task's handoff (#2077): a JSON object, what the last session its bot stopped
@@ -1961,11 +1969,11 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
 "#,
     ),
     (
-        "bot_apart",
+        "bot_task_proof",
         r#"
-    -- A bot set apart from the user's others (`docs/bots.md`, "Bots between them"): it writes to
-    -- none and takes no message of theirs.
-    ALTER TABLE bots ADD COLUMN apart INTEGER NOT NULL DEFAULT 0;
+    -- The file kept of a task's proof that is no link (#2224): a JSON object, the number of the
+    -- event that keeps it and its name; `proof` says it in words, which a former build shows.
+    ALTER TABLE bot_tasks ADD COLUMN proof_file TEXT;
 "#,
     ),
 ];

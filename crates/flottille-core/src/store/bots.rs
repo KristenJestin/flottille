@@ -22,7 +22,7 @@ pub struct WatchElsewhere {
 }
 
 const TASK: &str = "id, bot, title, state, sessions, pull, ticket, proof, reason, carded, \
-    created_at, updated_at, woken_at, seen, handoff";
+    created_at, updated_at, woken_at, seen, handoff, proof_file";
 
 fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
     let state: String = row.get(3)?;
@@ -45,6 +45,9 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
         handoff: row
             .get::<_, Option<String>>(14)?
             .and_then(|handoff| serde_json::from_str(&handoff).ok()),
+        proof_file: row
+            .get::<_, Option<String>>(15)?
+            .and_then(|file| serde_json::from_str(&file).ok()),
     })
 }
 
@@ -330,7 +333,7 @@ impl Store {
     pub fn put_bot_task(&mut self, task: &BotTask) -> Result<()> {
         self.connection.execute(
             "UPDATE bot_tasks SET title = ?2, state = ?3, sessions = ?4, pull = ?5, ticket = ?6, \
-             proof = ?7, reason = ?8, carded = ?9, updated_at = ?10 WHERE id = ?1",
+             proof = ?7, reason = ?8, carded = ?9, updated_at = ?10, proof_file = ?11 WHERE id = ?1",
             params![
                 task.id,
                 task.title,
@@ -342,6 +345,10 @@ impl Store {
                 task.reason,
                 task.carded,
                 task.updated_at,
+                task.proof_file
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
             ],
         )?;
         Ok(())
@@ -645,7 +652,11 @@ mod tests {
 
         task.state = TaskState::Done;
         task.sessions = vec!["s1".into(), "s2".into()];
-        task.proof = Some("https://forge.example/app/pull/7".into());
+        task.proof = Some("logo.svg".into());
+        task.proof_file = Some(crate::bot::ProofFile {
+            shown: 12,
+            name: "logo.svg".into(),
+        });
         task.carded = true;
         store.put_bot_task(&task).unwrap();
         assert_eq!(store.bot_task(task.id).unwrap().as_ref(), Some(&task));

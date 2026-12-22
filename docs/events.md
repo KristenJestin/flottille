@@ -705,6 +705,13 @@ task's card, posted once when work on it starts, which the window draws from the
 now; and `bot.task_dropped` `{"task", "title", "reason", "line"}`, the line that says it was
 dropped.
 
+### `bot.task_proof`
+
+`{"agent", "kind": "file", "name", "shown"}`, in the bot's conversation: the file kept of a task's
+proof that is no link (`docs/bots.md`, "Its tasks"), `name` in the bot's folder, `shown` as it is
+called. `agent.file` serves it by this event's number, which the task's `proof_file` says; nothing of
+it is drawn in the conversation.
+
 ### `bot.took`, `bot.gave_back`, `bot.let_go`
 
 Three events of the conversation of a session a bot attached to its task without having launched it
