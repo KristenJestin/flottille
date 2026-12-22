@@ -1196,3 +1196,186 @@ fn a_model_switch_the_effort_does_not_survive_names_the_new_effort() {
         "Claude runs with the effort it is said to"
     );
 }
+
+/// The limits of Claude's account, as `provider.list` gives them.
+fn limits(user: &User) -> Value {
+    let listed = user.call("provider.list", json!({})).unwrap();
+    listed["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "claude")
+        .unwrap()["limits"]
+        .clone()
+}
+
+/// Seconds since the epoch, `ahead` from now, as Claude Code says a reset.
+fn seconds_ahead(ahead: u64) -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + ahead
+}
+
+/// The step of a `rate_limit_event` with these `unifiedWindows`, as Claude Code 2.1.332 sends it.
+fn windows(unified: Value) -> Value {
+    json!({"rate_limit": {"status": "allowed", "rateLimitType": "seven_day",
+        "isUsingOverage": false, "unifiedWindows": unified}})
+}
+
+/// A turn of the session `id` with `message`, to its end.
+fn turn(user: &User, id: &str, message: &str) {
+    let sent = user
+        .call("agent.send", json!({"agent": id, "message": message}))
+        .unwrap();
+    events_until(
+        user,
+        id,
+        sent["after"].as_u64().unwrap(),
+        "agent.turn_ended",
+    );
+}
+
+#[test]
+fn claudes_usage_windows_are_shown_as_codexs() {
+    let user = User::with_fake_claude();
+    let (soon, later) = (seconds_ahead(3600), seconds_ahead(5 * 86_400));
+    let said = |five_hour: f64| {
+        windows(json!({
+            "five_hour": {"utilization": five_hour, "resetsAt": soon, "status": "allowed"},
+            "seven_day": {"utilization": 0.11, "resetsAt": later, "status": "allowed"},
+            // The bucket of one model, no window of the account's.
+            "seven_day_overage_included": {"utilization": 0.9, "resetsAt": later},
+        }))
+    };
+    user.claude_script(json!({"turns": [
+        {"when": "hello", "do": [said(0.67), {"say": "Hello"}]},
+        {"when": "again", "do": [{"say": "Do"}, said(1.02), {"say": "ne"}]},
+        // A plan with the weekly window alone.
+        {"when": "weekly", "do": [windows(json!({"seven_day":
+            {"utilization": 0.55, "resetsAt": later, "status": "allowed"}})), {"say": "Done"}]},
+    ]}));
+    project(&user);
+    assert_eq!(limits(&user), Value::Null, "none before a session");
+
+    let (id, after) = run(&user, "hello");
+    events_until(&user, &id, after, "agent.turn_ended");
+
+    let weekly =
+        |used: u64| json!({"minutes": 10_080, "used_percent": used, "resets_at": later * 1000});
+    let five_hour =
+        |used: u64| json!({"minutes": 300, "used_percent": used, "resets_at": soon * 1000});
+    assert_eq!(limits(&user), json!([five_hour(67), weekly(11)]));
+    let output = user.run(&["provider", "list"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("  5-hour limit: 67% used, resets ")
+                && line.contains(" · Weekly limit: 11% used, resets on ")),
+        "{text}"
+    );
+
+    turn(&user, &id, "again");
+    assert_eq!(limits(&user), json!([five_hour(102), weekly(11)]));
+
+    turn(&user, &id, "weekly");
+    assert_eq!(limits(&user), json!([weekly(55)]));
+}
+
+#[test]
+fn a_claude_that_gives_no_windows_shows_none() {
+    let user = User::with_fake_claude();
+    let later = seconds_ahead(86_400);
+    let none = json!({"rate_limit": {"status": "allowed", "isUsingOverage": false}});
+    user.claude_script(json!({"turns": [
+        {"when": "hello", "do": [none, {"say": "Hello"}]},
+        {"when": "known", "do": [
+            windows(json!({"seven_day": {"utilization": 0.55, "resetsAt": later}})),
+            none, {"say": "Done"}]},
+    ]}));
+    project(&user);
+
+    let (id, after) = run(&user, "hello");
+    events_until(&user, &id, after, "agent.turn_ended");
+
+    assert_eq!(limits(&user), Value::Null);
+    let output = user.run(&["provider", "list"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("limit"), "{text}");
+
+    // One that says nothing of them leaves those known.
+    turn(&user, &id, "known");
+    assert_eq!(
+        limits(&user),
+        json!([{"minutes": 10_080, "used_percent": 55, "resets_at": later * 1000}])
+    );
+}
+
+#[test]
+fn an_unknown_shape_of_its_windows_is_ignored() {
+    let user = User::with_fake_claude();
+    let later = seconds_ahead(86_400);
+    let mut steps: Vec<Value> = [
+        json!("spent"),
+        json!([{"utilization": 0.5, "resetsAt": later}]),
+        json!({}),
+        json!({"monthly": {"utilization": 0.5, "resetsAt": later}}),
+        json!({"five_hour": 0.5, "seven_day": null}),
+        json!({"five_hour": {"utilization": "half", "resetsAt": later}}),
+        json!({"five_hour": {"utilization": -1, "resetsAt": later}}),
+        json!({"five_hour": {"utilization": 0.5, "resetsAt": "tomorrow"}}),
+        json!({"five_hour": {"utilization": 0.5, "resetsAt": u64::MAX}}),
+        json!({"five_hour": {"utilization": 0.5}}),
+    ]
+    .into_iter()
+    .map(windows)
+    .collect();
+    steps.push(json!({"rate_limit": "none"}));
+    steps.push(json!({"say": "Hello"}));
+    user.claude_script(json!({"turns": [
+        {"when": "hello", "do": steps},
+        {"when": "half", "do": [windows(json!({
+            "five_hour": {"used": 12},
+            "seven_day": {"utilization": 0.55, "resetsAt": later, "new": true}})),
+            {"say": "Done"}]},
+    ]}));
+    project(&user);
+
+    let (id, after) = run(&user, "hello");
+    let events = events_until(&user, &id, after, "agent.turn_ended");
+
+    assert_eq!(limits(&user), Value::Null);
+    let names = names(&events);
+    assert!(names.contains(&"agent.message"), "{names:?}");
+    assert!(!names.contains(&"agent.provider_error"), "{names:?}");
+
+    // The window it knows is shown, beside one it does not.
+    turn(&user, &id, "half");
+    assert_eq!(
+        limits(&user),
+        json!([{"minutes": 10_080, "used_percent": 55, "resets_at": later * 1000}])
+    );
+}
+
+#[test]
+fn a_sign_in_of_claude_forgets_the_limits_of_the_account_before() {
+    let user = User::with_fake_claude().with_sign_in_programs(&["claude"]);
+    let later = seconds_ahead(86_400);
+    // The fake's folder is the sign-in's there, its script with it.
+    user.sign_in_script(
+        "claude",
+        json!({"turns": [{"when": "hello", "do": [
+            windows(json!({"seven_day": {"utilization": 0.55, "resetsAt": later}})),
+            {"say": "Hello"}]}]}),
+    );
+    project(&user);
+    let (id, after) = run(&user, "hello");
+    events_until(&user, &id, after, "agent.turn_ended");
+    assert!(limits(&user).is_array());
+
+    user.call("signin.sign_out", json!({"program": "claude"}))
+        .unwrap();
+
+    assert_eq!(limits(&user), Value::Null);
+}

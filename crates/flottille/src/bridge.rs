@@ -711,6 +711,11 @@ impl Bridge {
                 {
                     turn.limited = true;
                 }
+                if let Some(limits) = limit_windows(&info["unifiedWindows"]) {
+                    self.update(json!({"sessionUpdate": "session_info_update",
+                        "_meta": {"flottille": {"limits": limits}}}))
+                        .await;
+                }
             }
             _ => {}
         }
@@ -1137,6 +1142,27 @@ impl Bridge {
         )
         .await;
     }
+}
+
+/// The windows of the account's usage limits as the daemon takes them of any provider, from the
+/// `unifiedWindows` of a `rate_limit_event`: the share used a fraction of one (more when usage went
+/// past the limit), the reset in seconds since the epoch. Claude Code marks them internal, and
+/// gives those its account has: one missing or of another shape is left out, and `None` when none
+/// is left, which says nothing.
+fn limit_windows(unified: &Value) -> Option<Value> {
+    let windows: Vec<Value> = [("five_hour", 300), ("seven_day", 10_080)]
+        .into_iter()
+        .filter_map(|(name, minutes)| {
+            let window = &unified[name];
+            let used = window["utilization"].as_f64().filter(|used| *used >= 0.)?;
+            let resets_at = window["resetsAt"].as_u64()?.checked_mul(1000)?;
+            Some(
+                json!({"minutes": minutes, "used_percent": (used * 100.).round() as u64,
+                "resets_at": resets_at}),
+            )
+        })
+        .collect();
+    (!windows.is_empty()).then(|| windows.into())
 }
 
 async fn next(receiver: &mut Option<mpsc::UnboundedReceiver<Value>>) -> Option<Value> {

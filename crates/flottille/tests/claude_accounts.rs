@@ -580,3 +580,60 @@ fn an_account_a_bot_runs_on_cannot_be_removed() {
     assert!(message.contains("in use by"), "{message}");
     assert!(message.contains(&id), "{message}");
 }
+
+/// The limits `provider.list` gives of Claude's account.
+fn limits(user: &User) -> Value {
+    let listed = user.call("provider.list", json!({})).unwrap();
+    listed["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|provider| provider["name"] == "claude")
+        .unwrap()["limits"]
+        .clone()
+}
+
+#[test]
+fn the_usage_windows_shown_are_the_active_account_s() {
+    let user = User::with_fake_claude();
+    let resets = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 86_400;
+    let used = |share: f64| {
+        json!({"rate_limit": {"status": "allowed",
+            "unifiedWindows": {"seven_day": {"utilization": share, "resetsAt": resets}}}})
+    };
+    user.claude_script(json!({"turns": [
+        {"when": "first-account", "do": [used(0.2), {"say": "Done"}]},
+        {"when": "second-account", "do": [used(0.8), {"say": "Done"}]},
+    ]}));
+    project(&user);
+    let of = |percent: u64| json!([{"minutes": 10_080, "used_percent": percent, "resets_at": resets * 1000}]);
+    let folder = signed_in(&user, "claude-work");
+    add(&user, "Work 1", &folder);
+    session(&user, "first-account");
+    assert_eq!(limits(&user), of(20));
+
+    // Another account chosen: the first one's are not its own.
+    activate(&user, "Work 1");
+    assert_eq!(limits(&user), Value::Null);
+    let work = session(&user, "second-account");
+    assert_eq!(limits(&user), of(80));
+    activate(&user, "Default");
+    assert_eq!(limits(&user), of(20));
+
+    // An account removed, then another added under its name: the limits were the first's.
+    user.call("agent.stop", json!({"agent": work})).unwrap();
+    eventually("the session is stopped", || {
+        user.call(
+            "provider.remove_account",
+            json!({"provider": "claude", "name": "Work 1"}),
+        )
+        .is_ok()
+    });
+    add(&user, "Work 1", &signed_in(&user, "claude-other"));
+    activate(&user, "Work 1");
+    assert_eq!(limits(&user), Value::Null);
+}

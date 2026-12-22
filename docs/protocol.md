@@ -3495,11 +3495,11 @@ first: its `name`, its `folder`, whether its sign-in file is there (`signed_in`,
 a link to nothing is none)
 and whether it is the `active` one, which new sessions start on; `null` for a provider without
 accounts.
-`limits` lists the windows of the usage limits of its account, as the last session of its agent said
-them (`docs/agents.md`, "The Codex bridge"): `minutes`, how long the window is (`300`, `10080`;
+`limits` lists the windows of the usage limits of its account (the active one, for Claude), as the
+last session on it said them (`docs/agents.md`, "The Codex bridge", "The Claude bridge"): `minutes`, how long the window is (`300`, `10080`;
 `null` when not said), `used_percent`, the share used, and `resets_at`, when it resets in
 milliseconds since the epoch (`null` when not said). A window whose reset has passed is left out.
-`null` for a provider that gives none (Codex's are the only ones read today), one that is not
+`null` for a provider that gives none (only Codex's and Claude's are read), one that is not
 enabled, and until a session said them since the daemon started, or since the user signed that
 provider in or out from Flottille. `provider.limits_read` says they changed.
 `images` says whether its agents take images in a prompt, as the last of them that started said
