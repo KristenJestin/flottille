@@ -324,6 +324,52 @@ fn a_bot_of_another_machine_is_named_as_a_bot_in_session_read() {
 }
 
 #[test]
+fn a_bot_of_another_machine_s_message_names_it_by_its_name_alone_as_on_one_machine() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    let (ada, session, ada_mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+
+    done(&ada_mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Keep the CSV header."}),
+    ));
+
+    let written = || {
+        Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_deliveries_of(&session, "session", 8)
+            .unwrap()
+            .into_iter()
+            .map(|delivery| delivery.body)
+            .find(|body| body.contains("Keep the CSV header."))
+    };
+    eventually("Ada's message there", || written().is_some());
+    let written = written().unwrap();
+    assert!(
+        written.starts_with("Ada wrote to this session:"),
+        "{written}"
+    );
+    assert!(!written.contains(&ada), "{written}");
+    // The session works for Ada: it is not told who she is.
+    assert!(!written.contains("is the user's bot"), "{written}");
+    // Its first message there names it so too.
+    let first = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries_of(&session, "launched", 8)
+        .unwrap()
+        .remove(0)
+        .body;
+    assert!(first.starts_with("Ada started this session"), "{first}");
+    assert!(!first.contains(&ada), "{first}");
+}
+
+#[test]
 fn a_session_a_bot_of_another_machine_launched_works_for_the_bot_and_is_not_told_about_the_user() {
     // pc never offers its bots by itself here: only what goes with the launch can name Ada.
     let pc_user = runner_user().with_env("FLOTTILLE_TEST_HOLD_BOTS_OFFER", "1");

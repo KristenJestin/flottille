@@ -129,6 +129,8 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   ticket or unblock a stuck workspace anywhere it works. Its own sessions remove their workspaces
   themselves once their work is merged; a removal is the bot's only to unblock what went wrong
   ("Its process").
+- **`project {"action": "machines"}`** lists the user's machines, whose names `agent_launch` and
+  `bot_create` take as `machine` (`docs/tools.md`, "The project"): it is of no project.
 - **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine`, `helper` and
   `agent_launch` take the only project of its scope when it has one; otherwise the call is refused
   before anything is asked, with the projects it may name (`refused: name the project: one of app,
@@ -194,10 +196,19 @@ launch names a model or a provider.
 - **It is never given About you** (the user's name, how to refer to them, what every agent should
   know): the bot keeps it, being the one that talks to the user. The rules (How to work, the
   project's own rules and files) reach it as any session.
-- **The bot is named in it**: its first message, `"Ada" (agent 3d6a4748503a) started this session
-  for the user with this message:`, where its questions go (`this session is led by the bot Ada`),
-  and each of the bot's messages (`"Ada" (agent 3d6a4748503a) wrote to this session:`), which the
-  window shows `from Ada`. A bot of another machine is named as that machine lists it.
+- **The bot is named in it by its name alone**, as one names a colleague, never by an agent id:
+  its first message, `Ada started this session for the user with this message:`, where its
+  questions go (`this session is led by the bot Ada`), and each of the bot's messages (`Ada wrote
+  to this session:`), which the window shows `from Ada`. A session that does not work for the bot
+  (the user opened it, or another bot leads it) is told once, under the bot's first message to
+  it, who the bot is and how an answer reaches it: `Ada is the user's bot: it manages work for
+  them. It is not written to (session_send does not reach a bot) and this session does not wake
+  it: answer here, in your turn, where the user sees it and Ada reads it with session_read. What
+  only the user can decide still goes to the user.` (#2113). Told once: a session whose earlier
+  message from that name ends with that line, whole, is not told again ("Bot" and "Release Bot"
+  are each told; a bot renamed is told under its new name). The window, the phone, `session_read` and the judge
+  show the bot's words without it. A `session_send` to a bot's name is refused as a bot's, never
+  as "no session". A bot of another machine is named as that machine lists it, in the same words.
 - **Two bots on one session**: no lock. Each writes when it wants with `session_send`, the messages
   queue as any message does, each delivered under the line naming its sender, and `session_read`
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
@@ -688,6 +699,10 @@ what waits for it waits there; it comes back by itself with its machine.
   name, then how many of the sessions it launched are open (`2 sessions`; the line folds away at
   none), its mark on the right. A right click on the row opens the same menu as its page's "⋯",
   from the same code (#2042).
+- **The quick switcher** (Ctrl K) finds it under **Bots**, by its name or the first words of its role
+  (`docs/design.md` §10). The role of a bot of another machine is read from its machine
+  (`bot.show`) once it is listed and its machine is on, again when its settings change there, and
+  30 seconds after a read that failed.
 - **Its state is said once** (#2112, the window's rule): working (its own turn, or a session it
   launched works), at rest, needing the user (a question or a held request of its waits for the
   user, or a session it launched needs them), its machine off. A bot whose look is a face says it
