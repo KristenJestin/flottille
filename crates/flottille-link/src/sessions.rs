@@ -399,6 +399,60 @@ pub struct LightBot {
 /// The most bots a list names.
 pub const MOST_BOTS: usize = 64;
 
+/// What the face of each of the sender's bots shows now (`docs/bots.md`, "Its face"), as its
+/// daemon says it: the one answer every machine shows. A message of its own, for the reason of
+/// [`ProjectList`]: a machine of before refuses it alone and goes on taking the bots, which it
+/// would refuse whole for a field of [`LightBot`] it does not know. It changes in a turn (busy,
+/// thinking) where the list of bots does not, and is sent alone then.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FaceList {
+    pub faces: Vec<LightFace>,
+}
+
+/// One bot's face of a [`FaceList`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightFace {
+    /// The bot's id, one of the sender's list of bots.
+    pub bot: String,
+    /// One of the face's expressions, by name (`busy`, `thinking`, `awake`…).
+    pub expression: String,
+}
+
+/// The longest name of an expression.
+const EXPRESSION_LIMIT: usize = 16;
+
+impl FaceList {
+    /// Whether another machine's faces are ones to keep: within the bounds of a list, every id one
+    /// of the sender's form, every expression a short lowercase word, each bot once.
+    pub fn check(&self) -> Result<(), String> {
+        if self.faces.len() > MOST_BOTS {
+            return Err(format!("a list names {MOST_BOTS} faces at most"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for face in &self.faces {
+            if !an_id(&face.bot) {
+                return Err(
+                    "an id of a list is 1 to 64 letters, digits, dashes or underscores".to_owned(),
+                );
+            }
+            if face.expression.is_empty()
+                || face.expression.len() > EXPRESSION_LIMIT
+                || !face.expression.chars().all(|c| c.is_ascii_lowercase())
+            {
+                return Err(format!(
+                    "an expression is 1 to {EXPRESSION_LIMIT} lowercase letters"
+                ));
+            }
+            if !seen.insert(face.bot.as_str()) {
+                return Err(format!("the bot {} has two faces", face.bot));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl BotList {
     /// Whether another machine's bots are ones to keep: within the bounds of a list, every id one
     /// of the sender's form, every text one a client may show as it is, each bot once.
@@ -496,6 +550,73 @@ mod tests {
                 .get("home")
                 .is_none()
         );
+    }
+
+    /// The bot of a list as a released 0.7 machine reads it: a field it does not know refuses the
+    /// whole list.
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct ReleasedBot {
+        id: String,
+        name: String,
+        look: String,
+        state: String,
+        #[serde(default)]
+        home: String,
+        mode: String,
+        default: bool,
+        #[serde(default)]
+        show_work: bool,
+    }
+
+    #[test]
+    fn a_released_machine_reads_the_list_of_bots_whatever_their_faces() {
+        let bot = LightBot {
+            id: "b1".into(),
+            name: "Ada".into(),
+            look: "{\"face\":{\"head\":\"dome\",\"colour\":\"teal\"}}".into(),
+            state: "working".into(),
+            home_of_before: String::new(),
+            mode: "ask".into(),
+            default: false,
+            show_work: true,
+        };
+        let list = serde_json::to_value(BotList { bots: vec![bot] }).unwrap();
+        let read: Vec<ReleasedBot> = serde_json::from_value(list["bots"].clone()).unwrap();
+        assert_eq!(read.len(), 1);
+        // The faces go in a message of their own, which such a machine refuses alone.
+        let faces = FaceList {
+            faces: vec![LightFace {
+                bot: "b1".into(),
+                expression: "thinking".into(),
+            }],
+        };
+        assert_eq!(faces.check(), Ok(()));
+        let message =
+            serde_json::to_value(crate::Message::Machine(crate::MachineMessage::Faces(faces)))
+                .unwrap();
+        assert_eq!(
+            message["machine"]["faces"]["faces"][0]["expression"],
+            "thinking"
+        );
+    }
+
+    #[test]
+    fn a_face_list_refuses_what_no_face_shows() {
+        let face = |bot: &str, expression: &str| FaceList {
+            faces: vec![LightFace {
+                bot: bot.into(),
+                expression: expression.into(),
+            }],
+        };
+        assert!(face("b1", "Busy").check().is_err());
+        assert!(face("b1", "").check().is_err());
+        assert!(face("b 1", "busy").check().is_err());
+        let twice = FaceList {
+            faces: [face("b1", "busy").faces, face("b1", "awake").faces].concat(),
+        };
+        assert!(twice.check().is_err());
     }
 
     fn session(id: &str) -> LightSession {

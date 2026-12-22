@@ -845,8 +845,8 @@ fn within(texts: &[String], room: u64) -> (usize, &[String]) {
     (from, &texts[from..])
 }
 
-/// Every message the user wrote to the bot since it started, as they wrote it, with when it was
-/// taken, oldest first.
+/// Every message the user wrote to the bot since it started, as they wrote it (the passages it
+/// quotes where they were), with when it was taken, oldest first.
 fn user_messages(daemon: &Daemon, agent: &str) -> Vec<(u64, String)> {
     let mut messages = Vec::new();
     let mut after = 0;
@@ -864,7 +864,14 @@ fn user_messages(daemon: &Daemon, agent: &str) -> Vec<(u64, String)> {
                 if let Ok(Some(delivery)) = daemon.read(|store| store.delivery(id))
                     && delivery.kind == "user"
                 {
-                    messages.push((event.at, delivery.typed.unwrap_or(delivery.body)));
+                    // As the user wrote it, each quote's passage where its chip was (#2122).
+                    let written = match delivery.typed {
+                        Some(typed) if !delivery.quotes.is_empty() => {
+                            flottille_core::quote::prompt(&delivery.quotes, &typed)
+                        }
+                        typed => typed.unwrap_or(delivery.body),
+                    };
+                    messages.push((event.at, written));
                 }
             }
         }

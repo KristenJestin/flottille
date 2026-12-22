@@ -263,9 +263,9 @@ fn the_bot_s_face_listens_as_soon_as_a_message_is_taken(cx: &mut TestAppContext)
     assert_eq!(label(cx, page_face_id(&id)).as_deref(), Some("Awake"));
 
     write(&shell, &id, "status", cx);
-    // Not a word from the daemon yet: the face listens already.
+    // Not a word from the daemon yet: the face listens already, busy as in a turn.
     frame(cx);
-    assert_eq!(label(cx, page_face_id(&id)).as_deref(), Some("Thinking"));
+    assert_eq!(label(cx, page_face_id(&id)).as_deref(), Some("Busy"));
 
     // Once the bot answered and rests, it is awake again.
     until(&shell, cx, "awake after its turn", |cx| {

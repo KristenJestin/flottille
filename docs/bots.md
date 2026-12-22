@@ -34,9 +34,11 @@ checkout (`docs/research/bot.md`, "Decided": no home project). Any work in a pro
 the sessions it launches. Its tools are a root's, but those it has no use
 of: it has no child (`agent_send`, `agent_status`; `agent_launch` starts sessions only, "The
 sessions it launches"), answers none of the gate's requests (they stay the user's), titles no
-session and reports to nobody. It has `sessions`, and `agent_stop` for the sessions of its scope
+session and reports to nobody. It has no project of its own, so what acts on the agent's own project
+is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`), and its `project` lists the
+user's machines alone. It has `sessions`, and `agent_stop` for the sessions of its scope
 (below); `bot_create`, the bots it creates ("The bots it creates"); `forge` and `tickets` when
-a project of its scope declares a forge or a tracker.
+a project of its scope declares a forge or a tracker, or is another machine's ("Its scope").
 
 Its process starts when it has something to answer and is released at rest, as an idle
 session's.
@@ -60,7 +62,8 @@ what passes for them passes, what they are asked for (a sensitive place, a link 
 the project) is asked for. A full path anywhere else is outside its folder, asked for as any read
 outside a place (the user's card in Ask, the judge in Auto). A `project` out of its scope, or a
 `search` whose `repository` is a folder of no project of its scope, is refused. A project of its
-scope that lives on another machine is not read from here yet: the read is refused, naming it.
+scope that lives on another machine is read there, by its name, as one of this machine is ("Its
+scope"); a full path is always this machine's.
 Its instructions say it in one line; a long read goes to a helper. It still never writes the work
 itself.
 
@@ -150,6 +153,25 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   no leave per pair there either, and a refusal for what is out of it. `sessions` lists the
   sessions other machines list, `on <machine>`, and a project only another machine has may be in
   the scope.
+  **A call that names such a project** (#2171: every tool above that takes `project`, or
+  `in_project`, and acts in its main checkout, with no list of its own for another machine) goes
+  to the machine that lists it and is played there as it is here, in that project's main
+  checkout, judged by that machine's gate in the bot's scope and mode; its answer comes back as a
+  local one (its pictures too, and a long result kept here for `run_status`), and a call held
+  there is a card of the user's as any, played once allowed. A name
+  alone is the bot's own machine's project when it has one. When it has none and several others
+  do, they are one project when their repositories have the same remotes (`docs/remote.md`, "The
+  same project"); otherwise the call is refused, naming the machines, until the bot says which
+  with `machine`, which every one of these tools takes beside `project`. While its machine is off the call is refused, saying so
+  (`refused: server is offline since 22:14: the project site runs there, and cannot be reached
+  now; call again once server is back`). A bot has `forge` and `tickets` as soon as its scope
+  covers a project of another machine: whether that project declares a forge or a tracker, its
+  machine alone knows, and answers. A routine it makes there is its own and wakes it, and a watch
+  made there for one of its tasks is listed by the task and ends with it.
+  **A session or an agent of the bot in such a project is not started from here yet** (#2185): the refusal
+  says what does it today (`refused: site is on server, and a bot starts a session only in a
+  project of its own machine: the user starts it there (…), then you write to it with
+  session_send`; an agent of its own: `read it yourself, with fs_read, fs_list and search`).
 - **The gate's requests stay the user's**: a bot has no `approval_answer`, and what the gate holds
   for the user (a session's own requests, every base call) reaches the user as ever.
 
@@ -620,10 +642,31 @@ expression follows the bot's state:
 | The bot | Its face |
 |---|---|
 | at rest | awake |
-| in a turn | thinking |
-| a question of its waits for the user | asking |
+| working: in its turn, or at rest while a session it launched works (its own agent or a sub-agent of it) | busy |
+| its turn streams a thought (`agent.thought`), until it acts again | thinking |
+| something of it waits for the user: a question, a request held for them, a vault entry asked, its turn over or not | asking |
 | offline | offline |
 | its state not read yet | loading |
+
+Working is the busy face, whatever makes it working: the bot's own turn, or a session it launched
+that works while the bot rests, on its machine or on another as that machine's lists say it, as
+its row and its header say Working (#2042). It thinks only while its turn streams a thought (as
+its process says it, before what records it holds a short piece back), and is busy again once it
+acts (a message, a tool call, a plan); a change between the two is said once it held about a
+second, the last one winning, so that a turn that thinks and acts many times a second says its
+face about once a second.
+
+The expression is one answer, the daemon's (`expression` of a bot, `bot.state`, by the mapping
+`flottille_core::bot::face_expression`): the window, its bell, the phone and `flottille bot face`
+show it and compute none. Another machine shows the one the bot's machine says, sent over the
+link in a message of its own (`faces`, `docs/remote.md`), which a machine of before refuses alone:
+its bots are listed with no face, and a window gives theirs by their state and what its bell
+counts of them, as it did. Faces kept from a machine are forgotten each time it links again, so
+that one gone back to an older version shows no face of before; and when a machine goes off, the
+faces of the bots that lead sessions there are said again. A change of the face alone
+is said to the other machines by that message alone, and a window changes that face alone, with
+no read of the rest; a read begun before it does not undo it. Which sessions work is read only for
+a bot at rest that waits for nothing, once for all the bots.
 
 A bot is always on and at rest most of the time, so at rest its face is awake: its eyes open on
 the resting look, blinking calmly and glancing now and then, its head following (an expression of
@@ -632,7 +675,7 @@ Flottille's, not the prototype's). Asleep, the closed eyes breathing, is said by
 it is drawn, takes one slow breath every 7 to 13 s, so that even it is not frozen.
 
 Its compaction is not seen, so it does not change the face. A face is still wherever a bot is
-shown: in the sidebar's rows (22 px), on its page's header (22 px) and beside a bell's group or a
+shown: in the sidebar's rows (36 px), on its page's header (40 px) and beside a bell's group or a
 session's row it leads (14 px, the slot's own size). It blinks, now and then glances with its head
 following, and changes, each face at its own times (its blinks and glances are seeded by its
 id); between two of them it draws no frame, and offline it draws none. Each face is a view of its own, so
@@ -678,7 +721,8 @@ too, by its look and expression as data, a still the window's code draws (`flott
 or a port of its own held to the fixture of its version, which each release carries
 (`docs/reference/face.md`). It is still in the Bots
 section's rows (22 dp) and alive on the bot's page (its header, 30 dp); its expression follows the
-bot's state as in the window, and a screen reader hears the state once, in its row's description.
+bot's state as in the window (the expression the daemon says), and a screen reader hears the state
+once, in its row's description.
 What a frame costs: a frame of a face draws its own layer again and recomposes nothing around it.
 A face keeps its drawing and its paths while what they are built from does not change, so a still
 face between its blinks and glances builds nothing and asks for no frame. An alive face moves on every frame, so it builds
@@ -708,10 +752,31 @@ what waits for it waits there; it comes back by itself with its machine.
 - A **"Bots" section heads the sidebar**, above the projects. Its heading is the Projects heading
   (`BOTS`, the same label), with a "+" at its right, New bot; it does not fold, as Projects does
   not. While there is no bot, a quiet line under it says `No bot yet.`, which folds away when the
-  first comes. One row per bot, two lines: its avatar at 28 px (a face tuned for that size), its
-  name, then how many of the sessions it launched are open (`2 sessions`; the line folds away at
-  none), its mark on the right. A right click on the row opens the same menu as its page's "⋯",
+  first comes. One row per bot, two lines: its avatar at 36 px (a face tuned for that size; the
+  row stays 40 px high, with 2 px above, below and left of the avatar), its name, then how many of
+  the sessions it launched are open (`2 sessions`; the line folds away at none), its mark on the
+  right. A right click on the row opens the same menu as its page's "⋯",
   from the same code (#2042).
+- **Its machine** (#2101): a bot of another machine says so on its row as a project's row of
+  another machine does, the machine's mark (its icon in its colour, its badge, its name and state
+  in its tooltip) after the bot's own mark, and after its name in its page's header; a bot of this
+  machine has no mark. With **Group by machine** (the Projects heading's menu), the bots are
+  grouped as the projects are: a heading per machine with its mark, this machine first, each bot
+  under its own, the rows sliding there and the row's mark folding away (the heading says it); a
+  heading of a machine that is off is greyed. The headings do not fold, as the section does not.
+- **Hide on this machine** (#2101), in its row's menu and its page's "⋯", as for a project
+  (`docs/design.md`, "A project can be hidden on one machine"): the row folds away with its gap and
+  unfolds again when it is shown. It is this machine's view alone, kept by this machine's daemon
+  (`bot.hide`, `bot.hidden`, `docs/protocol.md`): it hides nothing on another machine's window,
+  sends nothing to the bot's machine, and leaves the bot as it is, whichever machine it runs on. If
+  its page is in front, the next shown bot's page opens, else the first project's; a hidden default
+  bot does not open at start. Its page, opened from a notification or the switcher, stays in
+  front whatever else is hidden or shown, and its menus offer **Show on this machine** instead. A
+  removed bot leaves the list. When every bot is hidden, the section says so in one faint line,
+  `Every bot is hidden on this machine`, and nothing else. Its questions and requests are still in the notification centre and
+  ring as they would, and the quick switcher still finds it under Bots and opens its page.
+  Settings, General, **Hidden** lists it with the hidden projects, its **Show**
+  bringing it back; `flottille bot hide|unhide <bot>` and `bot list --hidden` are the same methods.
 - **The quick switcher** (Ctrl K) finds it under **Bots**, by its name or the first words of its role
   (`docs/design.md` §10). The role of a bot of another machine is read from its machine
   (`bot.show`) once it is listed and its machine is on, again when its settings change there, and
@@ -723,8 +788,9 @@ what waits for it waits there; it comes back by itself with its machine.
   What a face cannot say is said by its row's mark only: the pulsing dot while it needs the user,
   the dashed ring while its machine is off. A bot whose look is a colour, an icon or a picture says
   its state by its row's mark (a spinner while it works, the pulsing dot, the dashed ring, nothing
-  at rest). Its header says no state, but `server is off` while its machine is, where there is
-  room for the machine's name. Each mark unfolds and fades in, and folds away and fades out, one
+  at rest). Its header says no state: a bot of another machine has that machine's mark after its
+  name, whose badge says the machine is off, its words (`server · offline since 22:14`) in its
+  tooltip (#2101). Each mark unfolds and fades in, and folds away and fades out, one
   taking the other's place.
 - **Its unread mark**: from the moment it tells a message the user has not seen (its page not in
   front in a focused window) until its page is seen, its row shows the small dot a session's row
@@ -735,8 +801,8 @@ what waits for it waits there; it comes back by itself with its machine.
   the machine it runs on, when the user has more than one that runs agents. A picture chosen is
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
-- **Its page is its conversation**: the header says its avatar at 40 px, its name (and
-  `server is off` while its machine is), then a Settings button and its "⋯"; the
+- **Its page is its conversation**: the header says its avatar at 40 px, its name (and the mark
+  of its machine when it is another), then a Settings button and its "⋯"; the
   messages; the composer, whose placeholder is `Write to Ada…`. Before anything is said, the page
   says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
   them, and writes here when one lands or needs you.`), which folds away at the first message
@@ -752,8 +818,8 @@ what waits for it waits there; it comes back by itself with its machine.
   not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
   page (another machine's session by its id there), and is read whole.
-- **While its machine is off**, its header says `server is off` and its row has the dashed ring
-  for its mark, and a quiet line over its composer says `Ada runs on server, which is off: what
+- **While its machine is off**, the badge of its machine's mark says so in its header, and its
+  row has the dashed ring for its mark, and a quiet line over its composer says `Ada runs on server, which is off: what
   you write waits for it there.`; it unfolds as the machine goes off and folds away once it is
   back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
   22:14` where it was written, and reaches the bot once its machine is back, as a message to any
@@ -767,7 +833,7 @@ what waits for it waits there; it comes back by itself with its machine.
   stay in its settings too), Memory (its own memory, read
   from its machine: the list and actions of a project's Memory tab, its entries alone), Show its
   work (a check that shows its work beside what it tells, "What the user sees"), Mark as
-  default, and Remove bot…, the danger entry after a line (the one confirmation, which says that
+  default, Hide on this machine, and Remove bot…, the danger entry after a line (the one confirmation, which says that
   its conversation, its settings and its own memory go with it, and that what it noted in a
   project's memory and the sessions it launched stay). No Stop, no Start. Save sends only what
   changed. What it does is said by a toast that names it: `Ada created.`, `Ada saved.`, `Ada

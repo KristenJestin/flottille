@@ -318,9 +318,9 @@ pub(crate) fn add(daemon: &Daemon, params: Value, made_by: Option<&str>) -> Resu
         updated_at: now,
         made_by: made_by.map(str::to_owned),
         edited_by: None,
-        // A bot owns what it makes: each run's result wakes it.
+        // A bot owns what it makes, on its machine or on another: each run's result wakes it.
         bot: made_by
-            .filter(|agent| crate::bots::is_bot(daemon, agent))
+            .filter(|agent| crate::bot_sessions::bot_named(daemon, agent).is_some())
             .map(str::to_owned),
     };
     checked(daemon, &mut routine)?;
@@ -355,11 +355,7 @@ pub(crate) fn shown(daemon: &Daemon, routine: &Routine) -> Value {
         }
     }
     if let Some(bot) = &routine.bot {
-        let name = daemon
-            .read(|store| store.bot(bot))
-            .ok()
-            .flatten()
-            .map(|bot| bot.name);
+        let name = crate::bot_sessions::bot_named(daemon, bot);
         shown["bot"] = json!({"id": bot, "name": name});
     }
     shown
@@ -552,7 +548,7 @@ fn wake_bot(daemon: &Arc<Daemon>, routine: &Routine, run: &Run) {
         return;
     };
     if matches!(run.outcome.as_str(), routine::SKIPPED | routine::RUNNING)
-        || !crate::bots::is_bot(daemon, bot)
+        || crate::bot_sessions::bot_named(daemon, bot).is_none()
     {
         return;
     }

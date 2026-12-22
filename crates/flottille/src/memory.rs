@@ -342,7 +342,7 @@ pub fn writer(daemon: &Daemon) -> Option<Writer> {
         return Some(writer);
     }
     let providers = flottille_core::provider::Settings::load(&daemon.paths).unwrap_or_default();
-    let (provider, model) = crate::providers::smallest_ready(&providers)?;
+    let (provider, model) = crate::providers::smallest_ready(&daemon.paths, &providers)?;
     let writer = Writer {
         provider: provider.to_owned(),
         model: Some(model.to_owned()),

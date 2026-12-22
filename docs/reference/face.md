@@ -5,7 +5,8 @@ A bot's face (`docs/bots.md`, "Its face") is drawn by the window's code alone
 cheapest:
 
 - **As data**: `flottille bot list --json` and `bot show --json` give each bot's `appearance` (its
-  kind, head, colour and mouth) and its `expression` now, by the window's own mapping;
+  kind, head, colour and mouth) and its `expression` now, the daemon's one answer, which the
+  window and the phone show too and no client computes;
   `flottille watch` says each change of it as `bot.state` (`docs/protocol.md`, "The bot methods";
   `docs/events.md`).
 - **As a still**: `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`
@@ -68,7 +69,9 @@ this order:
   6 wobble, 7 clench, 8 settle) and its parameters; **`mouth.<expression>.outline`**: its band.
 - **`change.<from>.<to>`**: how long a change between two expressions lasts.
 - **`detail.<size>`**: each size's tuning (`mini`, `tiny`, `small`, `medium`, `large`): `eye spread
-  weight gain lid glint glint2 mouth mouth_wave`.
+  weight gain lid glint glint2 mouth mouth_wave`. The sidebar's row (36 px) is the window's alone
+  and has no line: its tuning is seven ninths of the way from `small` (22 px) to `medium` (40 px),
+  without the second glint.
 
 ### `s` and `d`: the scenarios
 

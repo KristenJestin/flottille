@@ -1306,6 +1306,66 @@ fn a_bot_that_asks_shows_it_on_its_face_in_the_switcher_and_the_bell(cx: &mut Te
     });
 }
 
+#[gpui_kit::test]
+fn a_bot_whose_request_waits_after_its_turn_asks_in_the_switcher_and_the_bell(
+    cx: &mut TestAppContext,
+) {
+    use common::mcp::{Mcp, server_of};
+    let user = user();
+    user.fake_script(json!({"turns": [{"when": "hello", "do": [{"say": "Hello."}]}]}));
+    project(&user, "app");
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "blue"}},
+                "mode": "ask", "default": false}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] != "idle" {
+        assert!(Instant::now() < deadline, "the bot's turn never ended");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let mcp = Mcp::initialize(&url, &authorization);
+    let (shell, cx) = window(&user, cx);
+    bot_listed(&shell, cx, &id);
+
+    // In Ask, its launch is held for the user, its turn long over: its face asks.
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let held = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    listed(&shell, cx, "ada");
+    let face = flottille_window::bots::avatar_face_id(&id);
+    let scope = format!("switcher-bot-{id}");
+    until(&shell, cx, "its face asks in the switcher", |cx| {
+        label_in(cx, &scope, face.clone()).as_deref() == Some("Asking a question")
+    });
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    cx.update(|window, cx| window.click("bell", cx));
+    let scope = format!("bell-group-{id}-avatar");
+    until(&shell, cx, "its face asks in the bell", |cx| {
+        label_in(cx, &scope, face.clone()).as_deref() == Some("Asking a question")
+    });
+}
+
 /// A picture of one colour, as `bot.set` takes it.
 fn picture(colour: [u8; 3]) -> String {
     use base64::Engine as _;

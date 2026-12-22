@@ -1,6 +1,6 @@
 //! The Bots section and a bot's page header as the validated prototype draws them (#2042): the
 //! heading is the Projects heading with a "+" (New bot), the section never folds, says "No bot
-//! yet." while it is empty, and each row holds the bot's avatar at 28 px over two lines, the mark
+//! yet." while it is empty, and each row holds the bot's avatar at 36 px over two lines, the mark
 //! of its state and how many sessions it launched are open, and its menu on a right click; the
 //! page's header holds a 40 px avatar, a Settings button and the "⋯", whose
 //! Remove bot… is a danger entry; the results name the bot, and a removal opens the next bot. On
@@ -17,7 +17,7 @@ use flottille_window::Shell;
 use flottille_window::bots::{bot_row_id, new_bot_id};
 use flottille_window::link::Connect;
 use gpui_design_system::omarchy::Environment;
-use gpui_kit::test::{ClickOptions, TestQueryExt, TestWindowExt};
+use gpui_kit::test::{ClickOptions, TestWindowExt};
 use gpui_kit::{
     ElementId, Entity, MouseButton, TestAppContext, VisualTestContext, point, px, size,
 };
@@ -202,8 +202,8 @@ fn entries(cx: &mut VisualTestContext, menu: &str, keys: &[&str]) -> Vec<Option<
         .collect()
 }
 
-const ENTRIES: [&str; 7] = [
-    "settings", "notebook", "tasks", "routines", "memory", "default", "remove",
+const ENTRIES: [&str; 8] = [
+    "settings", "notebook", "tasks", "routines", "memory", "default", "hide", "remove",
 ];
 
 #[gpui_kit::test]
@@ -284,7 +284,7 @@ fn the_bots_section_does_not_fold(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_bots_avatar_is_28_px_on_its_row_and_40_px_in_its_page_header(cx: &mut TestAppContext) {
+fn a_bots_avatar_is_36_px_on_its_row_and_40_px_in_its_page_header(cx: &mut TestAppContext) {
     let user = user();
     let id = made(&user, "Ada", true);
     let (shell, cx) = window(&user, cx);
@@ -292,7 +292,7 @@ fn a_bots_avatar_is_28_px_on_its_row_and_40_px_in_its_page_header(cx: &mut TestA
     settle(&shell, cx);
 
     let row = bounds(cx, row_avatar(&id)).expect("the row's avatar");
-    assert_eq!((row.2, row.3), (28., 28.));
+    assert_eq!((row.2, row.3), (36., 36.));
     let page = bounds(cx, page_avatar(&id)).expect("the header's avatar");
     assert_eq!((page.2, page.3), (40., 40.));
     // The header grows to hold it.
@@ -402,6 +402,7 @@ fn a_right_click_on_a_bots_row_opens_its_menu(cx: &mut TestAppContext) {
             Some("Routines (0)".to_owned()),
             Some("Memory".to_owned()),
             Some("Mark as default".to_owned()),
+            Some("Hide on this machine".to_owned()),
             Some("Remove bot…".to_owned()),
         ]
     );
@@ -728,7 +729,7 @@ fn the_rows_off_ring_comes_and_goes_with_its_machine(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_bot_whose_machine_is_off_names_it_once_in_its_header(cx: &mut TestAppContext) {
+fn a_bot_whose_machine_is_off_says_it_once_by_its_header_s_mark(cx: &mut TestAppContext) {
     use crate::remote::{Machine, pc_and_server_on};
     let (_hub, pc, server) = pc_and_server_on(
         Machine::of(User::with_fake_agent()),
@@ -760,12 +761,19 @@ fn a_bot_whose_machine_is_off_names_it_once_in_its_header(cx: &mut TestAppContex
     let stopped = server.user.run(&["daemon", "stop"]);
     assert!(stopped.status.success(), "{}", server.log());
     pc.wait_for("server", "offline");
-    until(&shell, cx, "the header names the machine", |cx| {
-        label_in(cx, "bot-header", state.clone()).as_deref() == Some("server is off")
-    });
+    // The mark's badge says it, its words in its tooltip (#2101): no words in the header.
+    let mark = flottille_window::bots::bot_page_machine_id(&id);
+    until(
+        &shell,
+        cx,
+        "the header's mark says the machine is off",
+        |cx| {
+            label_in(cx, "bot-header", mark.clone())
+                .is_some_and(|said| said.starts_with("server · offline"))
+        },
+    );
     settle(&shell, cx);
-    let said = cx.update(|window, _| window.find_all_by_label("server is off").len());
-    assert_eq!(said, 1, "said once");
+    assert_eq!(label_in(cx, "bot-header", state.clone()), None, "no word");
     assert_eq!(
         label_in(cx, "bots-section", state.clone()),
         None,

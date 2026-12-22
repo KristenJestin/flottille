@@ -1150,6 +1150,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `routines` | What a runner's routines hold for the user (#1893): the ids of the sessions of its `sessions` that are routines' runs the user did not write to, and each project whose routines have runs under way or results with something to say not opened, by its name with the two counts; 500 sessions and as many projects as `projects` at most, every id 1 to 64 letters, digits, dashes or underscores, every name one a client shows as it is. Sent after the sessions and again when they change, kept by the receiver beside them: its windows make no row of those runs, as the runner's own window does ("Machines are one"), and its phone says the counts. A machine of before refuses it as a kind it does not know: there the runs stay rows. |
 | `in_front` | The receiver's sessions and bots whose page is in front of the user on the sender (a focused window, and an input there in the last two minutes), by their ids there (#2128, "Machines are one"); 64 at most, every id 1 to 64 letters, digits, dashes or underscores. Sent when it changes (a page opened or left, the focus gained or lost, two minutes with no input and the first input after them, a window closed or silent for 75 seconds), only what is the receiver's, and nothing before one of its pages was in front. Kept by the receiver in memory while the link lasts, and counted there as a page in front in a window of its own: what such a session notifies rings nothing, what such a bot tells is read as it arrives, and what a page said before it came in front is read then (`design.md` §10 and §11). A viewer's is taken and changes nothing, that of a machine that became a viewer since included: a viewer marks nothing read. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link: what that page tells rings there, as before. |
 | `pilots` | The pilots of another machine of a runner's led sessions: for each session of its `sessions` led by an agent of another machine, that machine's name and the agent's id there; 500 at most, each session once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the sessions and again when they change, kept by the receiver beside them ("One list of every machine"). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
+| `faces` | What the face of each of a runner's bots shows now, as its daemon says it (`bots.md`, "Its face"): each bot's id and its expression (`busy`, `thinking`, `awake`…); 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores, every expression 1 to 16 lowercase letters. Sent after the bots and again when one changes, alone when only a face changed (in a turn, a thought or an act); kept by the receiver beside the bots, which shows that face for the bot. A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots, whose face it gives by their state; the sender stops sending it on that link. |
 | `words` | What is proper to each of a runner's projects that a global entry of the memory may not name (`memory.md`, "Global or project"): each project's name, its private words, its tracker's keys, its workspaces' branches, its repositories' base branches (never looked for) and its folder's name when it is not the project's; 1024 projects at most, 200 words of each kind of 256 characters at most each. Sent after the projects and again when they change (at once when the memory's settings change or a workspace is made or removed), kept by the receiver beside them for its clean check alone (and read only while that machine is among the user's), never shown to a client and never through the hub in plain text (the link is sealed end to end). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
 | `ghost` | Asks the receiver, a runner, for the ghosts of the sessions it lists, each from after the last event the sender holds of it, once a link (#1527, [Machines are one](#machines-are-one)): answered `{}`, then, on the same stream for as long as the link lasts, a frame per change of one session (`{"session", "events", "reset", "earlier", "view", "gone"}`): what each ghost missed (its last 2000 events in place of what it held, `reset`, when it missed more or held none), each new event of its conversation as `agent.show` gives it, its tree and its waits again when they move (`view`: the answers of `agent.tree`, `approval.list`, its tree's `vault.asks`, `subscription.list {tree}` and `run.list {tree, ended}` there, the runs' card lines left out when they would not fit a frame, then the requests past the oldest that fit, none when even one does not: a view that cannot be sent would end the ghost), and `gone` when it leaves the list. The live children the sender's agents launched on the receiver are served beside the listed sessions by their `view` alone, though no list names them (#1716): when it moves, and `gone` when they end, never an event of their conversation. The sender's root's line counts their browsers from their line there (`browsers`) as it counts those of a child of its own. Kept by the sender of the message, a ghost of 500 sessions a machine at most, a child's included. A machine of before refuses it as a kind it does not know: no ghost of its sessions, which are read there; one of before #1716 serves no ghost of a child, whose browsers its parent's row does not count. |
@@ -1477,6 +1478,37 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   stand-in has the one it calls. A machine stands in 64 callers of one other machine at most
   (one more is refused, saying so), forgets one idle for 30 days, and those of a machine that left
   the members, with their leaves.
+- **A project of another machine** (#2171): a bot's call that names a project of its scope this
+  machine has not is sent to the machine whose list holds it (one linked now before one that is
+  off) as a `call` whose `agent` is the caller, and played there in that project's main checkout
+  through the code that plays that machine's own bots' calls (`docs/bots.md`, "Its scope").
+  With no `machine` named, a project this machine has is this machine's, always. When it has none
+  and several others list different projects of that name ("The same project"), they are the bot's
+  to tell apart, with `machine`. A machine of before (0.7.1) does not know a project in
+  such a call: it refuses the call, and the bot is told that machine needs updating. A routine
+  such a call makes is owned by the bot's stand-in, whose wake goes to the bot; a watch it makes
+  for a task of the bot is told to the bot's machine as it opens and ends (`watch-told`), which
+  ends it with the task (`task-ended`, a kept call).
+- **A call whose answer is lost** (the link cut once it was sent, either daemon restarted) is
+  never played again: what became of it is asked. The caller's machine keeps each call it sends
+  (its id, its tool, its agent, its machine; none of its arguments) in its store before it sends
+  it, until its answer is handed. Whenever it links to that machine it asks it, in one message for
+  all of them (`call-state`), beside the messages kept for it and every live call, which wait for
+  none of it. A machine keeps the id of each call that writes before it plays it, and what it
+  answered for a day, and answers at once:
+  - done, with that answer (a held call's says its request, whose own answer then comes as ever);
+  - still running: it tells the other when it ends (`call-ended`), which asks again;
+  - its daemon stopped in the middle of it: `check before you call again`;
+  - never come: `it was not done. Call again if it is still wanted`, which the agent does in its
+    mode and scope of now. A call that would come after that answer is not played.
+
+  The agent waits 20 s for it, then goes on and is handed it as a message (`call-answered`). A
+  machine that did not come back in 23 h, that left the user's machines, or of before, cannot say:
+  the agent is told once that it may have been done, to check before it calls again. A bot removed
+  leaves none.
+- **What an answer leaves there is brought here**, held or not: its pictures and the whole text of
+  a result that was cut, read back in parts (`call-kept`, only by the caller's own machine) and
+  kept with the agent, as if the call had been played here.
 - **The mode** is the caller's tree's, Full included, as a launch's ("Starting a session on
   another machine").
 - **Only two differences, said in one machine's terms.** A machine that cannot be reached: its
@@ -1877,10 +1909,14 @@ recreated.
   folded under it until a tap. What replays the conversation after a compaction is left out.
 - **Writing**: the composer sends text, pictures and quotes (`send`: `agent.send` with `images`
   and `quotes`). **Quote** puts the passage selected in a message (the agent's, the user's own)
-  above the composer as a chip, its first words and a × that folds it away; a tap opens the field
-  of its answer (`Your answer to this (optional)`). Several passages can be quoted before sending,
-  each sent in order with its answer and where it was written (`{agent, seq}`), as the window
-  sends them (#1933): the agent reads each as a block quote, its answer under it, then the text. Pictures
+  in the composer's field as a chip under its words, as the window does (#2122): `Quote 1`, the
+  passage's first words between guillemets and a × that folds it away, as Backspace right after
+  it does; the keyboard opens right after the chip, what is typed there follows it, and Backspace
+  right after a chip moves the keyboard at once to what is written before it. Several passages can
+  be quoted before sending, numbered in their order. The message is sent as the window sends it
+  (#2122): the words, then each chip as its marker (`[Quote 1]`) with what was typed after it, and
+  the passages with where each was written (`{agent, seq}`); the agent reads each passage where
+  its chip was. Pictures
   come from the gallery (the system's photo picker, no storage permission), the camera (it writes one
   shot into a file of the app's cache that a `FileProvider` gives the camera app alone, then the
   file is deleted) and the share sheet (an intent filter for `image/*` only: the pictures wait in
@@ -2026,15 +2062,18 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   avatar, its name and its state said once, as in the window (`docs/bots.md`, "In the window",
   #2112): a face says it alone, with the pulsing dot while it needs the user and the dashed ring
   while its machine is off; another look by its mark (a spinner, the dot, the ring); no state in
-  words. A tap opens its page, an offline bot's too.
+  words. A tap opens its page, an offline bot's too. Each row ends with the mark of the machine
+  the bot runs on, and its page's header has it too (#2101): the mark a session's row has, its
+  colours moving over `PANEL`; the phone runs nothing, so every bot is another machine's to it.
+  The phone hides no bot, as it hides no project: hiding is a window's view of its own machine.
 - **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
   "Its face"), still in its row and alive in its page's header, its expression following its
-  state (awake, thinking, asking, offline, loading). The phone's face and the window's are held
+  state as its machine says it (`expression`: awake, busy, thinking, asking, offline, loading). The phone's face and the window's are held
   to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
-- **The bot's page** is the session page with the bot's header (its avatar, its name, and
-  `server is off` while its machine is; no mode, no tree), the light list of its open tasks above the messages (nothing when
+- **The bot's page** is the session page with the bot's header (its avatar, its name and
+  its machine's mark, whose badge says the machine is off, #2101; no mode, no tree), the light list of its open tasks above the messages (nothing when
   there is none; a tap on a task unfolds its sessions, each opening its page on its machine; a task
   that has not moved says `stuck for 4 days` under its line, as the window's does), its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
@@ -2570,7 +2609,7 @@ kit's `Field::trailing` and `SetHere::tag`): the label is cut before it, never d
 the line is one line high, so that the mark pushes nothing; a field changed there is that machine's
 own: its edge takes the colour of what waits (`wait`), its mark says `This machine` (or the
 machine's name) and **Use all machines' value** beside it drops it. The section does not say it again in a sentence. A section that
-belongs to the machine alone (Providers, Forges, Vault, Hidden projects, the folder of travelled
+belongs to the machine alone (Providers, Forges, Vault, Hidden, the folder of travelled
 projects, Developer mode, Check) says so with a tag of the same kind at the right of its heading,
 `This machine only`. Each of these moves: a block's line unfolds and
 folds with its gap, a mark fades in and out and fades to its other word (the kit's `Tag`), the way back

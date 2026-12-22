@@ -7,7 +7,7 @@
 //! answer and goes at rest, as an idle session's; when it dies or fails, the bot is `offline` and
 //! comes back by itself.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -28,14 +28,20 @@ type Answer = Result<Value, Failure>;
 
 /// The tools of a root a bot has not: it directs no child (its agents are its short reads, which
 /// report and end), answers no request of the gate's (they stay the user's), titles
-/// no session and reports to nobody. It ends a session of its scope with `agent_stop`.
-const LEFT_OUT: [&str; 6] = [
+/// no session and reports to nobody. It ends a session of its scope with `agent_stop`. Those that
+/// act on the agent's own project can only fail for a bot, which has none.
+const LEFT_OUT: [&str; 11] = [
     "agent_send",
     "agent_status",
     "approval_answer",
     "session_title",
     "report",
     "wake",
+    "tasks",
+    "setup",
+    "skills",
+    "commands",
+    "skill_read",
 ];
 
 /// How long a bot whose agent failed waits before it comes back by itself. `FLOTTILLE_BOT_BACK_MS`
@@ -147,6 +153,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(json!({"bot": shown}))
         }
         "bot.set" => set(daemon, serde_json::from_value(params)?),
+        // This machine's view of the bots, kept beside the hidden projects (#2101): the bot is left
+        // as it is, and nothing is asked of its machine.
+        "bot.hide" | "bot.unhide" | "bot.hidden" => crate::drafts::call(daemon, method, params),
         // Read only: the notebook is the bot's, which the user may read and never writes.
         "bot.notebook" => {
             let asked: Named = serde_json::from_value(params)?;
@@ -210,6 +219,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             crate::deliveries::forget_images(&daemon.paths, &bot.id);
             let _ = std::fs::remove_dir_all(daemon.paths.bot(&bot.id));
             let _ = daemon.emit("bot.removed", json!({"bot": bot.id}));
+            // This machine no longer hides what is gone (#2101).
+            crate::drafts::forget_hidden_bot(daemon, &bot.id);
             Ok(json!({"bot": bot.id}))
         }
         method => Err(Failure::new(
@@ -237,32 +248,208 @@ fn find(daemon: &Daemon, id: &str) -> Result<Bot, Failure> {
         .ok_or_else(|| Failure::new("not-found", format!("there is no bot {id}")))
 }
 
-/// Every bot of this machine, with its state.
+/// Every bot of this machine, with its state: what decides their faces read once for them all.
 fn list(daemon: &Daemon) -> Result<Vec<Value>, Failure> {
     let bots = daemon.read(|store| store.bots())?;
-    Ok(bots.iter().map(|bot| shown(daemon, bot)).collect())
+    let ids: Vec<String> = bots.iter().map(|bot| bot.id.clone()).collect();
+    Ok(bots
+        .iter()
+        .zip(expressions(daemon, &ids))
+        .map(|(bot, (state, expression))| shown_as(bot, state, expression))
+        .collect())
 }
 
 /// The bot as the protocol shows it: its settings, its state, its look as a client draws it, and
 /// the expression the window draws its face with.
 pub fn shown(daemon: &Daemon, bot: &Bot) -> Value {
+    let (state, expression) = expressions(daemon, std::slice::from_ref(&bot.id))[0];
+    shown_as(bot, state, expression)
+}
+
+fn shown_as(bot: &Bot, state: BotState, expression: &'static str) -> Value {
     let mut shown = bot.to_json();
-    let state = state(daemon, &bot.id);
     shown["state"] = state.as_str().into();
-    shown["expression"] = expression(daemon, &bot.id, state).into();
+    shown["expression"] = expression.into();
     shown["appearance"] = bot.look.appearance();
     shown
 }
 
-/// What the bot's face shows in its `state`: the window's mapping, its question waiting as the
-/// bell says it (`tree::asks_the_user`).
-fn expression(daemon: &Daemon, id: &str, state: BotState) -> &'static str {
-    let waiting = daemon
-        .read(|store| store.agent(id))
-        .ok()
-        .flatten()
-        .is_some_and(|agent| crate::tree::asks_the_user(daemon, &agent));
-    flottille_core::bot::face_expression(state.as_str(), waiting)
+/// Each bot of this machine with what its face shows now (`expression` of a bot).
+pub fn faces(daemon: &Daemon) -> Vec<(String, &'static str)> {
+    let ids: Vec<String> = daemon
+        .read(|store| store.bots())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|bot| bot.id)
+        .collect();
+    let said = expressions(daemon, &ids);
+    ids.into_iter()
+        .zip(said)
+        .map(|(id, (_, expression))| (id, expression))
+        .collect()
+}
+
+/// The state of each of the bots `ids` and what its face shows, the one answer every client
+/// shows, by the core's mapping: asking while anything of its tree waits for the user (a question,
+/// a request held for them, a vault entry asked), thinking while its turn streams a thought, busy
+/// in its turn or, at rest, while a session it launched works on any machine. What decides them is
+/// read once for them all, and the sessions it launched only for a bot at rest that waits for
+/// nothing.
+fn expressions(daemon: &Daemon, ids: &[String]) -> Vec<(BotState, &'static str)> {
+    let states: Vec<BotState> = ids.iter().map(|id| state(daemon, id)).collect();
+    let waiting = waiting_for_user(daemon, ids);
+    let at_rest = ids
+        .iter()
+        .zip(&states)
+        .any(|(id, state)| *state == BotState::AtRest && !waiting.contains(id));
+    let launched = match at_rest {
+        true => working_launches(daemon),
+        false => HashSet::new(),
+    };
+    ids.iter()
+        .zip(states)
+        .map(|(id, state)| {
+            let expression = flottille_core::bot::face_expression(
+                state.as_str(),
+                waiting.contains(id),
+                thinking(daemon, id, state),
+                launched.contains(id),
+            );
+            (state, expression)
+        })
+        .collect()
+}
+
+/// The bots among `ids` whose tree has something waiting for the user, as the bell counts it: a
+/// question of theirs, a request held for the user, a vault entry asked.
+fn waiting_for_user(daemon: &Daemon, ids: &[String]) -> HashSet<String> {
+    let mut waiting: HashSet<String> = ids
+        .iter()
+        .filter(|id| {
+            daemon
+                .read(|store| store.agent(id))
+                .ok()
+                .flatten()
+                .is_some_and(|agent| crate::tree::asks_the_user(daemon, &agent))
+        })
+        .cloned()
+        .collect();
+    let requests = daemon
+        .read(|store| store.pending_requests(flottille_core::approval::USER))
+        .unwrap_or_default();
+    let asking = daemon.read(crate::vault::asking).unwrap_or_default();
+    for agent in requests.iter().map(|request| &request.agent).chain(&asking) {
+        let root = crate::tree::root_of(daemon, agent);
+        if ids.contains(&root) {
+            waiting.insert(root);
+        }
+    }
+    waiting
+}
+
+/// The bots a session they launched and lead works for: its tree works, its own agent or one of
+/// its sub-agents, on this machine, or on another as that machine's lists say it.
+fn working_launches(daemon: &Daemon) -> HashSet<String> {
+    let live = daemon.read(|store| store.live_agents()).unwrap_or_default();
+    let by_id: HashMap<&str, &Agent> = live
+        .iter()
+        .map(|agent| (agent.id.as_str(), agent))
+        .collect();
+    let mut working: HashSet<String> = live
+        .iter()
+        .filter(|agent| matches!(agent.state, AgentState::Working | AgentState::Starting))
+        .filter_map(|agent| {
+            let mut session = agent;
+            while let Some(parent) = session.parent_here().and_then(|parent| by_id.get(parent)) {
+                session = *parent;
+            }
+            session.launched_by.clone().filter(|_| session.led)
+        })
+        .collect();
+    working.extend(crate::link::led_running_elsewhere(daemon));
+    working
+}
+
+/// How long a change between thinking and busy holds before it is said: a turn that thinks and
+/// acts many times a second says its face about once a second, the last change winning.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What the agent `agent` streams, as its process says it, before what records it holds a piece
+/// back (a short thought is recorded only once it ends): a thought starts the bot's thinking, a
+/// message, a tool call or a plan ends it. Any agent is followed, so that a piece costs no read of
+/// the store; a bot's change is said once it held for [`SETTLE`].
+pub fn heard(daemon: &Arc<Daemon>, agent: &str, name: &str) {
+    let changed = match name {
+        "agent.thought" => daemon
+            .bots
+            .thinking
+            .lock()
+            .unwrap()
+            .insert(agent.to_owned()),
+        "agent.message" | "agent.tool_call" | "agent.plan" => {
+            daemon.bots.thinking.lock().unwrap().remove(agent)
+        }
+        _ => false,
+    };
+    if changed && is_bot(daemon, agent) {
+        settle_thinking(daemon, agent);
+    }
+}
+
+/// Says the bot `id`'s thinking once it held for [`SETTLE`]: one wait at a time, which says what
+/// the bot does at its end, and nothing when it came back to what was said.
+fn settle_thinking(daemon: &Arc<Daemon>, id: &str) {
+    if !daemon.bots.settling.lock().unwrap().insert(id.to_owned()) {
+        return;
+    }
+    let settled = {
+        let (daemon, id) = (daemon.clone(), id.to_owned());
+        move || {
+            daemon.bots.settling.lock().unwrap().remove(&id);
+            let thinks = daemon.bots.thinking.lock().unwrap().contains(&id);
+            let mut said = daemon.bots.thought.lock().unwrap();
+            match thinks {
+                true => said.insert(id.clone()),
+                false => said.remove(&id),
+            };
+            drop(said);
+            say_state(&daemon, &id);
+        }
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn(async move {
+                tokio::time::sleep(SETTLE).await;
+                settled();
+            });
+        }
+        Err(_) => settled(),
+    }
+}
+
+/// A turn of the agent `id` starts or ends: what it thought is behind it, said with its state.
+pub fn turn_bound(daemon: &Daemon, id: &str) {
+    daemon.bots.thinking.lock().unwrap().remove(id);
+    daemon.bots.thought.lock().unwrap().remove(id);
+}
+
+/// Whether the bot streams a thought in its own turn, as it was last settled: from its last
+/// thought until it acts again.
+fn thinking(daemon: &Daemon, id: &str, state: BotState) -> bool {
+    state == BotState::Working && daemon.bots.thought.lock().unwrap().contains(id)
+}
+
+/// Says the state of each bot of this machine that changed: a session one leads on another
+/// machine may have started or stopped working.
+pub fn say_states(daemon: &Daemon) {
+    let ids: Vec<String> = daemon
+        .read(|store| store.bots())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|bot| bot.id)
+        .collect();
+    let now = expressions(daemon, &ids);
+    say(daemon, ids.iter().zip(now));
 }
 
 /// What the bot is doing, read from its agent record: `offline` while its process is dead and not
@@ -468,7 +655,8 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
 }
 
 /// A root's tools as a bot has them: those it has no use of left out, the forge and the tracker
-/// when a project of its scope declares one, and `sessions`, the roots of its scope.
+/// when a project of its scope declares one or is another machine's, and `sessions`, the roots of
+/// its scope.
 pub fn bot_tools(
     daemon: &Daemon,
     provider: &crate::providers::Provider,
@@ -484,10 +672,17 @@ pub fn bot_tools(
         .into_iter()
         .filter(|project| bot.scope.covers(&project.name))
         .collect();
-    let forge = covered
+    // What a project of another machine declares is known there alone, and said by its answer.
+    let elsewhere = crate::link::lists_elsewhere(daemon)
         .iter()
-        .any(|project| project.repositories.iter().any(|r| r.forge.is_some()));
-    let tracker = covered.iter().any(|project| project.tracker.is_some());
+        .flat_map(|list| list["projects"].as_array().into_iter().flatten())
+        .filter_map(|project| project["name"].as_str())
+        .any(|name| bot.scope.covers(name) && covered.iter().all(|project| project.name != name));
+    let forge = elsewhere
+        || covered
+            .iter()
+            .any(|project| project.repositories.iter().any(|r| r.forge.is_some()));
+    let tracker = elsewhere || covered.iter().any(|project| project.tracker.is_some());
     with_bot_tools(provider, forge, tracker, tools);
 }
 
@@ -661,10 +856,7 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             return Some(NOT_A_BOT.to_owned());
         }
         // A session acts in its own project: another is a bot's to name.
-        return ((matches!(tool, "forge" | "workspace" | "tickets" | "routine")
-            || READS.contains(&tool))
-            && project_named(tool, args).is_some())
-        .then(|| {
+        return (in_a_project(tool) && project_named(tool, args).is_some()).then(|| {
             format!(
                 "refused: only a bot names another project to {tool}: yours is the one you work \
                  in; a session of the other project does its work there"
@@ -697,7 +889,11 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
         return Some(why);
     }
     // A call of a project names it when its scope has more than one: no hidden default.
-    if TAKE_A_PROJECT.contains(&tool) && project_named(tool, args).is_none() {
+    // The workspace of a session it launched on another machine is that session's.
+    if TAKE_A_PROJECT.contains(&tool)
+        && project_named(tool, args).is_none()
+        && !crate::across::removes_a_launch_s(daemon, caller, tool, args)
+    {
         return Some(match projects_in(daemon, &scope).as_slice() {
             [] => NO_PROJECT_YET.to_owned(),
             projects => format!("refused: name the project: one of {}", projects.join(", ")),
@@ -708,11 +904,24 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     {
         return Some(outside(&scope, project));
     }
-    if READS.contains(&tool)
+    match whereabouts(daemon, caller, tool, args) {
+        Some(Where::Refused(why)) => return Some(why),
+        Some(Where::There(..)) => return None,
+        Some(Where::Here) | None => {}
+    }
+    if let Some(why) = starts_elsewhere(daemon, caller, tool, args) {
+        return Some(why);
+    }
+    // A `workspace` that names a machine is said what that does (`across::removal_aimed`).
+    if in_a_project(tool)
+        && args["machine"].is_null()
         && let Some(project) = project_named(tool, args)
         && let Err(failure) = projects::load_project(daemon, project)
     {
-        return Some(unread(daemon, project, &failure));
+        return Some(match failure.code {
+            "not-found" => format!("refused: no project named {project}"),
+            _ => format!("refused: {}", failure.message),
+        });
     }
     let field = match tool {
         "session_read" | "session_send" => "session",
@@ -724,32 +933,133 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     (!scope.covers(&project)).then(|| outside(&scope, &project))
 }
 
-/// Why a bot's read of `project`, which `failure` kept from loading here, is refused: no such
-/// project, a project file that cannot be used, or a project of another machine, where a read is
-/// not carried yet.
-fn unread(daemon: &Daemon, project: &str, failure: &projects::Failure) -> String {
-    if failure.code != "not-found" {
-        return format!("refused: {}", failure.message);
-    }
-    let elsewhere = crate::link::lists_elsewhere(daemon).iter().any(|list| {
-        list["projects"]
-            .as_array()
-            .is_some_and(|listed| listed.iter().any(|p| p["name"] == project))
-    });
-    match elsewhere {
-        true => format!(
-            "refused: {project} is on another machine, where a read is not carried yet: a \
-             session of {project} reads it there"
-        ),
-        false => format!("refused: no project named {project}"),
-    }
-}
-
 /// What a call that acts in a project is refused with while the user's machines have none.
 const NO_PROJECT_YET: &str = "refused: there is no project yet: the user adds a project first";
 
 /// The tools of a bot that act in a project, which it names unless its scope has only one.
 const TAKE_A_PROJECT: [&str; 5] = ["forge", "tickets", "workspace", "routine", "agent_launch"];
+
+/// Whether a bot's call of `tool` that names a project of its scope is played in that project's
+/// main checkout: here (`placed`), or on the machine that has it (`placed_there`).
+pub fn in_a_project(tool: &str) -> bool {
+    matches!(tool, "forge" | "workspace" | "tickets" | "routine") || READS.contains(&tool)
+}
+
+/// Where a bot's call that names a project is played.
+enum Where {
+    Here,
+    /// On another machine: its key, as hex, and its name.
+    There(String, String),
+    Refused(String),
+}
+
+/// Where the call of the bot `caller` that names a project of its scope is played: on the machine
+/// it names (`machine`), otherwise on this one when it has the project, else on the one that does.
+/// Other machines that have different projects of that name (`docs/remote.md`, "The same project")
+/// are the bot's to tell apart: refused, naming them. `None` for any other call, for a project no machine has or
+/// whose file cannot be used, and for a caller of another machine, whose own sends its calls.
+fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<Where> {
+    if !in_a_project(tool) || !is_bot(daemon, caller) {
+        return None;
+    }
+    let project = project_named(tool, args)?;
+    let here = match projects::load_project(daemon, project) {
+        Ok(_) => true,
+        Err(failure) if failure.code == "not-found" => false,
+        Err(_) => return None,
+    };
+    let own = crate::across::own_name(daemon).unwrap_or_else(|| "this machine".to_owned());
+    let holders = crate::link::holders_of(daemon, project);
+    let names = || {
+        let mut names: Vec<&str> = here.then_some(own.as_str()).into_iter().collect();
+        names.extend(holders.iter().map(|holder| holder.name.as_str()));
+        names.join(", ")
+    };
+    let machine = args["machine"]
+        .as_str()
+        .map(str::trim)
+        .filter(|machine| !machine.is_empty());
+    if let Some(machine) = machine {
+        // The workspace of a session it launched there is removed as that session's.
+        if crate::across::removal_aimed(daemon, caller, tool, args)
+            .is_some_and(|aimed| aimed.is_ok())
+        {
+            return None;
+        }
+        if here && machine == own {
+            return Some(Where::Here);
+        }
+        if let Some(holder) = holders.iter().find(|holder| holder.name == machine) {
+            return Some(Where::There(holder.key.clone(), holder.name.clone()));
+        }
+        // What `workspace` does with `machine` is said by itself.
+        if tool == "workspace" || (!here && holders.is_empty()) {
+            return (tool != "workspace")
+                .then(|| Where::Refused(format!("refused: no project named {project}")));
+        }
+        return Some(Where::Refused(format!(
+            "refused: {machine} has no project {project}: name one that has it as machine ({})",
+            names()
+        )));
+    }
+    if here {
+        return Some(Where::Here);
+    }
+    let mut remotes = holders.iter().map(|holder| &holder.remotes);
+    let first = remotes.next()?;
+    if holders.len() > 1 && (first.is_empty() || remotes.any(|remotes| remotes != first)) {
+        return Some(Where::Refused(format!(
+            "refused: {project} is not known to be the same project on {}: their repositories' \
+             remotes differ, or one has none. Say which one with machine",
+            names()
+        )));
+    }
+    let holder = holders
+        .iter()
+        .find(|holder| holder.linked)
+        .or(holders.first())?;
+    Some(Where::There(holder.key.clone(), holder.name.clone()))
+}
+
+/// The project a bot's call names that is played on another machine, with that machine's key and
+/// name (`whereabouts`): as `placed` plays it here.
+pub fn placed_there(
+    daemon: &Daemon,
+    caller: &str,
+    tool: &str,
+    args: &Value,
+) -> Option<(String, (String, String))> {
+    match whereabouts(daemon, caller, tool, args)? {
+        Where::There(key, name) => Some((project_named(tool, args)?.to_owned(), (key, name))),
+        Where::Here | Where::Refused(_) => None,
+    }
+}
+
+/// Why a bot starts no session nor agent of its own in a project only another machine has, and what does it
+/// today: a launch there is not carried yet (#2185).
+fn starts_elsewhere(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
+    if tool != "agent_launch" || !is_bot(daemon, caller) {
+        return None;
+    }
+    let project = project_named(tool, args)?;
+    if projects::exists(daemon, project) {
+        return None;
+    }
+    let holders = crate::link::holders_of(daemon, project);
+    let machine = &holders.first()?.name;
+    Some(match crate::tree::starts_session(args) {
+        false => format!(
+            "refused: {project} is on {machine}, and an agent of yours reads on this machine only: \
+             read it yourself, with fs_read, fs_list and search, project {project}"
+        ),
+        true => format!(
+            "refused: {project} is on {machine}, and a bot starts a session only in a project of \
+             its own machine: the user starts it there (flottille --machine {machine} agent start \
+             {project} \"...\", or a new session in the window), then you write to it with \
+             session_send"
+        ),
+    })
+}
 
 /// The call of a bot's `forge`, `workspace`, `routine` or `tickets`, which names a project of its
 /// scope: the grant of that project's main checkout, and the arguments without the project, so that the
@@ -764,12 +1074,15 @@ pub fn placed(
     if READS.contains(&tool) {
         return read_placed(daemon, grant, tool, args);
     }
-    if !matches!(tool, "forge" | "workspace" | "tickets" | "routine") {
+    if !in_a_project(tool) {
         return None;
     }
     let project = project_named(tool, args)?.to_owned();
-    of_record(daemon, &grant.agent)?;
-    let mut args = args.clone();
+    // A stand-in that names one is a bot's: `refusal` refused any other.
+    if !is_bot(daemon, &grant.agent) && !crate::across::is_stand_in(&grant.agent) {
+        return None;
+    }
+    let mut args = here_named(daemon, args);
     let key = if tool == "tickets" {
         "in_project"
     } else {
@@ -787,6 +1100,20 @@ pub fn placed(
     ))
 }
 
+/// `args` without the `machine` that names this one, which no tool takes.
+fn here_named(daemon: &Daemon, args: &Value) -> Value {
+    let mut args = args.clone();
+    if let Some(given) = args.as_object_mut()
+        && given
+            .get("machine")
+            .and_then(Value::as_str)
+            .is_some_and(|name| crate::across::own_name(daemon).as_deref() == Some(name.trim()))
+    {
+        given.remove("machine");
+    }
+    args
+}
+
 /// The tools a bot reads with, which take a project of its scope as `forge` does (#2130).
 const READS: [&str; 3] = ["fs_read", "fs_list", "search"];
 
@@ -800,7 +1127,7 @@ fn read_placed(
     tool: &str,
     args: &Value,
 ) -> Option<(crate::mcp::Grant, Value)> {
-    let mut args = args.clone();
+    let mut args = here_named(daemon, args);
     let project = match args.as_object_mut()?.remove("project") {
         Some(named) => projects::load_project(daemon, named.as_str()?.trim()).ok()?,
         None => {
@@ -859,10 +1186,10 @@ fn read_placed(
 /// keeps, so that it is played in that project once allowed (`approvals`). Any other call as it is.
 pub fn unplaced(daemon: &Daemon, grant: &crate::mcp::Grant, tool: &str, args: &Value) -> Value {
     let mut args = args.clone();
-    if (matches!(tool, "forge" | "workspace" | "tickets" | "routine") || READS.contains(&tool))
+    if in_a_project(tool)
         && !grant.place.project.is_empty()
         && project_named(tool, &args).is_none()
-        && is_bot(daemon, &grant.agent)
+        && acts_as_bot(daemon, &grant.agent)
         && let Some(given) = args.as_object_mut()
     {
         let key = if tool == "tickets" {
@@ -1388,6 +1715,13 @@ pub struct Bots {
     dead: std::sync::Mutex<HashMap<String, u64>>,
     /// The state and the expression each bot was last said to be in.
     said: std::sync::Mutex<HashMap<String, (BotState, &'static str)>>,
+    /// The agents whose turn streams a thought, as their process says it: since its last thought,
+    /// until it acts again.
+    thinking: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The bots whose thinking is said: [`Bots::thinking`] once it held for [`SETTLE`].
+    thought: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The bots whose change of thinking waits for [`SETTLE`].
+    settling: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The stand-ins of the bots of other machines that called here, with the scope their last
     /// call carried (`stood_in`).
     stand_ins: std::sync::Mutex<HashMap<String, Scope>>,
@@ -1411,15 +1745,57 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
         let agent = event
             .as_ref()
             .and_then(|event| event.data["agent"].as_str().map(str::to_owned));
+        let name = event.as_ref().map(|event| event.name.as_str());
+        // A request held for the user, or a vault entry asked, that comes or is settled: the face
+        // of the bot whose tree it is in asks, or no longer does.
+        if matches!(
+            name,
+            Some(
+                "approval.requested"
+                    | "approval.decided"
+                    | "approval.cancelled"
+                    | "approval.forwarded"
+                    | "approval.settled"
+                    | "vault.asked"
+                    | "vault.ask_joined"
+                    | "vault.ask_answered"
+            )
+        ) {
+            say_states(&daemon);
+            continue;
+        }
         let Some(agent) = agent else {
             if event.is_none() {
-                for bot in daemon.read(|store| store.bots()).unwrap_or_default() {
-                    say_state(&daemon, &bot.id);
-                }
+                say_states(&daemon);
             }
             continue;
         };
         if !is_bot(&daemon, &agent) {
+            // An agent of a session a bot of this machine leads, its own or a sub-agent's, that
+            // starts or stops working: the bot's face.
+            if matches!(
+                name,
+                Some(
+                    "agent.started"
+                        | "agent.prompted"
+                        | "agent.turn_ended"
+                        | "agent.ended"
+                        | "agent.failed"
+                        | "agent.died"
+                )
+            ) {
+                let root = crate::tree::root_of(&daemon, &agent);
+                if let Some(pilot) = daemon
+                    .read(|store| store.agent(&root))
+                    .ok()
+                    .flatten()
+                    .filter(|session| session.led)
+                    .and_then(|session| session.launched_by)
+                    .filter(|pilot| is_bot(&daemon, pilot))
+                {
+                    say_state(&daemon, &pilot);
+                }
+            }
             continue;
         }
         match event.as_ref().map(|event| event.name.as_str()) {
@@ -1441,16 +1817,24 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
 }
 
 /// Says the bot's state when it or its face's expression changed: a question that comes or is
-/// answered changes the face alone.
+/// answered, a thought, a session it leads that works, changes the face alone. Read before the
+/// lock of what was said, and said under it.
 fn say_state(daemon: &Daemon, id: &str) {
-    let state = state(daemon, id);
-    let now = (state, expression(daemon, id, state));
-    let was = daemon.bots.said.lock().unwrap().insert(id.to_owned(), now);
-    if was != Some(now) {
-        let _ = daemon.emit(
-            "bot.state",
-            json!({"bot": id, "state": state.as_str(), "expression": now.1}),
-        );
+    let id = id.to_owned();
+    let now = expressions(daemon, std::slice::from_ref(&id));
+    say(daemon, std::iter::once(&id).zip(now));
+}
+
+/// Says each bot's state and expression that differs from what was last said of it.
+fn say<'a>(daemon: &Daemon, now: impl IntoIterator<Item = (&'a String, (BotState, &'static str))>) {
+    let mut said = daemon.bots.said.lock().unwrap();
+    for (id, now) in now {
+        if said.insert(id.clone(), now) != Some(now) {
+            let _ = daemon.emit(
+                "bot.state",
+                json!({"bot": id, "state": now.0.as_str(), "expression": now.1}),
+            );
+        }
     }
 }
 
@@ -1600,6 +1984,7 @@ pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value)
     }
     if TAKE_A_PROJECT.contains(&tool)
         && project_named(tool, &args).is_none()
+        && !crate::across::removes_a_launch_s(daemon, caller, tool, &args)
         && let Some(scope) = scope_of(daemon, caller)
         && let [only] = projects_in(daemon, &scope).as_slice()
         && let Some(given) = args.as_object_mut()
@@ -1739,12 +2124,10 @@ mod tests {
         // characters of instructions and 51,081 of tools, 78,608 in all (about 20k tokens at 4
         // characters a token); since, the tools a bot uses at the margin or now and then are read
         // on demand, and the gate's lists on a command or a write are in their guides: 11,500 and
-        // 47,219, 72,719 in all. A change that grows them past the bound is
+        // 47,219, 72,719 in all. On 2026-12-22 the whole text was read again, and the tools a bot
+        // can never use are no longer listed to it (#2173): 10,747 and 35,942, 60,689 in all. A change that grows them past the bound is
         // seen here: weigh what it adds against what every call of every bot pays for it.
-        // Raised from 73,000 to 74,500 for the approved pull requests of 0.7 that all add to this
-        // text (#2126 at 73,045 once dev was merged in): a ticket brings it back down once they
-        // are all in.
-        const BOUND: usize = 74_500;
+        const BOUND: usize = 62_000;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));
@@ -1765,5 +2148,26 @@ mod tests {
             "a bot carries {total} characters into every call ({instructions} of instructions, \
              {listed} of tools, {NOTEBOOK_CHARS} of notebook, {digest} of digest), at most {BOUND}"
         );
+    }
+
+    #[test]
+    fn a_tool_a_bot_can_never_use_is_not_listed_to_it() {
+        let provider = &crate::claude::PROVIDER;
+        let mut tools = provider.tools(true, false, true, true, true);
+        with_bot_tools(provider, true, true, &mut tools);
+        let names: Vec<&str> = tools.iter().filter_map(|t| provider.tool_of(t)).collect();
+        // They act on the agent's own project, and a bot has none: each could only fail.
+        for tool in ["tasks", "setup", "skills", "commands", "skill_read"] {
+            assert!(!names.contains(&tool), "{tool} is listed to a bot");
+        }
+        // Of `project`, it reads the user's machines alone.
+        assert!(names.contains(&"project"));
+        let project = crate::mcp::bot_listed("project");
+        assert_eq!(
+            project["inputSchema"]["properties"],
+            json!({"action": {"type": "string", "enum": ["machines"]}})
+        );
+        let said = project["description"].as_str().unwrap();
+        assert!(!said.contains("guide"), "{said}");
     }
 }

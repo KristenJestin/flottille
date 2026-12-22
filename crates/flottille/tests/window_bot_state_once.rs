@@ -172,7 +172,7 @@ fn a_face_bot_working_shows_no_spinner_and_no_working_word(cx: &mut TestAppConte
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
         .unwrap();
     eventually("its turn", || state(&user) == "working");
-    until(&shell, cx, "its face thinks", |cx| said(cx, "thinking") > 0);
+    until(&shell, cx, "its face is busy", |cx| said(cx, "busy") > 0);
     settle(&shell, cx);
 
     // Its face, on its row and in its header, says it alone.

@@ -89,7 +89,7 @@ detail and each argument's sentence.
 
 - **What is listed**: the description's first part (what the family is, each rule the agent must
   know before its first call, such as `project`'s `set_rules` replacing the whole text, what an
-  object argument without declared fields holds, one example) and the sentence `Its guide, each action and each argument: {"action":
+  object argument without declared fields holds, one example) and the sentence `Full guide: {"action":
   "guide"}, or with your first call.`; the schema whole but for the sentence of each argument
   (names, types, enums, `required` and bounds stay), with `guide` added to its actions.
   `agent_launch` has no `action`, and its `required` arguments are the call's: it says `Argument guide: with your first call.` and lists, besides its kinds and its
@@ -109,7 +109,8 @@ detail and each argument's sentence.
   its own `history`, are listed short for it alone, each with a short
   description of its own and its guide given the same way. The guides of `run`, `fs_write` and
   `fs_edit` end with what the gate always holds for the user and what it refuses, which a bot's
-  instructions point to rather than hold.
+  instructions point to rather than hold. It is not listed what it can never use (`docs/bots.md`,
+  "Its process"): its `project` has `machines` alone, whole, with no guide.
 - **Once is per process**: a new process of the agent (a reload, a resume, a daemon started again)
   is given it again at its first call; an agent whose conversation lost it (a compaction) asks
   for it with `guide`.
@@ -2729,8 +2730,12 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   deepest; the path without `..` chooses the project, the tool resolves it as written): the read
   is made in that project's main checkout, judged as its sessions' reads there, its card naming
   the project. An empty or null `project` is no project, for every agent. A name of no project
-  is refused as unknown, a project file that cannot be used as such, and a project of another
-  machine as not carried there yet.
+  is refused as unknown, and a project file that cannot be used as such.
+- **A project only another machine has** (#2171): each of these calls that names it is played by
+  that machine, in that project's main checkout, and answered as one played here (`docs/bots.md`,
+  "Its scope"). `machine`, beside `project`, says which one when several machines have different
+  projects of that name. A long result is kept on the bot's own machine too, held call or not,
+  where `run_status` reads the rest, and a picture reaches the bot. `session_read` and `session_send` find a session by its title in such a project too.
 - **Outside the scope, refused before anything is asked**, nothing of that project read or listed
   and no request made: `refused: kit is not in this bot's scope (app, site): the user changes it
   in the bot's settings`.
