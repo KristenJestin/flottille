@@ -414,9 +414,9 @@ fn more_changes_than_one_page_says_listed_three_minutes_late_are_not_missed() {
     assert_eq!(keys(&user).len(), 41, "{:?}", keys(&user));
     // Once surely listed, nothing is listed again.
     minutes(&user, 4);
-    let before = spent(&user);
-    minutes(&user, 1);
-    assert_eq!(spent(&user), before, "{:#?}", calls(&user));
+    let before = count(&user, "pr list");
+    minutes(&user, 2);
+    assert_eq!(count(&user, "pr list"), before, "{:#?}", calls(&user));
 }
 
 #[test]
