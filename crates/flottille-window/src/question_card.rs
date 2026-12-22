@@ -840,13 +840,15 @@ impl Render for QuestionCard {
         let id = |part: &str| ElementId::Name(format!("{prefix}-{part}").into());
         let sent = self.is_sent(cx);
         let ready = self.is_ready(cx);
+        let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let trailing = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(space::SM)
             .child(self.count(cx))
-            .child(
+            // A narrow header has no room for the time beside its two controls.
+            .children((!narrow).then(|| {
                 div()
                     .id(id("question-when"))
                     .flex_none()
@@ -855,8 +857,8 @@ impl Render for QuestionCard {
                     .font_weight(FontWeight::NORMAL)
                     .text_color(p.faint)
                     .child(self.meta(cx))
-                    .test_support(),
-            )
+                    .test_support()
+            }))
             .child(self.close_control(sent, cx))
             .child(self.fold_control(window, cx))
             .into_any_element();
