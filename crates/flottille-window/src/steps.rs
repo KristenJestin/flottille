@@ -3,12 +3,13 @@
 
 use std::rc::Rc;
 
+use crate::a11y::Told as _;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{Type, changed, hoverable, palette, tint, tipped_when_cut};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+    RenderOnce, SharedString, Styled, TestSupportExt, Window, div, px,
 };
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -120,7 +121,7 @@ impl RenderOnce for StepRow {
         let time = self.time.map(|time| {
             div()
                 .id(self.time_id)
-                .aria_label(time.clone())
+                .reads(time.clone())
                 .flex_none()
                 .mono(11.)
                 .text_color(p.faint)
@@ -134,7 +135,7 @@ impl RenderOnce for StepRow {
         let verb = self.verb.clone();
         let mut row = div()
             .id(self.id)
-            .aria_label(SharedString::from(said))
+            .reads(SharedString::from(said))
             .min_h(px(30.))
             .px(px(14.))
             .when(wrapped, |d| d.py(px(4.)))
@@ -169,7 +170,7 @@ impl RenderOnce for StepRow {
                         // Whole, over lines: a path has no space, GPUI breaks it where the line ends.
                         true => div()
                             .id(ElementId::Name(format!("{id}-path").into()))
-                            .aria_label(verb)
+                            .noted(verb)
                             .min_w_0()
                             .max_w_full()
                             .whitespace_normal()
@@ -182,7 +183,7 @@ impl RenderOnce for StepRow {
                         d.child(tipped_when_cut(
                             div()
                                 .id(ElementId::Name(format!("{id}-object").into()))
-                                .aria_label(object.clone())
+                                .noted(object.clone())
                                 .min_w_0()
                                 .when(wrapped, |d| d.max_w_full())
                                 .overflow_hidden()
@@ -199,7 +200,7 @@ impl RenderOnce for StepRow {
         if let Some(on_click) = self.on_click {
             row = row
                 .cursor_pointer()
-                .on_click(move |event, window, cx| on_click(event, window, cx));
+                .presses(move |event, window, cx| on_click(event, window, cx));
         }
         hoverable(row, move |d, t| {
             let t = if clickable { t } else { 0.0 };

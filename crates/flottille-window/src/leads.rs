@@ -20,6 +20,7 @@ use gpui_kit::{
     Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::model::Session;
 use crate::session::{
     FIRST_LINE, Launch, Lines, RAIL_ROW, SessionPage, mark_column, second_line_column, tied,
@@ -352,7 +353,7 @@ impl LedRows {
                     window,
                     cx,
                 );
-                div().id(id).aria_label(said).child(words).test_support()
+                div().id(id).reads(said).child(words).test_support()
             });
             let below = presence(
                 ElementId::Name(format!("rail-led-waits-block-{key}").into()),
@@ -363,6 +364,7 @@ impl LedRows {
             let named_title = line.title.clone();
             let row = div()
                 .id(ElementId::Name(format!("rail-led-row-{key}").into()))
+                .aria_label(title.clone())
                 .w_full()
                 .h(px(RAIL_ROW))
                 .flex()
@@ -390,7 +392,7 @@ impl LedRows {
                 )
                 // It opens in its pilot's page, as an agent of its tree does, read on its own
                 // machine (#1537).
-                .on_click(move |_, window, cx| {
+                .presses(move |_, window, cx| {
                     let (Some(shell), Some(page)) = (shell.as_ref(), page.upgrade()) else {
                         return;
                     };
@@ -414,7 +416,7 @@ impl LedRows {
                 });
             let named = div()
                 .id(led_row_id(key))
-                .aria_label(title)
+                .noted(title)
                 .flex_1()
                 .min_w_0()
                 .child(hoverable(row, move |d, t| d.bg(p.hover.opacity(t))))

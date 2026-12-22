@@ -15,11 +15,12 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement as _, Styled,
     TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::shell::Shell;
 use crate::state::{AgentState, Pill, StateIcon, Status};
 
@@ -442,7 +443,7 @@ fn rail_session_row(
                         .id(part("title"))
                         .min_w_0()
                         .text_size(px(13.))
-                        .aria_label(title.clone())
+                        .noted(title.clone())
                         .child(changing(part("title-fade"), title, |title| {
                             div().child(title).into_any_element()
                         }))
@@ -462,7 +463,7 @@ fn rail_session_row(
                         .whitespace_nowrap()
                         .mono(11.5)
                         .text_color(p.faint)
-                        .aria_label(facts);
+                        .noted(facts);
                     let mut first = true;
                     // A long project's name gives way too, after the model: the pull request
                     // stays in sight.
@@ -537,7 +538,7 @@ fn rail_session_row(
             working,
             div().id(part("mark")).child(mark).test_support(),
         )))
-        .on_click(move |_, window, cx| {
+        .presses(move |_, window, cx| {
             shell
                 .update(cx, |shell, cx| {
                     shell.show_session_on(&opens, machine.as_deref(), window, cx)
@@ -643,7 +644,7 @@ fn link(
             .id(id)
             .flex_none()
             .whitespace_nowrap()
-            .aria_label(said.clone())
+            .reads(said.clone())
             .child(said)
             .test_support()
             .into_any_element();
@@ -656,7 +657,7 @@ fn link(
         .border_b_1()
         .aria_label(said.clone())
         .child(said)
-        .on_click(move |_, _, cx| {
+        .presses(move |_, _, cx| {
             cx.stop_propagation();
             if let Some(shell) = shell.upgrade() {
                 shell.read(cx).open_link(&url);
@@ -725,7 +726,7 @@ fn card_session_row(
             div()
                 .id(card_session_mark_id(task, &session.id))
                 .flex_none()
-                .aria_label(pill_label.clone())
+                .noted(pill_label.clone())
                 .child(icon)
                 .test_support(),
         )
@@ -753,7 +754,7 @@ fn card_session_row(
                         .whitespace_nowrap()
                         .mono(12.)
                         .text_color(p.faint)
-                        .aria_label(runs.clone())
+                        .noted(runs.clone())
                         .child(runs)
                         .test_support()
                         .into_any_element()
@@ -786,7 +787,7 @@ fn card_session_row(
                     move |said| match pilled(state) {
                         true => div()
                             .id(pill_id)
-                            .aria_label(pill_label)
+                            .noted(pill_label)
                             .child(pill)
                             .test_support()
                             .into_any_element(),
@@ -798,7 +799,7 @@ fn card_session_row(
                     },
                 )),
         )
-        .on_click(move |_, window, cx| {
+        .presses(move |_, window, cx| {
             // The card around it shows its task in the rail on a click: this one opens the session.
             cx.stop_propagation();
             opener
@@ -1029,7 +1030,7 @@ fn item_link(
         .border_b_1()
         .aria_label(said.clone())
         .child(said)
-        .on_click(move |_, window, cx| {
+        .presses(move |_, window, cx| {
             cx.stop_propagation();
             shell
                 .update(cx, |shell, cx| {
@@ -1150,6 +1151,7 @@ impl Render for TaskList {
                 .map(|row| {
                     let said =
                         SharedString::from(format!("{} {}", words::TASK_WATCH, row.value.named));
+                    let said_whole = said.clone();
                     // A click opens what it follows, in its project's lists.
                     let opens = match (&row.value.project, &row.value.kind, &row.value.key) {
                         (Some(project), Some(kind), Some(key)) => {
@@ -1166,7 +1168,6 @@ impl Render for TaskList {
                         .py(space::XS)
                         .rounded(px(7.))
                         .text_size(px(12.5))
-                        .aria_label(said.clone())
                         .child(
                             icon(crate::glyphs::SHOW)
                                 .mt(px(2.))
@@ -1179,20 +1180,27 @@ impl Render for TaskList {
                         Some((project, kind, key)) => {
                             let shell = shell.clone();
                             hoverable(
-                                element.cursor_pointer().on_click(move |_, window, cx| {
-                                    shell
-                                        .update(cx, |shell, cx| {
-                                            shell.open_watched(&project, &kind, &key, window, cx)
-                                        })
-                                        .ok();
-                                }),
+                                element.aria_label(said_whole).cursor_pointer().presses(
+                                    move |_, window, cx| {
+                                        shell
+                                            .update(cx, |shell, cx| {
+                                                shell
+                                                    .open_watched(&project, &kind, &key, window, cx)
+                                            })
+                                            .ok();
+                                    },
+                                ),
                                 move |d, t| {
                                     d.bg(p.hover.opacity(t)).text_color(mix(p.mute, p.text, t))
                                 },
                             )
                             .into_any_element()
                         }
-                        None => element.text_color(p.mute).test_support().into_any_element(),
+                        None => element
+                            .reads(said_whole)
+                            .text_color(p.mute)
+                            .test_support()
+                            .into_any_element(),
                     };
                     Item::new(
                         ElementId::Name(format!("bot-task-{id}-watch-item-{}", row.key).into()),
@@ -1345,7 +1353,7 @@ impl Render for TaskList {
                                             .items_center()
                                             .gap(space::XS)
                                             .mr(space::SM * refs_shown)
-                                            .aria_label(refs.clone())
+                                            .noted(refs.clone())
                                             .children(ref_links)
                                             .test_support()
                                             .into_any_element()
@@ -1363,7 +1371,7 @@ impl Render for TaskList {
                                         .mono(10.)
                                         .medium()
                                         .whitespace_nowrap()
-                                        .aria_label(state.clone())
+                                        .noted(state.clone())
                                         // Uppercase, as the prototype's and the window's pills.
                                         .child(state.to_uppercase())
                                         .test_support()
@@ -1381,7 +1389,7 @@ impl Render for TaskList {
                             -std::f32::consts::FRAC_PI_2 * turn,
                         ))),
                 )
-                .on_click(move |_, _, cx| {
+                .presses(move |_, _, cx| {
                     toggles.update(cx, |list, cx| list.toggle(id, cx)).ok();
                 });
             let line = hoverable(line, move |d, t| {
@@ -1549,7 +1557,7 @@ pub fn card(
                     .pt(space::XS)
                     .text_size(px(12.5))
                     .text_color(p.mute)
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .child(said)
                     .test_support()
                     .into_any_element()
@@ -1600,7 +1608,7 @@ pub fn card(
                         .pt(space::XS)
                         .text_size(px(12.5))
                         .text_color(p.mute)
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .child(said)
                         .test_support()
                         .into_any_element()
@@ -1625,7 +1633,7 @@ pub fn card(
                 .border_color(p.line)
                 .text_size(px(12.5))
                 .text_color(p.mute)
-                .aria_label(text.clone())
+                .reads(text.clone())
                 .child(text)
                 .test_support()
                 .into_any_element()
@@ -1654,7 +1662,7 @@ pub fn card(
         .bg(p.card)
         .cursor_pointer()
         .aria_label(SharedString::from(format!("Task {}", task.title)))
-        .on_click(move |_, window, cx| {
+        .presses(move |_, window, cx| {
             reveals
                 .update(cx, |shell, cx| match (open, &last) {
                     (true, _) => shell.reveal_bot_task(id, window, cx),
@@ -1712,7 +1720,7 @@ pub fn card(
                                             .whitespace_nowrap()
                                             .text_size(px(12.))
                                             .text_color(colour)
-                                            .aria_label(state.clone())
+                                            .reads(state.clone())
                                             .child(state)
                                             .test_support(),
                                     )
@@ -1740,7 +1748,7 @@ pub fn card(
                                     .mono(11.5)
                                     .whitespace_nowrap()
                                     .text_color(p.faint)
-                                    .aria_label(said.clone())
+                                    .reads(said.clone())
                                     .child(said)
                                     .child(
                                         icon(Icon::Lucide("arrow-right"))
@@ -1783,7 +1791,7 @@ pub fn card(
                                     .id(card_sessions_id(id))
                                     .text_size(px(12.))
                                     .text_color(p.faint)
-                                    .aria_label(counted.clone())
+                                    .reads(counted.clone())
                                     .child(counted)
                                     .test_support()
                                     .into_any_element()
@@ -1798,7 +1806,7 @@ pub fn card(
                         .whitespace_nowrap()
                         .mono(11.5)
                         .text_color(p.faint)
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .child(said)
                         .test_support()
                 })),
@@ -1841,6 +1849,7 @@ fn held_row(id: u64, task: &Task, held: &Held, shell: WeakEntity<Shell>, p: Pale
             .into_any_element(),
         Held::Ticket(ticket) => row()
             .id(card_ticket_id(id, ticket))
+            .role(Role::Group)
             .aria_label(SharedString::from(format!(
                 "{} {ticket}",
                 words::TASK_TICKET
@@ -1860,7 +1869,7 @@ fn held_row(id: u64, task: &Task, held: &Held, shell: WeakEntity<Shell>, p: Pale
             row()
                 .id(card_watch_id(id, &watch.id))
                 .min_w_0()
-                .aria_label(said.clone())
+                .reads(said.clone())
                 .child(div().min_w_0().child(said))
                 .test_support()
                 .into_any_element()

@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::{ClaudeKind, Command, CommandWrite};
 use crate::claude::{Found, found_block};
 use crate::shell::Shell;
@@ -188,7 +189,7 @@ pub(crate) fn problem_line(
     presence_of(format!("{id}-block"), problem, move |problem| {
         div()
             .id(id)
-            .aria_label(problem.clone())
+            .reads(problem.clone())
             .text_size(px(12.5))
             .text_color(p.fail)
             .child(problem)
@@ -205,7 +206,7 @@ pub(crate) fn optional_line(id: &'static str, cx: &App) -> impl IntoElement {
     let p = palette(cx);
     div()
         .id(id)
-        .aria_label("Optional: everything below can stay empty")
+        .reads("Optional: everything below can stay empty")
         .flex()
         .items_center()
         .gap(space::SM)

@@ -15,11 +15,12 @@ use gpui_design_system::{
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px,
+    ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::problem_line;
 use crate::project_settings::{field_frame, styled_input};
@@ -624,7 +625,7 @@ impl AddProject {
             .child(
                 div()
                     .id("add-project-path")
-                    .aria_label(path.clone())
+                    .reads(path.clone())
                     .mono(12.)
                     .text_color(p.faint)
                     .child(path)
@@ -639,7 +640,7 @@ impl AddProject {
                     .child(presence_of("add-project-empty", empty, move |line| {
                         div()
                             .id("add-project-empty")
-                            .aria_label(line.clone())
+                            .reads(line.clone())
                             .text_size(px(12.5))
                             .text_color(p.faint)
                             .child(line)
@@ -690,7 +691,7 @@ impl Render for AddProject {
                         .id(ElementId::Name(
                             format!("add-project-repository-{i}").into(),
                         ))
-                        .aria_label(name.clone())
+                        .reads(name.clone())
                         .pl(space::MD)
                         .mono(12.)
                         .text_color(p.text)

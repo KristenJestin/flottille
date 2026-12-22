@@ -23,11 +23,12 @@ use gpui_design_system::{
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed_short, line_field, perform_later, spaced, stack};
 use crate::modals::Modals;
@@ -606,7 +607,7 @@ impl AboutEditor {
             move |said| {
                 div()
                     .id(ElementId::Name(format!("about-{key}-value").into()))
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .text_color(ink)

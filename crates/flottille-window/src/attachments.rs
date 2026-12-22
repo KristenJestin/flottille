@@ -38,6 +38,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage as _, TestSupportExt as _, Window, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::actions::{AttachedFile, Pasted, Picture};
 use crate::picture_viewer::PictureViewer;
 use crate::{glyphs, tokens};
@@ -106,7 +107,7 @@ fn caption(text: impl Into<SharedString>) -> Div {
 fn number(id: ElementId, key: &str, kind: &str, number: usize) -> AnyElement {
     let badge = div()
         .id(id)
-        .aria_label(SharedString::from(format!("{kind} {number}")))
+        .reads(SharedString::from(format!("{kind} {number}")))
         .child(Badge::count(number))
         .test_support();
     div()
@@ -1456,14 +1457,13 @@ impl Attachments {
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .role(Role::Button)
                                 .aria_label(SharedString::from(format!("Remove the {noun}")))
                                 // The field keeps the focus, as under the thumbnail's own press.
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 })
                                 // Removing is not opening: the click stays with the button.
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                .presses(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     let focused =
                                         had.as_ref().is_some_and(|had| had.is_focused(window));
@@ -1513,10 +1513,9 @@ impl Attachments {
                         // A click opens it large; its border fades in on the hover.
                         Tile::Picture(at) => hoverable(
                             thumb
-                                .role(Role::Button)
                                 .aria_label(SharedString::from(format!("Open image {}", at + 1)))
                                 .cursor_pointer()
-                                .on_click(move |_, _, cx| {
+                                .presses(move |_, _, cx| {
                                     viewer.update(cx, |viewer, cx| {
                                         viewer.show(attached.clone(), at, cx)
                                     });

@@ -203,9 +203,16 @@ fn uncursored(source: &str) -> Vec<(usize, String)> {
     let mut found = Vec::new();
     for (at, line) in lines.iter().enumerate() {
         let line = code(line);
-        let Some((column, mouse)) = [".on_click(", ".on_mouse_down(", ".on_mouse_up("]
+        // `.presses(` is the window's own click, a client's too (`src/a11y.rs`).
+        let calls = [
+            (".on_click(", false),
+            (".presses(", false),
+            (".on_mouse_down(", true),
+            (".on_mouse_up(", true),
+        ];
+        let Some((column, mouse)) = calls
             .iter()
-            .filter_map(|call| line.find(call).map(|at| (at, *call != ".on_click(")))
+            .filter_map(|(call, mouse)| line.find(call).map(|at| (at, *mouse)))
             .min()
         else {
             continue;
@@ -265,6 +272,8 @@ fn window_sources() -> Vec<(String, String)> {
 
 #[test]
 fn a_clickable_element_drawn_here_without_a_cursor_is_found() {
+    let pressed = "let row = div()\n    .id(\"row\")\n    .child(x)\n    .presses(f);";
+    assert_eq!(uncursored(pressed).len(), 1);
     let source = "let row = div()\n    .id(\"row\")\n    .child(x)\n    .on_click(f);";
     assert_eq!(without_a_cursor("src/a.rs", source).len(), 1);
     let press = "div().on_mouse_down(MouseButton::Left, f)";

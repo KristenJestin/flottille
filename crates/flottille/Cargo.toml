@@ -101,6 +101,8 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 flottille-window = { version = "0.1.0", path = "../flottille-window", features = ["test-support"] }
 gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.3.0-beta.41", features = ["chart"] }
 gpui-kit = { version = "=0.8.0", default-features = false, features = ["assets", "test-support"] }
+# The handles a window of the accessibility scenarios' own platform must name.
+raw-window-handle = "0.6.2"
 rmcp = { version = "3.7.0", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest-tls-no-provider"] }
 # Only to give reqwest, under rmcp's test client, the crypto provider it insists on even for http.
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }

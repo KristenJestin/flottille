@@ -5,6 +5,7 @@
 //! say the project's changed go quiet: the window never asks a forge or a tracker itself. A row unfolds when it
 //! comes, folds away when it goes (a filter, a round), and moves to its place.
 
+use crate::a11y::Told as _;
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::HashMap;
@@ -21,8 +22,8 @@ use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, point, px,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, Styled, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, div, point, px,
 };
 use serde_json::Value;
 
@@ -1047,7 +1048,7 @@ impl ProjectItems {
             .join(", ");
         let below = div()
             .id(SharedString::from(format!("{id}-facts")))
-            .aria_label(SharedString::from(said))
+            .reads(SharedString::from(said))
             .flex()
             .flex_wrap()
             .gap_x(space::MD)
@@ -1174,7 +1175,7 @@ impl ProjectItems {
                 .child(
                     div()
                         .id("project-items-repository-label")
-                        .aria_label("Repository")
+                        .reads("Repository")
                         .text_size(px(13.))
                         .text_color(p.mute)
                         .child("Repository")
@@ -1332,7 +1333,7 @@ impl ProjectItems {
         let quiet = |said: &'static str| {
             div()
                 .id("item-detail-description")
-                .aria_label(said)
+                .reads(said)
                 .text_size(px(13.))
                 .text_color(p.faint)
                 .child(said)
@@ -1342,7 +1343,7 @@ impl ProjectItems {
         let description = match full.map(|full| &full.description) {
             Some(Description::Text(text, drawn)) => div()
                 .id("item-detail-description")
-                .aria_label(SharedString::from(text.clone()))
+                .reads(SharedString::from(text.clone()))
                 .text_size(px(13.))
                 .child(drawn.view("item-detail-description-text"))
                 .test_support()
@@ -1419,7 +1420,7 @@ impl ProjectItems {
                 Block::new().child(
                     div()
                         .id(SharedString::from(format!("item-detail-said-{at}")))
-                        .aria_label(SharedString::from(said.said.clone()))
+                        .reads(SharedString::from(said.said.clone()))
                         .flex()
                         .flex_col()
                         .gap(space::XS)
@@ -1437,7 +1438,7 @@ impl ProjectItems {
         };
         let gone = div()
             .id("item-detail-gone")
-            .aria_label(left)
+            .reads(left)
             .flex()
             .items_center()
             .gap(space::SM)
@@ -1454,7 +1455,7 @@ impl ProjectItems {
         let refused = presence_of("item-detail-refused-block", failed, move |why| {
             div()
                 .id("item-detail-refused")
-                .aria_label(why.clone())
+                .reads(why.clone())
                 .text_size(px(12.5))
                 .text_color(p.fail)
                 .child(why)
@@ -1666,7 +1667,7 @@ impl Render for ProjectItems {
         let count_line = changing("project-items-count-fade", count, move |count| {
             div()
                 .id("project-items-count")
-                .aria_label(count.clone())
+                .reads(count.clone())
                 .text_size(px(13.))
                 .text_color(p.mute)
                 .child(count)
@@ -1711,7 +1712,7 @@ impl Render for ProjectItems {
                     div()
                         .id("project-items-problem")
                         .pb(space::MD)
-                        .aria_label(problem.clone())
+                        .reads(problem.clone())
                         .flex()
                         .items_start()
                         .gap(space::SM)

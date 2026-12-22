@@ -7,12 +7,13 @@ use gpui_design_system::motion::PANEL;
 use gpui_design_system::{FlatRow, Item, Listing, Type, fade, palette, space};
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, px,
+    Styled, TestSupportExt as _, Window, div, px,
 };
 
 use super::{
     SessionLine, machine_block_id, machine_session_ago_id, machine_session_mark_id, session_row_id,
 };
+use crate::a11y::Told as _;
 use crate::model::ago;
 use crate::shell::{Selection, now_ms};
 
@@ -155,7 +156,7 @@ impl Render for MachineBlock {
             .meta(
                 div()
                     .id(machine_session_ago_id(&session.id))
-                    .aria_label(said_ago.clone())
+                    .reads(said_ago.clone())
                     .child(said_ago)
                     .test_support(),
             )
@@ -175,7 +176,7 @@ impl Render for MachineBlock {
         });
         div()
             .id(machine_block_id(&name))
-            .aria_label(said)
+            .reads(said)
             .rounded(px(10.))
             .py(space::XS)
             .flex()
