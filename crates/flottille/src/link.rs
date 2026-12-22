@@ -2566,8 +2566,8 @@ impl Remote {
     }
 
     /// What the machine of `key` has in front of this one's, said over its link: kept while that
-    /// link lasts. A viewer marks nothing read here (`notifications.read` is no viewer's), so what
-    /// it has in front changes nothing. It checks the list: called on a blocking thread.
+    /// link lasts. A viewer marks nothing read here (`notifications.read` is no viewer's): nothing
+    /// is kept of it. It checks the list: called on a blocking thread.
     fn took_in_front(
         &self,
         key: &PublicKey,
@@ -2579,29 +2579,52 @@ impl Remote {
             .by_machine(key)
             .ok_or_else(|| "this machine is no member's".to_owned())?;
         front.check()?;
-        if member.role != Role::Viewer
-            && let Some(seen) = self.seen.lock().unwrap().get_mut(key.as_bytes())
+        let sessions = match member.role {
+            Role::Viewer => Vec::new(),
+            Role::Runner | Role::Controller => front.sessions,
+        };
+        if let Some(seen) = self.seen.lock().unwrap().get_mut(key.as_bytes())
             && seen
                 .link
                 .as_ref()
                 .is_some_and(|(at, _, _)| *at == generation)
         {
-            seen.in_front = front.sessions;
+            seen.in_front = sessions;
         }
         Ok(json!({}))
     }
 
     /// This machine's sessions and bots whose page is in front on another, each with that
-    /// machine's name.
+    /// machine's name: none of a machine that became a viewer since it said so.
     pub(crate) fn in_front(&self) -> Vec<(String, String)> {
         let peers = self.peers().machines;
-        let seen = self.seen.lock().unwrap();
-        peers
-            .iter()
-            .filter_map(|peer| Some((peer, seen.get(peer.key.as_bytes())?)))
-            .flat_map(|(peer, seen)| {
-                let sessions = seen.in_front.iter();
-                sessions.map(move |session| (peer.name.clone(), session.clone()))
+        let said: Vec<(Peer, Vec<String>)> = {
+            let seen = self.seen.lock().unwrap();
+            peers
+                .into_iter()
+                .filter_map(|peer| {
+                    let sessions = seen.get(peer.key.as_bytes())?.in_front.clone();
+                    (!sessions.is_empty()).then_some((peer, sessions))
+                })
+                .collect()
+        };
+        // The member list is checked only when something is in front.
+        if said.is_empty() {
+            return Vec::new();
+        }
+        let Ok((members, _)) = self.listed() else {
+            return Vec::new();
+        };
+        said.into_iter()
+            .filter(|(peer, _)| {
+                members
+                    .by_machine(&peer.key)
+                    .is_some_and(|member| member.role != Role::Viewer)
+            })
+            .flat_map(|(peer, sessions)| {
+                sessions
+                    .into_iter()
+                    .map(move |session| (peer.name.clone(), session))
             })
             .collect()
     }

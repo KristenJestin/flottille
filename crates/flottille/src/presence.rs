@@ -9,6 +9,10 @@
 //! row, `<id>@<machine>`, and this daemon tells that machine over the link ([`follow`]), whose
 //! notifications then count it in sight as they count one of its own windows' ([`in_sight`]).
 //!
+//! A page is in front of the user only while somebody is there: a window of the machine had an input
+//! in the last two minutes (`client.presence`, the phone's own bound, [`AWAY_MS`]). Past them, what
+//! its page's session or bot says is unread and rings, until the next input.
+//!
 //! The window says it again every 30 seconds: a focus it has not said again for [`STALE_MS`] is a
 //! window that hangs, and counts as away, so that what rings is not drawn by a window nobody
 //! sees.
@@ -25,6 +29,7 @@ use flottille_link::{InFront, PublicKey};
 
 use crate::daemon::Daemon;
 use crate::link::Remote;
+use crate::phone::{AWAY_MS, recent};
 
 /// How long a presence holds without being told again: two of the window's 30 seconds, and room.
 pub const STALE_MS: u64 = 75_000;
@@ -53,6 +58,8 @@ struct Windows {
     next: u64,
     /// Each window's presence, and when it was last told.
     by_connection: HashMap<u64, (Presence, u64)>,
+    /// When the user last gave one of them an input.
+    input: Option<u64>,
 }
 
 impl Presences {
@@ -87,11 +94,43 @@ impl Presences {
             .cloned()
     }
 
-    /// The sessions and the bots of the machine `machine` whose page is in front in a focused
-    /// window of this one, by their ids there.
+    /// The user gave a window an input just now.
+    pub fn had_input(&self) {
+        self.change(|windows| windows.input = Some(now_ms()));
+    }
+
+    /// Whether the user is at a window of this machine: one had an input in the last [`AWAY_MS`].
+    pub fn active(&self) -> bool {
+        let input = self.windows.lock().unwrap().input;
+        input.is_some_and(|at| recent(at, now_ms()))
+    }
+
+    /// The pages in front of the user here, each as its window names it: those of the focused
+    /// windows, while the user is there.
+    fn in_front(&self) -> Vec<String> {
+        if !self.active() {
+            return Vec::new();
+        }
+        let focused = self.focused().into_iter();
+        focused.filter_map(|window| window.session).collect()
+    }
+
+    /// How long what is in front here holds with nothing more told: until the user counts as away
+    /// or a focus as too old, whichever may come first.
+    fn holds(&self) -> Duration {
+        let (input, now) = (self.windows.lock().unwrap().input, now_ms());
+        let away = input.map_or(0, |at| (at + AWAY_MS).saturating_sub(now));
+        Duration::from_millis(match away {
+            0 => STALE_MS,
+            away => away.min(STALE_MS),
+        })
+    }
+
+    /// The sessions and the bots of the machine `machine` whose page is in front of the user
+    /// here, by their ids there.
     fn in_front_of(&self, machine: &str) -> InFront {
-        InFront::of(self.focused().into_iter().filter_map(|window| {
-            let (id, of) = window.session.as_deref()?.split_once('@')?;
+        InFront::of(self.in_front().into_iter().filter_map(|row| {
+            let (id, of) = row.split_once('@')?;
             (of == machine).then(|| id.to_owned())
         }))
     }
@@ -104,11 +143,10 @@ impl Presences {
 }
 
 /// Whether the page of `session`, a session or a bot of this machine, is in front of the user: in
-/// a focused window of this machine or of any other of theirs.
+/// a focused window of this machine or of any other of theirs, which had an input lately.
 pub fn in_sight(daemon: &Daemon, session: &str) -> bool {
-    let here = daemon.presence.focused();
-    here.iter()
-        .any(|window| window.session.as_deref() == Some(session))
+    let here = daemon.presence.in_front();
+    here.iter().any(|row| row == session)
         || in_front_elsewhere(daemon)
             .iter()
             .any(|(_, id)| id == session)
@@ -124,8 +162,8 @@ pub fn in_front_elsewhere(daemon: &Daemon) -> Vec<(String, String)> {
 }
 
 /// Keeps `tell` at what is in front here of the machine of key `peer`, until its link ends (nobody
-/// reads `tell`): looked at when a window says something, and when what it said is too old to
-/// count. Nothing is told before a page of that machine is in front.
+/// reads `tell`): looked at when a window says something, an input included, and when what it said is
+/// too old to count. Nothing is told before a page of that machine is in front.
 pub(crate) async fn follow(
     remote: Arc<Remote>,
     peer: PublicKey,
@@ -141,6 +179,7 @@ pub(crate) async fn follow(
         let Some(daemon) = remote.daemon() else {
             return;
         };
+        let holds = daemon.presence.holds();
         let front = remote
             .name_of(&peer)
             .map(|name| daemon.presence.in_front_of(&name))
@@ -155,7 +194,7 @@ pub(crate) async fn follow(
         });
         tokio::select! {
             changed = told.changed() => if changed.is_err() { return },
-            _ = tokio::time::sleep(Duration::from_millis(STALE_MS)) => {}
+            _ = tokio::time::sleep(holds) => {}
             _ = tell.closed() => return,
         }
     }

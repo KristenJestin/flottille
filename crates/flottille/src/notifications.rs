@@ -101,10 +101,10 @@ pub fn call(
 fn status(daemon: &Daemon) -> Value {
     let mut status = daemon.rings.desktop();
     let desktop = status.take();
-    let window = daemon
-        .presence
-        .current()
-        .map(|presence| json!({"focused": presence.focused, "session": presence.session}));
+    let window = daemon.presence.current().map(|presence| {
+        json!({"focused": presence.focused, "session": presence.session,
+                "active": daemon.presence.active()})
+    });
     let elsewhere: Vec<Value> = crate::presence::in_front_elsewhere(daemon)
         .into_iter()
         .map(|(machine, session)| json!({"machine": machine, "session": session}))

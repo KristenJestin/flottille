@@ -580,6 +580,14 @@ fn a_bot_of_another_machine_whose_page_is_in_front_tells_nothing_unread(cx: &mut
     });
     cx.update(|window, _| window.activate_window());
     shell.update_in(cx, |shell, window, cx| shell.open_bot(&id, window, cx));
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    // The user is at it: any input says so.
+    let middle = cx.update(|window, _| window.find("sidebar").bounds().center());
+    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: middle,
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-20.))),
+        ..Default::default()
+    });
     until(&shell, cx, "the server knows its page is in front", |_| {
         let status = server.user.call("notifications.status", json!({})).unwrap();
         status["elsewhere"] == json!([{"machine": "pc", "session": id}])
