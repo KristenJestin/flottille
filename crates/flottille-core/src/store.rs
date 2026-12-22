@@ -1937,6 +1937,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE tool_results ADD COLUMN request INTEGER;
 "#,
     ),
+    (
+        "bot_apart",
+        r#"
+    -- A bot set apart from the user's others (`docs/bots.md`, "Bots between them"): it writes to
+    -- none and takes no message of theirs.
+    ALTER TABLE bots ADD COLUMN apart INTEGER NOT NULL DEFAULT 0;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -5524,7 +5532,7 @@ impl Store {
         // What the machine says beside its sessions stays until it says it again: its bots too,
         // which said only when they change would vanish at its next list of sessions (#2105).
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
-        for part in ["projects", "pilots", "routines", "words", "bots"] {
+        for part in ["projects", "pilots", "routines", "words", "bots", "cards"] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
                 list.entry(part).or_insert(kept);

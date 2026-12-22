@@ -453,6 +453,69 @@ impl FaceList {
     }
 }
 
+/// What each of the sender's bots is to the user's other bots, on every machine (`docs/bots.md`,
+/// "Bots between them"): what a [`LightBot`] does not say, in a message of its own for the reason
+/// of [`FaceList`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardList {
+    pub cards: Vec<LightCard>,
+}
+
+/// One bot's card of a [`CardList`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightCard {
+    /// The bot's id, one of the sender's list of bots.
+    pub bot: String,
+    /// Its role in one sentence, on one line; empty when it has none.
+    pub role: String,
+    /// It covers every project, as they are registered.
+    pub all: bool,
+    /// The projects it covers, when not all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<String>,
+    /// The user set it apart: it writes to no other bot and takes no message of theirs.
+    pub apart: bool,
+}
+
+/// The longest role of a card, in characters.
+pub const CARD_ROLE_LIMIT: usize = 160;
+
+impl CardList {
+    /// Whether another machine's cards are ones to keep: within the bounds of a list, every id one
+    /// of the sender's form, every text one line.
+    pub fn check(&self) -> Result<(), String> {
+        if self.cards.len() > MOST_BOTS {
+            return Err(format!("a list names {MOST_BOTS} bots at most"));
+        }
+        for card in &self.cards {
+            if !an_id(&card.bot) {
+                return Err(
+                    "an id of a list is 1 to 64 letters, digits, dashes or underscores".to_owned(),
+                );
+            }
+            if card.role.chars().count() > CARD_ROLE_LIMIT || card.role.contains(char::is_control) {
+                return Err(format!(
+                    "a bot's role is one line of {CARD_ROLE_LIMIT} characters at most"
+                ));
+            }
+            if card.projects.len() > crate::MOST_SCOPE_PROJECTS
+                || card.projects.iter().any(|project| {
+                    project.chars().count() > 64 || project.contains(char::is_control)
+                })
+            {
+                return Err(format!(
+                    "a bot covers {} projects at most, each named by one line of 64 characters at \
+                     most",
+                    crate::MOST_SCOPE_PROJECTS
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl BotList {
     /// Whether another machine's bots are ones to keep: within the bounds of a list, every id one
     /// of the sender's form, every text one a client may show as it is, each bot once.
@@ -600,6 +663,28 @@ mod tests {
             message["machine"]["faces"]["faces"][0]["expression"],
             "thinking"
         );
+    }
+
+    #[test]
+    fn a_card_list_is_a_message_of_its_own_within_its_bounds() {
+        let list = |role: String| CardList {
+            cards: vec![LightCard {
+                bot: "b1".into(),
+                role,
+                all: false,
+                projects: vec!["app".into()],
+                apart: false,
+            }],
+        };
+        let kept = list("Keeps the login.".into());
+        assert_eq!(kept.check(), Ok(()));
+        assert!(list("one\ntwo".into()).check().is_err());
+        assert!(list("a".repeat(CARD_ROLE_LIMIT + 1)).check().is_err());
+        // A released machine knows no such message: it refuses it alone, and keeps the bots.
+        let message =
+            serde_json::to_value(crate::Message::Machine(crate::MachineMessage::Cards(kept)))
+                .unwrap();
+        assert_eq!(message["machine"]["cards"]["cards"][0]["bot"], "b1");
     }
 
     #[test]

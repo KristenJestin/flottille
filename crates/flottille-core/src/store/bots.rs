@@ -63,7 +63,7 @@ fn links(kept: Option<String>) -> Vec<String> {
 
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, machine, is_default, \
     created_at, updated_at, scope, stale_days, bot_model, bot_effort, session_effort, helper_effort, \
-    show_work, ceiling";
+    show_work, ceiling, apart";
 
 /// The condition that leaves the bots' agent records out of what lists, counts or sweeps the
 /// sessions: a bot is in no project's tree.
@@ -94,6 +94,7 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
         stale_days: row.get(12)?,
         show_work: row.get(17)?,
         ceiling: row.get(18)?,
+        apart: row.get(19)?,
     })
 }
 
@@ -108,7 +109,7 @@ impl Store {
         transaction.execute(
             &format!(
                 "INSERT INTO bots ({BOT}, picture) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
             ),
             params![
                 bot.id,
@@ -130,6 +131,7 @@ impl Store {
                 bot.models.helpers_effort,
                 bot.show_work,
                 bot.ceiling,
+                bot.apart,
                 picture,
             ],
         )?;
@@ -151,7 +153,8 @@ impl Store {
             "UPDATE bots SET name = ?2, role = ?3, look = ?4, mode = ?5, session_model = ?6, \
              helper_model = ?7, machine = ?8, is_default = ?9, updated_at = ?10, scope = ?11, \
              stale_days = ?12, bot_model = ?13, bot_effort = ?14, session_effort = ?15, \
-             helper_effort = ?16, show_work = ?17, ceiling = ?18 WHERE id = ?1",
+             helper_effort = ?16, show_work = ?17, ceiling = ?18, \
+             apart = ?19 WHERE id = ?1",
             params![
                 bot.id,
                 bot.name,
@@ -171,6 +174,7 @@ impl Store {
                 bot.models.helpers_effort,
                 bot.show_work,
                 bot.ceiling,
+                bot.apart,
             ],
         )?;
         if let Some(picture) = picture {
@@ -522,6 +526,7 @@ mod tests {
             stale_days: crate::bot::STALE_DAYS,
             show_work: false,
             ceiling: crate::bot::CEILING,
+            apart: false,
             created_at: 1,
             updated_at: 1,
         }
