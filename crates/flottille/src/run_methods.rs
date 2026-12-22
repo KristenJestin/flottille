@@ -67,6 +67,15 @@ struct Line {
     line: String,
 }
 
+/// The same, with what `run.check` answered and the user confirmed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    agent: String,
+    line: String,
+    read: runs::Confirmed,
+}
+
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     let params = if params.is_null() { json!({}) } else { params };
     match method {
@@ -77,10 +86,16 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             check(&daemon, &agent, &line)
         }
         "run.start" => {
-            let Line { agent, line } = serde_json::from_value(params)?;
-            let run = runs::run_line_for_user(&daemon, &agent, &line)
+            let Start { agent, line, read } = serde_json::from_value(params)?;
+            let run = runs::run_line_for_user(&daemon, &agent, &line, &read)
                 .await
-                .map_err(Failure::refused)?;
+                .map_err(|not| match not {
+                    runs::NotStarted::Changed => Failure::new(
+                        "changed",
+                        "the place changed since you read it: nothing ran",
+                    ),
+                    runs::NotStarted::Refused(why) => Failure::refused(why),
+                })?;
             Ok(json!({"run": run_json(&daemon, &run)}))
         }
         "run.stop" => {
@@ -330,19 +345,13 @@ fn output(daemon: &Daemon, asked: Output) -> Answer {
 /// starts it.
 fn check(daemon: &Daemon, agent: &str, line: &str) -> Answer {
     let read = runs::read_user_line(daemon, agent, line).map_err(Failure::refused)?;
-    let home = read.place.home.as_deref();
-    let in_home = home.and_then(|home| read.folder.strip_prefix(home).ok());
-    let folder = match in_home {
-        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => read.folder.display().to_string(),
-    };
+    let folder = read.folder_shown();
     Ok(json!({
         "words": read.words,
         "folder": folder,
         "project": Some(read.place.project).filter(|project| !project.is_empty()),
         "workspace": read.place.workspace,
-        "machine": crate::across::own_name(daemon),
+        "machine": read.machine,
         "refused": read.refused,
     }))
 }

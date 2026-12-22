@@ -3216,8 +3216,11 @@ starts nothing. `refused` as an error for an unknown agent.
 
 #### `run.start`
 
-`{"agent", "line"}`. `{"run": {...}}`, answered as it starts: the user runs a command of the
-conversation of `agent` (**Run** on a shell block, #2140). It is the user's word, so the gate is not
+`{"agent", "line", "read"}`. `{"run": {...}}`, answered as it starts: the user runs a command of the
+conversation of `agent` (**Run** on a shell block, #2140). `read` is `{"words", "folder", "machine"}` as `run.check` gave
+them and the user confirmed them: when the machine now reads any of them otherwise, nothing starts
+and the error's code is `changed` (`the place changed since you read it: nothing ran`), for the
+dialog to check again. It is the user's word, so the gate is not
 asked, and the run is the agent's, with `by_user`: it is in its runs, `run_status` reads it, and its
 end is delivered to it (`command-ended`). How the line is read, what is refused, and what environment
 it has are in `docs/tools.md` ("Tasks and runs"); the run's `line` is the words read, written so that

@@ -133,6 +133,7 @@ pub fn read(line: &str, home: &str) -> Result<Vec<String>, String> {
                     "is a pattern a shell replaces with file names",
                 ));
             }
+            '!' if recalls(&chars, at, false) => return Err(history()),
             '{' if expands_braces(&chars[at..]) => {
                 return Err(shell_syntax("{", "is a list some shells expand"));
             }
@@ -232,6 +233,12 @@ fn double_quoted(chars: &[char], mut at: usize, word: &mut Word) -> Result<usize
                 word.text.push(next);
                 at += 2;
             }
+            // Neither is there for the history to read: a shell keeps both.
+            ('\\', Some('!')) => {
+                word.text.push_str("\\!");
+                at += 2;
+            }
+            ('!', _) if recalls(chars, at, true) => return Err(history()),
             ('$' | '`', _) => {
                 if let Some(token) = expansion(chars, at, true) {
                     return Err(expands(&token));
@@ -255,7 +262,7 @@ fn expansion(chars: &[char], at: usize, in_quotes: bool) -> Option<String> {
     }
     let next = *chars.get(at + 1)?;
     match next {
-        '{' | '(' | '@' | '*' | '#' | '?' | '-' | '$' | '!' => Some(format!("${next}")),
+        '{' | '(' | '[' | '@' | '*' | '#' | '?' | '-' | '$' | '!' => Some(format!("${next}")),
         // `$'…'` and `$"…"` are quotes of some shells.
         '\'' | '"' if !in_quotes => Some(format!("${next}")),
         c if c.is_ascii_alphanumeric() || c == '_' => Some(
@@ -274,6 +281,21 @@ fn expansion(chars: &[char], at: usize, in_quotes: bool) -> Option<String> {
     }
 }
 
+/// Whether the `!` at `chars[at]` calls a line of the history back in the shells people type in
+/// (`!!`, `!$`, `!make`), quoted or not: not one that stands alone or ends its part (`! -name`,
+/// `a != b`, `"done!"`).
+fn recalls(chars: &[char], at: usize, in_quotes: bool) -> bool {
+    match chars.get(at + 1) {
+        None | Some(' ' | '\t' | '\n' | '=') => false,
+        Some('"') if in_quotes => false,
+        _ => true,
+    }
+}
+
+fn history() -> String {
+    shell_syntax("!", "calls back an earlier command in a shell")
+}
+
 /// Whether the brace at the start of `rest` is a list some shells expand (`{a,b}`, `{1..3}`), not
 /// text (`{}`, `HEAD@{1}`). One whose end is not in its word is taken as one.
 fn expands_braces(rest: &[char]) -> bool {
@@ -286,6 +308,27 @@ fn expands_braces(rest: &[char]) -> bool {
         || inside.contains(&',')
         || inside.windows(2).any(|pair| pair == ['.', '.'])
         || inside.iter().any(|c| matches!(c, '{' | '\\' | '\'' | '"'))
+        || comma_in_word(&rest[inside.len() + 2..])
+}
+
+/// Whether the word goes on in `rest` with a comma no quote holds: some shells then take a brace
+/// that closed for text of a longer list (`{a},b}`).
+fn comma_in_word(rest: &[char]) -> bool {
+    let mut quote = None;
+    let mut at = 0;
+    while let Some(&c) = rest.get(at) {
+        match (quote, c) {
+            (None | Some('"'), '\\') => at += 1,
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ' ' | '\t' | '\n') => return false,
+            (None, ',') => return true,
+            _ => {}
+        }
+        at += 1;
+    }
+    false
 }
 
 /// `words` as one line that [`read`] gives back as they are: what is kept and shown of the run.
@@ -334,7 +377,7 @@ mod tests {
     }
 
     /// Common lines, each read: the split is the shell's, word for word.
-    const READ: [&str; 34] = [
+    const READ: [&str; 38] = [
         "xdg-open ~/Projects/demo/proto.html",
         "ls ~",
         "rm -rf build # not src",
@@ -362,6 +405,10 @@ mod tests {
         "echo host:~/x",
         r"find . -name '*.o' -exec rm {} \;",
         "find . -exec touch {} +",
+        "find . ! -name '*.o'",
+        "test a != b",
+        "git commit -m \"it works!\" 'a!b' a!",
+        "git show HEAD@{1} a,b {}'x,y'",
         "sed -i s/a/b/ x.txt",
         "curl -sSf 'https://example.com/a?b=c&d=e'",
         "make PREFIX=/usr/local install",
@@ -430,6 +477,16 @@ mod tests {
             ("ls [ab]", "“[”"),
             ("echo {a,b}", "“{”"),
             ("echo {1..3}", "“{”"),
+            ("echo {a},b}", "“{”"),
+            ("echo {a}' x',b}", "“{”"),
+            ("echo \"$[1+1]\"", "“$[”"),
+            ("echo $[1+1]", "“$[”"),
+            ("echo !make", "“!”"),
+            ("echo !!", "“!”"),
+            ("cat !$", "“!”"),
+            ("echo \"now !make\"", "“!”"),
+            ("echo \"!!\"", "“!”"),
+            ("cat \"!$\"", "“!”"),
             ("ls ~bob/x", "“~”"),
             ("ls ~\\\n/x", "“~”"),
             ("make PREFIX=~/x", "“~”"),

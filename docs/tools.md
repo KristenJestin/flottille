@@ -733,9 +733,14 @@ pending requests.
     agent's own `run` takes a backslash as text: quotes, a backslash before a character, a line
     continued by a final `\`, a comment (dropped), and a leading `~/`, the home of the machine it
     runs on. The dialog shows the program and each argument apart, as the daemon read them
-    (`run.check`), and `run.start` reads them with the same code. All a shell would do more than
+    (`run.check`), and `run.start` reads them with the same code. **What was confirmed is what runs,
+    where it was shown**: `run.start` carries the words, the folder and the machine the dialog
+    showed, and starts nothing when its own reading differs (the agent's workspace was removed since,
+    and its session is in the project's own folder); the dialog then says that the place changed,
+    and asks again with what it would run now. The aliases and the functions of the user's shell are
+    not applied: `rm` is the program. All a shell would do more than
     split is refused, in the user's words and before they answer: a variable, a pattern, a list in
-    braces, a pipe, a redirection, a second command, a variable set in front, a command or a word of
+    braces, a call of the history (`!!`), a pipe, a redirection, a second command, a variable set in front, a command or a word of
     the shell's own (`cd`, `export`, `time`…), a line `sh -c` that cannot be read. So are a
     character that does not show or turns the text around it, a secret shown masked, a program that
     is not there, and a command of Flottille's own (`flottille …`), whose client the daemon refuses

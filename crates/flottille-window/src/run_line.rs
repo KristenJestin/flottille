@@ -3,6 +3,8 @@
 //! it runs on reads them (`run.check`), and what tells which blocks have the button. The command runs through the daemon's `run.start`, as a run of the
 //! conversation's agent.
 
+use flottille_client::Answer;
+use flottille_protocol::{ErrorBody, code};
 use gpui_design_system::{
     Button, Palette, ScrollArea, Skeleton, Type as _, awaiting, palette, presence, space,
 };
@@ -10,7 +12,7 @@ use gpui_kit::{
     AnyElement, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _, div, px,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::actions::{Actions, Command};
 use crate::session::SessionPage;
@@ -71,6 +73,11 @@ impl LineRead {
         }
     }
 
+    /// What the user confirms by Run, which the machine compares with its own reading.
+    pub(crate) fn confirmed(&self) -> Value {
+        json!({"words": self.words, "folder": self.folder, "machine": self.machine})
+    }
+
     /// Where it runs, in a sentence; `machine` is what the page calls the machine asked.
     fn place(&self, machine: Option<&str>) -> String {
         let machine = (machine.or(self.machine.as_deref())).unwrap_or("this machine");
@@ -89,6 +96,47 @@ impl LineRead {
     }
 }
 
+/// What the machine asked answered to `run.check`; one whose Flottille does not know the method
+/// is older.
+pub(crate) fn checked(answer: Answer) -> Result<LineRead, String> {
+    match answer {
+        Ok(read) => Ok(LineRead::of(&read)),
+        Err(refused) => Err(why(refused)),
+    }
+}
+
+/// Why a command did not start.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotStarted {
+    /// It would no longer run what the dialog showed, where it showed it.
+    Changed,
+    Refused(String),
+}
+
+/// What the machine asked answered to `run.start`: the run's id, or why there is none.
+pub(crate) fn started(answer: Result<Answer, String>) -> Result<String, NotStarted> {
+    match answer {
+        Ok(Ok(answer)) => Ok(answer["run"]["run"].as_str().unwrap_or_default().to_owned()),
+        Ok(Err(refused)) if refused.code == "changed" => Err(NotStarted::Changed),
+        Ok(Err(refused)) => Err(NotStarted::Refused(why(refused))),
+        Err(why) => Err(NotStarted::Refused(why)),
+    }
+}
+
+fn why(refused: ErrorBody) -> String {
+    match refused.code.as_str() {
+        code::UNKNOWN_METHOD => {
+            "The Flottille of that machine is older: update that machine to run commands there."
+                .into()
+        }
+        _ => refused.message,
+    }
+}
+
+/// What the dialog says when it asks again.
+pub(crate) const CHANGED: &str =
+    "The place changed since you read it, and nothing ran. Read it again:";
+
 /// The command the dialog asks about; kept once it closed, drawn while the dialog fades.
 pub(crate) struct RunLine {
     line: SharedString,
@@ -96,6 +144,8 @@ pub(crate) struct RunLine {
     read: Option<LineRead>,
     /// Which question the answer is waited for: one of a dialog closed since is not this one's.
     ask: u64,
+    /// It asks again: its place changed between its answer and Run.
+    changed: bool,
     pub(crate) open: bool,
     /// The conversation it was clicked in: its agent, its machine and the actions that reach it.
     /// Kept from the click: the page may show another one before the user answers.
@@ -127,6 +177,7 @@ impl RunLine {
             line: line.into(),
             read: None,
             ask,
+            changed: false,
             open: true,
             agent,
             session,
@@ -160,15 +211,36 @@ impl RunLine {
     /// Closes the dialog and runs the command; nothing once closed, refused, or before what it
     /// runs is shown.
     pub(crate) fn run(&mut self) {
-        if !self.runs() {
+        let Some(read) = self.read.clone().filter(|_| self.runs()) else {
             return;
-        }
+        };
         self.open = false;
         self.asks.send(Command::RunLine {
             session: self.session.clone(),
             agent: self.agent.clone(),
             line: self.line.to_string(),
+            ask: self.ask,
+            read: Box::new(read),
         });
+    }
+
+    /// Opens the dialog of the question `ask` again, which asks its machine anew as the question
+    /// `again`, and the focus Run takes back; none when another dialog took its place.
+    pub(crate) fn again(&mut self, ask: u64, again: u64) -> Option<FocusHandle> {
+        if ask != self.ask || self.open {
+            return None;
+        }
+        self.ask = again;
+        self.read = None;
+        self.changed = true;
+        self.open = true;
+        self.asks.send(Command::CheckLine {
+            session: self.session.clone(),
+            agent: self.agent.clone(),
+            line: self.line.to_string(),
+            ask: again,
+        });
+        Some(self.focus.clone())
     }
 
     /// Whether lines of the command are below what the dialog shows of it.
@@ -205,6 +277,17 @@ pub(crate) fn dialog(asked: Option<&RunLine>, cx: &mut Context<SessionPage>) -> 
     let content = div()
         .flex()
         .flex_col()
+        .children(asked.changed.then(|| {
+            div()
+                .id("run-line-changed")
+                .aria_label(CHANGED)
+                .pb(space::SM)
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .text_color(p.wait)
+                .child(CHANGED)
+                .test_support()
+        }))
         .children((!read.folder.is_empty()).then(|| {
             let place = SharedString::from(read.place(asked.machine.as_deref()));
             div()
@@ -344,6 +427,24 @@ mod tests {
         for lang in ["", "rust", "console", "powershell", "shellcheck"] {
             assert!(!is_shell(lang), "{lang}");
         }
+    }
+
+    #[test]
+    fn an_older_machine_is_said_to_update_not_an_unknown_method() {
+        let unknown = || {
+            Err(ErrorBody {
+                code: code::UNKNOWN_METHOD.into(),
+                message: "unknown method `run.check`".into(),
+                data: None,
+            })
+        };
+        let why = checked(unknown()).unwrap_err();
+        assert!(
+            why.contains("update that machine to run commands there"),
+            "{why}"
+        );
+        assert!(!why.contains("method"), "{why}");
+        assert_eq!(started(Ok(unknown())), Err(NotStarted::Refused(why)));
     }
 
     #[test]

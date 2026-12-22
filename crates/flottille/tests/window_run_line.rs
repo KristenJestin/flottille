@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
@@ -47,6 +48,11 @@ fn session(user: &User) -> String {
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
     user.git(&folder, &["add", "."]);
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    let remote = user.path("remotes/app.git");
+    let remote = remote.to_str().unwrap();
+    user.git(&user.path(""), &["init", "--quiet", "--bare", remote]);
+    user.git(&folder, &["remote", "add", "origin", remote]);
+    user.git(&folder, &["push", "--quiet", "origin", "main"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
     let workspace = user
@@ -421,4 +427,40 @@ fn a_command_higher_than_the_dialog_says_there_is_more_below(cx: &mut TestAppCon
 
     let more = label(cx, "run-line-more").unwrap_or_default();
     assert!(more.contains("goes on below"), "{more}");
+}
+
+#[gpui_kit::test]
+fn a_place_that_changed_before_run_is_read_again_and_nothing_runs(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let (url, authorization) = server_of(&user, 0);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let (shell, cx) = open(&user, &agent, cx);
+    ask(&shell, cx, 0);
+    let place = label(cx, "run-line-place").unwrap();
+    assert!(place.contains("the workspace w of app"), "{place}");
+    assert!(!drawn(cx, "run-line-changed"));
+    user.call("agent.mode", json!({"agent": agent, "mode": "full"}))
+        .unwrap();
+    let removed = mcp.call("workspace", json!({"action": "remove"}));
+    assert!(!removed.error, "{}", removed.text);
+
+    click(&shell, cx, "run-line-action");
+
+    until(&shell, cx, "the dialog asks again", |cx| {
+        drawn(cx, "run-line-changed")
+            && label(cx, "run-line-place")
+                .is_some_and(|place| place.contains("in the folder of app"))
+    });
+    let said = label(cx, "run-line-changed").unwrap();
+    assert!(
+        said.contains("The place changed since you read it"),
+        "{said}"
+    );
+    assert!(runs(&user).is_empty(), "nothing ran");
+    settle(&shell, cx);
+    // What is read now runs once confirmed.
+    click(&shell, cx, "run-line-action");
+    until(&shell, cx, "it ran", |_| runs(&user).len() == 1);
+    assert_eq!(runs(&user)[0]["workspace"], Value::Null);
 }

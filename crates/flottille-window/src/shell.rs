@@ -4377,8 +4377,8 @@ impl Shell {
             Outcome::LineChecked { ask, read, .. } => {
                 page.update(cx, |page, cx| page.line_checked(ask, read, cx));
             }
-            Outcome::LineStarted { started, .. } => {
-                page.update(cx, |page, cx| page.line_started(started, cx));
+            Outcome::LineStarted { ask, started, .. } => {
+                page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
             }
             Outcome::QuestionAnswered {
                 session,
@@ -5133,11 +5133,15 @@ impl Shell {
                     page.update(cx, |page, cx| page.line_checked(ask, read, cx));
                 }
             }
-            Outcome::LineStarted { session, started } => {
+            Outcome::LineStarted {
+                session,
+                ask,
+                started,
+            } => {
                 if let Some(page) = self.session_page.clone()
                     && page.read(cx).id() == session
                 {
-                    page.update(cx, |page, cx| page.line_started(started, cx));
+                    page.update(cx, |page, cx| page.line_started(ask, started, window, cx));
                 }
             }
             // Asked once for each, unless the daemon could not: the next look asks again.

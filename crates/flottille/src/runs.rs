@@ -1050,8 +1050,44 @@ pub struct UserLine {
     /// Where it runs.
     pub place: Place,
     pub folder: std::path::PathBuf,
+    /// This machine's name, when it has one for the user's others.
+    pub machine: Option<String>,
     /// Why it does not run, in the user's words.
     pub refused: Option<String>,
+}
+
+/// What the user confirmed: what `run.check` answered and their dialog showed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Confirmed {
+    words: Vec<String>,
+    folder: String,
+    machine: Option<String>,
+}
+
+impl UserLine {
+    /// Its folder as the user reads it: `~/…` in their home.
+    pub fn folder_shown(&self) -> String {
+        let home = self.place.home.as_deref();
+        match home.and_then(|home| self.folder.strip_prefix(home).ok()) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+            Some(rest) => format!("~/{}", rest.display()),
+            None => self.folder.display().to_string(),
+        }
+    }
+
+    fn is(&self, confirmed: &Confirmed) -> bool {
+        self.words == confirmed.words
+            && self.folder_shown() == confirmed.folder
+            && self.machine == confirmed.machine
+    }
+}
+
+/// Why a line of the user's did not start.
+pub enum NotStarted {
+    /// It would run something else, or elsewhere, than what the user confirmed.
+    Changed,
+    Refused(String),
 }
 
 /// Reads `line`, a command of a message of `agent`, for the user: its words as their shell gives
@@ -1072,9 +1108,12 @@ pub fn read_user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLi
     };
     let (words, refused) = match user_words(&place, line) {
         Ok(words) => {
-            let refused = match agent.state.is_final() {
-                true => Some("The session has ended: resume it to run a command in it.".to_owned()),
-                false => not_runnable(&place, &folder, &words),
+            let refused = if agent.state.is_final() {
+                Some("The session has ended: resume it to run a command in it.".to_owned())
+            } else if crate::workspaces::being_removed(daemon, &agent.id, "run").is_some() {
+                Some("Its workspace is being removed: ask again once it is.".to_owned())
+            } else {
+                not_runnable(&place, &folder, &words)
             };
             (words, refused)
         }
@@ -1084,6 +1123,7 @@ pub fn read_user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLi
         words,
         place,
         folder,
+        machine: crate::across::own_name(daemon),
         refused,
     })
 }
@@ -1154,16 +1194,28 @@ fn not_runnable(place: &Place, folder: &Path, words: &[String]) -> Option<String
 /// is not asked, in their own environment and confined in no way, as in their terminal, so that a
 /// graphical program shows. It is a run of the agent's, which reads it (`run_status`) and is told
 /// of its end as of a run that outlived its call. There is no shell: it runs as `read_user_line`
-/// says, or not at all.
+/// says, or not at all, and only what the user `confirmed`, where they read it: the place may have
+/// changed since (its workspace removed, the session is in the project's own folder).
 pub async fn run_line_for_user(
     daemon: &Arc<Daemon>,
     agent: &str,
     line: &str,
-) -> Result<Run, String> {
-    let read = read_user_line(daemon, agent, line)?;
-    if let Some(why) = read.refused {
-        return Err(why);
+    confirmed: &Confirmed,
+) -> Result<Run, NotStarted> {
+    let read = read_user_line(daemon, agent, line).map_err(NotStarted::Refused)?;
+    if !read.is(confirmed) {
+        return Err(NotStarted::Changed);
     }
+    if let Some(why) = read.refused {
+        return Err(NotStarted::Refused(why));
+    }
+    start_user_line(daemon, agent, read)
+        .await
+        .map_err(NotStarted::Refused)
+}
+
+/// Starts a line as it was read, in the very folder that was read: one gone since fails it.
+async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> Result<Run, String> {
     let place = read.place;
     let folder = place.at(&read.folder);
     let mut env = own_environment(&place, ".")?;

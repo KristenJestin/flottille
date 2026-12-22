@@ -2275,7 +2275,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   runs on read them (`run.check`, a skeleton meanwhile), a leading `~/` expanded and a comment left
   out; the machine and the folder, always; that the agent sees its output; and, when the command is
   higher than the dialog, that it goes on below. **Run** is focused, Escape cancels. What cannot run
-  says why there, its Run disabled. Confirmed, it is a run of the agent of the
+  says why there, its Run disabled. When the place changed between its answer and Run, nothing runs:
+  it opens again, says so, and shows what would run now. A machine whose Flottille is older says to
+  update it. Confirmed, it is a run of the agent of the
   conversation shown, on its machine, started by the user (`docs/tools.md`, "Tasks and runs"): its
   row unfolds in the Runs, or its drawer opens where the Runs are not in sight (a bot's page, a
   narrower window), and its end is a toast. The phone has Copy only: the command would show and act

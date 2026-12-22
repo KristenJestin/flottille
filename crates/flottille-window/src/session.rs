@@ -2552,7 +2552,14 @@ impl SessionPage {
     /// What the daemon answered to a command of the conversation: its row unfolds in the Runs, or
     /// its drawer opens where they are not in sight, and its end is a toast; or why it did not
     /// start.
-    pub fn line_started(&mut self, started: Result<String, String>, cx: &mut Context<Self>) {
+    pub fn line_started(
+        &mut self,
+        ask: u64,
+        started: Result<String, crate::run_line::NotStarted>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::run_line::NotStarted;
         match started {
             Ok(run) => {
                 self.lines_started.insert(run.clone());
@@ -2562,7 +2569,29 @@ impl SessionPage {
                 }
                 self.say_lines_ended(cx);
             }
-            Err(why) => toast(Toast::failure("The command did not start").detail(why), cx),
+            // It would run elsewhere, or something else: the dialog reads it again and asks again.
+            Err(NotStarted::Changed) => {
+                self.lines_asked += 1;
+                let again = self.lines_asked;
+                match self
+                    .run_line
+                    .as_mut()
+                    .and_then(|asked| asked.again(ask, again))
+                {
+                    Some(focus) => {
+                        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+                        cx.notify();
+                    }
+                    None => toast(
+                        Toast::failure("The command did not start")
+                            .detail(crate::run_line::CHANGED),
+                        cx,
+                    ),
+                }
+            }
+            Err(NotStarted::Refused(why)) => {
+                toast(Toast::failure("The command did not start").detail(why), cx)
+            }
         }
     }
 
