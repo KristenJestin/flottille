@@ -20,9 +20,6 @@ enum class NotifySound(val id: String, val label: String, private val raw: Strin
     None("none", "None"),
     ;
 
-    /** The phone's own keeps the channel's first name, and with it what the user set of it in Android. */
-    val channel: String get() = if (this == Phone) HubService.CHANNEL_NEEDS_YOU else "${HubService.CHANNEL_NEEDS_YOU}-$id"
-
     /** By the resource's name, never its number: Android keeps it, and an update changes the numbers. */
     fun uri(context: Context): Uri? = when (this) {
         Phone -> Settings.System.DEFAULT_NOTIFICATION_URI
@@ -47,40 +44,51 @@ interface NotifySounds {
 
 /**
  * The sound of what the agents tell (`docs/remote.md`, "Notifications"). Android fixes a channel's
- * sound when the channel is made, so each sound is a channel of its own, and only the chosen one is
- * kept. The new one takes the importance the user gave the last; one that still shows a
- * notification stays until it shows none, as Android removes a channel's notifications with it.
+ * sound when the channel is made, and gives a channel made again under an old name the settings it
+ * had when it was deleted: each change of sound makes a channel of a new name, and only the last is
+ * kept. It takes the importance the user gave the one before; one that still shows a notification
+ * stays until it shows none, as Android removes a channel's notifications with it.
  */
 class ChannelSounds(private val context: Context, private val play: (Uri) -> Unit = player(context)) : NotifySounds {
     private val manager = context.getSystemService(NotificationManager::class.java)
-    private val prefs by lazy { context.getSharedPreferences("notifications", Context.MODE_PRIVATE) }
+    private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
     override val chosen: NotifySound
         get() = prefs.getString(KEY, null).let { id -> NotifySound.entries.firstOrNull { it.id == id } } ?: NotifySound.Phone
 
+    /** The channel of the chosen sound: until one is chosen, the one the app always had. */
+    val channel: String
+        get() = prefs.getInt(CHANGES, 0).let { changes ->
+            if (changes == 0) HubService.CHANNEL_NEEDS_YOU else "${HubService.CHANNEL_NEEDS_YOU}-${chosen.id}-$changes"
+        }
+
     override fun choose(sound: NotifySound) {
-        val importance = manager.getNotificationChannel(chosen.channel)?.importance
-        prefs.edit().putString(KEY, sound.id).apply()
-        ready(importance ?: NotificationManager.IMPORTANCE_HIGH)
+        if (sound != chosen) {
+            val importance = manager.getNotificationChannel(channel)?.importance
+            prefs.edit().putString(KEY, sound.id).putInt(CHANGES, prefs.getInt(CHANGES, 0) + 1).apply()
+            ready(importance ?: NotificationManager.IMPORTANCE_HIGH)
+        }
         sound.uri(context)?.let(play)
     }
 
     /** Makes the chosen channel when it is not there, and forgets the others. */
     fun ready(importance: Int = NotificationManager.IMPORTANCE_HIGH) {
-        val sound = chosen
+        val (sound, now) = chosen to channel
         manager.createNotificationChannel(
-            NotificationChannel(sound.channel, "What your agents tell you", importance).apply {
+            NotificationChannel(now, "What your agents tell you", importance).apply {
                 if (sound != NotifySound.Phone) setSound(sound.uri(context), ATTRIBUTES)
             },
         )
-        val others = NotifySound.entries.map { it.channel }.filter { it != sound.channel && manager.getNotificationChannel(it) != null }
+        val others = manager.notificationChannels.map { it.id }.filter { it != now && it.startsWith(HubService.CHANNEL_NEEDS_YOU) }
         if (others.isEmpty()) return
         val showing = manager.activeNotifications.map { it.notification.channelId }.toSet()
         others.filter { it !in showing }.forEach(manager::deleteNotificationChannel)
     }
 
     companion object {
+        const val PREFS = "notifications"
         private const val KEY = "sound"
+        private const val CHANGES = "changes"
         private val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)

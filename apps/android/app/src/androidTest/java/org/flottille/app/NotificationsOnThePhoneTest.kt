@@ -124,13 +124,40 @@ class NotificationsOnThePhoneTest {
         val sounds = ChannelSounds(context) {}
         try {
             sounds.choose(NotifySound.Bell)
-            assertEquals("needs-you-bell", told(request).channelId)
-            val sound = manager.getNotificationChannel("needs-you-bell").sound
+            assertEquals(sounds.channel, told(request).channelId)
+            val sound = manager.getNotificationChannel(sounds.channel).sound
             assertEquals("android.resource://${context.packageName}/raw/bell", sound.toString())
             // Android finds a sound there.
             context.contentResolver.openAssetFileDescriptor(sound, "r")!!.use { assertTrue(it.length > 0) }
         } finally {
-            sounds.choose(NotifySound.Phone)
+            forgetTheSound()
+        }
+    }
+
+    /** The app as it was before a sound was chosen, for the other tests. */
+    private fun forgetTheSound() {
+        context.getSharedPreferences(ChannelSounds.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        manager.cancelAll()
+    }
+
+    @Test
+    fun a_return_to_an_earlier_sound_does_not_bring_back_what_its_channel_was() {
+        val sounds = ChannelSounds(context) {}
+        try {
+            // Its channel was made at the highest importance, then deleted.
+            sounds.ready()
+            sounds.choose(NotifySound.Bell)
+            assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel(sounds.channel).importance)
+            sounds.choose(NotifySound.Glass)
+            // Lowered since, as the user does in Android's settings (an app may lower its own).
+            sounds.ready(NotificationManager.IMPORTANCE_LOW)
+            assertEquals(NotificationManager.IMPORTANCE_LOW, manager.getNotificationChannel(sounds.channel).importance)
+            sounds.choose(NotifySound.Bell)
+            val bell = manager.getNotificationChannel(sounds.channel)
+            assertEquals(NotificationManager.IMPORTANCE_LOW, bell.importance)
+            assertEquals("android.resource://${context.packageName}/raw/bell", bell.sound.toString())
+        } finally {
+            forgetTheSound()
         }
     }
 

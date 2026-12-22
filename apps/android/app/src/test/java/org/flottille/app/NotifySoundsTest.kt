@@ -15,6 +15,7 @@ import java.io.File
 import org.flottille.core.PhoneView
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -37,6 +38,8 @@ class NotifySoundsTest {
 
     private fun raw(name: String) = Uri.parse("android.resource://${context.packageName}/raw/$name")
 
+    private fun channels() = manager.notificationChannels.map { it.id }.filter { it.startsWith("needs-you") }
+
     @Test
     fun until_one_is_chosen_the_phone_s_own_rings_on_the_channel_it_always_had() {
         sounds.ready()
@@ -50,8 +53,9 @@ class NotifySoundsTest {
     fun a_chosen_sound_is_the_channel_s_and_is_heard_once() {
         sounds.ready()
         sounds.choose(NotifySound.Bell)
-        assertEquals(raw("bell"), manager.getNotificationChannel("needs-you-bell").sound)
+        assertEquals(raw("bell"), manager.getNotificationChannel(sounds.channel).sound)
         assertNull("one channel only", manager.getNotificationChannel(HubService.CHANNEL_NEEDS_YOU))
+        assertEquals(listOf("needs-you-bell-1"), channels())
         assertEquals(listOf(raw("bell")), played)
         // Kept across a start of the app, which plays nothing.
         assertEquals(NotifySound.Bell, ChannelSounds(context) { played += it }.apply { ready() }.chosen)
@@ -61,7 +65,7 @@ class NotifySoundsTest {
     @Test
     fun none_is_a_silent_channel_and_plays_nothing() {
         sounds.choose(NotifySound.None)
-        assertNull(manager.getNotificationChannel("needs-you-none").sound)
+        assertNull(manager.getNotificationChannel(sounds.channel).sound)
         assertEquals(emptyList<Uri>(), played)
     }
 
@@ -69,7 +73,28 @@ class NotifySoundsTest {
     fun the_importance_the_user_gave_the_channel_is_kept() {
         sounds.ready(NotificationManager.IMPORTANCE_LOW)
         sounds.choose(NotifySound.Glass)
-        assertEquals(NotificationManager.IMPORTANCE_LOW, manager.getNotificationChannel("needs-you-glass").importance)
+        assertEquals(NotificationManager.IMPORTANCE_LOW, manager.getNotificationChannel(sounds.channel).importance)
+    }
+
+    @Test
+    fun a_return_to_an_earlier_sound_is_a_new_channel_with_the_importance_of_the_last() {
+        sounds.ready(NotificationManager.IMPORTANCE_LOW)
+        sounds.choose(NotifySound.Bell)
+        val first = sounds.channel
+        sounds.choose(NotifySound.Glass)
+        sounds.choose(NotifySound.Bell)
+        assertNotEquals("Android would give the old channel its old settings", first, sounds.channel)
+        val bell = manager.getNotificationChannel(sounds.channel)
+        assertEquals(raw("bell"), bell.sound)
+        assertEquals(NotificationManager.IMPORTANCE_LOW, bell.importance)
+        assertEquals(listOf(sounds.channel), channels())
+        // The phone's own again too, and the one chosen already changes nothing.
+        sounds.choose(NotifySound.Phone)
+        assertNotEquals(HubService.CHANNEL_NEEDS_YOU, sounds.channel)
+        assertEquals(Settings.System.DEFAULT_NOTIFICATION_URI, manager.getNotificationChannel(sounds.channel).sound)
+        val phone = sounds.channel
+        sounds.choose(NotifySound.Phone)
+        assertEquals(phone, sounds.channel)
     }
 
     @Test

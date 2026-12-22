@@ -2169,8 +2169,9 @@ core reads what each notice is about and the app draws it.
 - **Settings, Notification sound** (#2139): this phone's own choice, whatever its computers': **The
   phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same
   files) or **None**; the one tapped is heard once. Android fixes a channel's sound when it is made,
-  so each sound is a channel (`needs-you`, `needs-you-bell`, …), of which only the chosen one is
-  kept, with the importance the user gave the last; a channel that still shows a notification goes
+  and gives a channel made again under an old name its old settings, so each change of sound makes a
+  channel of a new name (`needs-you`, then `needs-you-bell-1`, …), of which only the last is kept,
+  with the importance the user gave the one before; a channel that still shows a notification goes
   once it shows none.
 - **Tested** on the emulator against a played core (`NotificationsOnThePhoneTest`, one test per
   scenario of the issue), the core against a hub and a runner on loopback (`mobile_core`). Not

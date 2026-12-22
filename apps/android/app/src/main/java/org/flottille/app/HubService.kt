@@ -193,7 +193,7 @@ class Notices(private val context: Context) {
                 else -> "Failed"
             }
         }
-        val channel = ChannelSounds(context).chosen.channel
+        val channel = ChannelSounds(context).channel
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(title)
