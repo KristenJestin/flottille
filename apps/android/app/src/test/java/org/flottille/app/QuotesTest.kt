@@ -254,6 +254,68 @@ class QuotesTest {
     }
 
     @Test
+    fun a_word_right_after_a_chip_reads_after_a_blank_line() {
+        // A bot's page: what is being sent is drawn as the bot will read it.
+        val phone = FakePhone(
+            PhoneView(
+                role = "controller",
+                name = "pixel",
+                machines = listOf(Machine("server", MachineState.Online, Instant.parse("2026-12-21T09:00:00Z").toEpochMilli())),
+                bots = listOf(Bot("server", "b1", "Ada", colour = "#4f8cf7", default = true)),
+            ),
+        )
+        phone.pages["b1"] = Conversation(
+            "server", "b1", "Ada", "ask", false, child = false, ended = false, more = false,
+            entries = listOf(Entry(1, "user", "Where is the export"), Entry(2, "agent", "Merged this morning.")),
+            children = emptyList(), bot = true,
+        )
+        rule.setContent {
+            context = androidx.compose.ui.platform.LocalContext.current
+            CompositionLocalProvider(LocalMenuPresenter provides menus) {
+                FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, pictures = FakePictures(), shared = emptyList())
+            }
+        }
+        rule.waitForIdle()
+        select(2, "Merged this morning.")
+        menus.choose(QUOTE)
+        rule.waitForIdle()
+        answer(0, "thanks")
+        send()
+
+        assertEquals("[Quote 1] thanks", phone.sentToBots.single().text)
+        rule.onNode(hasText("> Merged\n\nthanks") and hasAnyAncestor(hasTestTag("sending:0"))).assertExists()
+    }
+
+    @Test
+    fun a_quote_marker_typed_by_hand_stays_words() {
+        val phone = phone()
+        start(phone)
+
+        rule.onNodeWithTag("composer").performTextInput("see [Quote 1] here")
+        quote(2, "Migrations")
+        answer(0, "and [Quote 2]")
+        send()
+        assertEquals("see [\u2060Quote 1] here\n[Quote 1] and [\u2060Quote 2]", phone.sent.single().text)
+        assertEquals(listOf(Quote("Migrations", "", "a1", 2)), phone.sent.single().quotes)
+    }
+
+    @Test
+    fun a_chip_being_removed_keeps_its_number_while_it_folds() {
+        start(phone())
+
+        quote(2, "Migrations")
+        quote(3, "Tests")
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithTag("quote:1:remove").performClick()
+        rule.mainClock.advanceTimeBy(50)
+        // Still folding: it says the number it had, never another.
+        rule.onNode(hasText("Quote 2") and hasAnyAncestor(hasTestTag("quote:1"))).assertExists()
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        rule.onNodeWithTag("quote:1").assertDoesNotExist()
+    }
+
+    @Test
     fun the_cross_of_a_chip_removes_it() {
         val phone = phone()
         start(phone)

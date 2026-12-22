@@ -1515,7 +1515,9 @@ private fun MessageField(text: String, onChange: (String) -> Unit, quotes: Mutab
             androidx.compose.runtime.key(quoting.id) {
                 // What is written before it: the answer after the chip before, else the words.
                 val before = kept.indexOf(quoting).let { at -> if (at > 0) kept[at - 1].focus else words }
-                QuoteChip(quoting, kept.indexOf(quoting) + 1, before, onGone = { quotes.remove(quoting) })
+                // A chip folding away keeps the number it had.
+                val number = if (quoting.removed) quoting.number else (kept.indexOf(quoting) + 1).also { quoting.number = it }
+                QuoteChip(quoting, number, before, onGone = { quotes.remove(quoting) })
             }
         }
     }
@@ -1648,6 +1650,8 @@ class Quoting(val id: Long, val text: String, val agent: String, val seq: Long) 
     var answer by mutableStateOf("")
     val shown = MutableTransitionState(false).apply { targetState = true }
     val removed: Boolean get() = !shown.targetState
+    /** The number its chip said last: one folding away keeps it. */
+    var number = 0
     /** Where the keyboard goes once it is quoted: right after its chip. */
     val focus = FocusRequester()
 
@@ -1665,20 +1669,28 @@ class Quoting(val id: Long, val text: String, val agent: String, val seq: Long) 
  */
 fun written(text: String, quotes: List<Quoting>): String {
     val lines = mutableListOf<String>()
-    if (text.isNotBlank()) lines += text.trim()
-    quotes.forEachIndexed { at, quoting -> lines += "[Quote ${at + 1}] ${quoting.answer.trim()}".trim() }
+    if (text.isNotBlank()) lines += typed(text.trim())
+    quotes.forEachIndexed { at, quoting -> lines += "[Quote ${at + 1}] ${typed(quoting.answer.trim())}".trim() }
     return lines.joinToString("\n")
 }
 
+/** A quote's marker written by hand: a word joiner after its `[`, so that it stays words (as the window does). */
+private val TypedMarker = Regex("""\[(Quote \d+])""")
+
+fun typed(text: String): String = TypedMarker.replace(text, "[\u2060$1")
+
 /** The same message as the agent reads it, each passage a block quote where its chip was: never a marker. */
 fun readAs(text: String, quotes: List<Quoting>): String {
-    val lines = mutableListOf<String>()
-    if (text.isNotBlank()) lines += text.trim()
+    val read = StringBuilder()
+    if (text.isNotBlank()) read.append(typed(text.trim()))
     for (quoting in quotes) {
-        lines += quoting.text.trim('\n').lines().joinToString("\n") { line -> if (line.isBlank()) ">" else "> ${line.trimEnd()}" }
-        if (quoting.answer.isNotBlank()) lines += quoting.answer.trim()
+        if (read.isNotEmpty() && !read.endsWith("\n")) read.append("\n")
+        read.append(quoting.text.trim('\n').lines().joinToString("\n") { line -> if (line.isBlank()) ">" else "> ${line.trimEnd()}" })
+        // A blank line after the passage: what follows is never read as part of it.
+        read.append("\n\n")
+        if (quoting.answer.isNotBlank()) read.append(typed(quoting.answer.trim()))
     }
-    return lines.joinToString("\n")
+    return read.toString().trim()
 }
 
 /** How many of the passage's words its chip says. */
