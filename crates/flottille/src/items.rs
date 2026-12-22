@@ -1118,10 +1118,12 @@ async fn read_round(
                     .unwrap_or_default(),
             };
             let behind = known.as_ref().and_then(|mark| mark.behind);
-            let covered = page.covers(&newest);
             let same = known
                 .as_ref()
                 .is_some_and(|m| m.etag.as_ref() == Some(&page.etag));
+            // One stored whole says nothing new, even when all it says changed at one time, as a
+            // change made of many at once: nothing tells then whether more changed than it says.
+            let covered = same || page.covers(&newest);
             let mut listing = match covered {
                 true => Listing {
                     items: Vec::new(),
