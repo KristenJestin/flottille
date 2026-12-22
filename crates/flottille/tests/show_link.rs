@@ -458,24 +458,13 @@ fn bot(user: &User, mode: &str) -> (String, Mcp) {
 }
 
 #[test]
-fn a_bot_s_file_of_its_scope_is_judged_as_its_read_and_shown_in_full() {
+fn a_bot_shows_a_file_of_its_scope_with_no_card_as_it_reads_it() {
     let user = user();
     let site = project(&user, "site");
     let (bot, mcp) = bot(&user, "ask");
     let mock_up = site.join("design/mock-up.html");
 
-    // In Ask, its read of another project's file is the user's to allow: so is showing it.
-    let answer = mcp.call("web", json!({"action": "show_link", "path": mock_up}));
-    assert!(
-        answer.text.starts_with("Waiting for the user's approval"),
-        "{}",
-        answer.text
-    );
-    assert!(shown(&user, &bot).is_empty());
-
-    // A bot's mode is its own setting.
-    user.call("bot.set", json!({"bot": bot, "mode": "full"}))
-        .unwrap();
+    // A bot reads its scope's projects with no card, in Ask too (#2150): it shows them so.
     done(mcp.call(
         "web",
         json!({"action": "show_link", "path": mock_up, "title": "Mock-up"}),
@@ -491,6 +480,8 @@ fn a_bot_s_file_of_its_scope_is_judged_as_its_read_and_shown_in_full() {
     assert_eq!(events[0]["data"]["kind"], "file");
     assert_eq!(events[0]["data"]["target"], real.display().to_string());
     assert_eq!(events[1]["data"]["kind"], "folder");
+    let requests = user.call("approval.list", json!({})).unwrap();
+    assert_eq!(requests["requests"].as_array().map_or(0, Vec::len), 0);
 }
 
 #[test]

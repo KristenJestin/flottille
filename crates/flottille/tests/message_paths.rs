@@ -424,3 +424,65 @@ fn a_markdown_link_outside_the_place_is_said_in_full() {
             .unwrap()
     );
 }
+
+#[test]
+fn a_markdown_link_to_a_login_a_key_or_a_file_of_secrets_is_refused_even_in_full() {
+    let (user, agent, _, _) = saying_in(
+        Some("full"),
+        |folder, _| {
+            format!(
+                "See [npm]({f}/.npmrc), [the key]({f}/key.txt) and [the settings]({f}/.env).",
+                f = folder.display()
+            )
+        },
+        |folder, _| {
+            std::fs::write(folder.join(".npmrc"), "//registry/:_authToken=abc\n").unwrap();
+            std::fs::write(folder.join(".env"), "TOKEN=abc\n").unwrap();
+            let ssh = folder.parent().unwrap().parent().unwrap().join(".ssh");
+            std::fs::create_dir_all(&ssh).unwrap();
+            std::fs::write(ssh.join("id_ed25519"), "PRIVATE KEY\n").unwrap();
+            std::os::unix::fs::symlink(ssh.join("id_ed25519"), folder.join("key.txt")).unwrap();
+        },
+    );
+
+    let shown = paths(&user, &agent);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    let why = |n: usize| {
+        let data = &shown[n]["data"];
+        assert!(data["target"].is_null(), "{data}");
+        data["refused"].as_str().unwrap_or_default().to_owned()
+    };
+    assert!(why(0).contains("login"), "{}", why(0));
+    assert!(why(1).contains("login"), "{}", why(1));
+    assert!(why(2).contains("secrets"), "{}", why(2));
+}
+
+#[test]
+fn a_markdown_link_with_an_anchor_is_checked_without_it_and_keeps_it() {
+    let (user, agent, folder, _) = saying(
+        |folder, _| {
+            format!(
+                "See [the second screen]({}/mock.html#screen-2).",
+                folder.display()
+            )
+        },
+        |folder, _| std::fs::write(folder.join("mock.html"), "<p id=screen-2>").unwrap(),
+    );
+
+    let shown = paths(&user, &agent);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let data = &shown[0]["data"];
+    assert_eq!(
+        data["src"],
+        format!("{}/mock.html#screen-2", folder.display())
+    );
+    assert_eq!(data["kind"], "file");
+    assert_eq!(
+        data["target"],
+        std::fs::canonicalize(folder.join("mock.html"))
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(data["fragment"], "screen-2");
+}

@@ -19,6 +19,9 @@ pub struct Written {
     pub path: String,
     /// The line it points at, when it says one (`:12`).
     pub line: Option<u32>,
+    /// The anchor a Markdown link names after its path (`/w/mock.html#screen-2`): no part of the
+    /// file's name, kept for opening an HTML file at it.
+    pub fragment: Option<String>,
     /// For a Markdown link to a path (`[the mock-up](/w/a.html)`), what of the text is its label,
     /// as written; `None` for a path written alone. Its `range` is then the link whole.
     pub label: Option<Range<usize>>,
@@ -43,7 +46,7 @@ pub fn written(text: &str) -> Vec<Written> {
         match node {
             Node::Link(link) => {
                 if let Some(range) = span
-                    && let Some((path, line)) = destination(link.url.trim())
+                    && let Some((path, line, fragment)) = destination(link.url.trim())
                 {
                     let label = match (link.children.first(), link.children.last()) {
                         (Some(first), Some(last)) => first
@@ -58,6 +61,7 @@ pub fn written(text: &str) -> Vec<Written> {
                         source: link.url.trim().to_owned(),
                         path,
                         line,
+                        fragment,
                         label,
                     });
                 }
@@ -78,6 +82,7 @@ pub fn written(text: &str) -> Vec<Written> {
                         source: code.value.trim().to_owned(),
                         path,
                         line,
+                        fragment: None,
                         label: None,
                     });
                 }
@@ -133,6 +138,7 @@ fn in_line(source: &str, at: usize, found: &mut Vec<Written>) {
             source: token.to_owned(),
             path,
             line,
+            fragment: None,
             label: None,
         });
     }
@@ -182,21 +188,29 @@ fn named(token: &str) -> Option<(String, Option<u32>)> {
     named.then_some((path, line))
 }
 
-/// The path a Markdown link's destination names and its line: an address's `%xx` decoded, as a
-/// link's destination is written (`/w/my%20notes.md`), and a `#L12` (or `#L12-L20`, `#L12C3`)
-/// after it taken as its line, no part of the name.
-fn destination(url: &str) -> Option<(String, Option<u32>)> {
-    let (url, fragment_line) = match url.rsplit_once("#L") {
+/// The path a Markdown link's destination names, its line and its anchor: an address's `%xx`
+/// decoded, as a link's destination is written (`/w/my%20notes.md`); a `#L12` (or `#L12-L20`,
+/// `#L12C3`) after it taken as its line, and any other `#anchor` (no `.` nor `/` in it) as its
+/// anchor, neither part of the name.
+fn destination(url: &str) -> Option<(String, Option<u32>, Option<String>)> {
+    let (url, fragment_line, fragment) = match url.rsplit_once('#') {
         Some((before, fragment))
-            if fragment.starts_with(|c: char| c.is_ascii_digit())
+            if fragment.starts_with('L')
+                && fragment[1..].starts_with(|c: char| c.is_ascii_digit())
                 && fragment
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '-') =>
         {
-            let digits: String = fragment.chars().take_while(char::is_ascii_digit).collect();
-            (before, digits.parse().ok())
+            let digits: String = fragment[1..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            (before, digits.parse().ok(), None)
         }
-        _ => (url, None),
+        Some((before, fragment)) if !fragment.is_empty() && !fragment.contains(['.', '/']) => {
+            (before, None, Some(fragment.to_owned()))
+        }
+        _ => (url, None, None),
     };
     let decoded = match url.starts_with("file://") {
         // An address is decoded by `named`.
@@ -204,7 +218,7 @@ fn destination(url: &str) -> Option<(String, Option<u32>)> {
         false => decoded(url).unwrap_or_else(|| url.to_owned()),
     };
     let (path, line) = named(&decoded)?;
-    Some((path, line.or(fragment_line)))
+    Some((path, line.or(fragment_line), fragment))
 }
 
 /// A path and the line it ends with (`:12`, or `:12:3` with its column), when it says one.

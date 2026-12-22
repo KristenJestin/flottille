@@ -194,14 +194,16 @@ fn checked(
     approved: Option<crate::gate::Class>,
     named: &str,
 ) -> Result<Found, String> {
+    let (placed, named) = read_as(daemon, grant, named);
     let cx = crate::files::Context {
         daemon,
         agent: &grant.agent,
-        place: &grant.place,
+        place: &placed.place,
         approved,
         call: None,
         epoch: grant.epoch,
     };
+    let named = named.as_str();
     let resolved = cx.read_path(named).map_err(|outcome| match outcome {
         Outcome::Refused(why) | Outcome::Invalid(why) | Outcome::Failed(why) => why,
         _ => format!("{named}: it cannot be shown"),
@@ -209,12 +211,28 @@ fn checked(
     found(resolved)
 }
 
+/// The grant and the path a read of `named` by `grant` is made with, which showing it follows: a
+/// bot's read of a full path in a project of its scope is that project's main checkout's
+/// (`bots::placed`, #2150); any other is the agent's own.
+fn read_as(daemon: &Daemon, grant: &Grant, named: &str) -> (Grant, String) {
+    match crate::bots::placed(daemon, grant, "fs_read", &json!({"path": named})) {
+        Some((placed, args)) => {
+            let path = args["path"].as_str().unwrap_or(named).to_owned();
+            (placed, path)
+        }
+        None => (grant.clone(), named.to_owned()),
+    }
+}
+
 /// The gate's verdict: a link that fails its own checks is refused in every mode, an address
 /// passes in every mode, and a path is judged exactly as the agent's read of it (`fs_read`, its
 /// exceptions lifted): refused, passed or held as that read would be, wherever it lies.
 pub fn verdict(daemon: &Daemon, grant: &Grant, args: &Value) -> Verdict {
     match asked(args) {
-        Ok((Link::Path(named), _)) => crate::mcp::read_verdict(daemon, grant, &named),
+        Ok((Link::Path(named), _)) => {
+            let (placed, named) = read_as(daemon, grant, &named);
+            crate::mcp::read_verdict(daemon, &placed, &named)
+        }
         Ok(_) => Verdict::Allow,
         Err(why) => Verdict::Deny(why),
     }
@@ -472,6 +490,9 @@ pub fn paths(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
         data["src"] = path.source.clone().into();
         data["sources"] = json!([path.source]);
         data["line"] = path.line.into();
+        if let Some(fragment) = path.fragment {
+            data["fragment"] = fragment.into();
+        }
         said.push(data);
     }
     said
@@ -510,6 +531,8 @@ fn path_of(
     full: bool,
     named: &str,
 ) -> Result<Value, String> {
+    let (grant, named) = read_as(daemon, grant, named);
+    let (grant, named) = (&grant, named.as_str());
     let resolved = grant.place.resolve(&grant.place.root, named);
     if let Some(why) = crate::gate::forbidden(
         &own_folders(daemon),
@@ -690,18 +713,7 @@ pub async fn serve_file(
         })
         .ok_or_else(none)?;
     let target = event.data["target"].as_str().ok_or_else(none)?.to_owned();
-    let shown_as = event.data["shown"].as_str().unwrap_or_default();
-    if event.name == PATH_SHOWN && (kept_back(Path::new(shown_as)) || kept_back(Path::new(&target)))
-    {
-        return Err(Failure::refused(format!(
-            "{target} is a file of secrets or of a repository's own folder, which is never served"
-        )));
-    }
-    // What a read refuses in every mode (a login, Flottille's keys) is never served, checked
-    // where the path leads now.
-    if let Some(why) = never_served(daemon, &agent, &target) {
-        return Err(Failure::refused(why));
-    }
+    let shown_as = event.data["shown"].as_str().unwrap_or_default().to_owned();
     // A file shown by `show_link` or written in a message is a document of any kind, opened as it
     // is; a picture written in a message is a picture.
     let mime = match media_type(&target) {
@@ -713,7 +725,6 @@ pub async fn serve_file(
             )));
         }
     };
-    let identity = event.data["dev"].as_u64().zip(event.data["ino"].as_u64());
     let busy = || {
         Failure::refused(
             "busy: this machine is serving as many files as it takes at once; ask again in a moment",
@@ -721,11 +732,19 @@ pub async fn serve_file(
     };
     let _held = InFlight::enter().ok_or_else(busy)?;
     let (offset, length) = (asked.offset, asked.length.unwrap_or(CHUNK).min(CHUNK));
-    let read =
-        crate::timings::spawn_blocking(move || read_chunk(&target, identity, offset, length))
-            .await
-            .map_err(|error| Failure::new("internal", error.to_string()))?
-            .map_err(Failure::refused)?;
+    let first = !SERVED.lock().unwrap().contains(&(agent.clone(), shown));
+    let own = own_folders(daemon);
+    let read = crate::timings::spawn_blocking(move || {
+        // Once per file: what this machine never sends is decided before its first chunk.
+        if first {
+            never_served(&own, &target, &shown_as)?;
+        }
+        read_chunk(&target, offset, length)
+    })
+    .await
+    .map_err(|error| Failure::new("internal", error.to_string()))?
+    .map_err(Failure::refused)?;
+    SERVED.lock().unwrap().insert((agent, shown));
     let (size, bytes) = read;
     let wait = wait_for(
         bytes.len() as u64,
@@ -739,39 +758,48 @@ pub async fn serve_file(
         "data": base64::engine::general_purpose::STANDARD.encode(&bytes)}))
 }
 
-/// Why a read by `agent` of `target` is refused in every mode, where it leads now (`gate::forbidden`):
-/// what `agent.file` never serves, whatever the event says.
-fn never_served(daemon: &Daemon, agent: &str, target: &str) -> Option<String> {
-    let place = daemon
-        .read(|store| store.agent(agent))
-        .ok()
-        .flatten()
-        .and_then(|agent| crate::mcp::grant_of(daemon, &agent).ok())
-        .map(|grant| grant.place);
-    let Some(place) = place else {
-        return Some(format!("{agent} is gone: nothing of it is served"));
+/// The files this machine checked for `agent.file` and serves, by session and event: each is
+/// checked once (`never_served`), before its first chunk.
+static SERVED: std::sync::Mutex<std::collections::BTreeSet<(String, u64)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Why the file at `target` is never sent to another device, whatever event showed it, checked
+/// where its path leads now: a file of secrets or of a repository's own folder (`.env`, `.git`),
+/// kept on its machine, and what a read refuses in every mode (a login, Flottille's keys,
+/// `gate::forbidden`). It needs no session: a finished one whose workspace is gone still serves
+/// the files it showed elsewhere.
+fn never_served(own: &[PathBuf], target: &str, shown: &str) -> Result<(), String> {
+    if kept_back(Path::new(shown)) || kept_back(Path::new(target)) {
+        return Err(format!(
+            "refused: {target} is kept on its machine: it holds secrets, or is a repository's own"
+        ));
+    }
+    let home = flottille_core::place::home();
+    let everywhere = Place {
+        project: String::new(),
+        workspace: None,
+        root: PathBuf::from("/"),
+        repositories: Vec::new(),
+        branch: String::new(),
+        variables: Default::default(),
+        home: home.clone(),
     };
-    let resolved = place.at(Path::new(target));
-    crate::gate::forbidden(
-        &own_folders(daemon),
-        place.home.as_deref(),
-        &resolved,
-        false,
-    )
+    let resolved = everywhere.at(Path::new(target));
+    match crate::gate::forbidden(own, home.as_deref(), &resolved, false) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
 }
 
 /// At most `length` bytes of the file at `target` from `offset`, and its size; why not, otherwise.
-fn read_chunk(
-    target: &str,
-    identity: Option<(u64, u64)>,
-    offset: u64,
-    length: u64,
-) -> Result<(u64, Vec<u8>), String> {
+fn read_chunk(target: &str, offset: u64, length: u64) -> Result<(u64, Vec<u8>), String> {
     use std::io::{Read as _, Seek as _};
     let refused = |why: &str| format!("refused: {target} is not served: {why}");
+    // A document edited since it was shown is sent as it is now; a link, a program or a folder
+    // put in its place is not.
     let file = shown::open_document(std::path::Path::new(target)).map_err(|why| refused(&why))?;
     // A folder of the path made a link since it was shown leads elsewhere: the file opened must
-    // be the very one recorded.
+    // be at the very path recorded.
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd as _;
@@ -782,13 +810,10 @@ fn read_chunk(
         }
     }
     let meta = file.metadata().map_err(|_| refused("it cannot be read"))?;
-    // A hard link in the place to a file outside it has its real path in the place: it is the
-    // file shown, and nothing else, that is served, and a file with another name is not one.
+    // A hard link in the place to a file outside it has its real path in the place: another name
+    // of it may lead out of the place.
     {
         use std::os::unix::fs::MetadataExt as _;
-        if identity != Some((meta.dev(), meta.ino())) {
-            return Err(refused("it is no longer the file shown"));
-        }
         if meta.nlink() > 1 {
             return Err(refused(
                 "it is a hard link: another name may lead out of the place",
