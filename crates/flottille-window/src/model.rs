@@ -1318,6 +1318,8 @@ pub struct LinkShown {
     pub folder: bool,
     /// A file a desktop would run: its folder opens with it, never the file.
     pub program: bool,
+    /// The machine the file is on, when it is another than its session's.
+    pub machine: Option<String>,
 }
 
 impl LinkShown {
@@ -1335,6 +1337,7 @@ impl LinkShown {
             seq: event.seq,
             folder: data["kind"] == "folder",
             program: data["program"] == true,
+            machine: text("machine").map(str::to_owned),
         })
     }
 

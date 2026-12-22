@@ -926,6 +926,15 @@ too.
   its own: the path is judged again, the inode no longer decides; a link, a program or a folder
   put in its place is refused. A file with more than one hard link is refused, since another name
   of it may be outside the place.
+- **A file of a project of another machine than the session's** (a bot's, #2180): the machine that
+  has it keeps what was shown (`agent.shown_elsewhere`, under the bot's stand-in), and the bot's
+  machine says it in the bot's conversation with that machine's name and the number it kept it as
+  (`machine`, `there`). A client asks the session's machine with `agent.file`, as for any file it
+  showed, and that machine asks the other for the chunk (`shown-file`, a daemon's own call), which
+  serves it by the rules below as a file of its own: a client of before opens it too. A folder
+  opens in the folder picker of the machine that has it. What was shown is kept as long as the
+  stand-in is (30 days after its last call). While that machine is off the file is
+  refused, saying so.
 - **A file the user attached to a message** (#2132) is served the same way, named by its agent and
   the name its marker says (`agent.file {agent, name}`): a click on its chip opens a copy on the
   machine of the window, as on the session's own.

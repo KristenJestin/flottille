@@ -80,6 +80,8 @@ data class FileLink(
     val program: Boolean = false,
     /** Why a Markdown link to it opens nothing, which a tap says; empty when it opens. */
     val refused: String = "",
+    /** The machine it is on when it is another than its session's, which serves it; empty otherwise. */
+    val machine: String = "",
 )
 
 /** A command of the session that runs and reports an address: [url] opens through a tunnel. */

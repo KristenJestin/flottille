@@ -2985,6 +2985,11 @@ agent never drives the user's desktop through a program (`run` has no graphical 
   so. The URL and the path are exclusive, and a title is at most 120 characters. The tool's own
   address check is not `web read`'s: a link is for the user's eyes, so `localhost` (a dev server)
   is allowed.
+- **A bot names the project a path is in** with `project`, as in its reads (#2180), and `machine`
+  beside it when several machines have one of that name: the path is then relative to that
+  project's main checkout. In a project of another machine the call is judged and played there, as
+  a read is (`docs/bots.md`, "Its scope"), and shows that machine's file, whatever this one has at
+  the same path. `project` with a `url` is refused.
 - **The gate lets an address through in every mode**, with no card: like a read it changes
   nothing, and the user decides by clicking. **A path is judged as an `fs_read` of it**, with the
   same verdict, everywhere and for every agent, a bot's included: inside its place it passes, and
@@ -3116,6 +3121,13 @@ link that opens the file, whatever machine the session runs on and whatever devi
   agent shows it with `show_link`, which asks. Each one is said in an `agent.path_shown` event
   (`docs/events.md`), the file's place and never its bytes; a file written several ways
   (`/w/a.html`, `file:///w/a.html`) is one event with every source.
+- **A path a bot read in a project of another machine is that machine's** (#2180), whatever this
+  one has at the same place: the daemon looks among the bot's last 200 calls for the last read, or
+  path shown, of that very file, else the last listing or search of a folder it is in (each call
+  says where it read, `read_in`, `docs/events.md`). Such a path is checked by that machine, as one
+  of its own bot's messages is, and served by it. One it refuses (the file is gone, or may not be
+  shown), or that cannot be asked while it is off, is no link, and a Markdown link says why; it
+  never opens this machine's file instead.
 - **Every client finds them again** in the message with the same reading, and makes a link of each
   source the daemon said, nothing else: the window and the phone alike. The text of a message is
   masked before it is recorded, so a secret in a path was masked before it was read.

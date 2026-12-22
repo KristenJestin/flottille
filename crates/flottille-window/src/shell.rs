@@ -2932,14 +2932,23 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.left.update(cx, |drawer, cx| drawer.close(cx));
-        self.add_project.update(cx, |form, cx| {
-            form.open(false, Some(machine.clone()), window, cx)
-        });
-        self.perform_on(
-            Some(&machine),
-            Command::ProjectFolders {
-                machine: Some(machine.clone()),
-                path: Some(path),
+        // A bot's conversation of this machine names a folder of one never shown yet: reached first.
+        self.reach_then(
+            Some(machine.clone()),
+            window,
+            cx,
+            move |shell, window, cx| {
+                shell.ensure_pages(Some(&machine), window, cx);
+                shell.add_project.update(cx, |form, cx| {
+                    form.open(false, Some(machine.clone()), window, cx)
+                });
+                shell.perform_on(
+                    Some(&machine),
+                    Command::ProjectFolders {
+                        machine: Some(machine.clone()),
+                        path: Some(path),
+                    },
+                );
             },
         );
     }
@@ -8067,12 +8076,15 @@ impl Shell {
                     folder: only.folder,
                     program: only.program,
                     fragment: None,
+                    machine: only.machine.clone(),
                 };
                 let there = machine.clone();
                 let opens = move |window: &mut Window, cx: &mut App| {
                     crate::tunnels::open_link_then(&link, there.clone(), window, cx, |_| {})
                 };
-                match machine.clone().filter(|_| !is_address(&target)) {
+                // A file may be on another machine than the session that shows it.
+                let of = only.machine.clone().or_else(|| machine.clone());
+                match of.filter(|_| !is_address(&target)) {
                     // A picture or a video of another machine: that machine sends a copy.
                     Some(machine) if sent => {
                         let kind = if video { "video" } else { "picture" };

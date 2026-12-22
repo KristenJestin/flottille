@@ -46,6 +46,8 @@ pub fn is_video(target: &str) -> bool {
 /// How the window reaches the machine shown, and where the copies it opens are written.
 pub struct ShownFiles {
     connect: Connect,
+    /// How it reaches this machine, whichever is shown.
+    here: Connect,
     shell: WeakEntity<Shell>,
     /// A folder of this window's own, readable by the user alone, removed with the window; none
     /// when no private folder could be made: nothing is then copied.
@@ -70,6 +72,7 @@ impl ShownFiles {
         }
         let folder = private_folder(runtime.as_deref(), &temp, std::process::id(), stamp).ok();
         ShownFiles {
+            here: connect.clone(),
             connect,
             shell,
             folder,
@@ -274,15 +277,16 @@ fn rest(begun: Begun, served: &Served) -> Result<(), String> {
 
 /// Open (a picture) or Play (a video) of a file of another machine: a copy is written on this
 /// machine, the system's handler is given it once its first chunk is in, and the rest follows.
-/// A link opened again is given the copy it has, never written over or fetched again.
-pub fn open(link: &ShownLink, cx: &mut App) {
-    open_then(link, cx, |_| {});
-}
-
-/// [`open`], then `opened` once the handler was given the copy, or the copy failed: what waits
-/// for it stops waiting.
-pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) + 'static) {
-    open_served(Served::shown(link), cx, opened);
+/// A link opened again is given the copy it has, never written over or fetched again. The machine
+/// of its session is asked for it: this one (`here`), or the one shown. `opened` runs once the
+/// handler was given the copy, or the copy failed: what waits for it stops waiting.
+pub fn open_then(
+    link: &ShownLink,
+    here: bool,
+    cx: &mut App,
+    opened: impl FnOnce(&mut App) + 'static,
+) {
+    open_served(Served::shown(link), here, cx, opened);
 }
 
 /// Opens the file `file` the user attached to a message of `agent`, `named` by them: a copy on
@@ -300,7 +304,8 @@ pub fn open_attached(agent: &str, file: &str, named: &str, cx: &mut App) {
         name,
         fragment: None,
     };
-    open_served(served, cx, |_| {});
+    // The machine shown is the one of its session.
+    open_served(served, false, cx, |_| {});
 }
 
 /// The name a copy of an attached file ends with: the user's, never a path, and its end alone
@@ -314,7 +319,7 @@ fn copy_name(named: &str) -> String {
     name[start..].to_owned()
 }
 
-fn open_served(served: Served, cx: &mut App, opened: impl FnOnce(&mut App) + 'static) {
+fn open_served(served: Served, here: bool, cx: &mut App, opened: impl FnOnce(&mut App) + 'static) {
     let Some(files) = cx.try_global::<ShownFiles>() else {
         opened(cx);
         return;
@@ -329,11 +334,11 @@ fn open_served(served: Served, cx: &mut App, opened: impl FnOnce(&mut App) + 'st
         opened(cx);
         return;
     };
-    let (connect, shell, copies) = (
-        files.connect.clone(),
-        files.shell.clone(),
-        files.copies.clone(),
-    );
+    let connect = match here {
+        true => &files.here,
+        false => &files.connect,
+    };
+    let (connect, shell, copies) = (connect.clone(), files.shell.clone(), files.copies.clone());
     let path = folder.join(format!("{}-{}-{}", served.agent, served.key, served.name));
     let claim = copies.lock().unwrap().claim(&path);
     match claim {

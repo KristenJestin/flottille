@@ -419,6 +419,7 @@ impl ShownPicture {
                         folder: false,
                         program: false,
                         fragment: None,
+                        machine: None,
                     },
                     size: number("size")?,
                     width: u32::try_from(number("width")?).ok()?,
@@ -473,6 +474,7 @@ impl ShownPath {
                 folder: data["kind"] == "folder",
                 program: data["program"] == true,
                 fragment: text("fragment"),
+                machine: text("machine"),
             },
             line: data["line"]
                 .as_u64()
@@ -507,6 +509,9 @@ pub struct ShownLink {
     /// The anchor a link of a message named after its path (`#screen-2`): an HTML file opens at
     /// it.
     pub fragment: Option<String>,
+    /// The machine the file or the folder is on, when it is another than its session's: a bot
+    /// shows a file of a project of another machine. The session's machine still serves the file.
+    pub machine: Option<String>,
 }
 
 impl ShownLink {
@@ -1787,6 +1792,7 @@ impl Conversation {
                     folder: shown.folder,
                     program: shown.program,
                     fragment: None,
+                    machine: shown.machine,
                 };
                 let mut changes = self.close(Some(event.at));
                 // Links shown in a row are one card: only thoughts, and the calls that show them,
@@ -4370,6 +4376,7 @@ mod tests {
             folder: false,
             program: false,
             fragment: None,
+            machine: None,
         }
     }
 

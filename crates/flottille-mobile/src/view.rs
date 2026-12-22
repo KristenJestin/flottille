@@ -367,6 +367,7 @@ fn shown_file(event: &Value, kind: &str) -> Vec<FileLink> {
         folder: data["kind"] == "folder",
         program: data["program"] == true,
         refused: String::new(),
+        machine: text(&data["machine"]),
     }]
 }
 
@@ -385,6 +386,9 @@ pub struct FileLink {
     pub program: bool,
     /// Why a Markdown link to it opens nothing, which a tap says; empty when it opens.
     pub refused: String,
+    /// The machine it is on, when it is another than its session's, which serves it all the same;
+    /// empty otherwise.
+    pub machine: String,
 }
 
 /// An agent of the session's tree, as `agent.tree` gives it.
@@ -2023,6 +2027,7 @@ fn entries<'a>(
                         folder: data["kind"] == "folder",
                         program: data["program"] == true,
                         refused: data["refused"].as_str().unwrap_or_default().to_owned(),
+                        machine: data["machine"].as_str().unwrap_or_default().to_owned(),
                     });
                 }
             }

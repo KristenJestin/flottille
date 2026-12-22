@@ -2984,7 +2984,8 @@ it is larger than 2 GiB, or when it is no longer a document at the path shown (a
 made a link, a folder, a program, a file with several hard links); a document edited since is
 sent as it is now. The machine serves 2 MiB a second, all askers together: a chunk
 waits its turn up to 3 seconds, and past that, or when 8 calls are in flight, the call is `refused`
-at once with a sentence starting `busy:`: ask again.
+at once with a sentence starting `busy:`: ask again. A file of another machine (`machine` of its
+event) is asked of it by this one, and refused while it is off.
 
 With `name` instead of `shown`, a chunk of a file the user attached to a message of the agent's
 (`agent.send`, `files`), by the file name its marker names (without the `.txt` of an extracted

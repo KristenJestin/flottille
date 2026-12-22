@@ -275,7 +275,9 @@ pub fn open_shown(target: &str, cx: &mut App) {
 /// machine after the checks Open makes (a folder in the file manager, a program shown in its
 /// folder); of another, an address through [`Shell::open_shown`], a folder in that machine's
 /// folder picker, a program's folder there, and any other file through the copy that machine
-/// sends. `opened` runs once the handler was given it, or it failed.
+/// sends. `machine` is the one of the session that showed it, which also serves a file the link says
+/// is on another one ([`ShownLink::machine`](crate::conversation::ShownLink)). `opened` runs once
+/// the handler was given it, or it failed.
 pub fn open_link_then(
     link: &crate::conversation::ShownLink,
     machine: Option<String>,
@@ -284,6 +286,12 @@ pub fn open_link_then(
     opened: impl FnOnce(&mut App) + 'static,
 ) {
     let address = link.target.starts_with("http://") || link.target.starts_with("https://");
+    let of_this_session = machine.is_none();
+    let machine = match &link.machine {
+        // The machine it is on may be this one.
+        Some(on) => Some(on.clone()).filter(|on| this_machine(cx).as_ref() != Some(on)),
+        None => machine,
+    };
     match machine {
         Some(machine) if !address && link.folder => {
             browse_folder(&machine, &link.target, window, cx);
@@ -297,12 +305,18 @@ pub fn open_link_then(
             browse_folder(&machine, &folder, window, cx);
             opened(cx);
         }
-        Some(_) if !address => crate::shown_files::open_then(link, cx, opened),
+        Some(_) if !address => crate::shown_files::open_then(link, of_this_session, cx, opened),
         machine => {
             open_shown_at(&link.target, link.fragment.as_deref(), machine, cx);
             opened(cx);
         }
     }
+}
+
+/// The name of this machine among the user's, once its daemon said it.
+fn this_machine(cx: &App) -> Option<String> {
+    let shell = cx.try_global::<Tunnels>()?.shell.upgrade()?;
+    shell.read(cx).this_machine(cx)
 }
 
 /// Opens a folder of another machine a message wrote in that machine's folder picker
