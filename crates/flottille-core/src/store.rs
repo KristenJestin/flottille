@@ -3191,8 +3191,8 @@ impl Store {
 
     /// The latest sign of activity of these agents, from what is recorded: their events (but
     /// those the daemon says on its own, `agent.tools_outdated`, `agent.tools_reload`,
-    /// `agent.released`, `agent.requests_said` and `agent.questions_said`, and the user's pin,
-    /// `agent.pinned`), their
+    /// `agent.released`, `agent.requests_said`, `agent.questions_said` and `agent.reports_said`,
+    /// and the user's pin, `agent.pinned`), their
     /// deliveries made and sent, their runs started and ended, their requests asked and decided,
     /// and the agents' own `created_at`, `active_at` and `exchanged_at`. `None` for no agent.
     /// Of each agent's events, the last one written is read: a conversation of any length is
@@ -3207,7 +3207,7 @@ impl Store {
                  WHERE a.agent = tree.id \
                  AND a.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
                    'agent.released', 'agent.requests_said', 'agent.questions_said', \
-                   'agent.pinned') \
+                   'agent.reports_said', 'agent.pinned') \
                  ORDER BY a.seq DESC LIMIT 1) FROM tree \
                UNION ALL SELECT max(created_at, coalesce(sent_at, 0)) FROM deliveries \
                  WHERE agent IN tree \

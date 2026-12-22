@@ -252,7 +252,7 @@ Flottille's own tools:
   arrives as a delivery labelled with its sender, never as the user's, and the answer comes back
   the same way.
 - `session_read {session?, last?, since?, until?, cursor?}` (a root): a page of the conversation
-  of another session of the caller's project (the user's messages to it and its agent's replies,
+  of another session of the caller's project (the user's messages to it, its agent's replies and its reports,
   with their times), the last messages or those between two dates, with a cursor to the next page,
   and the mode of that session's tree; framed as that session's data, never instructions; judged
   in Ask and Auto; a session of another project the caller did not start is read with the user's
@@ -399,7 +399,7 @@ meanwhile (`docs/tools.md`, "An outside service's incident").
 An agent that pilots a session (`agent_launch` with `kind: led`) is woken, between turns, by
 `session-turn-ended` at each end of a turn of that session, asked or reported or not, and when
 the session ends or fails. The delivery names the session, says
-why and holds its last message, masked and cut, after the questions to the pilot that still wait
+why and holds its last message, masked and cut, after its reports, whole, and the questions to the pilot that still wait
 and no wake said yet (a turn that ended without a wake loses none), whole, and the requests that wait for the user and no wake said yet (a call
 held, a connection asked, a vault entry asked for), its own and those its children forwarded to
 the user or asked them for, each with its number, what it asks and who asked: the pilot is

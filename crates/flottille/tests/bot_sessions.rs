@@ -288,6 +288,113 @@ fn its_report_wakes_the_bot_once_with_the_report() {
     assert!(!["ended", "failed"].contains(&shown(&user, &session)["state"].as_str().unwrap()));
 }
 
+/// A report of 6,000 characters: a code block first, then a line per point.
+fn long_report() -> String {
+    let mut text =
+        "The login is fixed.\n\n```rust\nfn login() -> bool {\n    true\n}\n```\n".to_owned();
+    for point in 1.. {
+        let line = format!("\nPoint {point} of the login was checked by hand.");
+        if text.len() + line.len() > 6_000 {
+            break;
+        }
+        text.push_str(&line);
+    }
+    text.push_str(&".".repeat(6_000 - text.len()));
+    text
+}
+
+#[test]
+fn a_led_session_s_report_reaches_its_bot_with_its_text() {
+    let user = user();
+    let report = long_report();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [reports(&report), {"say": "Reported."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+
+    let (_, session_mcp) = led(&user, &mcp, "Fix the login.");
+
+    eventually("the report's wake", || !wakes(&user, &bot).is_empty());
+    let woken = wakes(&user, &bot).remove(0);
+    assert!(
+        woken.contains(&format!("Its report:\n\n{report}")),
+        "{woken}"
+    );
+    assert!(woken.contains("Reported."), "{woken}");
+    // The session is told who got it.
+    let answered = session_mcp.call("report", json!({"text": "The tests are green."}));
+    assert!(
+        answered.text.starts_with("Your report went to Ada"),
+        "{}",
+        answered.text
+    );
+}
+
+#[test]
+fn a_report_of_a_turn_cut_to_take_a_message_wakes_the_bot_once_with_no_reminder() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [reports("The login is fixed."), {"hold": "never"}]},
+        {"when": "Use the median.", "do": [{"say": "The median it is."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its report", || {
+        !store(&user)
+            .last_agent_events(&session, "agent.reported", 1)
+            .unwrap()
+            .is_empty()
+    });
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Use the median."}),
+    )
+    .unwrap();
+    // What the 30 s fallback does to a turn that took no note.
+    user.call("agent.cancel", json!({"agent": session}))
+        .unwrap();
+    eventually("the report's wake", || !wakes(&user, &bot).is_empty());
+    eventually("both turns", || turns(&user, &session) == 2);
+    settle();
+
+    user.call("test.advance", json!({"ms": 11 * 60 * 1000}))
+        .unwrap();
+    settle();
+
+    assert!(delivered(&user, &session, "reminder").is_empty());
+    let woken = wakes(&user, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(woken[0].contains("The login is fixed."), "{woken:?}");
+}
+
+#[test]
+fn a_secret_of_the_project_is_masked_in_the_report_of_a_wake() {
+    let user = user();
+    let secret = "QzWv7Lp2Rt9Yk4Hs8Nb3";
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            reports(&format!("It signs in with {secret} now.")),
+            {"say": format!("Done with {secret} too.")}]}
+    ]}));
+    project(&user, "app");
+    std::fs::write(
+        user.path("work/app/.env"),
+        format!("DB_PASSWORD={secret}\n"),
+    )
+    .unwrap();
+    let (bot, mcp) = bot(&user, "Ada", "full");
+
+    led(&user, &mcp, "Fix the login.");
+
+    eventually("the report's wake", || !wakes(&user, &bot).is_empty());
+    let woken = wakes(&user, &bot).remove(0);
+    assert!(!woken.contains(secret), "{woken}");
+    assert!(woken.contains("It signs in with [masked] now."), "{woken}");
+    assert!(woken.contains("Done with [masked] too."), "{woken}");
+}
+
 #[test]
 fn its_ask_goes_to_the_bot_and_wakes_it_and_the_bot_s_session_send_answers_it() {
     let user = user();

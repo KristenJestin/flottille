@@ -620,10 +620,11 @@ fn a_part_that_cannot_be_read_leaves_the_conversation(cx: &mut TestAppContext) {
             Some("Try again")
         );
         cx.update(|window, cx| window.click("session-unread-again", cx));
-        settle(cx);
         until(&shell, cx, "all of it", |cx| {
-            !present(cx, "session-unread") && rows(&shell, cx) > 0
+            page.read_with(cx, |page, _| page.unread_line().is_none()) && rows(&shell, cx) > 0
         });
+        settle(cx);
+        assert!(!present(cx, "session-unread"), "{method}: the line folded");
         // That part alone was read, on the link that is there.
         assert_eq!(proxy.watches(), watches, "{method}: no other link was made");
         assert_eq!(session_page(&shell, cx), Some(page));
@@ -660,10 +661,14 @@ fn a_waiting_request_that_cannot_be_shown_is_said(cx: &mut TestAppContext) {
         .unwrap()
         .update(cx, |page, _| page.read_parts_again());
     until(&shell, cx, "its card, and the line gone", |cx| {
-        !present(cx, "session-unread")
-            && session_page(&shell, cx)
-                .is_some_and(|page| page.read_with(cx, |page, _| page.shown_card(1).is_some()))
+        session_page(&shell, cx).is_some_and(|page| {
+            page.read_with(cx, |page, _| {
+                page.unread_line().is_none() && page.shown_card(1).is_some()
+            })
+        })
     });
+    settle(cx);
+    assert!(!present(cx, "session-unread"), "the line folded");
 }
 
 #[gpui_kit::test]

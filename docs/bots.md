@@ -596,8 +596,9 @@ helpers, with a tool of their own, until then).
 - **Ended by its `report`**: the report is delivered to the bot as its next message ("Your
   child … reported"), and the agent ends with its turn. **A turn that ends without a report
   ends it too** (once nothing waits for it: a request held for the user, a message queued), and
-  the bot is told that it ended without a report, with its last message: it is never reminded
-  and never waits.
+  the bot is told that it ended without a report, with its last message whole (past 40,000
+  characters its beginning, and the `session_read` of that agent that reads the rest, which the bot
+  alone may call): it is never reminded and never waits.
 - **No session**: it is its bot's child, in no list of sessions (`agent.list`, `agent.trees`, the
   sidebar, the lists other machines read). The bot's tree (`agent.tree`) has it, with its title,
   while it runs; one that ended leaves the list.
