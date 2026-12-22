@@ -275,8 +275,20 @@ fn on_colour() -> gpui_kit::Hsla {
     gpui_design_system::color::parse_hex("#141414").unwrap_or_else(|| shade("grey"))
 }
 
+/// Whether two reads of the bots' pictures hold the same ones: the same bots, each with the same
+/// image.
+pub fn same_pictures(
+    a: &HashMap<String, Arc<gpui_kit::Image>>,
+    b: &HashMap<String, Arc<gpui_kit::Image>>,
+) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(id, picture)| b.get(id).is_some_and(|other| other.id() == picture.id()))
+}
+
 /// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, still, at
-/// the avatar's size.
+/// the avatar's size, in the expression its daemon says (asking while a request of the bot's
+/// waits for the user).
 pub fn avatar(
     bot: &Bot,
     size: f32,
@@ -531,6 +543,11 @@ impl BotsSection {
         &self.bots
     }
 
+    /// The picture the row of the bot `id` draws.
+    pub fn picture(&self, id: &str) -> Option<&Arc<gpui_kit::Image>> {
+        self.pictures.get(id)
+    }
+
     /// The bot whose row is chosen.
     pub fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
@@ -551,7 +568,7 @@ impl BotsSection {
         if !self.read
             || self.bots != bots
             || self.selected != selected
-            || self.pictures.len() != pictures.len()
+            || !same_pictures(&self.pictures, &pictures)
         {
             self.read = true;
             self.bots = bots;

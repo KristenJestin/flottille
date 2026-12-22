@@ -425,9 +425,10 @@ pub struct BotTask {
     pub state: TaskState,
     /// The sessions attached to it, by their ids, in the order they were.
     pub sessions: Vec<String>,
-    /// Its pull request and its ticket, as the bot linked them.
-    pub pull: Option<String>,
-    pub ticket: Option<String>,
+    /// Its pull requests and its tickets, as the bot linked them, in the order it did (#2126): each
+    /// in at most one open task of its bot.
+    pub pulls: Vec<String>,
+    pub tickets: Vec<String>,
     /// The link of what proves it done.
     pub proof: Option<String>,
     /// Why it was dropped.

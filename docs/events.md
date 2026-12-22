@@ -674,7 +674,8 @@ in the same state changes its face alone. Its conversation's events are an agent
 ### `bot_task.changed`
 
 `{"bot", "agent", "task"}` (`agent` the bot's id, `task` as `bot.tasks` gives it): the bot added,
-moved, attached sessions to or reopened one of its tasks (`docs/bots.md`, "Its tasks").
+moved, attached sessions to or reopened one of its tasks, or a watch of it was opened or ended
+(`docs/bots.md`, "Its tasks").
 
 ### `bot.task_card`, `bot.task_dropped`
 

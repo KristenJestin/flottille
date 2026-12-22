@@ -5291,7 +5291,9 @@ fn session_send_from_the_starter_reaches_the_session_labelled_and_its_answer_com
     });
     let body = delivered(&user, &session, "session").remove(0);
     assert!(
-        body.starts_with(&format!("agent {lead} wrote to this session:")),
+        body.starts_with(&format!(
+            "the session (agent {lead}) wrote to this session:"
+        )),
         "{body}"
     );
     assert!(body.contains("Also cover the logout."), "{body}");
@@ -5316,7 +5318,7 @@ fn session_send_from_the_starter_reaches_the_session_labelled_and_its_answer_com
     let body = delivered(&user, &lead, "session").remove(0);
     assert!(
         body.starts_with(&format!(
-            "\"Login\" (agent {session}) wrote to this session:"
+            "the session \"Login\" (agent {session}) wrote to this session:"
         )),
         "{body}"
     );
@@ -5441,6 +5443,63 @@ fn the_judge_sees_a_session_send_message_as_the_agent_s_never_the_user_s() {
     );
     let block = before.split_once("<session_message").unwrap().1;
     assert!(block.contains(text), "{prompt}");
+}
+
+#[test]
+fn the_judge_reads_a_bot_s_message_without_the_line_that_says_who_the_bot_is() {
+    let user = judged_user();
+    let (_, _, session, second) = lead_and_session(&user);
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "full"}),
+        )
+        .unwrap();
+    let bot = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || {
+        user.call("agent.show", json!({"agent": bot})).unwrap()["agent"]["state"] == "idle"
+    });
+    let ada = Mcp::initialize(&url, &authorization);
+    let text = "Close the stale tickets first.";
+    let sent = ada.call("session_send", json!({"session": session, "text": text}));
+    assert!(!sent.error, "{}", sent.text);
+    if let Some(number) = sent
+        .text
+        .split_once("request #")
+        .and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|number| number.parse::<u64>().ok())
+    {
+        user.call("approval.approve", json!({"number": number}))
+            .unwrap();
+    }
+    eventually("the message in the session", || {
+        delivered(&user, &session, "session")
+            .iter()
+            .any(|body| body.contains(text))
+    });
+    // The session was told who Ada is: the judge is not, it reads Ada's words alone.
+    let line = flottille_protocol::words::who_the_bot_is("Ada");
+    assert!(
+        delivered(&user, &session, "session")
+            .iter()
+            .any(|body| body.ends_with(&line)),
+        "the session was not told"
+    );
+
+    let answer = second.call(
+        "tickets",
+        json!({"action": "comment", "ticket": "#1", "body": "Looked at it"}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    let prompts = judge_prompts(&user);
+    let prompt = prompts.last().unwrap();
+    assert!(prompt.contains(text), "{prompt}");
+    assert!(!prompt.contains("is the user's bot"), "{prompt}");
 }
 
 // What an agent posts carries nothing of Flottille (#381): the daemon knows its posts by what it
