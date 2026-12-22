@@ -497,10 +497,19 @@ fn hold(user: &User, ms: u64) -> std::os::unix::net::UnixStream {
 
 /// Sends `method` with `{"ms": ms}` without waiting for its answer.
 fn ask(user: &User, method: &str, ms: u64) -> std::os::unix::net::UnixStream {
+    ask_with(user, method, json!({"ms": ms}))
+}
+
+/// Sends `method` with `params` without waiting for its answer.
+fn ask_with(
+    user: &User,
+    method: &str,
+    params: serde_json::Value,
+) -> std::os::unix::net::UnixStream {
     let mut stream =
         std::os::unix::net::UnixStream::connect(user.path("runtime/flottille/daemon.sock"))
             .unwrap();
-    let request = json!({"id": "hold", "method": method, "params": {"ms": ms}});
+    let request = json!({"id": "hold", "method": method, "params": params});
     std::io::Write::write_all(&mut stream, format!("{request}\n").as_bytes()).unwrap();
     stream
 }
@@ -576,6 +585,120 @@ fn a_daemon_that_waits_for_a_lock_it_holds_is_ended_by_its_watchdog_and_starts_a
         "{log}"
     );
     // The next command starts a new daemon.
+    let again = user.status()["pid"].as_u64().unwrap();
+    assert_ne!(again, pid);
+}
+
+/// A file that never answers, as one of a disk or a network that hangs: a FIFO no one writes.
+fn never_answers(file: &std::path::Path) {
+    let made = std::process::Command::new("mkfifo").arg(file).status();
+    assert!(made.unwrap().success());
+}
+
+/// The one line the daemon answers on `stream`.
+fn answer_on(stream: &std::os::unix::net::UnixStream) -> serde_json::Value {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(stream), &mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn a_handler_that_waits_for_a_file_leaves_the_others_answered() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_SYSTEM_WAIT_MS", "4000");
+    app(&user);
+    let pid = user.status()["pid"].as_u64().unwrap();
+    let about = user.path("config/flottille/about.toml");
+    never_answers(&about);
+
+    let held = ask_with(&user, "about.show", json!({}));
+    std::thread::sleep(Duration::from_millis(300));
+
+    let asked = std::time::Instant::now();
+    assert_eq!(user.status()["pid"], pid);
+    let listed = user.call("project.list", json!({})).unwrap();
+    assert_eq!(listed["projects"][0]["name"], "app");
+    assert!(
+        asked.elapsed() < Duration::from_millis(3000),
+        "the others waited {:?}",
+        asked.elapsed()
+    );
+    // Its own client is told, after the time it is given.
+    let answer = answer_on(&held);
+    assert_eq!(answer["error"]["code"], "unavailable", "{answer}");
+    let why = answer["error"]["message"].as_str().unwrap();
+    assert!(why.contains("about.show did not answer within"), "{why}");
+    let log = log_of(&user);
+    assert!(!log.contains("the daemon is stuck"), "{log}");
+    // The file answers: what waits for it ends, and the next request is answered.
+    drop(std::fs::OpenOptions::new().write(true).open(&about));
+    std::fs::remove_file(&about).unwrap();
+    user.call("about.show", json!({})).unwrap();
+}
+
+#[test]
+fn daemon_status_answers_while_the_system_does_not() {
+    let user = User::new();
+    let file = user.path("held");
+    let user = user
+        .with_env("FLOTTILLE_TEST_SANDBOX_FILE", file.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_SYSTEM_WAIT_MS", "1000");
+    let before = user.status();
+    never_answers(&file);
+
+    let status = user.status();
+
+    assert_eq!(status["pid"], before["pid"]);
+    // The last state known, which says it is.
+    assert_eq!(
+        status["sandbox"]["landlock_abi"],
+        before["sandbox"]["landlock_abi"]
+    );
+    let warnings = status["sandbox"]["warnings"].to_string();
+    assert!(warnings.contains("could not be read"), "{warnings}");
+    drop(std::fs::OpenOptions::new().write(true).open(&file));
+}
+
+#[test]
+fn a_daemon_whose_runtime_is_frozen_names_what_it_served_then_ends_and_starts_again() {
+    let user = User::with_fake_agent()
+        .with_env("FLOTTILLE_TEST_HOLD", "1")
+        .with_env("FLOTTILLE_WATCHDOG_MS", "500")
+        .with_env("FLOTTILLE_TEST_FROZEN_MS", "3000");
+    app(&user);
+    let pid = user.status()["pid"].as_u64().unwrap();
+    let (_, agent) = held_agent(&user);
+
+    let _held = hold(&user, 600_000);
+
+    within(20, "the daemon is gone", || gone(pid));
+    within(5, "its agent's process is gone", || gone(agent));
+    let log = log_of(&user);
+    let stuck = log
+        .lines()
+        .find(|line| line.contains("watchdog: the daemon is stuck"))
+        .unwrap_or_else(|| panic!("{log}"));
+    // The method, its client, since when.
+    assert!(
+        stuck.contains(&format!(
+            "it serves test.hold of cli (pid {}) since ",
+            std::process::id()
+        )),
+        "{stuck}"
+    );
+    if cfg!(target_os = "linux") {
+        assert!(
+            log.contains("watchdog: the runtime's thread waits in the kernel at")
+                || log.contains("watchdog: the runtime's thread is in the system call"),
+            "{log}"
+        );
+    }
+    assert!(
+        log.contains("the runtime's thread did not run for 3.0 s: the daemon is ended"),
+        "{log}"
+    );
     let again = user.status()["pid"].as_u64().unwrap();
     assert_ne!(again, pid);
 }
