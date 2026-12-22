@@ -326,6 +326,11 @@ class BotsTest {
     fun switching_pages_cross_fades_the_page_leaving_staying_drawn() {
         val phone = phone(page = adaPage(tasks = listOf(export)))
         start(phone)
+        // Its task in its rail, the sheet of its header (#2124).
+        rule.onNodeWithTag("open-rail").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("rail-tasks").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("task:3").performClick()
         rule.waitForIdle()
 
