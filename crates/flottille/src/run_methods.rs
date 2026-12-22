@@ -59,11 +59,45 @@ struct Name {
     run: String,
 }
 
+/// A line of the conversation of `agent` the user runs.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    agent: String,
+    line: String,
+}
+
+/// The same, with what `run.check` answered and the user confirmed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    agent: String,
+    line: String,
+    read: runs::Confirmed,
+}
+
 pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     let params = if params.is_null() { json!({}) } else { params };
     match method {
         "run.list" => list(&daemon, serde_json::from_value(params)?),
         "run.output" => output(&daemon, serde_json::from_value(params)?),
+        "run.check" => {
+            let Line { agent, line } = serde_json::from_value(params)?;
+            check(&daemon, &agent, &line)
+        }
+        "run.start" => {
+            let Start { agent, line, read } = serde_json::from_value(params)?;
+            let run = runs::run_line_for_user(&daemon, &agent, &line, &read)
+                .await
+                .map_err(|not| match not {
+                    runs::NotStarted::Changed => Failure::new(
+                        "changed",
+                        "the place changed since you read it: nothing ran",
+                    ),
+                    runs::NotStarted::Refused(why) => Failure::refused(why),
+                })?;
+            Ok(json!({"run": run_json(&daemon, &run)}))
+        }
         "run.stop" => {
             let Name { run } = serde_json::from_value(params)?;
             stop(&daemon, &run).await
@@ -307,6 +341,21 @@ fn output(daemon: &Daemon, asked: Output) -> Answer {
     Ok(shown)
 }
 
+/// What a command of a message would run, where, and why it would not: read by the very code that
+/// starts it.
+fn check(daemon: &Daemon, agent: &str, line: &str) -> Answer {
+    let read = runs::read_user_line(daemon, agent, line).map_err(Failure::refused)?;
+    let folder = read.folder_shown();
+    Ok(json!({
+        "words": read.words,
+        "folder": folder,
+        "project": Some(read.place.project).filter(|project| !project.is_empty()),
+        "workspace": read.place.workspace,
+        "machine": read.machine,
+        "refused": read.refused,
+    }))
+}
+
 /// Stops the run, all its process group, and answers once it ended. The agent that started it, if
 /// one did, is told it was the user.
 async fn stop(daemon: &Arc<Daemon>, id: &str) -> Answer {
@@ -366,6 +415,7 @@ fn run_json_by(run: &Run, stopped_by: Option<&'static str>) -> Value {
         "project": run.project,
         "name": run.name,
         "line": run.line,
+        "by_user": run.by_user,
         "folder": run.folder,
         "state": run.state.as_str(),
         "exit_code": run.exit_code,

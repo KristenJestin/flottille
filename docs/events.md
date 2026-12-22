@@ -681,9 +681,9 @@ task's card, posted once when work on it starts, which the window draws from the
 now; and `bot.task_dropped` `{"task", "title", "reason", "line"}`, the line that says it was
 dropped.
 
-### `bot.took`, `bot.gave_back`
+### `bot.took`, `bot.gave_back`, `bot.let_go`
 
-Two events of the conversation of a session a bot attached to its task without having launched it
+Three events of the conversation of a session a bot attached to its task without having launched it
 (`docs/bots.md`, "Its tasks"), on the machine the session runs on: `bot.took` `{"bot", "task",
 "before", "led", "line"}`, the bot leads it now, `before` and `led` what led it until then;
 `bot.gave_back` `{"bot", "before", "line"}`, the bot let it go. `bot.let_go` `{"bot"}`, never
@@ -1225,12 +1225,13 @@ nothing to tell a row apart: the window makes the rows from the events in order.
 | Field | |
 |---|---|
 | `agent` | |
-| `kind` | `url`, or `file` for a file of the agent's place. |
-| `target` | What Open opens: the `http(s)` URL as the agent gave it, or the file's absolute real path. |
+| `kind` | `url`, `file` for a file, or `folder` for a folder (opened in the file manager). |
+| `target` | What Open opens: the `http(s)` URL as the agent gave it, or the file's or the folder's absolute real path. |
 | `title` | The few words the agent gave, masked; `null` when it gave none. |
-| `host` | The URL's host; `null` for a file. |
-| `shown` | Only for a file: its path as the place shows it, relative to the place. |
-| `dev`, `ino` | Only for a file: the device and inode of the file the checks were made on, opened without following a link, which `agent.file` compares at each chunk (`null` when they could not be read: nothing is then served). |
+| `host` | The URL's host; `null` for a file or a folder. |
+| `shown` | Only for a file or a folder: its path as the place shows it, relative to the place inside it, `~/…` or absolute outside. |
+| `dev`, `ino` | Only for a file or a folder: the device and inode of what the checks were made on, a file opened without following a link: one file written several ways in a message is one event. `agent.file` no longer compares them: a document edited since is sent as it is now. |
+| `program` | `true` for a file a desktop would run (an execute bit, an extension a desktop runs): Open shows it selected in its folder and never runs it. Absent otherwise. |
 
 #### `agent.picture_shown`
 
@@ -1254,18 +1255,21 @@ the event but where it is.
 
 A path of a file or a folder the agent wrote in its message (`docs/tools.md`, "A path in the
 message"), checked once the message ended and said before the turn's end, one event per file or
-folder of the session's place. A path that is not one says nothing. Every client makes its
-sources links; a file is read with `agent.file`, and nothing of it is in the event but where it is.
+folder it may show. A path written alone that is not one says nothing; a Markdown link to a path
+is said either way, with `refused` when it opens nothing. Every client makes its sources links; a
+file is read with `agent.file`, and nothing of it is in the event but where it is.
 
 | Field | |
 |---|---|
 | `agent` | |
 | `src` | The first source that leads to it, as the message wrote it (`file:///w/out/report.html`, `~/app/src/main.rs:12`). |
 | `sources` | Every source of the message that leads to it, `src` first. |
-| `kind` | `file` or `folder`. |
-| `target`, `shown`, `dev`, `ino` | As in `agent.link_shown`; `dev` and `ino` are read from the file opened for the checks. |
+| `kind` | `file` or `folder`; absent when it is refused. |
+| `target`, `shown`, `dev`, `ino`, `program` | As in `agent.link_shown`; `dev` and `ino` are read from the file opened for the checks. |
 | `size` | A file's size in bytes. |
-| `line` | The line `src` names (`:12`), or `null`. |
+| `line` | The line `src` names (`:12`, or a Markdown link's `#L12`), or `null`. |
+| `fragment` | Only for a Markdown link with an anchor after its path (`/w/mock.html#screen-2`): the anchor, no part of the file's name, at which an HTML file opens. |
+| `refused` | Only for a Markdown link that opens nothing: why, which a click says (`~/brief.md is outside what this agent may show`); no `target` then, and nothing is served. |
 
 #### `agent.tools_changed`
 
@@ -1748,6 +1752,7 @@ its id.
 | `agent`, `run` | |
 | `name` | The task, `null` for a line of the agent's. |
 | `line` | The line run, masked of secrets like a call's arguments. |
+| `by_user` | `true` for a command of the conversation the user ran (`run.start`): the `agent`'s run, started by the user. |
 | `folder` | Where it runs. |
 | `ready` | `starting` for a task that says when it is ready, else `null`. |
 | `url`, `url_error` | Its address, or why it has none (`docs/projects.md`, "Tasks"). |
