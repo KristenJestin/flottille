@@ -106,7 +106,7 @@ detail and each argument's sentence.
   `agent_launch` is given its guide with its first call only.
 - **A bot reads more on demand** (`docs/bots.md`, "Its compaction"): `run`, `run_status`,
   `fs_write` and `fs_edit`, which it uses only at the margin and a session uses all the time, and
-  its own `history`, are listed short for it alone, each with a short
+  `history`, `agent_send` and `bot_create`, which it calls now and then, are listed short for it alone, each with a short
   description of its own and its guide given the same way. The guides of `run`, `fs_write` and
   `fs_edit` end with what the gate always holds for the user and what it refuses, which a bot's
   instructions point to rather than hold. It is not listed what it can never use (`docs/bots.md`,
@@ -2712,18 +2712,18 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   `project`, a project of the scope (the only one when left out, else refused with those it may
   name), on `model` and `effort` when given, else the bot's helpers' model, else its provider's
   smallest model when offered, else the provider's default, in the bot's mode; it has a worker's
-  tools less `ask`, every call of it that writes is refused in every mode, it counts in that
-  project's children cap (refused above it, with the cap's sentence, never queued), and its held
+  tools and is judged as any agent (#2223), its `ask` goes to the bot, which answers it with
+  `agent_send`, it counts in that project's children cap (refused above it, with the cap's sentence, never queued), and its held
   calls go to the user, never to the bot. Its `report` is delivered to the bot as its next
   message, and it ends with it; a turn that ends without one ends it too, and the bot is told it
   ended without a report. It is launched by the very code a session's child is (`tree::launch`),
   its depth, its provider, its title and its place checked alike: answered at once, `Launched
-  "<title>" (agent …) on …, in main, the project folder of project app. It reads only; …`. A child
+  "<title>" (agent …) on …, in main, the project folder of project app. It reads and reports: …`. A child
   without a title, or with an empty one or one on several lines, is refused before anything is
   made, as are `workspace` and `new_workspace` (a child's place is its parent's: here, main of the
   project), `task` and `role`. **`machine`** starts it on another machine as a session's child is,
-  in a copy of main of the project, where it is the same agent (read only, no question, its report
-  waking the bot through the link). The `helper` tool, which did this before, is gone. A `led` one
+  in a copy of main of the project, where it is the same agent (judged there in the bot's mode, its question and
+  its report waking the bot through the link). The `helper` tool, which did this before, is gone. A `led` one
   works for the bot: its instructions name the bot it reports
   to and asks, and leave About you out (`docs/bots.md`, "The sessions it launches"). It takes
   `project`, a project of the scope: judged in the bot's mode as a launch in its own project would

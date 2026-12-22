@@ -643,12 +643,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             (Some(name), true)
         }
     };
-    // A bot's agent is made as any child is, its tools and its read-only flag its own.
-    let create = match bot_child {
-        true => crate::bots::child_created,
-        false => agents::create,
-    };
-    let child = create(
+    let child = agents::create(
         daemon,
         &project,
         New {
@@ -789,8 +784,8 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     }
     if bot_child {
         return Ok(Outcome::Done(format!(
-            "Launched {} on {runs}, in {place}. It reads only; its report comes to you as a \
-             message, and it ends with it: go on meanwhile.",
+            "Launched {} on {runs}, in {place}. It reads and reports: its report comes to you \
+             as a message, and it ends with it: go on meanwhile.",
             named(&child)
         )));
     }
@@ -3548,8 +3543,8 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if !queued.is_empty() || asking || agent.waiting_on_answer || children_run {
         return;
     }
-    // A bot's agent is one-shot: its turn over, it ends, reported or not, and its bot, which has
-    // no tool to remind or stop it, is told.
+    // A bot's agent is one-shot: its turn over with nothing it waits for, it ends, reported or
+    // not, and its bot is told.
     if crate::bots::is_bot_child(daemon, &agent) {
         let last = last_messages(daemon, id)
             .pop()

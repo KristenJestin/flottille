@@ -1271,15 +1271,11 @@ async fn with_agent(
     if bot_child {
         crate::bots::stood_in(daemon, &stand_in, asked.bot.as_ref());
     }
-    let create = match bot_child {
-        true => crate::bots::child_created,
-        false => agents::create,
-    };
     let (parent, pilot) = match child {
         true => (Some((caller, asked.depth)), None),
         false => (None, Some(caller)),
     };
-    let agent = create(
+    let agent = agents::create(
         daemon,
         &project,
         New {

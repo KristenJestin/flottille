@@ -182,7 +182,7 @@ fn a_bot_s_agent_reads_a_project_of_another_machine() {
     let answer = mcp.call("agent_launch", child());
 
     let text = passed(&answer);
-    assert!(text.contains("It reads only"), "{text}");
+    assert!(text.contains("It reads and reports"), "{text}");
     let agent = id_in(text);
     prompted(&pc, "The licence is missing.");
     assert_eq!(prompts_with(&pc, "The licence is missing."), 1);
@@ -190,8 +190,8 @@ fn a_bot_s_agent_reads_a_project_of_another_machine() {
     assert_eq!(prompts_with(&pc, "could not come back"), 0);
     let there = store(&server).agent(&agent).unwrap().unwrap();
     assert_eq!(there.project, "site");
-    assert!(store(&server).read_only(&agent).unwrap());
-    assert!(!site(&server).join("NEW.md").exists());
+    // Judged there in the bot's mode, as a session's agent is: in Full, its write is done.
+    assert!(there.folder.join("NEW.md").exists());
     eventually("the agent ended with its report", || {
         store(&server)
             .agent(&agent)

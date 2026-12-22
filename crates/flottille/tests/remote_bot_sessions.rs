@@ -131,8 +131,19 @@ fn a_led_session_s_report_reaches_its_bot_on_another_machine_with_its_text() {
 }
 
 #[test]
-fn a_bot_launches_an_agent_of_its_own_on_another_machine_read_only_there_as_here() {
+fn a_bot_launches_an_agent_of_its_own_on_another_machine_with_a_child_s_tools_there_as_here() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Read the export code and say where the CSV is written.", "times": 1, "do": [
+                {"mcp": {"tool": "ask", "arguments": {"question": "Which export?"}}},
+                {"say": "Waiting."}]},
+            {"when": "The one of the invoices.", "times": 1, "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": "In src/invoices.rs."}}},
+                {"say": "Done."}]}
+        ]),
+    );
     pc.wait_for_offer("server", 12);
     let (_bot, mcp) = bot(&pc);
 
@@ -150,19 +161,20 @@ fn a_bot_launches_an_agent_of_its_own_on_another_machine_read_only_there_as_here
         &server,
         "Read the export code and say where the CSV is written.",
     );
-    // Read only there, with no question to ask, as on the bot's own machine.
+    // A session's child there, with its tools: its question reaches the bot, which answers it.
     let id = child["id"].as_str().unwrap();
     let store = Store::open_read_only(&server.user.path("state/flottille/flottille.db")).unwrap();
-    assert!(store.read_only(id).unwrap(), "{child}");
     let tools = store.agent(id).unwrap().unwrap().tools;
-    assert!(
-        !tools.iter().any(|tool| tool.ends_with("__ask")),
-        "{tools:?}"
+    for tool in ["__run", "__fs_write", "__ask", "__report"] {
+        assert!(tools.iter().any(|has| has.ends_with(tool)), "{tools:?}");
+    }
+    prompted(&pc, "Which export?");
+    let sent = mcp.call(
+        "agent_send",
+        json!({"agent_id": id, "message": "The one of the invoices."}),
     );
-    assert!(
-        tools.iter().any(|tool| tool.ends_with("__report")),
-        "{tools:?}"
-    );
+    assert!(!sent.error, "{}", sent.text);
+    prompted(&pc, "In src/invoices.rs.");
 }
 
 /// The session `session` of `server`: its workspace there works on the issue #5 of GitHub
