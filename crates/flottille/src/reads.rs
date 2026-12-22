@@ -48,6 +48,11 @@ impl Reads {
         });
     }
 
+    /// Whether a call's reads are counted here: a tool's call runs.
+    pub fn counted() -> bool {
+        CURRENT.try_with(|_| ()).is_ok()
+    }
+
     /// The call was given what an earlier one read.
     pub fn from_cache() {
         let _ = CURRENT.try_with(|reads| reads.0.lock().unwrap().cached = true);

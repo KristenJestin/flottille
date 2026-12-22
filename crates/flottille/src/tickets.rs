@@ -4170,11 +4170,14 @@ pub enum Tickets {
 impl Tickets {
     /// Ready to read: GitHub's repository declared and agreeing with its remote, `gh` signed in;
     /// `acli` signed in to the tracker's site.
-    pub async fn open(project: &Project) -> Result<Tickets, String> {
+    pub async fn open(project: &Project, now: bool) -> Result<Tickets, String> {
         match project.tracker.as_ref().ok_or(NO_TRACKER)? {
             ProjectTracker::Github { repository } => {
                 let forge = github_of(project, repository).await?;
-                forge::signed_in().await?;
+                match now {
+                    true => forge::signed_in().await?,
+                    false => forge::shared::signed_in().await?,
+                }
                 Ok(Tickets::GitHub {
                     forge,
                     repository: repository.clone(),

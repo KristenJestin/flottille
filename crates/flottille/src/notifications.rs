@@ -52,6 +52,8 @@ const EVENTS: &[&str] = &[
     "routine.ran",
     "incident.opened",
     "incident.resolved",
+    "forge.limited",
+    "forge.limit_over",
 ];
 
 #[derive(Default, Deserialize)]
@@ -779,6 +781,21 @@ fn note(
                 data["name"].as_str().unwrap_or_default()
             ),
             notification::excerpt(data["incident"]["excerpt"].as_str().unwrap_or_default()),
+        )?,
+        // A forge's limit: told once, resolved at its reset.
+        "forge.limited" => add(
+            daemon,
+            event,
+            "limit",
+            format!("{}{}", crate::forge::budget::SOURCE, data["until"]),
+            None,
+            data["title"].as_str().unwrap_or_default(),
+            "Forge reads wait until then",
+        )?,
+        "forge.limit_over" => resolve(
+            daemon,
+            &format!("{}{}", crate::forge::budget::SOURCE, data["until"]),
+            event.at,
         )?,
         "incident.resolved" => resolve(
             daemon,

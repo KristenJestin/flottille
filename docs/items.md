@@ -96,7 +96,8 @@ what was left, its cursor not having moved.
 
 - **The checks of an open pull request whose CI still runs** are read again at every round, even
   when the pull request did not change, whether its list showed it again or not (Data Center
-  lists every open one each round) (`gh pr view <n> --json statusCheckRollup`; on Bitbucket
+  lists every open one each round) (on GitHub only when they moved, [`forges.md`](forges.md), "One
+  read for every reader"; `items.refresh` reads them, `gh pr view <n> --json statusCheckRollup`; on Bitbucket
   `bkt pr checks <id> --json`); those of a merged or closed one never are again. A read of them
   that fails is said once in the daemon's log for that pull request, and tried again at the next
   round.
@@ -141,8 +142,8 @@ what was left, its cursor not having moved.
 
 | Source | A first round | A round after it |
 |---|---|---|
-| GitHub pull requests | `gh auth status`, 1 list, 1 `gh pr view` per open pull request, `gh api user` once per daemon | `gh auth status`, 1 list, 1 `gh pr view` per changed one, 1 checks read per open one whose CI still runs; once an hour, 1 open list and 1 `gh pr view` per stored open one missing from it |
-| GitHub issues | `gh auth status`, 1 list, 1 `gh issue view` per open issue | `gh auth status`, 1 list, 1 `gh issue view` per changed one; once an hour, 1 open list and 1 `gh issue view` per stored open one missing from it |
+| GitHub pull requests | `gh auth status`, 1 conditional request, 1 list, 1 `gh pr view` per open pull request, `gh api user` once per daemon | 1 conditional request, free while nothing changed; when something did, 1 list (and 1 at the next round) and 1 `gh pr view` per changed one; per open one whose CI still runs, 2 conditional requests and 1 `gh pr view` when its checks moved; once an hour, 1 open list and 1 `gh pr view` per stored open one missing from it |
+| GitHub issues | `gh auth status`, 1 conditional request, 1 list, 1 `gh issue view` per open issue | 1 conditional request, free while nothing changed; when something did, 1 list (and 1 at the next round) and 1 `gh issue view` per changed one; once an hour, 1 open list and 1 `gh issue view` per stored open one missing from it |
 | Bitbucket Cloud | the contexts, 1 page per 50 pull requests, about 4 calls per open one (its checks, the pull request, its comments, its diffstat), `/user` once per daemon | the contexts, 1 page per 50 changed, about 4 calls per changed one, 1 checks read per open one whose CI still runs |
 | Bitbucket Data Center | the contexts, 1 page per 50 open pull requests, about 3 calls per open one | the contexts, 1 page per 50 open, about 3 calls per changed one, 1 per stored open one that left the list, 1 checks read per open one whose CI still runs |
 | Jira | `acli jira auth status`, 2 searches per project of the tracker, 1 `acli … view` per followed work item | the same, the view per followed work item that changed |
@@ -161,7 +162,9 @@ what was left, its cursor not having moved.
 
 - A source is due once its rhythm has passed since its last round started. The sweep (every 5 s)
   starts the rounds due, one project at a time, its sources one after the other.
-- **A source that fails** (its command line missing or signed out, rate limited, the network
+- **GitHub's limit** slows its sources down before it is reached, and once it is they wait for the
+  reset, which is no failure ([`forges.md`](forges.md), "GitHub's limit").
+- **A source that fails** (its command line missing or signed out, the network
   down, an answer not in the shape expected) waits twice as long after each failure in a row, up
   to 16 minutes (or its rhythm, when longer), and says why: its `problem` in `items.list`'s
   `sources`, and the daemon's log once when it starts being so. The other sources of the project

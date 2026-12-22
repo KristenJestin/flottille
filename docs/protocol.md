@@ -445,6 +445,13 @@ No parameters. The result:
     "browser_network": true,
     "ssh_lent": true,
     "warnings": []
+  },
+  "github": {
+    "hour": {"asked": 61, "unchanged": 54, "by": {"workspaces": {"asked": 61, "unchanged": 54}}},
+    "day": {"asked": 940, "unchanged": 802, "by": {"workspaces": {"asked": 700, "unchanged": 640}, "tools": {"asked": 240, "unchanged": 162}}},
+    "left": 0.93,
+    "limited_until": null,
+    "limit": null
   }
 }
 ```
@@ -455,6 +462,11 @@ that an older client would misread (`docs/remote.md`, "The version").
 `agents` counts the agents running (starting or in a turn), the root agents waiting for the user
 (with a request the user holds, `approval.list`, or a question not answered yet), and the agents
 that failed (`docs/agents.md`).
+`github` is what the daemon asked of GitHub since it started (`docs/forges.md`, "GitHub's limit"):
+its calls in this hour of the clock and in the last day, those answered "not modified", which
+GitHub does not count, and by whom; the smallest share left of its limits when it was read
+(`null` otherwise), and, while the limit is reached, its reset (`limited_until`, ms) and the
+sentence that says it (`limit`).
 `sandbox` is what confines the daemon's commands (`docs/vault.md`, "The runtime folder"):
 Landlock's ABI (0 without it), whether they start in their private mount namespace, whether the
 user's SSH agent is lent to a push the gate lets through (`ssh_lent`: false when what its `ssh`
@@ -3673,6 +3685,7 @@ bot's conversation.
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
+| `limit` | `GitHub's limit is reached until 22:40` | that the forge reads wait | the reset (`forge.limit_over`) |
 | `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
 

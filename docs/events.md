@@ -789,6 +789,13 @@ lists one it did (`docs/tools.md`, "An outside service's incident"). `service` (
 `link`, its page. The notification centre makes a row of kind `incident` of the first and resolves
 it with the second. A page that does not answer changes nothing.
 
+### `forge.limited`, `forge.limit_over`
+
+GitHub's limit is reached, and its reset came (`docs/forges.md`, "GitHub's limit"): `forge`
+(`github`), `until` (the reset, ms) and, for the first, `title` (`GitHub's limit is reached until
+22:40`). Said once a limit. The notification centre makes a row of kind `limit` of the first and
+resolves it with the second.
+
 ### `tunnel.opened`, `tunnel.closed`
 
 A tunnel to a run's port of another machine opened, or ended (`docs/remote.md`, "Tunnels"). Said by
