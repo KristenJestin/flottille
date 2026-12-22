@@ -1721,6 +1721,9 @@ async fn control(inner: &Arc<Inner>, mut session: Session) -> String {
     session.ended()
 }
 
+/// A watch that lasted this long held: the runner is dialled again at once after it.
+const HELD: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Keeps a link to the runner `name`: dialled, listed once, its events watched; dialled again
 /// when it ends, after a wait that grows while it fails, until the runner leaves the list.
 async fn keep_linked(inner: Arc<Inner>, name: String, machine: PublicKey) {
@@ -1739,12 +1742,17 @@ async fn keep_linked(inner: Arc<Inner>, name: String, machine: PublicKey) {
         };
         match link::dial(&endpoint, machine, &name).await {
             Ok(linked) => {
-                wait = FIRST_WAIT;
                 inner.online(&name, machine, Some(linked.clone()), PeerState::Online, "");
                 if !loaded {
                     loaded = inner.load(&name, &linked).await.is_ok();
                 }
+                let watched = tokio::time::Instant::now();
                 inner.watch(&name, machine, &linked).await;
+                // The wait is short again only after a watch that held: one that ends at once
+                // (an event it cannot read) is not dialled again ten times a second (#2143).
+                if watched.elapsed() >= HELD {
+                    wait = FIRST_WAIT;
+                }
                 inner.online(&name, machine, None, PeerState::Offline, "its link ended");
             }
             Err(error) => inner.online(&name, machine, None, error.state(), &error.to_string()),

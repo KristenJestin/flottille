@@ -268,6 +268,21 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
         daemon.deadlock();
         return Ok(json!({}));
     }
+    // A handler that panics, as a defect would: what its client is answered is tested with it.
+    if method == "test.panic"
+        && cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
+    {
+        panic!("test.panic: a handler that panics");
+    }
+    // The stored events read as failing from now on: a watch that catches up cannot.
+    if method == "test.lose_events"
+        && cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
+    {
+        daemon.lose_events();
+        return Ok(json!({}));
+    }
     // A request that waits without holding the runtime, as one on outside work does.
     if method == "test.wait"
         && cfg!(debug_assertions)

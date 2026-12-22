@@ -53,6 +53,15 @@ fn saying(
     say: impl FnOnce(&Path, &Path) -> String,
     prepare: impl FnOnce(&Path, &Path),
 ) -> (User, String, PathBuf, PathBuf) {
+    saying_in(None, say, prepare)
+}
+
+/// [`saying`], the session in the gate's `mode` before it is told `SAY`.
+fn saying_in(
+    mode: Option<&str>,
+    say: impl FnOnce(&Path, &Path) -> String,
+    prepare: impl FnOnce(&Path, &Path),
+) -> (User, String, PathBuf, PathBuf) {
     let user = User::with_fake_agent();
     let folder = user.path("home/work/app");
     user.git_init(&folder);
@@ -83,6 +92,10 @@ fn saying(
         .unwrap()
         .to_owned();
     eventually("the first turn's end", || state(&user, &agent) == "idle");
+    if let Some(mode) = mode {
+        let output = user.run(&["agent", "mode", &agent, mode]);
+        assert!(output.status.success(), "{output:?}");
+    }
     user.call("agent.send", json!({"agent": agent, "message": "SAY"}))
         .unwrap();
     eventually("the message is said", || {
@@ -153,7 +166,7 @@ fn a_file_address_of_a_workspace_written_in_the_message_is_said_and_served() {
 }
 
 #[test]
-fn a_path_outside_the_place_or_that_does_not_exist_stays_text() {
+fn a_path_outside_the_place_or_that_does_not_exist_stays_text_and_a_program_opens_its_folder() {
     let (user, agent, _, _) = saying(
         |folder, _| {
             let outside = folder.parent().unwrap().join("outside.html");
@@ -183,12 +196,16 @@ fn a_path_outside_the_place_or_that_does_not_exist_stays_text() {
         .iter()
         .map(|event| event["data"]["src"].as_str().unwrap())
         .collect();
+    // The program of the place is said too, to open its folder: a click never runs it.
     assert_eq!(
         said.len(),
-        1,
-        "only the note of the place is said: {said:?}"
+        2,
+        "only the program and the note of the place are said: {said:?}"
     );
-    assert!(said[0].ends_with("/work/app/notes.md"), "{said:?}");
+    assert!(said[0].ends_with("/work/app/run.html"), "{said:?}");
+    assert_eq!(shown[0]["data"]["program"], true);
+    assert!(said[1].ends_with("/work/app/notes.md"), "{said:?}");
+    assert!(shown[1]["data"]["program"].is_null());
 }
 
 #[test]
@@ -300,4 +317,172 @@ fn a_path_going_up_out_of_the_place_or_a_file_address_outside_it_stays_text() {
     // A `..` that stays inside the place is the place's: the one that leaves it is text.
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].ends_with("/work/app/src/../notes.md"), "{said:?}");
+}
+
+#[test]
+fn a_markdown_link_to_a_file_of_the_place_is_said() {
+    let (user, agent, folder, _) = saying(
+        |folder, _| {
+            format!(
+                "See [the mock-up]({f}/design/mock-up.html), [the logos](file://{f}/logos) \
+                 and [the notes](<{f}/notes.md:3>).",
+                f = folder.display()
+            )
+        },
+        |folder, _| {
+            std::fs::create_dir_all(folder.join("design")).unwrap();
+            std::fs::create_dir_all(folder.join("logos")).unwrap();
+            std::fs::write(folder.join("design/mock-up.html"), "<p>mock-up</p>").unwrap();
+            std::fs::write(folder.join("notes.md"), "# notes\n").unwrap();
+        },
+    );
+
+    let shown = paths(&user, &agent);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    let mock_up = &shown[0]["data"];
+    assert_eq!(
+        mock_up["src"],
+        format!("{}/design/mock-up.html", folder.display())
+    );
+    assert_eq!(mock_up["kind"], "file");
+    assert_eq!(
+        mock_up["target"],
+        std::fs::canonicalize(folder.join("design/mock-up.html"))
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(shown[1]["data"]["kind"], "folder");
+    assert_eq!(shown[2]["data"]["line"], 3);
+}
+
+#[test]
+fn a_markdown_link_outside_what_the_agent_may_show_says_why() {
+    let (user, agent, _, _) = saying_in(
+        Some("ask"),
+        |folder, _| {
+            format!(
+                "See [the brief]({up}/brief.md) and [nothing]({f}/missing.md).",
+                up = folder.parent().unwrap().display(),
+                f = folder.display()
+            )
+        },
+        |folder, _| {
+            std::fs::write(folder.parent().unwrap().join("brief.md"), "brief").unwrap();
+        },
+    );
+
+    let shown = paths(&user, &agent);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    for event in &shown {
+        assert!(event["data"]["kind"].is_null(), "{event}");
+        assert!(event["data"]["target"].is_null(), "{event}");
+    }
+    let outside = shown[0]["data"]["refused"].as_str().unwrap();
+    assert!(
+        outside.ends_with("brief.md is outside what this agent may show"),
+        "{outside}"
+    );
+    let missing = shown[1]["data"]["refused"].as_str().unwrap();
+    assert!(
+        missing.contains("missing.md: it is not a file"),
+        "{missing}"
+    );
+    // A refused path is never served.
+    assert!(
+        user.call(
+            "agent.file",
+            json!({"agent": agent, "shown": shown[0]["seq"]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_markdown_link_outside_the_place_is_said_in_full() {
+    let (user, agent, folder, _) = saying_in(
+        Some("full"),
+        |folder, _| {
+            format!(
+                "See [the brief]({}/brief.md).",
+                folder.parent().unwrap().display()
+            )
+        },
+        |folder, _| {
+            std::fs::write(folder.parent().unwrap().join("brief.md"), "brief").unwrap();
+        },
+    );
+
+    let shown = paths(&user, &agent);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["data"]["kind"], "file");
+    assert_eq!(
+        shown[0]["data"]["target"],
+        std::fs::canonicalize(folder.parent().unwrap().join("brief.md"))
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_markdown_link_to_a_login_a_key_or_a_file_of_secrets_is_refused_even_in_full() {
+    let (user, agent, _, _) = saying_in(
+        Some("full"),
+        |folder, _| {
+            format!(
+                "See [npm]({f}/.npmrc), [the key]({f}/key.txt) and [the settings]({f}/.env).",
+                f = folder.display()
+            )
+        },
+        |folder, _| {
+            std::fs::write(folder.join(".npmrc"), "//registry/:_authToken=abc\n").unwrap();
+            std::fs::write(folder.join(".env"), "TOKEN=abc\n").unwrap();
+            let ssh = folder.parent().unwrap().parent().unwrap().join(".ssh");
+            std::fs::create_dir_all(&ssh).unwrap();
+            std::fs::write(ssh.join("id_ed25519"), "PRIVATE KEY\n").unwrap();
+            std::os::unix::fs::symlink(ssh.join("id_ed25519"), folder.join("key.txt")).unwrap();
+        },
+    );
+
+    let shown = paths(&user, &agent);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    let why = |n: usize| {
+        let data = &shown[n]["data"];
+        assert!(data["target"].is_null(), "{data}");
+        data["refused"].as_str().unwrap_or_default().to_owned()
+    };
+    assert!(why(0).contains("login"), "{}", why(0));
+    assert!(why(1).contains("login"), "{}", why(1));
+    assert!(why(2).contains("secrets"), "{}", why(2));
+}
+
+#[test]
+fn a_markdown_link_with_an_anchor_is_checked_without_it_and_keeps_it() {
+    let (user, agent, folder, _) = saying(
+        |folder, _| {
+            format!(
+                "See [the second screen]({}/mock.html#screen-2).",
+                folder.display()
+            )
+        },
+        |folder, _| std::fs::write(folder.join("mock.html"), "<p id=screen-2>").unwrap(),
+    );
+
+    let shown = paths(&user, &agent);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let data = &shown[0]["data"];
+    assert_eq!(
+        data["src"],
+        format!("{}/mock.html#screen-2", folder.display())
+    );
+    assert_eq!(data["kind"], "file");
+    assert_eq!(
+        data["target"],
+        std::fs::canonicalize(folder.join("mock.html"))
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(data["fragment"], "screen-2");
 }

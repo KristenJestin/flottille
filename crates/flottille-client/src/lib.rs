@@ -82,6 +82,8 @@ pub struct Connection<S: Stream> {
     partial: Vec<u8>,
     /// Events that came while a request waited for its answer, the oldest first.
     queued: VecDeque<Event>,
+    /// What was passed since last asked ([`Connection::passed`]): an event that cannot be read.
+    passed: Vec<String>,
 }
 
 impl<S: Stream> Connection<S> {
@@ -92,6 +94,7 @@ impl<S: Stream> Connection<S> {
             next_id: 1,
             partial: Vec::new(),
             queued: VecDeque::new(),
+            passed: Vec::new(),
         }
     }
 
@@ -214,6 +217,17 @@ impl<S: Stream> Connection<S> {
         self.queued.pop_front()
     }
 
+    /// Whether an event kept while a request waited for its answer is still to be taken.
+    pub fn has_queued(&self) -> bool {
+        !self.queued.is_empty()
+    }
+
+    /// What was passed since last asked, each in a sentence naming it: an event that cannot be
+    /// read, which every client goes on after rather than failing on it again at each connection.
+    pub fn passed(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.passed)
+    }
+
     /// The next message, waiting at most `wait`.
     fn read(&mut self, wait: Option<Duration>) -> Result<Message, Error> {
         self.reader.get_ref().set_read_timeout(wait)?;
@@ -225,7 +239,21 @@ impl<S: Stream> Connection<S> {
             Ok(_) if !self.partial.ends_with(b"\n") => Err(Error::Closed),
             Ok(_) => {
                 let line = std::mem::take(&mut self.partial);
-                serde_json::from_slice(&line).map_err(Error::NotAMessage)
+                match serde_json::from_slice(&line) {
+                    Ok(message) => Ok(message),
+                    // An event that cannot be read is passed, said by its number: a connection
+                    // made again would only meet it again (#2143). Nothing else is passed.
+                    Err(error) => match serde_json::from_slice::<Value>(&line) {
+                        Ok(value) if value.get("event").is_some() => {
+                            self.passed.push(format!(
+                                "the event {} cannot be read, it is passed: {error}",
+                                value["event"]["seq"]
+                            ));
+                            Ok(Message::default())
+                        }
+                        _ => Err(Error::NotAMessage(error)),
+                    },
+                }
             }
             // What was read of the line before the timeout stays in `partial` for the next read.
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
@@ -327,6 +355,23 @@ mod tests {
         let next = client.next_event(None).unwrap();
         assert_eq!(next.map(|event| event.seq), Some(6));
         assert!(client.queued().is_none());
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_read_is_passed_and_said_by_its_number() {
+        let (mut client, mut daemon) = connected();
+        daemon.write(json!({"event": {"seq": 7, "at": 0, "name": 3, "data": {}}}));
+        daemon.write(event(8));
+
+        let next = client.next_event(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(next.map(|event| event.seq), Some(8));
+        let passed = client.passed();
+        assert_eq!(passed.len(), 1, "{passed:?}");
+        assert!(
+            passed[0].starts_with("the event 7 cannot be read"),
+            "{passed:?}"
+        );
+        assert!(client.passed().is_empty(), "said once");
     }
 
     #[test]

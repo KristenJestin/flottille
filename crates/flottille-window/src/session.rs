@@ -248,6 +248,9 @@ const REPLY_MAX_ROWS: usize = 10;
 pub const NOT_SENT: &str = "The message was not sent";
 /// What a message says under it from the moment it is sent until the daemon records it.
 pub const SENDING: &str = "Sending…";
+
+/// What a page says while its follow cannot start again though Flottille answers (#2143).
+pub const BEHIND: &str = "This conversation may be behind, trying again";
 /// What a message the daemon refused says before its reason.
 pub const NOT_SENT_LINE: &str = "Not sent";
 /// The button of a refused message that sends it again.
@@ -419,9 +422,14 @@ pub struct Follow {
     pub connect: Connect,
     pub updates: Updates,
     pub opener: Opener,
+    /// What shows a file in its folder, selected, rather than open it: a program an agent showed.
+    pub reveal: Opener,
     /// For a page of another machine: where its sessions' ghosts are read, at once and while
     /// that machine is off (`docs/remote.md`, "Machines are one").
     pub ghost: Option<crate::session_link::Ghosted>,
+    /// What the window's own link heard of this machine: a page's link that stays behind it
+    /// starts again from its last event (#2143).
+    pub heard: Option<Arc<crate::link::Seen>>,
 }
 
 /// What the shell knows of the session when it opens it.
@@ -658,6 +666,12 @@ pub struct SessionPage {
     needs_you: bool,
     /// The confirmation of ending the session is open.
     ending: bool,
+    /// The command of a message the user asked to run, and its dialog (#2140).
+    run_line: Option<crate::run_line::RunLine>,
+    /// How many commands were asked about: each dialog's question has its number.
+    lines_asked: u64,
+    /// The runs started from it whose end is still to be said in a toast.
+    lines_started: HashSet<String>,
     /// The led sessions that end with it, as the daemon read them when the confirmation opened.
     led: Vec<LedEnd>,
     /// What the daemon said when it refused to end the session.
@@ -669,6 +683,9 @@ pub struct SessionPage {
     resuming: bool,
     /// What the daemon said when it refused to resume the session.
     resume_error: Option<SharedString>,
+    /// The page's follow broke and cannot start again while Flottille answers: its conversation
+    /// may be behind, and why (#2143).
+    behind: Option<SharedString>,
     /// A reload of the root's tools was asked and not answered yet.
     reloading: bool,
     /// It was opened by a switch to its machine: its sections enter, one after the other.
@@ -914,11 +931,15 @@ impl SessionPage {
             text_viewer: cx.new(|_| TextViewer::new()),
             needs_you,
             ending: false,
+            run_line: None,
+            lines_asked: 0,
+            lines_started: HashSet::new(),
             led: Vec::new(),
             end_error: None,
             by_said: (SharedString::default(), "session-started-by"),
             resuming: false,
             resume_error: None,
+            behind: None,
             reloading: false,
             arrived: false,
             renders: 0,
@@ -1774,6 +1795,16 @@ impl SessionPage {
         self.resume_error.as_deref()
     }
 
+    /// What the header of a bot's page says it does; `None` on a session's page.
+    pub fn bot_status(&self) -> Option<&crate::model::BotStatus> {
+        self.bot.as_ref().map(|head| &head.status)
+    }
+
+    /// What the page says of its follow that cannot start again, when it says it (#2143).
+    pub fn behind(&self) -> Option<&str> {
+        self.behind.as_deref()
+    }
+
     /// Reloads the root's tools: its process restarts on its conversation, once the turn that
     /// runs ended. Nothing happens for a session that ended, nor while one is asked.
     pub fn reload_tools(&mut self, cx: &mut Context<Self>) {
@@ -2056,6 +2087,8 @@ impl SessionPage {
     fn relink(&mut self) {
         self.link = None;
         self.read = false;
+        // What the link before said of its follow goes with it (#2143).
+        self.behind = None;
         self.link = Some(session_link::spawn(
             self.follow.connect.clone(),
             self.follow.updates.clone(),
@@ -2067,6 +2100,7 @@ impl SessionPage {
             },
             self.pages,
             self.follow.ghost.clone(),
+            self.follow.heard.clone(),
         ));
         if let Some(link) = &self.link {
             if self.bot.is_some() {
@@ -2477,6 +2511,133 @@ impl SessionPage {
         list.update(cx, |list, cx| list.failed(listed, cx));
     }
 
+    /// **Run** on a shell block of a message: asks first, with what would run and where, which the
+    /// machine of the conversation shown says.
+    pub fn ask_run_line(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = cx.focus_handle();
+        let focused = focus.clone();
+        window.defer(cx, move |window, cx| window.focus(&focused, cx));
+        self.lines_asked += 1;
+        let machine = match &self.aside {
+            Some(aside) => aside.machine.clone(),
+            None => self.machine.clone(),
+        };
+        // The answers of a launch of another machine name it, not the page (`Shell`).
+        let session = match &self.aside {
+            Some(aside) => aside.launch.agent.clone(),
+            None => self.opened.id.clone(),
+        };
+        let (asks, agent) = self.shown_there();
+        let to = (asks.clone(), agent, machine);
+        self.run_line = Some(crate::run_line::RunLine::ask(
+            (line, self.lines_asked),
+            session,
+            to,
+            focus,
+        ));
+        cx.notify();
+    }
+
+    /// What the machine asked says the command of the dialog would run.
+    pub(crate) fn line_checked(
+        &mut self,
+        ask: u64,
+        read: Result<crate::run_line::LineRead, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .run_line
+            .as_mut()
+            .is_some_and(|asked| asked.answered(ask, read))
+        {
+            cx.notify();
+        }
+    }
+
+    /// Escape, Cancel and the scrim: nothing runs.
+    pub(crate) fn cancel_run_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(asked) = &mut self.run_line {
+            asked.open = false;
+            cx.notify();
+        }
+    }
+
+    /// Runs the command asked about, on the machine of the conversation shown, as its agent's.
+    pub(crate) fn confirm_run_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(asked) = &mut self.run_line {
+            asked.run();
+            cx.notify();
+        }
+    }
+
+    /// What the daemon answered to a command of the conversation: its row unfolds in the Runs, or
+    /// its drawer opens where they are not in sight, and its end is a toast; or why it did not
+    /// start.
+    pub fn line_started(
+        &mut self,
+        ask: u64,
+        started: Result<String, crate::run_line::NotStarted>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::run_line::NotStarted;
+        match started {
+            Ok(run) => {
+                self.lines_started.insert(run.clone());
+                let in_sight = self.bot.is_none() && self.layout == Layout::Wide;
+                if !in_sight && self.aside.is_none() {
+                    self.open_command(&run, cx);
+                }
+                self.say_lines_ended(cx);
+            }
+            // It would run elsewhere, or something else: the dialog reads it again and asks again.
+            Err(NotStarted::Changed) => {
+                self.lines_asked += 1;
+                let again = self.lines_asked;
+                match self
+                    .run_line
+                    .as_mut()
+                    .and_then(|asked| asked.again(ask, again))
+                {
+                    Some(focus) => {
+                        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+                        cx.notify();
+                    }
+                    None => toast(
+                        Toast::failure("The command did not start")
+                            .detail(crate::run_line::CHANGED),
+                        cx,
+                    ),
+                }
+            }
+            Err(NotStarted::Refused(why)) => {
+                toast(Toast::failure("The command did not start").detail(why), cx)
+            }
+        }
+    }
+
+    /// The commands started from the page that ended since: a toast each, but for one the user
+    /// stopped.
+    fn say_lines_ended(&mut self, cx: &mut Context<Self>) {
+        if self.lines_started.is_empty() {
+            return;
+        }
+        let ended: Vec<runs::CommandRow> = (self.commands(cx).read(cx).rows().iter())
+            .filter(|row| !row.running() && self.lines_started.contains(&row.run))
+            .cloned()
+            .collect();
+        for row in ended {
+            self.lines_started.remove(&row.run);
+            let ending = row.ending();
+            let said = match ending {
+                Ending::Exited(0) => Toast::success("The command ended"),
+                Ending::Stopped(_) => continue,
+                _ => Toast::failure(format!("The command failed: {}", ending.said())),
+            };
+            toast(said.detail(row.line), cx);
+        }
+    }
+
     /// The new run of a restart replaces the open command, its row and its output staying drawn
     /// until its own arrive.
     fn follow_command(&mut self, run: &str, cx: &mut Context<Self>) {
@@ -2610,12 +2771,19 @@ impl SessionPage {
             cx.new(|cx| ConversationView::new(page, &shown, name, parent, project, cx));
         self.rail
             .update(cx, |rail, cx| rail.set_selected(shown.clone(), cx));
+        // Its runs name it by its id on its machine, not by its row's key: they stay listed while
+        // it is shown, as those of a session of this machine do.
+        self.commands(cx)
+            .update(cx, |list, cx| list.show_agent(&launch.agent, cx));
         let link = session_link::spawn_conversation(
             follow.connect.clone(),
             follow.updates.clone(),
             launch.agent.clone(),
             follow.ghost.clone(),
+            follow.heard.clone(),
         );
+        // What the link before said of its own follow is no longer what is shown.
+        self.behind = None;
         let key = launch.key.clone();
         self.aside = Some(Aside {
             launch,
@@ -2697,7 +2865,9 @@ impl SessionPage {
             aside.follow.updates.clone(),
             aside.launch.agent.clone(),
             aside.follow.ghost.clone(),
+            aside.follow.heard.clone(),
         );
+        self.behind = None;
     }
 
     /// Opens the place in the user's editor, with the system's default handler.
@@ -2807,6 +2977,7 @@ impl SessionPage {
                 | SessionUpdate::Earlier { .. }
                 | SessionUpdate::EarlierFailed(_)
                 | SessionUpdate::HistoryFailed(_)
+                | SessionUpdate::Behind(_)
                 | SessionUpdate::Live(_)
         );
         // While a launch of another machine is shown, its link fills the conversation; it says
@@ -2883,6 +3054,13 @@ impl SessionPage {
             SessionUpdate::EarlierFailed(why) => {
                 self.conversation
                     .update(cx, |view, cx| view.load_failed(why, cx));
+            }
+            SessionUpdate::Behind(why) => {
+                let why = why.map(|why| SharedString::from(format!("{BEHIND}: {why}")));
+                if self.behind != why {
+                    self.behind = why;
+                    cx.notify();
+                }
             }
             SessionUpdate::HistoryFailed(why) => {
                 self.shown_started(true, cx);
@@ -3052,6 +3230,7 @@ impl SessionPage {
         });
         self.sync_command_cards(cx);
         self.sync_run_names(cx);
+        self.say_lines_ended(cx);
     }
 
     /// How the runs and their drawer say who started each, and under whom each agent is, as the
@@ -3206,6 +3385,7 @@ impl SessionPage {
                     follow.updates.clone(),
                     remote.agent.clone(),
                     follow.ghost.clone(),
+                    follow.heard.clone(),
                 );
                 let watch = Watch {
                     connect: follow.connect.clone(),
@@ -4533,6 +4713,30 @@ impl Render for SessionPage {
                             ),
                     ),
             )
+            // A follow that cannot start again says so once, and the line folds away when it
+            // follows again (#2143).
+            .child(presence_of(
+                "session-behind-line",
+                self.behind.clone(),
+                move |said| {
+                    div()
+                        .id("session-behind")
+                        .flex_none()
+                        .w_full()
+                        .max_w(px(780.))
+                        .mx_auto()
+                        .px(if narrow { space::LG } else { space::XXL })
+                        .pb(space::SM)
+                        .text_size(px(12.5))
+                        .text_color(p.fail)
+                        .aria_label(said.clone())
+                        .child(changing("session-behind-said", said, |said| {
+                            div().child(said).into_any_element()
+                        }))
+                        .test_support()
+                        .into_any_element()
+                },
+            ))
             // A review says what it waits for under its steps, and the line folds away with it.
             .child(presence_of(
                 "session-waiting-checks-line",
@@ -4621,6 +4825,7 @@ impl Render for SessionPage {
             })
             .child(self.run_drawer.clone())
             .child(self.end_modal(cx))
+            .child(crate::run_line::dialog(self.run_line.as_ref(), cx))
             .child(self.viewer.clone())
             .child(self.text_viewer.clone())
     }
@@ -7691,6 +7896,7 @@ impl Row {
                 .pictures
                 .clone()
                 .filter(|_| self.pictured && piece.contains("!["));
+            let runs = self.pictured && crate::run_line::has_shell_block(piece);
             match self.markdown.get(at) {
                 Some(markdown) => {
                     let (state, grew) = markdown.update(cx, |markdown, cx| {
@@ -7704,6 +7910,10 @@ impl Row {
                         markdown.text = arriving.then(|| Arc::from(piece));
                         if !markdown.draws && crate::drawn_blocks::may_draw(piece) {
                             markdown.draws = true;
+                            cx.notify();
+                        }
+                        if markdown.runs != runs {
+                            markdown.runs = runs;
                             cx.notify();
                         }
                         // Once given, it keeps it: its configuration changes once at most.
@@ -7740,6 +7950,7 @@ impl Row {
                         bytes: piece.len(),
                         pictures,
                         paths,
+                        runs,
                         renders: 0,
                     }));
                 }
@@ -7806,7 +8017,7 @@ impl Row {
                         (at < images.len()).then(|| {
                             gpui_design_system::Token::new(
                                 format!("picture-{at}"),
-                                crate::tokens::picture_look(found.number, &found.name, None),
+                                crate::tokens::sent_picture_look(found.number, &found.name),
                             )
                         })
                     },
@@ -8218,6 +8429,7 @@ impl MarkdownText {
                     bytes: piece.len(),
                     pictures: None,
                     paths: None,
+                    runs: false,
                     renders: 0,
                 })
             })
@@ -8284,6 +8496,8 @@ pub struct MarkdownPiece {
     /// The paths of the conversation the daemon said, when its text writes one as a link: drawn
     /// by their plugin (`crate::inline_paths`).
     paths: Option<crate::inline_paths::Paths>,
+    /// It is a piece of an agent's reply with a shell block, which has Run beside Copy (#2140).
+    runs: bool,
     /// How many times it was drawn.
     renders: usize,
 }
@@ -8334,6 +8548,11 @@ impl Render for MarkdownPiece {
         let ink = if self.muted { p.mute } else { p.text };
         let highlighter = self.highlighter(ink, window, cx);
         let mut style = markdown_style(&p, self.muted);
+        if self.runs {
+            style = style.with_code_block(code_block_style(CODE_ACTIONS_ROOM + RUN_ROOM));
+        }
+        // A command still arriving may be cut: Run waits for the reply's end.
+        let run = (self.page.clone().filter(|_| self.runs)).map(|page| (page, self.arriving));
         if self.chips {
             style = style.with_inline_code(gpui_kit::HighlightStyle {
                 color: Some(p.acc),
@@ -8374,7 +8593,7 @@ impl Render for MarkdownPiece {
                 let view = view
                     .image_source(no_image)
                     .on_link_click(|url, _, _, cx| crate::tunnels::open_markdown_link(url, cx))
-                    .code_block_actions(move |block, _, _| code_actions(block, &p));
+                    .code_block_actions(move |block, _, _| code_actions(block, run.clone(), &p));
                 match self.pictures.clone() {
                     Some(pictures) => {
                         let machine = crate::machines::shown_machine(cx);
@@ -8402,12 +8621,7 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
         .with_link(p.acc)
         .with_selection(p.sel)
         .with_code_background(p.card2)
-        // The right edge is the room of the Copy button, which sits in the corner over the text.
-        .with_code_block(
-            gpui_kit::StyleRefinement::default()
-                .mono(12.)
-                .pr(CODE_ACTIONS_ROOM),
-        )
+        .with_code_block(code_block_style(CODE_ACTIONS_ROOM))
         .with_inline_code(gpui_kit::HighlightStyle {
             color: Some(p.text),
             background_color: Some(p.card2),
@@ -8421,13 +8635,30 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
 
 /// What the corner of a code block keeps free on the right: the Copy button, 28 px, and its margin.
 const CODE_ACTIONS_ROOM: Pixels = px(44.);
+/// What Run takes beside Copy: its 28 px and the gap between them.
+const RUN_ROOM: Pixels = px(36.);
+
+/// A code block's text: its right edge is the room of its buttons, which sit in the corner over it.
+fn code_block_style(room: Pixels) -> gpui_kit::StyleRefinement {
+    gpui_kit::StyleRefinement::default().mono(12.).pr(room)
+}
 
 /// The corner of a fenced code block: its language, which the view stops drawing once it is given
 /// actions, and Copy, which puts the block's text, as it is shown (masked already), on the
-/// clipboard and says it in a toast. The ids carry where the block starts in its piece.
-fn code_actions(block: &gpui_kit::base::text::CodeBlock, p: &Palette) -> impl IntoElement + use<> {
+/// clipboard and says it in a toast. A shell block of an agent's reply has Run before it (`run`:
+/// its page, and whether the reply still arrives), which asks first. The ids carry where the block
+/// starts in its piece.
+fn code_actions(
+    block: &gpui_kit::base::text::CodeBlock,
+    run: Option<(WeakEntity<SessionPage>, bool)>,
+    p: &Palette,
+) -> impl IntoElement + use<> {
     let at = block.span.map_or(0, |span| span.start);
     let code = block.code().to_string();
+    let run = run.filter(|_| {
+        let lang = block.lang();
+        lang.is_some_and(|lang| crate::run_line::is_shell(&lang))
+    });
     div()
         .flex()
         .items_center()
@@ -8440,6 +8671,19 @@ fn code_actions(block: &gpui_kit::base::text::CodeBlock, p: &Palette) -> impl In
                 .aria_label(lang.clone())
                 .child(lang)
                 .test_support()
+        }))
+        .children(run.map(|(page, arriving)| {
+            let line = code.trim().to_owned();
+            Button::icon(
+                ElementId::Name(format!("run-code-{at}").into()),
+                Icon::Play,
+                "Run",
+            )
+            .disabled(arriving)
+            .on_click(move |_, window, cx| {
+                page.update(cx, |page, cx| page.ask_run_line(line.clone(), window, cx))
+                    .ok();
+            })
         }))
         .child(
             Button::icon(
@@ -12010,7 +12254,7 @@ impl Render for SessionRail {
         // shown: nothing running in the tree stays hidden.
         let mut going: HashMap<String, usize> = HashMap::new();
         for run in self.commands.read(cx).rows() {
-            if run.running() && run.is_task() {
+            if run.running() && run.is_listed() {
                 *going.entry(run.agent.clone()).or_default() += 1;
             }
         }

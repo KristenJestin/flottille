@@ -280,15 +280,20 @@ pub async fn clone(
     made
 }
 
-/// The first of `wanted`, `wanted-2`, `wanted-3`… that is no branch of `repository`.
+/// The first of `wanted`, `wanted-2`, `wanted-3`… that is no branch of `repository`, nor the one
+/// it is on with no commit yet, as one made by [`clone`] is: git puts no worktree on it.
 pub async fn free_branch(repository: &Path, wanted: &str) -> Result<String, String> {
     check_branch(repository, wanted).await?;
+    let on = run_git(
+        repository,
+        &["symbolic-ref", "--quiet", "HEAD"],
+        Class::Read,
+    )
+    .await?;
     let mut name = wanted.to_owned();
     for n in 2.. {
-        if commit_of(repository, &format!("refs/heads/{name}"))
-            .await?
-            .is_none()
-        {
+        let reference = format!("refs/heads/{name}");
+        if on.stdout.trim() != reference && commit_of(repository, &reference).await?.is_none() {
             break;
         }
         name = format!("{wanted}-{n}");
@@ -1015,6 +1020,15 @@ mod tests {
             "feature-3"
         );
         assert!(free_branch(&receiver, "../heads/main").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_branch_a_repository_with_no_commit_is_on_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "--quiet", "--initial-branch=main"]);
+
+        assert_eq!(free_branch(dir.path(), "main").await.unwrap(), "main-2");
+        assert_eq!(free_branch(dir.path(), "other").await.unwrap(), "other");
     }
 
     #[tokio::test]
