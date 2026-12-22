@@ -319,7 +319,7 @@ pub(super) async fn subscribe(
         target,
         events,
         from: from.to_owned(),
-        seen: json!({}),
+        seen: crate::bot_tasks::watch_label(&json!({"task": asked.task})),
         created_at: now,
         expires_at: subscriptions::deadline(now, asked.minutes),
     };
