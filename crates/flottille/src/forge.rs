@@ -1201,6 +1201,8 @@ pub fn repositories_of(workspace: &Workspace, project: Option<&Project>) -> Vec<
 #[derive(Default)]
 pub struct Forges {
     entries: crate::locks::Lock<HashMap<i64, Entry>>,
+    /// The account of `gh` (`shared::accounts`) the entries' waits were set under.
+    accounts: std::sync::atomic::AtomicU64,
     /// The pull requests `forge show` read in the last 30 s, by `kept_key` (`reads`).
     pulls: Kept<Pull>,
 }
@@ -1380,6 +1382,14 @@ impl Drop for Watch {
 /// Reads again the watched workspaces whose time has come (from the sweep).
 pub fn poll(daemon: &Arc<Daemon>) {
     budget::check(daemon);
+    // Signed in as another: what waited for the limit of the one before waits no more.
+    let accounts = shared::accounts();
+    let before = (daemon.forges.accounts).swap(accounts, std::sync::atomic::Ordering::SeqCst);
+    if before != accounts {
+        for entry in daemon.forges.entries.lock().unwrap().values_mut() {
+            entry.next_at = 0;
+        }
+    }
     let now = now_ms();
     let due: Vec<(String, String)> = daemon
         .forges

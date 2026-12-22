@@ -291,7 +291,8 @@ number, and nothing is read again that did not move:
   <name>/pulls?state=all&sort=updated&direction=desc&per_page=30`; `…/issues?…` for a tracker). A
   round compares that page with what is stored and reads alone each one that differs: GitHub's
   search, which may list a change minutes late, is not asked. Only when more changed than the page
-  says is it, and then again at each round for 5 minutes. A watched workspace finds in the page
+  says is it, and then again at each round for 5 minutes. A detail still said as it was before the
+  change the page says is read again at the next rounds, three at most. A watched workspace finds in the page
   whether its branch's pull request changed or a newer one was opened.
 - **One `gh pr view` a pull request**, whoever wants it, when it changed, or when its checks did
   (they move without it): `repos/…/commits/<head>/check-runs` and `…/status` say it, asked for an

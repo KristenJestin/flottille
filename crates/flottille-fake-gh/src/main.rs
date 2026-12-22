@@ -60,7 +60,8 @@
 //! `listing_delay_ms` a `pr list` of every branch alone (a round's, not a branch's `--head`),
 //! `listing_wait_for` (a path) the same list until that file exists, 20 s at most: a round held
 //! for as long as a test wants, whatever the machine's load,
-//! `view_delay_ms` `pr view`. `read_delay_ms` makes every `pr` and `issue` call wait that long
+//! `view_stale` (`{"acme/app": {"12": {…}}}`) makes `pr view` and `issue view` of that number answer
+//! that object, as a detail that lags behind the lists does; `view_delay_ms` delays `pr view`. `read_delay_ms` makes every `pr` and `issue` call wait that long
 //! before it answers or fails, as a network of seconds does. `milestones_delay_ms` does the same for
 //! the `api` call that lists the milestones of a repository.
 //!
@@ -1242,7 +1243,8 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 eprintln!("{failure}");
                 return 1;
             }
-            match script["issues"][repository].get(*number) {
+            let stale = script["view_stale"][repository].get(*number);
+            match stale.or(script["issues"][repository].get(*number)) {
                 Some(issue) => {
                     println!("{issue}");
                     0
@@ -1640,6 +1642,10 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 return 1;
             }
             let number: u64 = rest.first().and_then(|n| n.parse().ok()).unwrap_or(0);
+            if let Some(stale) = script["view_stale"][repository].get(number.to_string()) {
+                println!("{stale}");
+                return 0;
+            }
             let found = pulls
                 .as_object()
                 .into_iter()

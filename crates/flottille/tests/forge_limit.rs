@@ -392,6 +392,57 @@ fn a_change_the_search_lists_three_minutes_late_is_not_missed() {
 }
 
 #[test]
+fn a_comment_whose_pull_request_is_said_as_before_for_a_round_is_told() {
+    let user = user();
+    // Watched too: its reads and the rounds' are not two sayings of the same thing.
+    fixture(&user, &names(1));
+    let before = pull(1, OLD, "COMPLETED", "SUCCESS");
+    user.gh_script(script(std::slice::from_ref(&before)));
+    let _window = Window::open(&user, &[("app", "w1")]);
+    minutes(&user, 3);
+    let mut commented = pull(1, LATER, "COMPLETED", "SUCCESS");
+    commented["comments"] = json!([{"author": {"login": "alice"}, "body": "Looks good",
+        "createdAt": LATER, "url": "https://github.com/acme/api/pull/1#issuecomment-9"}]);
+    let mut late = script(std::slice::from_ref(&commented));
+    late["view_stale"] = json!({"acme/api": {"1": before}});
+    user.gh_script(late);
+    minutes(&user, 1);
+    user.gh_script(script(&[commented]));
+    minutes(&user, 2);
+
+    let told = stored(&user, "item.commented");
+    assert_eq!(told.len(), 1, "{told:?}\n{:#?}", calls(&user));
+}
+
+#[test]
+fn an_issue_whose_detail_never_says_its_change_is_not_read_at_every_round() {
+    let user = user();
+    fixture(&user, &[]);
+    let issue = |updated: &str| {
+        json!({"number": 5, "title": "Sign in", "state": "OPEN", "body": "",
+            "url": "https://github.com/acme/api/issues/5", "author": {"login": "someone"},
+            "assignees": [], "labels": [], "updatedAt": updated, "comments": []})
+    };
+    user.gh_script(json!({"issues": {"acme/api": {"5": issue(OLD)}}}));
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [{"path": "api",
+            "forge": {"kind": "github", "repository": "acme/api"}}],
+            "tracker": {"kind": "github", "repository": "api"}}),
+    )
+    .unwrap();
+    let _window = Window::open(&user, &[]);
+    minutes(&user, 3);
+    let before = count(&user, "issue view 5 ");
+    user.gh_script(json!({"issues": {"acme/api": {"5": issue(LATER)}},
+        "view_stale": {"acme/api": {"5": issue(OLD)}}}));
+    minutes(&user, 5);
+
+    let read = count(&user, "issue view 5 ") - before;
+    assert_eq!(read, 3, "{:#?}", calls(&user));
+}
+
+#[test]
 fn more_changes_than_one_page_says_listed_three_minutes_late_are_not_missed() {
     let user = user();
     fixture(&user, &[]);
@@ -633,16 +684,21 @@ fn another_account_starts_clean_of_the_limit_of_the_one_before() {
     assert!(github(&user)["limited_until"].is_u64());
 
     // Signed in as another by hand: the settings' check sees it.
-    let mut other = script(&pulls);
+    let mut other = script(&[pull(1, LATER, "COMPLETED", "FAILURE")]);
     other["user"] = json!({"login": "jdoe"});
     user.gh_script(other);
     user.call("project.programs", json!({"name": "app"}))
         .unwrap();
 
     assert_eq!(github(&user)["limited_until"], Value::Null);
-    let asked = calls(&user).len();
     minutes(&user, 1);
-    assert!(calls(&user).len() > asked, "the reads go on");
+    // The line of the open page is read for it, with nobody asking: what it says now is told.
+    let told = stored(&user, "workspace.forge");
+    let last = &told.last().expect("the workspace was read")["data"];
+    assert_eq!(
+        last["repositories"][0]["pull_request"]["mark"], "failing",
+        "{last}"
+    );
 }
 
 /// A window on the pull request of `w1`, with that much left of GitHub's limit for 50 minutes.

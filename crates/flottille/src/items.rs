@@ -181,6 +181,9 @@ const BATCH: usize = 25;
 /// How often a source's open items are compared with its open list, at most: what the search of
 /// what changed never shows again (an issue deleted or transferred) is found this way.
 const SWEEP_MS: u64 = 60 * 60_000;
+/// How many rounds read again a change that GitHub's page says and its detail does not yet: what
+/// never agrees is then left as it was read.
+const LATE_ROUNDS: u32 = 3;
 /// How long a subscription waits for a round running to store its live read: a tool call answers
 /// promptly, and that round stores a read of its own.
 const LIVE_WAIT: Duration = Duration::from_secs(3);
@@ -227,7 +230,12 @@ struct Mark {
     newest: String,
     /// Since when more changed than its page says, until GitHub's search surely lists it all.
     behind: Option<u64>,
+    /// The changes its page says that were read as they were before, each with how many times.
+    late: HashMap<Change, u32>,
 }
+
+/// One that a page says changed: its number and when.
+type Change = (u64, Option<String>);
 
 /// A source of a project, as the maps of [`Items`] know it.
 fn source_key(project: &str, kind: &str, target: &str) -> String {
@@ -649,11 +657,7 @@ async fn checks_now(
 }
 
 /// What `page` says changed that is neither stored so nor just `listed`.
-fn changed_of(
-    page: &forge::shared::Page,
-    stored: &[Item],
-    listed: &[Fetched],
-) -> Vec<(u64, Option<String>)> {
+fn changed_of(page: &forge::shared::Page, stored: &[Item], listed: &[Fetched]) -> Vec<Change> {
     let holds = |item: &Item, number: &str, at: &Option<String>| {
         let at = at.as_deref().map(normalized);
         at.is_some() && item.key == number && item.updated_at.as_deref().map(normalized) == at
@@ -673,7 +677,7 @@ fn changed_of(
 /// not read, when some were not: they stop none of the others.
 async fn read_changed(
     reader: &Reader,
-    changed: &[(u64, Option<String>)],
+    changed: &[Change],
     stored: &[Item],
     items: &mut Vec<Fetched>,
 ) -> Option<String> {
@@ -1135,21 +1139,33 @@ async fn read_round(
                 // may be behind.
                 false => reader.list(since, started, stored).await?,
             };
+            let mut late = known.map(|mark| mark.late).unwrap_or_default();
             if !same {
-                let changed = changed_of(page, stored, &listing.items);
+                let mut changed = changed_of(page, stored, &listing.items);
+                changed.retain(|change| late.get(change).is_none_or(|n| *n < LATE_ROUNDS));
                 unread = read_changed(&reader, &changed, stored, &mut listing.items).await;
+                // The detail may be said as it was before the change the page says: it is not
+                // stored yet, and is read again at the next round.
+                let still = changed_of(page, stored, &listing.items);
+                late.retain(|change, _| still.contains(change));
+                for change in changed.into_iter().filter(|change| still.contains(change)) {
+                    *late.entry(change).or_default() += 1;
+                }
             }
+            let whole = late.values().all(|n| *n >= LATE_ROUNDS);
             let behind = (!covered).then(|| behind.unwrap_or(started));
             mark = Some(match behind {
                 Some(at) if started < at + OVERLAP_MS => Mark {
                     etag: None,
                     newest,
                     behind,
+                    late,
                 },
                 _ => Mark {
-                    etag: Some(page.etag.clone()),
+                    etag: whole.then(|| page.etag.clone()),
                     newest: page.newest.clone(),
                     behind: None,
+                    late,
                 },
             });
             listing
@@ -1160,6 +1176,7 @@ async fn read_round(
                 etag: None,
                 newest: page.newest.clone(),
                 behind: None,
+                late: HashMap::new(),
             });
             reader.list(since, started, stored).await?
         }

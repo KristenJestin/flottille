@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use flottille_core::store::now_ms;
@@ -133,8 +134,16 @@ pub(super) fn signed_in_as(said: &str) {
     }
 }
 
+/// How many times the account changed: who holds something back until a limit's reset compares it.
+static ACCOUNTS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn accounts() -> u64 {
+    ACCOUNTS.load(Ordering::SeqCst)
+}
+
 /// The sign-in of `gh` changed: a new one starts clean.
 pub(crate) fn another_account() {
+    ACCOUNTS.fetch_add(1, Ordering::SeqCst);
     let mut kept = KEPT.lock().unwrap();
     *kept = Kept {
         account: kept.account.take(),
@@ -399,6 +408,19 @@ async fn viewed(forge: &Forge, number: u64, moved: Moved<'_>, key: &str) -> Resu
             same.then(|| (pull.value.clone(), fresh, whole, pull.checks.clone()))
         })
     };
+    let asked = match moved {
+        Moved::At(at) => Some(at.to_owned()),
+        _ => None,
+    };
+    // Just read for this very change, by another reader: said as before or not, it is asked again
+    // later, never twice at once.
+    if let (None, Some(_)) = (&known, &asked)
+        && let Some(pull) = KEPT.lock().unwrap().pulls.get(key)
+        && pull.asked == asked
+        && now.saturating_sub(pull.at) < FRESH_MS
+    {
+        return Ok((*pull.value).clone());
+    }
     let mut checks = None;
     if let Some((value, fresh, whole, before)) = known {
         if fresh {
@@ -435,13 +457,11 @@ async fn viewed(forge: &Forge, number: u64, moved: Moved<'_>, key: &str) -> Resu
     }
     let mut value = super::view(forge, number).await?;
     let said = value["updatedAt"].as_str().map(str::to_owned);
-    let asked = match moved {
-        Moved::At(at) => Some(at.to_owned()),
-        _ => None,
-    };
     // Read just after it moved, it may be said as it was before: it is read once more, and what is
-    // said twice of the same change is what it is.
-    let twice = before.is_some_and(|(_, before, was)| before == asked && was == said);
+    // said twice of the same change, some time apart, is what it is.
+    let twice = before.is_some_and(|(at, before, was)| {
+        before == asked && was == said && now.saturating_sub(at) >= FRESH_MS
+    });
     if asked > said && (said.is_none() || twice) {
         value["updatedAt"] = json!(asked);
     }

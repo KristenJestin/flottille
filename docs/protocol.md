@@ -472,8 +472,10 @@ that failed (`docs/agents.md`).
 `github` is what the daemon asked of GitHub since it started (`docs/forges.md`, "GitHub's limit"):
 its calls in this hour of the clock and in the last day, those answered "not modified", which
 GitHub does not count, and by whom; the smallest share left of its limits when it was read
-(`null` otherwise), and, while the limit is reached, its reset (`limited_until`, ms) and the
-sentence that says it (`limit`).
+(`null` otherwise), and, while reads wait for the limit, reached or only near (under a twentieth left,
+once a read waits), the reset they wait for (`limited_until`, ms) and the sentence that says which
+(`limit`: `GitHub's limit is reached until 22:40`, `GitHub's limit is nearly reached: some reads wait
+until 22:40`); both `null` otherwise.
 `sandbox` is what confines the daemon's commands (`docs/vault.md`, "The runtime folder"):
 Landlock's ABI (0 without it), whether they start in their private mount namespace, whether the
 user's SSH agent is lent to a push the gate lets through (`ssh_lent`: false when what its `ssh`
