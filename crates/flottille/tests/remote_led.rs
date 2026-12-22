@@ -425,6 +425,37 @@ fn the_pilot_reaches_its_led_session_on_another_machine_without_a_leave() {
 }
 
 #[test]
+fn agent_status_says_how_a_led_session_on_another_machine_does() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (session, _root, _, mcp) = led_on_server(&pc, &server, "Finish the export.", "full");
+    let status = || done(&mcp.call("agent_status", json!({}))).to_owned();
+    // Its title of now, not the one it was launched with.
+    server
+        .user
+        .call(
+            "agent.rename",
+            json!({"agent": session, "title": "Export v2"}),
+        )
+        .unwrap();
+    let line = format!("\n- \"Export v2\" (agent {session}), on the machine server; ");
+
+    eventually("its title and its state", || {
+        let said = status();
+        said.contains(&format!("{line}idle; last sign of activity "))
+    });
+
+    off(&server);
+    eventually("server offline", || pc.seen("server")["state"] != "online");
+    let said = status();
+    assert!(
+        said.contains(&format!(
+            "\n- \"Export v2\" (agent {session}), on the machine server, offline since "
+        )),
+        "{said}"
+    );
+}
+
+#[test]
 fn the_pilot_writes_to_its_led_session_on_another_machine_in_auto() {
     // pc's judge too allows: in Auto the message is judged, then checked again.
     let (_hub, pc, server) = crate::remote_launch::pc_and_server_with(

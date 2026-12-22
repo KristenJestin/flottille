@@ -867,6 +867,57 @@ fn led_titled(user: &User, mcp: &Mcp, title: &str) -> (String, Mcp) {
     session.unwrap()
 }
 
+#[test]
+fn agent_status_names_the_sessions_a_pilot_with_no_child_leads() {
+    let user = User::with_fake_agent();
+    let (_, mcp) = lead(&user);
+    let status = || mcp.call("agent_status", json!({})).text;
+    assert_eq!(status(), "You have no children.");
+    let (login, _) = led_titled(&user, &mcp, "Login");
+    let (export, _) = led_titled(&user, &mcp, "Export");
+
+    let said = status();
+
+    assert!(
+        said.starts_with("You have no children.\n\nYou lead"),
+        "{said}"
+    );
+    for (title, id) in [("Login", &login), ("Export", &export)] {
+        assert!(
+            said.contains(&format!("\n- \"{title}\" (agent {id}), on ")),
+            "{said}"
+        );
+    }
+    assert!(said.contains("session_read"), "{said}");
+
+    // One that ended is led no more.
+    let stopped = mcp.call("agent_stop", json!({"agent_id": login}));
+    assert!(!stopped.error, "{}", stopped.text);
+    eventually("the session's end", || has_ended(&user, &login));
+    let said = status();
+    assert!(!said.contains(&login) && said.contains(&export), "{said}");
+}
+
+#[test]
+fn agent_status_names_the_led_sessions_after_the_children() {
+    let user = User::with_fake_agent();
+    let (_, mcp) = lead(&user);
+    let (worker, _) = child(&user, &mcp);
+    let (login, _) = led_titled(&user, &mcp, "Login");
+
+    let said = mcp.call("agent_status", json!({})).text;
+
+    let (children, led) = said.split_once("\n\nYou lead").expect(&said);
+    assert!(
+        children.contains(&worker) && !children.contains(&login),
+        "{said}"
+    );
+    assert!(led.contains(&login) && !led.contains(&worker), "{said}");
+    // The child named is all that is asked.
+    let one = mcp.call("agent_status", json!({"agent_id": worker})).text;
+    assert!(!one.contains(&login), "{one}");
+}
+
 fn has_ended(user: &User, id: &str) -> bool {
     shown(user, id)["state"] == "ended"
 }

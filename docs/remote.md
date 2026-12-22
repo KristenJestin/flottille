@@ -3257,8 +3257,10 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   of another machine to a tool of the tree is (a send, a stop, an approval's answer, their
   refusals and "cannot answer now"), both halves of a secret a cut of that machine split masked
   too.
-- `agent_status` without `agent_id` lists the children of this machine only; a child on another
-  machine is read by its id.
+- `agent_status` without `agent_id` lists the caller's children and the sessions it leads on every
+  machine: one on another machine with that machine's name, what keeps it from being reached
+  (`offline since 22:14`) and, for a session, its title, state and last exchange as that machine
+  last listed them. A child there, which no list holds, is read whole by its id.
 - A delivery is stored there under `<launch>-<its id>`: sent again, it is stored once.
 - At most 100 messages wait for one machine: one more `agent_send` or `session_send` is refused at
   once (`refused: 100 messages wait for server already`), and one more delivery is not kept, with

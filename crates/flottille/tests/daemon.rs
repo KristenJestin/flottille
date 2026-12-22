@@ -54,21 +54,17 @@ fn a_folder_open_to_others_is_refused() {
 }
 
 #[test]
-fn a_second_daemon_refuses_to_start() {
+fn a_second_daemon_ends_cleanly_saying_which_runs() {
     let user = User::new();
     let pid = user.status()["pid"].as_u64().unwrap();
 
     let output = user.run(&["daemon"]);
 
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("already running"),
-        "unexpected refusal: {stderr}"
-    );
-    assert!(
-        stderr.contains(&pid.to_string()),
-        "the refusal names the running daemon: {stderr}"
+    // A service that starts it is no failed unit.
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("A Flottille daemon is already running (pid {pid}): this one is not needed.\n")
     );
     assert_eq!(
         user.status()["pid"].as_u64().unwrap(),
