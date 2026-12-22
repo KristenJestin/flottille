@@ -6,7 +6,7 @@
 //! run steps are child processes awaited by tokio, copies and links run on the blocking pool.
 
 use std::collections::BTreeMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -2883,7 +2883,10 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         .iter()
         .filter(|r| std::fs::symlink_metadata(workspace.folder_of(&r.path).join(".git")).is_ok())
         .collect();
-    let mut problems = {
+    // What matters is said first: the tracked files changed, the commits that are nowhere else,
+    // then what git does not track (#2217).
+    let (mut problems, mut commits_alone, mut untracked) = (Vec::new(), Vec::new(), Vec::new());
+    let outside = {
         let made: Vec<PathBuf> = made.iter().map(|r| workspace.folder_of(&r.path)).collect();
         let workspace = workspace.clone();
         crate::timings::spawn_blocking(move || outside_worktrees(&workspace, &made))
@@ -2929,18 +2932,32 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             Some(snapshot) => as_laid(&dir, snapshot, &changes).await,
             None => vec![false; changes.len()],
         };
-        for ((_, path), as_laid) in changes.iter().zip(as_laid) {
+        let (mut changed, mut new) = (Vec::new(), Vec::new());
+        for ((code, path), as_laid) in changes.iter().zip(as_laid) {
             if as_laid {
                 if !laid.contains(&worktree.path) {
                     laid.push(worktree.path.clone());
                 }
                 continue;
             }
-            let shown = match worktree.path.as_str() {
-                "." => path.to_owned(),
-                repository => format!("{repository}/{path}"),
+            match code.as_str() {
+                "?? " => new.push(path.as_str()),
+                _ => changed.push(path.as_str()),
+            }
+        }
+        let within = match worktree.path.as_str() {
+            "." => String::new(),
+            repository => format!("{repository}/"),
+        };
+        problems.extend(not_committed(&within, by_folder(&changed)));
+        if !new.is_empty() {
+            let tracked = match new.iter().any(|path| path.contains('/')) {
+                true => git::output(&dir, &["ls-files", "-z"], Class::Read)
+                    .await
+                    .map_err(|error| cannot_check(&worktree.path, &error))?,
+                false => String::new(),
             };
-            problems.push(format!("{shown} holds work that is not committed"));
+            untracked.extend(not_committed(&within, by_untracked_folder(&new, &tracked)));
         }
         // A repository with no remote keeps its work on its own branches: a commit is safe once
         // another branch holds it.
@@ -2989,10 +3006,10 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         }
         if !commits.is_empty() && !merged {
             unpushed += 1;
-            problems.push(format!(
+            commits_alone.push(format!(
                 "{} has commits on {nowhere}, {on}: {}",
                 worktree.path,
-                commits.join(", ")
+                first_of(&commits)
             ));
         }
         // The branch recorded, left by a switch, may still hold work of its own.
@@ -3018,15 +3035,18 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             let left: Vec<&str> = left.lines().filter(|line| !line.is_empty()).collect();
             if !left.is_empty() {
                 unpushed += 1;
-                problems.push(format!(
+                commits_alone.push(format!(
                     "{} has commits on {nowhere}, on its branch {}: {}",
                     worktree.path,
                     workspace.branch,
-                    left.join(", ")
+                    first_of(&left)
                 ));
             }
         }
     }
+    problems.extend(commits_alone);
+    problems.extend(untracked);
+    problems.extend(outside);
     Ok(Checked {
         made,
         problems,
@@ -3034,6 +3054,118 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         ours,
         laid,
     })
+}
+
+/// The most lines a removal says of the files of one repository, and the most files or commits it
+/// names one by one.
+const LOSS_LINES: usize = 50;
+const LOSS_NAMES: usize = 20;
+
+/// The files of a repository a removal would lose, as its lines name them: a file, or a folder
+/// (its path ending in `/`) with how many it holds.
+type Lost = Vec<(String, usize)>;
+
+/// The sentences of `lost`, below `within`: the first [`LOSS_LINES`], then how many more there are.
+fn not_committed(within: &str, lost: Lost) -> Vec<String> {
+    let left: usize = lost.iter().skip(LOSS_LINES).map(|(_, count)| count).sum();
+    lost.iter()
+        .take(LOSS_LINES)
+        .map(|(path, count)| match path.ends_with('/') && *count > 1 {
+            true => format!(
+                "{within}{path}: {} files hold work that is not committed",
+                thousands(*count)
+            ),
+            false => format!("{within}{path} holds work that is not committed"),
+        })
+        .chain((left > 0).then(|| {
+            let of = match within {
+                "" => String::new(),
+                within => format!(" of {within}"),
+            };
+            format!(
+                "{} more files{of} hold work that is not committed",
+                thousands(left)
+            )
+        }))
+        .collect()
+}
+
+/// `14264` as `14,264`.
+fn thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut said = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            said.push(',');
+        }
+        said.push(digit);
+    }
+    said
+}
+
+/// `paths` one by one while they are few; past [`LOSS_NAMES`], those of a folder at the top
+/// together.
+fn by_folder(paths: &[&str]) -> Lost {
+    if paths.len() <= LOSS_NAMES {
+        return paths.iter().map(|path| ((*path).to_owned(), 1)).collect();
+    }
+    grouped(paths, |path| {
+        path.split_once('/').map(|(top, _)| format!("{top}/"))
+    })
+}
+
+/// The files git does not track, those of a folder it tracks nothing of together, as `git status`
+/// says that folder; `tracked` is what `git ls-files -z` lists.
+fn by_untracked_folder(paths: &[&str], tracked: &str) -> Lost {
+    let mut known: HashSet<&str> = HashSet::new();
+    for path in tracked.split('\0') {
+        for (at, _) in path.match_indices('/').rev() {
+            // Its parents are known with it.
+            if !known.insert(&path[..=at]) {
+                break;
+            }
+        }
+    }
+    grouped(paths, |path| {
+        path.match_indices('/')
+            .map(|(at, _)| &path[..=at])
+            .find(|folder| !known.contains(folder))
+            .map(str::to_owned)
+    })
+}
+
+/// `paths` in their order, those `folder` puts in the same folder together; a folder that holds
+/// one of them alone is said by that file.
+fn grouped(paths: &[&str], folder: impl Fn(&str) -> Option<String>) -> Lost {
+    let mut lost: Lost = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for path in paths {
+        let Some(folder) = folder(path) else {
+            lost.push(((*path).to_owned(), 1));
+            continue;
+        };
+        match at.get(&folder) {
+            Some(at) => {
+                let (said, count) = &mut lost[*at];
+                *count += 1;
+                *said = folder;
+            }
+            None => {
+                at.insert(folder, lost.len());
+                lost.push(((*path).to_owned(), 1));
+            }
+        }
+    }
+    lost
+}
+
+/// The first [`LOSS_NAMES`] of the commits `lines`, then how many more there are.
+fn first_of(lines: &[&str]) -> String {
+    let named = lines[..lines.len().min(LOSS_NAMES)].join(", ");
+    match lines.len().saturating_sub(LOSS_NAMES) {
+        0 => named,
+        left => format!("{named}, and {} more", thousands(left)),
+    }
 }
 
 /// What git counts as changed in the copy at `dir`, each entry's code (`XY `) and path, less the
@@ -4105,12 +4237,24 @@ fn outside_worktrees(workspace: &Workspace, made: &[PathBuf]) -> Result<Vec<Stri
         walk(&workspace.folder, workspace, made, &mut found)?;
     }
     found.sort();
-    Ok(found
+    let found: Vec<String> = found
         .iter()
         .map(|path| {
             let shown = path.strip_prefix(&workspace.folder).unwrap_or(path);
-            format!("{} is in no repository", shown.display())
+            shown.display().to_string()
         })
+        .collect();
+    let found: Vec<&str> = found.iter().map(String::as_str).collect();
+    let lost = by_folder(&found);
+    let left: usize = lost.iter().skip(LOSS_LINES).map(|(_, count)| count).sum();
+    Ok(lost
+        .iter()
+        .take(LOSS_LINES)
+        .map(|(path, count)| match path.ends_with('/') && *count > 1 {
+            true => format!("{path}: {} files are in no repository", thousands(*count)),
+            false => format!("{path} is in no repository"),
+        })
+        .chain((left > 0).then(|| format!("{} more files are in no repository", thousands(left))))
         .collect())
 }
 
