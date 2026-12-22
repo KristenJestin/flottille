@@ -13,10 +13,15 @@
 //! A large pasted text is the same without a thumbnail (#848): a chip named `pasted-text.txt`
 //! with its size, which the daemon writes as a file the message names. Ctrl+Shift+V pastes the
 //! text inline instead.
+//!
+//! Any other file (#2132) is a chip too, `File 1`, its name and its size, numbered among the
+//! files as the pictures are among theirs, and sent as a file the message names. It is a tile of
+//! the same strip, which says its type in the place of a look at it.
 
 use std::sync::Arc;
 
 use flottille_core::images::{MAX_IMAGE_BYTES, MAX_IMAGES};
+use flottille_core::protocol::attached;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{HOVER, PANEL};
 use gpui_design_system::{
@@ -33,9 +38,9 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, StyledImage as _, TestSupportExt as _, Window, div, px,
 };
 
-use crate::actions::{Pasted, Picture};
+use crate::actions::{AttachedFile, Pasted, Picture};
 use crate::picture_viewer::PictureViewer;
-use crate::tokens;
+use crate::{glyphs, tokens};
 
 /// What a toast says of a picture the composer does not attach: its title, and why.
 pub const NOT_ATTACHED: &str = "The picture was not attached";
@@ -43,6 +48,8 @@ pub const NO_IMAGES: &str = "This agent takes no images.";
 pub const IMAGE_KINDS: &str = "Flottille takes png, jpeg, gif and webp images.";
 const IMAGE_TOO_BIG: &str = "An image can be 5 MiB at most.";
 const NOT_READ: &str = "That file could not be read.";
+/// What a toast says of a file that is no picture and is not attached.
+pub const FILE_NOT_ATTACHED: &str = "The file was not attached";
 /// What a toast says when a message is sent while a picture is still being scaled down.
 pub const STILL_SCALING: &str = "A picture is still being scaled down: send once it is there.";
 /// The biggest file read to be attached: a screenshot of a big screen weighs more than a message
@@ -96,10 +103,10 @@ fn caption(text: impl Into<SharedString>) -> Div {
 
 /// The number of a thumbnail, its chip's in the text, as the kit's badge: a new number fades in
 /// as the chips before it change. `id` names it; one that leaves keeps the number it had.
-fn number(id: ElementId, key: &str, number: usize) -> AnyElement {
+fn number(id: ElementId, key: &str, kind: &str, number: usize) -> AnyElement {
     let badge = div()
         .id(id)
-        .aria_label(SharedString::from(format!("Image {number}")))
+        .aria_label(SharedString::from(format!("{kind} {number}")))
         .child(Badge::count(number))
         .test_support();
     div()
@@ -119,6 +126,28 @@ const TEXT_NOT_ATTACHED: &str = "The text was not attached";
 /// What the toast of a large paste says, in its two lines: said once.
 const LARGE_PASTE: &str = "Large paste attached as a file";
 const LARGE_PASTE_HINT: &str = "Ctrl+Shift+V to paste it inline";
+
+/// What a tile of the strip stands for: the picture or the file of that place among its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tile {
+    Picture(usize),
+    File(usize),
+}
+
+/// What a tile draws: a picture, or a file when it has none, over its name and its size.
+#[derive(Clone)]
+struct Face {
+    image: Option<Arc<gpui_kit::Image>>,
+    name: String,
+    bytes: usize,
+}
+
+/// What a file's tile says of it: its type in capitals, `FILE` when its name says none.
+fn type_of(name: &str) -> String {
+    attached::extension(name)
+        .filter(|kind| kind.len() <= 5)
+        .map_or_else(|| "FILE".to_owned(), |kind| kind.to_uppercase())
+}
 
 /// How a composer reaches its [`Attachments`].
 pub type Of<T> = fn(&mut T) -> &mut Attachments;
@@ -143,11 +172,63 @@ struct PastedText {
     placed: bool,
 }
 
+/// A file attached that is neither a picture nor a pasted text: its chip's id, its name, what it
+/// is, and whether its chip is in the field yet.
+#[derive(Clone)]
+struct AnyFile {
+    id: u64,
+    name: String,
+    held: Held,
+    placed: bool,
+}
+
+#[derive(Clone)]
+enum Held {
+    /// Its bytes, sent with the message.
+    Bytes(Arc<[u8]>),
+    /// The daemon has it already, from the message taken back: said as it was.
+    Kept(attached::Placed),
+}
+
+impl AnyFile {
+    fn size(&self) -> usize {
+        match &self.held {
+            Held::Bytes(bytes) => bytes.len(),
+            Held::Kept(file) => file.bytes,
+        }
+    }
+
+    fn token(&self, number: usize) -> Token {
+        Token::new(tokens::file_id(self.id), self.look(number))
+    }
+
+    fn look(&self, number: usize) -> TokenLook {
+        tokens::file_look(number, &self.name, Some(self.size()))
+    }
+}
+
 /// The id of the next chip, unique across composers: a chip copied from one into another is not
 /// taken there for an attachment of its own.
 fn next_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How many chips of the kind `is` tells are before the caret: the number of one put there comes
+/// after theirs, so that one put at the end needs no other renumbered, and unfolds as it is.
+fn chips_before(
+    field: &Entity<TokenField>,
+    is: impl Fn(&str) -> bool,
+    cx: &gpui_kit::App,
+) -> usize {
+    let input = field.read(cx).input().read(cx);
+    let caret = input.cursor();
+    input
+        .tokens()
+        .iter()
+        .filter(|span| span.range().end <= caret)
+        .filter(|span| is(span.token().id()))
+        .count()
 }
 
 #[derive(Default)]
@@ -160,6 +241,13 @@ pub struct Attachments {
     texts: Vec<PastedText>,
     /// The texts whose chip the user removed.
     gone_texts: Vec<PastedText>,
+    /// The other files attached, in the order of their chips.
+    files: Vec<AnyFile>,
+    /// The ids of the pictures and the files whose chips are in the field, in the text's order:
+    /// that of the strip.
+    order: Vec<u64>,
+    /// The files whose chip the user removed.
+    gone_files: Vec<AnyFile>,
     /// The toast of a large paste was shown: it says it once.
     told: bool,
     /// The next paste is Ctrl+Shift+V's: the text goes in the field as it is.
@@ -172,7 +260,7 @@ pub struct Attachments {
     /// Whether the agent takes images; `None` until it is known.
     takes: Option<bool>,
     /// The thumbnails, which unfold as a picture is attached and fold away as it leaves.
-    thumbs: Listing<(Arc<gpui_kit::Image>, String)>,
+    thumbs: Listing<Face>,
     /// The big pictures being scaled down off the window's thread, each held by a skeleton in
     /// the strip until its thumbnail is ready.
     scaling: Vec<u64>,
@@ -223,7 +311,7 @@ impl Attachments {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.texts.is_empty()
+        self.images.is_empty() && self.texts.is_empty() && self.files.is_empty()
     }
 
     /// A big picture is still being scaled down.
@@ -344,7 +432,7 @@ impl Attachments {
         cx.notify();
     }
 
-    /// Attaches the picture a file holds (a file dropped on the composer, or picked).
+    /// Attaches a file dropped on the composer, or picked: a picture as one, any other as a file.
     pub fn attach_file<T: 'static>(
         &mut self,
         path: &std::path::Path,
@@ -362,7 +450,7 @@ impl Attachments {
             Some("jpg" | "jpeg") => Jpeg,
             Some("gif") => Gif,
             Some("webp") => Webp,
-            _ => return Self::not_attached(IMAGE_KINDS, cx),
+            _ => return self.attach_any(path, cx),
         };
         if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
             return Self::not_attached(IMAGE_TOO_BIG, cx);
@@ -379,6 +467,55 @@ impl Attachments {
         }
     }
 
+    /// Attaches a file that is no picture, or says in a toast why not. Its chip goes in at the
+    /// caret when the owner is next drawn ([`Attachments::place`]).
+    fn attach_any<T: 'static>(&mut self, path: &std::path::Path, cx: &mut Context<T>) {
+        const MIB: usize = 1024 * 1024;
+        let name = attached::shown_name(
+            &path
+                .file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default(),
+        );
+        let refused = |why: String, cx: &mut Context<T>| {
+            toast(Toast::failure(FILE_NOT_ATTACHED).detail(why), cx);
+        };
+        if self.files.len() >= attached::MAX_FILES {
+            let why = format!("A message carries {} files at most.", attached::MAX_FILES);
+            return refused(why, cx);
+        }
+        // Its size is judged before it is read, and what is no file (a pipe, a device) never is.
+        let size = match std::fs::metadata(path) {
+            Ok(meta) if meta.is_dir() => return refused(format!("{name} is a folder."), cx),
+            Ok(meta) if meta.is_file() => meta.len(),
+            _ => return refused(NOT_READ.to_owned(), cx),
+        };
+        if size == 0 {
+            return refused(format!("{name} is empty."), cx);
+        }
+        if size > attached::MAX_FILE_BYTES as u64 {
+            let most = attached::MAX_FILE_BYTES / MIB;
+            let why = format!("{name} is over {most} MiB, the most a file can be.");
+            return refused(why, cx);
+        }
+        let held: usize = self.files.iter().map(AnyFile::size).sum();
+        if held + size as usize > attached::MAX_TOTAL_BYTES {
+            let most = attached::MAX_TOTAL_BYTES / MIB;
+            let why = format!("The files of a message are {most} MiB at most, together.");
+            return refused(why, cx);
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            return refused(NOT_READ.to_owned(), cx);
+        };
+        self.files.push(AnyFile {
+            id: next_id(),
+            name,
+            held: Held::Bytes(bytes.into()),
+            placed: self.field.is_none(),
+        });
+        cx.notify();
+    }
+
     /// The remove button of the picture `at`: the picture leaves, and its chip folds away.
     pub fn detach<T: 'static>(&mut self, at: usize, window: &mut Window, cx: &mut Context<T>) {
         if at < self.images.len() {
@@ -393,6 +530,60 @@ impl Attachments {
         }
     }
 
+    /// The remove button of the tile `tile`, or Delete on it: what it stands for leaves with its
+    /// chip.
+    pub fn detach_tile<T: 'static>(
+        &mut self,
+        tile: Tile,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) {
+        let at = match tile {
+            Tile::Picture(at) => {
+                return self.detach(at, window, cx);
+            }
+            Tile::File(at) if at < self.files.len() => at,
+            Tile::File(_) => return,
+        };
+        let gone = self.files.remove(at);
+        if let Some(field) = &self.field {
+            let chip = tokens::file_id(gone.id);
+            field.update(cx, |field, cx| field.remove(&chip, window, cx));
+        }
+        self.gone_files.push(gone);
+        cx.notify();
+    }
+
+    /// The tiles of the strip, each by its key, in the order of the chips; what has no chip yet
+    /// comes after, as it was attached.
+    fn faces(&self) -> Vec<(String, Face)> {
+        let pictures = self.images.iter().map(|a| {
+            let face = Face {
+                image: Some(a.image.clone()),
+                name: a.name.clone(),
+                bytes: a.image.bytes.len(),
+            };
+            (a.id, thumb_key(&a.image), face)
+        });
+        let files = self.files.iter().map(|file| {
+            let face = Face {
+                image: None,
+                name: file.name.clone(),
+                bytes: file.size(),
+            };
+            (file.id, format!("file-{}", file.id), face)
+        });
+        let mut faces: Vec<(u64, String, Face)> = pictures.chain(files).collect();
+        faces.sort_by_key(|(id, ..)| {
+            let place = self.order.iter().position(|chip| chip == id);
+            (place.unwrap_or(usize::MAX), *id)
+        });
+        faces
+            .into_iter()
+            .map(|(_, key, face)| (key, face))
+            .collect()
+    }
+
     /// What the user did to the chips: a picture's chip removed takes its picture away, one that
     /// came back (an undo, a paste) brings it back.
     pub fn chip_changed<T: 'static>(&mut self, event: &TokenEvent, cx: &mut Context<T>) {
@@ -402,6 +593,16 @@ impl Attachments {
                     if let Some(at) = self.texts.iter().position(|t| t.id == id) {
                         self.gone_texts.push(self.texts.remove(at));
                         cx.notify();
+                    }
+                    return;
+                }
+                if let Some(id) = tokens::file_of(id) {
+                    if let Some(at) = self.files.iter().position(|f| f.id == id) {
+                        self.gone_files.push(self.files.remove(at));
+                        cx.notify();
+                        if let Some(field) = self.field.clone() {
+                            self.follow_chips(&field, cx);
+                        }
                     }
                     return;
                 }
@@ -426,6 +627,16 @@ impl Attachments {
                     }
                     return;
                 }
+                if let Some(id) = tokens::file_of(id) {
+                    if let Some(at) = self.gone_files.iter().position(|f| f.id == id) {
+                        self.files.push(self.gone_files.remove(at));
+                        cx.notify();
+                        if let Some(field) = self.field.clone() {
+                            self.follow_chips(&field, cx);
+                        }
+                    }
+                    return;
+                }
                 let Some(id) = tokens::picture_of(id) else {
                     return;
                 };
@@ -443,11 +654,26 @@ impl Attachments {
         }
     }
 
+    /// The files the daemon keeps from a message taken back whose chips were removed: the message
+    /// sent now leaves them out, and no undo brings them back from then on.
+    pub fn forget(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.gone_files)
+            .into_iter()
+            .filter_map(|file| match file.held {
+                Held::Kept(file) => file.file_name().map(str::to_owned),
+                Held::Bytes(_) => None,
+            })
+            .collect()
+    }
+
     /// Puts in the chips of the pictures attached since the owner was drawn, at the caret. Called
     /// as the owner is drawn: it reads the field only when a picture waits, so that the owner is
     /// not drawn again for each key typed.
     pub fn place<T: 'static>(&mut self, window: &mut Window, cx: &mut Context<T>) {
-        if self.images.iter().all(|a| a.placed) && self.texts.iter().all(|t| t.placed) {
+        if self.images.iter().all(|a| a.placed)
+            && self.texts.iter().all(|t| t.placed)
+            && self.files.iter().all(|f| f.placed)
+        {
             return;
         }
         let Some(field) = self.field.clone() else {
@@ -472,19 +698,14 @@ impl Attachments {
                 continue;
             };
             attached.placed = true;
-            // Its number is its place among the chips before the caret: one put at the end needs
-            // no other renumbered, and unfolds as it is.
-            let before = {
-                let input = field.read(cx).input().read(cx);
-                let caret = input.cursor();
-                input
-                    .tokens()
-                    .iter()
-                    .filter(|span| span.range().end <= caret)
-                    .filter(|span| tokens::picture_of(span.token().id()).is_some())
-                    .count()
-            };
+            let before = chips_before(&field, |id| tokens::picture_of(id).is_some(), cx);
             let token = Token::new(tokens::picture_id(id), tokens::picture_look(before + 1));
+            field.update(cx, |field, cx| field.insert(token, window, cx).ok());
+        }
+        for file in self.files.iter_mut().filter(|f| !f.placed) {
+            file.placed = true;
+            let before = chips_before(&field, |id| tokens::file_of(id).is_some(), cx);
+            let token = file.token(before + 1);
             field.update(cx, |field, cx| field.insert(token, window, cx).ok());
         }
     }
@@ -524,6 +745,32 @@ impl Attachments {
             self.images.sort_by_key(rank);
             cx.notify();
         }
+        let order: Vec<u64> = value
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Token(token) => tokens::file_of(&token.id),
+                Piece::Text(_) => None,
+            })
+            .collect();
+        self.files.sort_by_key(|file| {
+            order
+                .iter()
+                .position(|id| *id == file.id)
+                .unwrap_or(usize::MAX)
+        });
+        let together: Vec<u64> = value
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Token(token) => {
+                    tokens::picture_of(&token.id).or_else(|| tokens::file_of(&token.id))
+                }
+                Piece::Text(_) => None,
+            })
+            .collect();
+        if self.order != together {
+            self.order = together;
+            cx.notify();
+        }
         // A chip is renumbered in place: no undo step of its own, so the person's undo still
         // reaches what they did (a removed picture comes back with its number).
         let renumbered: Vec<(SharedString, TokenLook)> = value
@@ -532,6 +779,11 @@ impl Attachments {
                 let Piece::Token(token) = piece else {
                     return None;
                 };
+                if let Some(id) = tokens::file_of(&token.id) {
+                    let at = self.files.iter().position(|f| f.id == id)?;
+                    let look = self.files[at].look(at + 1);
+                    return (look != token.look).then_some((token.id, look));
+                }
                 let at = tokens::picture_of(&token.id)
                     .and_then(|id| self.images.iter().position(|a| a.id == id))?;
                 let look = tokens::picture_look(at + 1);
@@ -565,7 +817,8 @@ impl Attachments {
 
     /// What the composer holds as a draft, to be kept by the daemon: the text with its pictures'
     /// markers, and the pictures in that order. A large pasted text is not part of it (its
-    /// marker is left out, the text it stands for is not kept).
+    /// marker is left out, the text it stands for is not kept), nor is an attached file, but one
+    /// the daemon has already.
     pub fn draft(&self, cx: &gpui_kit::App) -> (String, Vec<Picture>) {
         self.draft_with(&mut |_| None, cx)
     }
@@ -599,6 +852,7 @@ impl Attachments {
         let pieces = field.read(cx).value(cx);
         let mut marked = Vec::new();
         let mut texts = Vec::new();
+        let mut said = Vec::new();
         tokens::sent_text(&pieces, |id| {
             // A quote's chip is its marker, as its composer numbers it (#2122).
             if let Some(marker) = quote(id) {
@@ -615,6 +869,20 @@ impl Attachments {
                 }
                 texts.push(id);
                 return Some(flottille_core::pasted::marker(texts.len(), &pasted.name));
+            }
+            if let Some(id) = tokens::file_of(id) {
+                if said.contains(&id) {
+                    return None;
+                }
+                let at = self.files.iter().position(|f| f.id == id)?;
+                let file = &self.files[at];
+                let marker = match &file.held {
+                    Held::Bytes(_) if !with_pasted => return None,
+                    Held::Bytes(_) => attached::marker(at + 1, &file.name),
+                    Held::Kept(placed) => attached::placed(at + 1, &file.name, placed),
+                };
+                said.push(id);
+                return Some(marker);
             }
             let id = tokens::picture_of(id)?;
             if marked.contains(&id) {
@@ -669,6 +937,51 @@ impl Attachments {
             .collect()
     }
 
+    /// The files that go with the message [`Attachments::message`] makes, in the order of their
+    /// markers; one the daemon has already does not go again.
+    pub fn files(&self, cx: &gpui_kit::App) -> Vec<AttachedFile> {
+        let order: Vec<u64> = self
+            .field
+            .as_ref()
+            .map(|field| {
+                field
+                    .read(cx)
+                    .value(cx)
+                    .iter()
+                    .filter_map(|piece| match piece {
+                        Piece::Token(token) => tokens::file_of(&token.id),
+                        Piece::Text(_) => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut files: Vec<&AnyFile> = self.files.iter().collect();
+        files.sort_by_key(|file| {
+            order
+                .iter()
+                .position(|id| *id == file.id)
+                .unwrap_or(usize::MAX)
+        });
+        files
+            .into_iter()
+            .filter_map(|file| match &file.held {
+                Held::Bytes(bytes) => Some(AttachedFile {
+                    name: file.name.clone(),
+                    bytes: bytes.clone(),
+                }),
+                Held::Kept(_) => None,
+            })
+            .collect()
+    }
+
+    /// The files of a message that leaves the composer at once: they go with it.
+    pub fn take_files(&mut self, cx: &gpui_kit::App) -> Vec<AttachedFile> {
+        let files = self.files(cx);
+        self.files.clear();
+        self.gone_files.clear();
+        files
+    }
+
     /// The pictures a message taken back carries, with its text: each marker of the text is the
     /// chip of the picture of its number, the others go after the text. The pieces for the field.
     /// The limits of an attachment hold: an agent that takes no images gets none back, and a
@@ -678,7 +991,7 @@ impl Attachments {
         &mut self,
         text: &str,
         pictures: Vec<Picture>,
-        pasted: Vec<Pasted>,
+        (pasted, with_it): (Vec<Pasted>, Vec<AttachedFile>),
         cx: &mut Context<T>,
     ) -> Vec<Piece> {
         let mut ids = Vec::new();
@@ -731,7 +1044,7 @@ impl Attachments {
         );
         // The marker of a number is the text of that number, once.
         let mut used = Vec::new();
-        tokens::text_chips(pieces, |found| {
+        let pieces = tokens::text_chips(pieces, |found| {
             let (id, name, bytes) = kept.get(found.number.checked_sub(1)?)?;
             if found.file.is_some() || used.contains(id) {
                 return None;
@@ -741,11 +1054,38 @@ impl Attachments {
                 tokens::pasted_id(*id),
                 tokens::pasted_look(name, Some(*bytes)),
             ))
+        });
+        // An attached file is the one its marker names: in the daemon's hands already, or the
+        // next of those that come back with the message, which are in the markers' order.
+        let mut back = with_it.into_iter();
+        let files = &mut self.files;
+        tokens::file_chips(pieces, |found| {
+            if files.len() >= attached::MAX_FILES {
+                return None;
+            }
+            let held = match &found.file {
+                Some(file) => {
+                    file.file_name()
+                        .filter(|name| attached::is_file_name(name))?;
+                    Held::Kept(file.clone())
+                }
+                None => Held::Bytes(back.next()?.bytes),
+            };
+            let file = AnyFile {
+                id: next_id(),
+                name: found.name.clone(),
+                held,
+                placed: true,
+            };
+            let token = file.token(files.len() + 1);
+            files.push(file);
+            Some(token)
         })
     }
 
-    /// Paste: a clipboard that holds a picture attaches it, whatever text comes with it (a copy in
-    /// a browser gives the picture's address or its HTML as well); else the field takes it.
+    /// Paste: a clipboard that holds a picture or files attaches them, whatever text comes with
+    /// them (a copy in a browser gives the picture's address or its HTML as well); else the field
+    /// takes it.
     pub fn pasted<T: 'static>(&mut self, cx: &mut Context<T>, of: Of<T>) -> bool {
         use gpui_kit::ClipboardEntry;
         // Ctrl+Shift+V asked for this one inline, whatever it holds; the next is as any other.
@@ -753,11 +1093,13 @@ impl Attachments {
         let Some(clipboard) = cx.read_from_clipboard() else {
             return false;
         };
-        let has_image = clipboard
-            .entries()
-            .iter()
-            .any(|entry| matches!(entry, ClipboardEntry::Image(_)));
-        if clipboard.text().is_some() && !has_image {
+        // Files copied in a file manager come with their paths as text, as a picture with its own.
+        let has_file = clipboard.entries().iter().any(|entry| match entry {
+            ClipboardEntry::Image(_) => true,
+            ClipboardEntry::ExternalPaths(paths) => !paths.paths().is_empty(),
+            ClipboardEntry::String(_) => false,
+        });
+        if clipboard.text().is_some() && !has_file {
             if inline {
                 return false;
             }
@@ -791,7 +1133,7 @@ impl Attachments {
         taken
     }
 
-    /// The Attach button's click: pictures picked in the system's file chooser.
+    /// The Attach button's click: files picked in the system's file chooser.
     fn pick_files<T: 'static>(&mut self, window: &mut Window, cx: &mut Context<T>, of: Of<T>) {
         let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: true,
@@ -859,19 +1201,21 @@ impl Attachments {
         self.gone.clear();
         self.texts.clear();
         self.gone_texts.clear();
+        self.files.clear();
+        self.gone_files.clear();
     }
 
     /// The Attach button, which opens the system's file chooser.
     pub fn button<T: 'static>(cx: &mut Context<T>, of: Of<T>) -> Button {
         Button::quiet("attach", "Attach")
-            .tooltip("Attach pictures")
+            .tooltip("Attach pictures and files")
             .on_click(cx.listener(move |this, _, window, cx| {
                 of(this).pick_files(window, cx, of);
             }))
     }
 
-    /// Makes `root` take pictures: a clipboard with one attaches it, and files dropped on it
-    /// attach theirs.
+    /// Makes `root` take pictures and files: a clipboard with some attaches them, and so do files
+    /// dropped on it.
     pub fn taken_by<T: 'static, E: InteractiveElement>(
         root: E,
         cx: &mut Context<T>,
@@ -909,16 +1253,16 @@ impl Attachments {
         self.reveal = (self.reveal.0 + 1, key.to_owned());
     }
 
-    /// The strip of thumbnails above the field: one row whatever their number, scrolled sideways
+    /// The strip of tiles above the field, a picture's its thumbnail, a file's its type: one row whatever their number, scrolled sideways
     /// (#2120). A picture unfolds into it as it is attached, scrolled to, and folds away as it
     /// leaves: the gone ones stay in the listing until they have. Tab reaches each thumbnail:
-    /// Enter opens it, Delete removes it. `detach` is what the owner does when the picture `at`
-    /// is removed.
+    /// Enter opens it, Delete removes it, as it does a file. `detach` is what the owner does when
+    /// a tile is removed.
     pub fn strip<T: 'static>(
         &mut self,
         window: &mut Window,
         cx: &mut Context<T>,
-        detach: fn(&mut T, usize, &mut Window, &mut Context<T>),
+        detach: fn(&mut T, Tile, &mut Window, &mut Context<T>),
     ) -> AnyElement {
         let p = palette(cx);
         let viewer = self
@@ -927,14 +1271,8 @@ impl Attachments {
             .clone();
         let attached = self.pictures();
         let now = cx.background_executor().now();
-        self.thumbs.sync(
-            self.images
-                .iter()
-                .map(|a| (thumb_key(&a.image), (a.image.clone(), a.name.clone()))),
-            now,
-            cx.reduce_motion(),
-        );
-        let listed: Vec<(String, (Arc<gpui_kit::Image>, String), bool)> = self
+        self.thumbs.sync(self.faces(), now, cx.reduce_motion());
+        let listed: Vec<(String, Face, bool)> = self
             .thumbs
             .rows()
             .map(|row| {
@@ -1011,16 +1349,28 @@ impl Attachments {
         // The field is read when the key is pressed only: read here, each letter typed would draw
         // the composer again.
         let field = self.field.clone();
-        let mut live = 0;
+        // The place of a tile among all, for the focus, and among its kind, for what it is.
+        let (mut live, mut pictures, mut files) = (0, 0, 0);
         let thumbs: Vec<AnyElement> = listed
             .into_iter()
-            .map(|(key, (image, name), gone)| {
-                let at = live;
+            .map(|(key, face, gone)| {
+                let place = live;
+                live += usize::from(!gone);
+                let Face { image, name, bytes } = face;
+                let (count, kind, word, noun) = match &image {
+                    Some(_) => (&mut pictures, "attachment", "Image", "picture"),
+                    None => (&mut files, "attachment-file", "File", "file"),
+                };
+                let at = *count;
+                *count += usize::from(!gone);
+                let tile = match &image {
+                    Some(_) => Tile::Picture(at),
+                    None => Tile::File(at),
+                };
                 let id = match gone {
                     true => ElementId::Name(format!("attachment-leaving-{key}").into()),
-                    false => ElementId::Name(format!("attachment-{at}").into()),
+                    false => ElementId::Name(format!("{kind}-{at}").into()),
                 };
-                live += usize::from(!gone);
                 let shown = fade(
                     ElementId::Name(format!("attachment-shown-{key}").into()),
                     !gone && before.contains(&key),
@@ -1035,16 +1385,15 @@ impl Attachments {
                 let badge = self.numbers.get(&key).map(|&shown| {
                     let id = match gone {
                         true => format!("attachment-leaving-number-{key}"),
-                        false => format!("attachment-number-{at}"),
+                        false => format!("{kind}-number-{at}"),
                     };
-                    number(ElementId::Name(id.into()), &key, shown)
+                    number(ElementId::Name(id.into()), &key, word, shown)
                 });
-                let bytes = image.bytes.len();
                 let focus = self.focuses.get(&key).cloned();
                 // The focus of a thumbnail removed: the next one's, or the field's.
                 let next = stops
-                    .get(at + 1)
-                    .or_else(|| at.checked_sub(1).and_then(|before| stops.get(before)))
+                    .get(place + 1)
+                    .or_else(|| place.checked_sub(1).and_then(|before| stops.get(before)))
                     .cloned();
                 let field = field.clone();
                 let leave = move |window: &mut Window, cx: &mut App| {
@@ -1065,17 +1414,36 @@ impl Attachments {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(p.line2)
-                    .child(
-                        gpui_kit::img(image)
+                    .child(match image {
+                        Some(image) => gpui_kit::img(image)
                             .size_full()
                             .rounded(px(7.))
-                            .object_fit(gpui_kit::ObjectFit::Cover),
-                    )
+                            .object_fit(gpui_kit::ObjectFit::Cover)
+                            .into_any_element(),
+                        None => div()
+                            .size_full()
+                            .rounded(px(7.))
+                            .bg(p.card2)
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .pb(space::SM)
+                            .child(icon(glyphs::FILE).size(px(16.)).text_color(p.mute))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .line_height(px(12.))
+                                    .text_color(p.text)
+                                    .child(type_of(&name)),
+                            )
+                            .into_any_element(),
+                    })
                     .children(badge)
                     .when(!gone, |d| {
                         d.child(hoverable(
                             div()
-                                .id(ElementId::Name(format!("attachment-remove-{at}").into()))
+                                .id(ElementId::Name(format!("{kind}-remove-{at}").into()))
                                 .absolute()
                                 .top(px(-5.))
                                 .right(px(-5.))
@@ -1089,7 +1457,7 @@ impl Attachments {
                                 .justify_center()
                                 .cursor_pointer()
                                 .role(Role::Button)
-                                .aria_label("Remove the picture")
+                                .aria_label(SharedString::from(format!("Remove the {noun}")))
                                 // The field keeps the focus, as under the thumbnail's own press.
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
@@ -1099,7 +1467,7 @@ impl Attachments {
                                     cx.stop_propagation();
                                     let focused =
                                         had.as_ref().is_some_and(|had| had.is_focused(window));
-                                    detach(this, at, window, cx);
+                                    detach(this, tile, window, cx);
                                     if focused {
                                         left(window, cx);
                                     }
@@ -1123,37 +1491,47 @@ impl Attachments {
                         window,
                         cx,
                     );
-                    // A click opens it large; its border fades in on the hover.
-                    hoverable(
-                        thumb
-                            .role(Role::Button)
-                            .aria_label(SharedString::from(format!("Open image {}", at + 1)))
-                            .track_focus(&focus)
-                            .cursor_pointer()
-                            // A press opens it and leaves the focus in the field: only the keys
-                            // bring it here.
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_key_down(cx.listener(
-                                move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                                    let keys = &event.keystroke;
-                                    if matches!(keys.key.as_str(), "delete" | "backspace")
-                                        && !keys.modifiers.modified()
-                                    {
-                                        cx.stop_propagation();
-                                        detach(this, at, window, cx);
-                                        leave(window, cx);
-                                    }
-                                },
-                            ))
-                            .on_click(move |_, _, cx| {
-                                viewer
-                                    .update(cx, |viewer, cx| viewer.show(attached.clone(), at, cx));
-                            }),
-                        move |d, t| d.border_color(mix(mix(p.line2, p.mute, t), p.text, ring)),
-                    )
-                    .into_any_element()
+                    let thumb = thumb
+                        .track_focus(&focus)
+                        // The hand is a picture's: a file's tile opens nothing.
+                        .when(matches!(tile, Tile::Picture(_)), |d| d.cursor_pointer())
+                        // A press leaves the focus in the field: only the keys bring it here.
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_key_down(cx.listener(
+                            move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                                let keys = &event.keystroke;
+                                if matches!(keys.key.as_str(), "delete" | "backspace")
+                                    && !keys.modifiers.modified()
+                                {
+                                    cx.stop_propagation();
+                                    detach(this, tile, window, cx);
+                                    leave(window, cx);
+                                }
+                            },
+                        ));
+                    match tile {
+                        // A click opens it large; its border fades in on the hover.
+                        Tile::Picture(at) => hoverable(
+                            thumb
+                                .role(Role::Button)
+                                .aria_label(SharedString::from(format!("Open image {}", at + 1)))
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    viewer.update(cx, |viewer, cx| {
+                                        viewer.show(attached.clone(), at, cx)
+                                    });
+                                }),
+                            move |d, t| d.border_color(mix(mix(p.line2, p.mute, t), p.text, ring)),
+                        )
+                        .into_any_element(),
+                        // Nothing to open: the user has the file.
+                        Tile::File(at) => thumb
+                            .role(Role::Group)
+                            .aria_label(SharedString::from(format!("File {}, {name}", at + 1)))
+                            .border_color(mix(p.line2, p.text, ring))
+                            .test_support()
+                            .into_any_element(),
+                    }
                 } else {
                     thumb.test_support().into_any_element()
                 };
@@ -1163,7 +1541,7 @@ impl Attachments {
                     .id(ElementId::Name(
                         match gone {
                             true => format!("attachment-leaving-tile-{key}"),
-                            false => format!("attachment-tile-{at}"),
+                            false => format!("{kind}-tile-{at}"),
                         }
                         .into(),
                     ))
@@ -1224,7 +1602,7 @@ impl Attachments {
         div()
             .child(presence(
                 "attachments",
-                !self.images.is_empty() || !self.places.is_empty(),
+                !self.images.is_empty() || !self.files.is_empty() || !self.places.is_empty(),
                 div().px(space::SM).pb(space::SM).child(strip),
             ))
             .child(viewer)

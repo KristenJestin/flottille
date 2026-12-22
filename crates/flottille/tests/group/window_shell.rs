@@ -27,6 +27,8 @@ mod window_another_build;
 mod window_any_machine;
 #[path = "../window_appearance.rs"]
 mod window_appearance;
+#[path = "../window_attached_files.rs"]
+mod window_attached_files;
 #[path = "../window_blocked.rs"]
 mod window_blocked;
 #[path = "../window_bot_dialogs.rs"]

@@ -24,6 +24,8 @@ pub const TICKET: Icon = Icon::Lucide("ticket");
 pub const PICTURE: Icon = Icon::Lucide("image");
 /// A large pasted text of a message, attached as a file: its chip in the text.
 pub const TEXT_FILE: Icon = Icon::Lucide("file-text");
+/// Any other file attached to a message: its chip in the text.
+pub const FILE: Icon = Icon::Lucide("file");
 pub const MILESTONE: Icon = Icon::Lucide("milestone");
 /// Someone else: what a session blocked by a person waits on.
 pub const PERSON: Icon = Icon::Lucide("user-round");

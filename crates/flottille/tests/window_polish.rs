@@ -539,16 +539,15 @@ fn an_image_dropped_from_a_file_works_like_a_pasted_one(cx: &mut TestAppContext)
     assert_eq!(attachments(&reply, cx), 1);
     cx.update(|window, _| assert!(window.try_find("attachment-0").is_some()));
 
-    // Not an image: said, and nothing is attached.
-    let text = user.path("notes.txt");
-    std::fs::write(&text, "not a picture").unwrap();
+    // An image that is not what it takes to read: said, and nothing is attached.
+    let text = user.path("missing.png");
     reply.update_in(cx, |reply, _, cx| reply.attach_file(&text, cx));
     frames(cx);
     assert_eq!(attachments(&reply, cx), 1);
     assert!(
         toasts(&shell, cx)
             .iter()
-            .any(|(_, why)| why.contains("png, jpeg, gif and webp"))
+            .any(|(_, why)| why.contains("could not be read"))
     );
 }
 

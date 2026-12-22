@@ -261,8 +261,11 @@ data class Ask(
     val at: Long = 0,
 )
 
-/** A picture of a message: its type, its bytes and the name shown for it. */
-class Picture(val mime: String, val bytes: ByteArray, val name: String = "")
+/**
+ * A picture of a message: its type, its bytes and the name shown for it. Any other file the user
+ * attached is one with [file] (#2132): the machine writes it where the agent reads it.
+ */
+class Picture(val mime: String, val bytes: ByteArray, val name: String = "", val file: Boolean = false)
 
 /**
  * A passage of the conversation the user quoted to answer it, and their [answer] (empty: the quote

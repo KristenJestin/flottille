@@ -9,9 +9,11 @@
 //! refused, the details not changed) and its connection is dropped.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use flottille_core::protocol::attached::older;
 use serde_json::{Value, json};
 
 use crate::arrange::{self, Arrangement, Change};
@@ -81,6 +83,28 @@ impl Pasted {
     }
 }
 
+/// A file attached to a message that is neither a picture nor a pasted text, with its name: the
+/// daemon writes it in the agent's folder and the message says where (#2132).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AttachedFile {
+    pub name: String,
+    pub bytes: Arc<[u8]>,
+}
+
+impl std::fmt::Debug for AttachedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "AttachedFile({} bytes)", self.bytes.len())
+    }
+}
+
+impl AttachedFile {
+    fn to_json(&self) -> Value {
+        use base64::Engine as _;
+        json!({"name": self.name,
+            "data": base64::engine::general_purpose::STANDARD.encode(&self.bytes)})
+    }
+}
+
 /// Where the user ran a task from: the answer goes back there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunFrom {
@@ -140,6 +164,8 @@ pub enum Command {
         images: Vec<Picture>,
         /// The large pasted texts that go with it, as files.
         texts: Vec<Pasted>,
+        /// The other files attached to it.
+        files: Vec<AttachedFile>,
         /// The mode the user chose for this session (`ask`, `auto` or `full`); none when they
         /// chose nothing, so that the daemon applies the machine's default.
         mode: Option<String>,
@@ -733,6 +759,8 @@ pub enum Command {
         images: Vec<Picture>,
         /// The large pasted texts that go with it, as files.
         texts: Vec<Pasted>,
+        /// The other files attached to it.
+        files: Vec<AttachedFile>,
         /// The composer's Compact before sending, while it shows: the agent's cache expired.
         compact: Option<bool>,
         /// It is a bot's: written with `bot.send` (`docs/bots.md`).
@@ -749,6 +777,11 @@ pub enum Command {
         session: String,
         seq: u64,
         answers: Vec<flottille_core::question::Answer>,
+    },
+    /// Deletes a file of a message taken back, which the user left out of the next.
+    ForgetFile {
+        session: String,
+        name: String,
     },
     /// Takes back a message that waits for the session's root (`edit`: to change it and send it
     /// again). The daemon refuses one the root read first.
@@ -1730,6 +1763,8 @@ pub enum Outcome {
         seq: u64,
         refused: Option<String>,
     },
+    /// A file left out of a message was deleted, or not: nothing shows it.
+    FileForgotten,
     /// A waiting message was taken back, with its text and pictures, or the daemon refused with
     /// why ("already read by the agent").
     Unqueued {
@@ -3061,7 +3096,7 @@ fn run_status(
     })
 }
 
-/// `method` with `words` and the pictures and pasted texts `files`, as [`ask_alone`] asks it;
+/// `method` with `words` and the pictures, pasted texts and other files it carries, as [`ask_alone`] asks it;
 /// when, signed for another machine, it would not fit one frame of the link, its files go first in
 /// chunks (`agent.upload`) and the message names their upload (`docs/remote.md`, "Pictures sent
 /// to another machine"). A chunk refused is the message's refusal: it says which picture and why.
@@ -3070,9 +3105,15 @@ fn ask_with_files(
     connect: &Connect,
     method: &str,
     mut words: Value,
-    (images, texts): (&[Picture], &[Pasted]),
+    (images, texts, attached): (&[Picture], &[Pasted], &[AttachedFile]),
     bound: Duration,
 ) -> Result<Result<Value, String>, String> {
+    // Refused by a machine from before files could be attached, it says so, not what its parser
+    // said.
+    let said = |answer: Result<Result<Value, String>, String>| match answer {
+        Ok(Err(why)) if !attached.is_empty() => Ok(Err(older(&why).map_or(why, str::to_owned))),
+        answer => answer,
+    };
     let files: Vec<flottille_link::Attached> = images
         .iter()
         .map(|picture| flottille_link::Attached::Picture {
@@ -3084,13 +3125,20 @@ fn ask_with_files(
                 .iter()
                 .map(|pasted| flottille_link::Attached::Text(&pasted.text)),
         )
+        .chain(attached.iter().map(|file| flottille_link::Attached::File {
+            name: &file.name,
+            bytes: &file.bytes,
+        }))
         .collect();
     if files.is_empty() || flottille_link::fits_with(method, &words, &files) {
         words["images"] = images.iter().map(Picture::to_json).collect();
         if !texts.is_empty() {
             words["texts"] = texts.iter().map(Pasted::to_json).collect();
         }
-        return ask_alone(connect, method, words, bound);
+        if !attached.is_empty() {
+            words["files"] = attached.iter().map(AttachedFile::to_json).collect();
+        }
+        return said(ask_alone(connect, method, words, bound));
     }
     // The words still travel in one frame: when they cannot, nothing is sent.
     if !flottille_link::fits(method, &words) {
@@ -3103,11 +3151,11 @@ fn ask_with_files(
     for chunk in flottille_link::upload_chunks(&upload, &files) {
         match conn.ask_within("agent.upload", chunk, bound) {
             Ok(Ok(_)) => {}
-            refused => return refused,
+            refused => return said(refused),
         }
     }
     words["upload"] = json!(upload);
-    conn.ask_within(method, words, bound)
+    said(conn.ask_within(method, words, bound))
 }
 
 /// What the user does to a command, and what the daemon answered.
@@ -3185,6 +3233,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             message,
             images,
             texts,
+            files,
             mode,
             stand_in,
         } => {
@@ -3202,7 +3251,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     &message,
                     mode.as_deref(),
                 ),
-                (&images, &texts),
+                (&images, &texts, &files),
                 bounds.quick,
             ) {
                 Ok(Ok(started)) => started_outcome(&project, &message, &started, stand_in),
@@ -4663,6 +4712,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             message,
             images,
             texts,
+            files,
             compact,
             to_bot,
             quotes,
@@ -4685,20 +4735,35 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 }
                 (false, false) => params["quotes"] = json!(quotes),
             }
-            let answer =
-                match ask_with_files(connect, method, params, (&images, &texts), bounds.quick) {
-                    Ok(Ok(taken)) => Ok(crate::session::Accepted {
-                        delivery: taken["delivery"].as_str().unwrap_or(&delivery).to_owned(),
-                        after: taken["after"].as_u64().unwrap_or_default(),
-                        waits: taken["waits"].as_str().map(str::to_owned),
-                    }),
-                    Ok(Err(why)) | Err(why) => Err(why),
-                };
+            let answer = match ask_with_files(
+                connect,
+                method,
+                params,
+                (&images, &texts, &files),
+                bounds.quick,
+            ) {
+                Ok(Ok(taken)) => Ok(crate::session::Accepted {
+                    delivery: taken["delivery"].as_str().unwrap_or(&delivery).to_owned(),
+                    after: taken["after"].as_u64().unwrap_or_default(),
+                    waits: taken["waits"].as_str().map(str::to_owned),
+                }),
+                Ok(Err(why)) | Err(why) => Err(why),
+            };
             Outcome::Replied {
                 session,
                 key,
                 answer,
             }
+        }
+        Command::ForgetFile { session, name } => {
+            // One that stays is seen by nobody: it goes with the session.
+            let _ = ask_alone(
+                connect,
+                "agent.forget_file",
+                json!({"agent": session, "name": name}),
+                bounds.quick,
+            );
+            Outcome::FileForgotten
         }
         Command::Unqueue {
             session,
@@ -5618,6 +5683,7 @@ mod tests {
             message: "Fix the timeout".into(),
             images: Vec::new(),
             texts: Vec::new(),
+            files: Vec::new(),
             mode: None,
             stand_in: None,
         }
@@ -5724,10 +5790,54 @@ mod tests {
             message: "look".into(),
             images,
             texts: Vec::new(),
+            files: Vec::new(),
             compact: None,
             to_bot: false,
             quotes: Vec::new(),
             delivery: "user-0a".into(),
+        }
+    }
+
+    /// #2132: a machine from before files could be attached is said older, not in its parser's
+    /// words, whether its message or its first chunk is what it does not know.
+    #[test]
+    fn a_file_sent_to_an_older_machine_says_to_update_it() {
+        for size in [10, 2 * 1024 * 1024] {
+            let connect: Connect = Arc::new(|| {
+                let (window, daemon) = UnixStream::pair()?;
+                std::thread::spawn(move || {
+                    let mut writer = daemon.try_clone().unwrap();
+                    for line in BufReader::new(daemon).lines() {
+                        let Ok(line) = line else { return };
+                        let request: Value = serde_json::from_str(&line).unwrap();
+                        let why = match request["method"].as_str().unwrap() {
+                            "agent.upload" => "unknown variant `file`, expected `image` or `text`",
+                            _ => "unknown field `files`, expected one of `agent`, `message`",
+                        };
+                        let answer = json!({"id": request["id"],
+                            "error": {"code": "invalid-params", "message": why}});
+                        writeln!(writer, "{answer}").unwrap();
+                    }
+                });
+                Ok(window)
+            });
+            let mut command = reply_with(Vec::new());
+            if let Command::Reply { files, .. } = &mut command {
+                files.push(AttachedFile {
+                    name: "a.csv".into(),
+                    bytes: vec![1; size].into(),
+                });
+            }
+            let (sender, mut updates) = unbounded();
+            Actions::spawn(connect, sender).send(command);
+            let Some(Outcome::Replied { answer, .. }) = next(&mut updates, Duration::from_secs(10))
+            else {
+                panic!("no answer");
+            };
+            assert_eq!(
+                answer.unwrap_err(),
+                "that machine runs an older Flottille: update it to send files to its sessions"
+            );
         }
     }
 

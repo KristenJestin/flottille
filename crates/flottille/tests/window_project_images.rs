@@ -247,30 +247,39 @@ fn an_image_pasted_on_the_project_page_shows_its_thumbnail(cx: &mut TestAppConte
     );
 }
 
+/// #2132: any other file is attached too, and goes with the first message.
 #[gpui_kit::test]
-fn a_file_that_is_no_image_is_refused_on_the_project_page(cx: &mut TestAppContext) {
+fn a_file_that_is_no_image_goes_with_the_first_message(cx: &mut TestAppContext) {
     let user = user();
     let (shell, composer, cx) = open_atlas(&user, cx);
     let text = user.path("notes.txt");
     std::fs::write(&text, "not a picture").unwrap();
 
-    type_task("keep this text", cx);
+    type_task("read this ", cx);
     composer.update_in(cx, |composer, _, cx| composer.attach_file(&text, cx));
     frames(cx);
 
-    assert!(attached(&composer, cx).is_empty(), "nothing is attached");
-    assert_eq!(
-        toasts(&shell, cx),
-        [(
-            "The picture was not attached".to_owned(),
-            "Flottille takes png, jpeg, gif and webp images.".to_owned()
-        )]
-    );
+    assert!(attached(&composer, cx).is_empty(), "it is no picture");
+    assert!(toasts(&shell, cx).is_empty(), "nothing is refused");
     assert_eq!(
         composer.read_with(cx, |c, cx| c.field().read(cx).value().to_string()),
-        "keep this text"
+        "read this File 1"
     );
     settle(cx);
+    cx.update(|window, cx| window.click("send", cx));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while user.received_requests("session/prompt").is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the agent never got its first message"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let prompt = user.received_requests("session/prompt")[0]["params"]["prompt"].to_string();
+    assert!(
+        prompt.contains("read this [File 1: notes.txt · 13 bytes · read it at "),
+        "{prompt}"
+    );
 }
 
 #[gpui_kit::test]

@@ -21,6 +21,7 @@ use flottille_link::{
     Action, Ask, Change, Device, DeviceKey, Endpoint, Link, MachineKey, Message, Notice,
     NoticeKind, PeerState, PublicKey, Pushed, Request, Role, Session, Tls,
 };
+use flottille_protocol::attached;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -73,6 +74,14 @@ pub struct Event {
 pub struct Picture {
     /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
     pub mime: String,
+    pub data: Vec<u8>,
+}
+
+/// Any other file the user attached to a message (#2132): the name it has on the phone and its
+/// bytes.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AttachedFile {
+    pub name: String,
     pub data: Vec<u8>,
 }
 
@@ -552,33 +561,35 @@ impl Core {
 
     /// A message of the user to the session `agent` of `machine`, with pictures and the passages
     /// it quotes, in the order they were added. The window's limits on pictures hold here before
-    /// anything is sent: 20 pictures, 5 MiB each, png, jpeg, gif or webp; the machine judges the
-    /// quotes, as it does the window's.
+    /// anything is sent: 20 pictures, 5 MiB each, png, jpeg, gif or webp; and those on `files`,
+    /// 20, 20 MiB each and 50 MiB together. The machine judges the quotes, as it does the window's.
     pub async fn send(
         &self,
         machine: String,
         agent: String,
         text: String,
         pictures: Vec<Picture>,
+        files: Vec<AttachedFile>,
         quotes: Vec<Quote>,
     ) -> Result<(), MobileError> {
         let words = json!({"agent": agent, "message": text});
-        self.message(machine, "agent.send", words, pictures, quotes)
+        self.message(machine, "agent.send", words, (pictures, files), quotes)
             .await
     }
 
     /// A message of the user to the bot `bot` of `machine` (`bot.send`), as [`Core::send`] sends
-    /// one to a session: the same pictures, quotes and limits.
+    /// one to a session: the same pictures, files, quotes and limits.
     pub async fn send_bot(
         &self,
         machine: String,
         bot: String,
         text: String,
         pictures: Vec<Picture>,
+        files: Vec<AttachedFile>,
         quotes: Vec<Quote>,
     ) -> Result<(), MobileError> {
         let words = json!({"bot": bot, "message": text});
-        self.message(machine, "bot.send", words, pictures, quotes)
+        self.message(machine, "bot.send", words, (pictures, files), quotes)
             .await
     }
 
@@ -604,13 +615,14 @@ impl Core {
 }
 
 impl Core {
-    /// `words`, the message to send by `method`, with its pictures and quotes, checked first.
+    /// `words`, the message to send by `method`, with its pictures, files and quotes, checked
+    /// first.
     async fn message(
         &self,
         machine: String,
         method: &'static str,
         mut words: Value,
-        pictures: Vec<Picture>,
+        (pictures, files): (Vec<Picture>, Vec<AttachedFile>),
         quotes: Vec<Quote>,
     ) -> Result<(), MobileError> {
         let text = words["message"].as_str().unwrap_or_default().to_owned();
@@ -633,7 +645,31 @@ impl Core {
                 return Err(MobileError::new("a picture is empty"));
             }
         }
-        if text.trim().is_empty() && pictures.is_empty() && quotes.is_empty() {
+        if files.len() > attached::MAX_FILES {
+            return Err(MobileError::new(format!(
+                "a message carries {} files at most",
+                attached::MAX_FILES
+            )));
+        }
+        const MIB: usize = 1024 * 1024;
+        for file in &files {
+            if file.data.len() > attached::MAX_FILE_BYTES {
+                return Err(MobileError::new(format!(
+                    "a file is {} MiB at most",
+                    attached::MAX_FILE_BYTES / MIB
+                )));
+            }
+            if file.data.is_empty() {
+                return Err(MobileError::new("a file is empty"));
+            }
+        }
+        if files.iter().map(|file| file.data.len()).sum::<usize>() > attached::MAX_TOTAL_BYTES {
+            return Err(MobileError::new(format!(
+                "the files of a message are {} MiB at most, together",
+                attached::MAX_TOTAL_BYTES / MIB
+            )));
+        }
+        if text.trim().is_empty() && pictures.is_empty() && files.is_empty() && quotes.is_empty() {
             return Err(MobileError::new("the message is empty"));
         }
         if !quotes.is_empty() {
@@ -652,7 +688,11 @@ impl Core {
         }
         let inner = self.inner.clone();
         self.inner
-            .on(async move { inner.send_message(&machine, method, words, &pictures).await })
+            .on(async move {
+                inner
+                    .send_message(&machine, method, words, &pictures, &files)
+                    .await
+            })
             .await
     }
 }
@@ -1182,8 +1222,8 @@ impl Inner {
             .map_err(|error| MobileError::new(error.to_string()))
     }
 
-    /// The message `words` to `machine` with its `pictures`: inline when, signed, it fits one frame
-    /// of the link, else the pictures sent first in chunks, each a signed request of its own, then
+    /// The message `words` to `machine` with its `pictures` and `attached` files: inline when,
+    /// signed, it fits one frame of the link, else the files sent first in chunks, each a signed request of its own, then
     /// the message naming their upload (`docs/remote.md`, "Pictures sent to another machine"). It
     /// is judged from the pictures' sizes, and one is encoded only as it goes: a phone never holds
     /// 20 large pictures encoded at once. What the runner refuses says which picture and why.
@@ -1191,8 +1231,31 @@ impl Inner {
         &self,
         machine: &str,
         method: &str,
+        words: Value,
+        pictures: &[Picture],
+        files: &[AttachedFile],
+    ) -> Result<(), MobileError> {
+        let sent = self
+            .send_with(machine, method, words, pictures, files)
+            .await;
+        // Refused by a machine from before files could be attached, it says so, not what its
+        // parser said.
+        match sent {
+            Err(why) if !files.is_empty() => {
+                Err(attached::older(&why.to_string()).map_or(why, MobileError::new))
+            }
+            sent => sent,
+        }
+    }
+
+    /// [`Inner::send_message`], what it refuses as the machine said it.
+    async fn send_with(
+        &self,
+        machine: &str,
+        method: &str,
         mut words: Value,
         pictures: &[Picture],
+        attached: &[AttachedFile],
     ) -> Result<(), MobileError> {
         let files: Vec<flottille_link::Attached> = pictures
             .iter()
@@ -1200,10 +1263,23 @@ impl Inner {
                 mime: &picture.mime,
                 bytes: &picture.data,
             })
+            .chain(attached.iter().map(|file| flottille_link::Attached::File {
+                name: &file.name,
+                bytes: &file.data,
+            }))
             .collect();
         if files.is_empty() || flottille_link::fits_with(method, &words, &files) {
-            if !files.is_empty() {
-                use base64::Engine;
+            use base64::Engine;
+            if !attached.is_empty() {
+                words["files"] = attached
+                    .iter()
+                    .map(|file| {
+                        json!({"name": file.name,
+                            "data": base64::engine::general_purpose::STANDARD.encode(&file.data)})
+                    })
+                    .collect();
+            }
+            if !pictures.is_empty() {
                 words["images"] = pictures
                     .iter()
                     .map(|picture| {

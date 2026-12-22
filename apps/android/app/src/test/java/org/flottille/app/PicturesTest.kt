@@ -128,6 +128,36 @@ class PicturesTest {
     }
 
     @Test
+    fun a_file_picked_is_read_whole_with_its_name_and_a_picture_among_them_is_one() {
+        val reader = object : PictureReader {
+            override fun type(uri: Uri) = if (uri == uri(1)) "image/png" else "application/pdf"
+
+            override fun open(uri: Uri): InputStream? = of(1_000)()
+
+            override fun name(uri: Uri) = if (uri == uri(1)) "shot.png" else "ter\u202Ems.pdf"
+        }
+        val read = readFiles(listOf(uri(1), uri(2)), reader)
+        assertNull(read.refused)
+        assertEquals(listOf("shot.png", "terms.pdf"), read.pictures.map { it.name })
+        assertEquals(listOf(false, true), read.pictures.map { it.file })
+        assertEquals(1_000, read.pictures[1].bytes.size)
+    }
+
+    @Test
+    fun a_file_over_the_cap_is_never_held_nor_cut_short() {
+        val big = Endless(200L * 1024 * 1024)
+        val over = readFiles(listOf(uri(1), uri(2)), Reader(mapOf(uri(1) to { big }, uri(2) to { throw SecurityException("no grant") })))
+        assertTrue(over.pictures.isEmpty())
+        assertTrue(over.refused!!.contains("20 MiB"))
+        assertTrue(over.refused!!.contains("1 file could not be read"))
+        assertTrue("read ${big.read}", big.read <= FileLimits.BYTES + 64 * 1024 + 1)
+        // Together too: the third of three files of the cap is left out.
+        val many = readFiles((1..3).map(::uri), Reader((1..3).associate { uri(it) to of(FileLimits.BYTES) }))
+        assertEquals(2, many.pictures.size)
+        assertTrue(many.refused!!.contains("50 MiB"))
+    }
+
+    @Test
     fun a_camera_shot_is_deleted_whatever_comes_of_it() {
         val file = folder.newFile("photo-1.jpg").apply { writeBytes(ByteArray(10) { 1 }) }
         val picture = readShot(file)
