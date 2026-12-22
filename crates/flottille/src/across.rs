@@ -1424,6 +1424,14 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
             return;
         };
         for mut outgoing in kept {
+            // Its bot was removed, or set apart, since it wrote it.
+            if let Some(said) = bot_s(&outgoing)
+                && crate::bot_talk::silenced(daemon, &said.writer)
+            {
+                forget(daemon, &outgoing.id);
+                crate::bot_talk::settled(daemon, said, false);
+                continue;
+            }
             if outgoing.back {
                 let came = crate::travel::send_back(daemon, &outgoing.launch).await;
                 if came.is_err() && remote.link_to(&name).is_err() {
@@ -1463,8 +1471,12 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                 }
                 Ok(answer) => {
                     forget(daemon, &outgoing.id);
-                    if between_bots(&outgoing) && !bot_took(&answer) {
-                        tell_unsent(daemon, &name, &outgoing, &bots_older(&name));
+                    if let Some(said) = bot_s(&outgoing) {
+                        let taken = bot_took(&answer);
+                        if !taken {
+                            tell_unsent(daemon, &name, &outgoing, &bots_older(&name));
+                        }
+                        crate::bot_talk::settled(daemon, said, taken);
                     }
                 }
                 // Never taken there, whatever the times it is sent: dropped, and said.
@@ -1479,7 +1491,8 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     }
                     tell_unsent(daemon, &name, &outgoing, &reason);
                     // The bot that wrote it is told: nothing of it needs the user.
-                    if between_bots(&outgoing) {
+                    if let Some(said) = bot_s(&outgoing) {
+                        crate::bot_talk::settled(daemon, said, false);
                         continue;
                     }
                     let _ = daemon.emit(
@@ -1627,7 +1640,7 @@ fn session_title(daemon: &Daemon, machine: &str, agent: &str) -> Option<String> 
 }
 
 /// Drops what waited for its machine for 30 days, each with an entry in the inbox.
-pub(crate) fn drop_old(daemon: &Daemon) {
+pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
     let before = now_ms().saturating_sub(KEPT_FOR.as_millis() as u64);
     // The callers of other machines stood in for here: those of a machine that left the members,
     // and those idle as long as a message is kept, with what they were let do.
@@ -1654,6 +1667,13 @@ pub(crate) fn drop_old(daemon: &Daemon) {
             "flottille daemon: a message kept 30 days for {} is dropped",
             outgoing.name
         );
+        // A bot's message is told to the bot that wrote it.
+        if let Some(said) = bot_s(outgoing) {
+            let why = format!("{} did not link to this machine for 30 days", outgoing.name);
+            tell_unsent(daemon, &outgoing.name, outgoing, &why);
+            crate::bot_talk::settled(daemon, said, false);
+            continue;
+        }
         let _ = daemon.emit(
             "remote.delivery_dropped",
             dropped(daemon, outgoing, None, None),
@@ -1674,7 +1694,6 @@ pub(crate) fn dropped_text(data: &Value) -> String {
         kind => {
             let what = match kind {
                 "" => "A message".to_owned(),
-                crate::bot_talk::SEND => "A bot's message".to_owned(),
                 kind => format!("A {kind}"),
             };
             format!("{what} for agent {agent}")
@@ -2615,8 +2634,9 @@ async fn taken_here(
 /// What became of a bot's message to a bot of another machine.
 pub(crate) enum Written {
     Taken,
-    /// That machine is off, or cannot take it now: kept, and sent once it is back.
-    Kept,
+    /// That machine is off, or cannot take it now: kept, and sent once it is back; how many of
+    /// that writer wait for that bot.
+    Kept(usize),
     Refused(String),
     Failed(String),
 }
@@ -2647,7 +2667,7 @@ pub(crate) async fn write_to_bot(
     );
     let message = MachineMessage::Call(Box::new(call));
     let kept = || match keep(daemon, machine, "", name, id, &message, false, false) {
-        Ok(()) => Written::Kept,
+        Ok(()) => Written::Kept(waiting_for_bot(daemon, &said.writer, bot)),
         Err(why) => Written::Failed(format!("the message was not kept for {name}: {why}")),
     };
     // What was kept for that machine before goes first.
@@ -2679,9 +2699,44 @@ fn bots_older(name: &str) -> String {
     format!("{name} needs updating before its bots take a message of another bot: tell the user")
 }
 
-/// Whether what is kept is a bot's message to a bot.
-fn between_bots(outgoing: &Outgoing) -> bool {
-    outgoing.message["call"]["tool"] == crate::bot_talk::SEND
+/// The call that carries a bot's message to a bot, and the message, when `outgoing` is one.
+fn bot_s_call(outgoing: &Outgoing) -> Option<(Call, crate::bot_talk::Said)> {
+    match serde_json::from_value(outgoing.message.clone()).ok()? {
+        MachineMessage::Call(call) if call.tool == crate::bot_talk::SEND => {
+            let said = serde_json::from_str(&call.arguments).ok()?;
+            Some((*call, said))
+        }
+        _ => None,
+    }
+}
+
+fn bot_s(outgoing: &Outgoing) -> Option<crate::bot_talk::Said> {
+    bot_s_call(outgoing).map(|(_, said)| said)
+}
+
+/// How many messages of the bot `writer` wait for the machine of the bot `bot`.
+pub(crate) fn waiting_for_bot(daemon: &Daemon, writer: &str, bot: &str) -> usize {
+    daemon
+        .read(|store| store.outgoing(None))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(bot_s_call)
+        .filter(|(call, _)| call.caller == writer && call.agent == bot)
+        .count()
+}
+
+/// The bot `writer` is removed or set apart: what it wrote that waits for another machine never
+/// leaves.
+pub(crate) fn withhold_bot_s(daemon: &Arc<Daemon>, writer: &str) {
+    for outgoing in daemon
+        .read(|store| store.outgoing(None))
+        .unwrap_or_default()
+    {
+        if let Some(said) = bot_s(&outgoing).filter(|said| said.writer == writer) {
+            forget(daemon, &outgoing.id);
+            crate::bot_talk::settled(daemon, said, false);
+        }
+    }
 }
 
 /// A bot of the machine of `from` wrote to the bot `call.agent` of this one: given to it by the
@@ -2709,9 +2764,10 @@ async fn written_to_bot(
     let runner = members
         .by_machine(from)
         .is_some_and(|member| member.role == flottille_link::Role::Runner);
-    if !runner || call.bot.is_none() {
+    let Some(scope) = call.bot.as_ref().filter(|_| runner) else {
         return Err("only a bot of a runner writes to a bot".to_owned().into());
-    }
+    };
+    scope.check()?;
     let mut said: crate::bot_talk::Said = serde_json::from_str(&call.arguments)
         .map_err(|_| "this is no message between two bots".to_owned())?;
     said.check(&call.caller, &call.agent)?;
@@ -2729,7 +2785,13 @@ async fn written_to_bot(
         said.text = masked_for(daemon, &record, &said.text, false);
     }
     use crate::bot_talk::NotTaken;
-    match crate::bot_talk::receive(daemon, &to, &call.caller, Some(&name), &said) {
+    let writer = crate::bot_talk::Writer {
+        id: call.caller.clone(),
+        machine: Some(name),
+        scope: crate::bots::scope_carried(scope),
+        mode: crate::launches::mode_taken(&call.mode, flottille_link::Role::Runner),
+    };
+    match crate::bot_talk::receive(daemon, &to, &writer, &said) {
         Ok(()) => Ok(json!({"taken": true})),
         Err(NotTaken::Refused(why)) => Err(Refused::Never(why)),
         Err(NotTaken::Failed(why)) => Err(Refused::Now(why)),

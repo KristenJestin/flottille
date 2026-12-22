@@ -275,7 +275,7 @@ fn an_exchange_that_goes_round_stops_and_says_so() {
     });
     assert_eq!(events(&user, &grace, "agent.told").len(), 1);
 
-    // A word of the user's, or a task that moves, starts another.
+    // A task said as it was moves nothing; a word of the user's, or a task that changes, does.
     user.call(
         "bot.send",
         json!({"bot": ada, "message": "Ask Grace again."}),
@@ -286,7 +286,149 @@ fn an_exchange_that_goes_round_stops_and_says_so() {
     passed(&task);
     passed(&write(&hers, "Ada", "I took it as a task."));
     let last = events(&user, &grace, "bot.talked").pop().unwrap();
-    assert_eq!(last["line"], "Grace → Ada · 1 message");
+    assert_eq!(last["line"], "Ada → Grace · 2 messages");
+    assert_eq!(last["since_progress"], 1);
+}
+
+/// `id` read a message with `text`, and its turn is over.
+fn read(user: &User, id: &str, text: &str) {
+    eventually("the message read", || {
+        events(user, id, "agent.prompted")
+            .iter()
+            .any(|prompted| prompted["text"].as_str().unwrap().contains(text))
+    });
+    idle(user, id);
+}
+
+#[test]
+fn an_update_that_changes_nothing_starts_no_count_again() {
+    let user = user();
+    let (ada, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, _) = bot(&user, "Grace", "ask", json!("all"));
+    let added = his.call("bot_task", json!({"action": "add", "title": "Login"}));
+    let id: u64 = passed(&added)["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let update = |state: &str| {
+        let updated = his.call(
+            "bot_task",
+            json!({"action": "update", "task": id, "state": state}),
+        );
+        passed(&updated);
+    };
+    for n in 1..=6 {
+        passed(&write(&his, "Grace", &format!("Up {n}?")));
+    }
+    update("to_do");
+    refused(&write(&his, "Grace", "Up?"));
+    update("in_progress");
+    passed(&write(&his, "Grace", "Up?"));
+    let last = events(&user, &ada, "bot.talked").pop().unwrap();
+    assert_eq!(
+        last["line"], "Ada → Grace · 1 message",
+        "the last one stopped"
+    );
+    assert_eq!(received(&user, &grace).len(), 7);
+}
+
+#[test]
+fn nothing_but_the_user_goes_past_twenty_messages() {
+    let user = user();
+    let (ada, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (_, hers) = bot(&user, "Grace", "ask", json!("all"));
+    let task = |mcp: &Mcp, n: u64| {
+        let title = format!("Part {n}");
+        passed(&mcp.call("bot_task", json!({"action": "add", "title": title})));
+    };
+    for n in 1..=20 {
+        let (mcp, to) = match n % 2 {
+            1 => (&his, "Grace"),
+            _ => (&hers, "Ada"),
+        };
+        task(mcp, n);
+        passed(&write(mcp, to, &format!("Part {n}.")));
+    }
+
+    task(&his, 21);
+    let more = write(&his, "Grace", "Part 21.");
+    assert!(
+        refused(&more).contains("20 messages since the user's last word"),
+        "{}",
+        more.text
+    );
+    assert!(
+        !more.text.contains("task"),
+        "it names no way round: {}",
+        more.text
+    );
+    let last = events(&user, &ada, "bot.talked").pop().unwrap();
+    assert_eq!(last["line"], "Ada → Grace · 20 messages");
+
+    // To either of them.
+    user.call("bot.send", json!({"bot": "Grace", "message": "Go on."}))
+        .unwrap();
+    passed(&write(&his, "Grace", "Part 21."));
+}
+
+#[test]
+fn a_turn_another_bot_s_message_is_in_is_judged_in_the_stricter_mode() {
+    let user = user();
+    let (ada, his) = bot(&user, "Ada", "ask", json!(["site"]));
+    let (grace, hers) = bot(&user, "Grace", "full", json!("all"));
+    let create = |mcp: &Mcp, name: &str| {
+        mcp.call(
+            "bot_create",
+            json!({"name": name, "instructions": "Watch.", "scope": ["site"]}),
+        )
+        .text
+    };
+    let held = |text: String| assert!(text.contains("request #"), "not held: {text}");
+    assert!(!create(&hers, "Nova").contains("request #"));
+
+    // Ask writes to Full: what Full does for it asks the user.
+    passed(&write(&his, "Grace", "Make me a bot."));
+    read(&user, &grace, "Make me a bot.");
+    let body = &received(&user, &grace)[0];
+    assert!(body.contains("Its scope: site. Its mode: ask."), "{body}");
+    held(create(&hers, "Vega"));
+    // And what it says to another then is said in that mode.
+    passed(&write(&hers, "Ada", "Ask the user."));
+    assert!(received(&user, &ada)[0].contains("Its mode: ask."));
+
+    // Her next turn is her own again.
+    user.call("bot.send", json!({"bot": grace, "message": "Carry on."}))
+        .unwrap();
+    read(&user, &grace, "Carry on.");
+    assert!(!create(&hers, "Lyra").contains("request #"));
+
+    // Full writes to Ask: Ask gains nothing.
+    passed(&write(&hers, "Ada", "Make one yourself."));
+    read(&user, &ada, "Make one yourself.");
+    assert!(received(&user, &ada)[1].contains("Its mode: full."));
+    held(create(&his, "Mira"));
+}
+
+#[test]
+fn a_bot_that_has_a_twin_is_told_by_its_id() {
+    let user = user();
+    let (ada, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, hers) = bot(&user, "Grace", "ask", json!("all"));
+    passed(&write(&his, "Grace", "One."));
+    let (twin, _) = bot(&user, "ada", "ask", json!("all"));
+    passed(&write(&his, "Grace", "Two."));
+
+    let read = received(&user, &grace);
+    assert!(!read[0].contains(&ada), "{read:?}");
+    assert!(
+        read[1].starts_with(&format!("From the bot Ada (id {ada})")),
+        "{read:?}"
+    );
+    let sent = write(&hers, "Ada", "Which?");
+    assert!(refused(&sent).contains(&twin), "{}", sent.text);
+    passed(&write(&hers, &ada, "Yes."));
 }
 
 #[test]

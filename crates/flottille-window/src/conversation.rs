@@ -834,6 +834,14 @@ pub const CREATED_KIND: &str = work::CREATED;
 /// `Ada → Grace · 3 messages`.
 pub const TALK_KIND: &str = work::TALK;
 
+/// The row of an exchange: its line, the whole of it folded under it.
+fn talk_row(talk: &Talk) -> Block {
+    Block::Notice {
+        kind: TALK_KIND.into(),
+        text: format!("{}\n\n{}", talk.line(), talk.whole()),
+    }
+}
+
 /// The kind of the line that says a call was refused for want of the project's Jira API vault entry,
 /// with the button that opens its Settings at Tracker.
 pub const TIME_LOGGING_KIND: &str = "jira api";
@@ -1850,31 +1858,31 @@ impl Conversation {
             }
             // A message between this bot and another: its exchange is one row, which grows in place.
             talk::TALKED => {
-                let known = self.found.talks.remove(talk::exchange(data));
-                let (at, mut talk) =
-                    known.map_or((None, Talk::default()), |(at, talk)| (Some(at), talk));
+                let known = self.found.talks.get_mut(talk::exchange(data));
+                if let Some((at, talk)) = known {
+                    talk.add(data);
+                    self.blocks[*at] = talk_row(talk);
+                    return vec![Change::Changed(*at)];
+                }
+                let mut talk = Talk::default();
                 talk.add(data);
-                let row = Block::Notice {
-                    kind: TALK_KIND.into(),
-                    text: format!("{}\n\n{}", talk.line(), talk.whole()),
-                };
-                let changes = match at {
-                    Some(at) => {
-                        self.blocks[at] = row;
-                        vec![Change::Changed(at)]
-                    }
-                    None => {
-                        let mut changes = self.close(Some(event.at));
-                        changes.extend(self.push(row));
-                        changes
-                    }
-                };
-                let at = at.unwrap_or(self.blocks.len() - 1);
+                let mut changes = self.close(Some(event.at));
+                changes.extend(self.push(talk_row(&talk)));
+                let at = self.blocks.len() - 1;
                 self.found
                     .talks
                     .insert(talk::exchange(data).to_owned(), (at, talk));
                 changes
             }
+            // One that waited for another machine left; one of a page not read says nothing.
+            talk::SETTLED => match self.found.talks.get_mut(talk::exchange(data)) {
+                Some((at, talk)) => {
+                    talk.settle(data);
+                    self.blocks[*at] = talk_row(talk);
+                    vec![Change::Changed(*at)]
+                }
+                None => Vec::new(),
+            },
             // A task dropped; a bot that leads this session now, attached to its task, or gave
             // it back (#2127).
             "bot.task_dropped" | "bot.took" | "bot.gave_back" => {

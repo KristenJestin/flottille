@@ -2113,6 +2113,15 @@ fn entries<'a>(
     let mut talks: HashMap<String, (usize, Talk)> = HashMap::new();
     for event in events {
         let data = &event["data"];
+        // One that waited for another machine left.
+        if event["name"] == talk::SETTLED {
+            if let Some((at, talk)) = talks.get_mut(talk::exchange(data)) {
+                talk.settle(data);
+                entries[*at].summary = talk.line();
+                entries[*at].text = talk.whole();
+            }
+            continue;
+        }
         // A message between this bot and another: its exchange is one line, the whole of it under
         // it, which grows where it is.
         if event["name"] == talk::TALKED {
@@ -2135,7 +2144,7 @@ fn entries<'a>(
                 });
                 message = None;
             }
-            entries[*at].summary = talk.line().to_owned();
+            entries[*at].summary = talk.line();
             entries[*at].text = talk.whole();
             continue;
         }

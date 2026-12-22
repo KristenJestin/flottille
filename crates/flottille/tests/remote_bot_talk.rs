@@ -119,6 +119,7 @@ fn a_message_waits_for_a_machine_that_is_off() {
     let sent = ask(&mcp);
 
     assert!(passed(&sent).contains("once it is back"), "{}", sent.text);
+    assert_eq!(waiting(&pc, &ada), [("bot.talked".to_owned(), true)]);
     on(&server);
     prompted(&pc, "Yes: #12 is in.");
     a_while();
@@ -126,6 +127,82 @@ fn a_message_waits_for_a_machine_that_is_off() {
     assert_eq!(prompts_with(&server, "Is the login merged?"), 1);
     assert_eq!(talked(&server, &id).len(), 2);
     assert_eq!(talked(&pc, &ada).len(), 2);
+    eventually("it waits no more", || {
+        waiting(&pc, &ada).last() == Some(&("bot.talk_settled".to_owned(), true))
+    });
+}
+
+/// The messages `id` wrote that waited, then how each left (`taken`), in their order.
+fn waiting(machine: &Machine, id: &str) -> Vec<(String, bool)> {
+    let shown = machine
+        .user
+        .call("agent.show", json!({"agent": id}))
+        .unwrap();
+    shown["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| {
+            let name = event["name"].as_str()?;
+            let said = match name {
+                "bot.talked" => event["data"]["waits"] == true,
+                "bot.talk_settled" => event["data"]["taken"] == true,
+                _ => return None,
+            };
+            (said || name == "bot.talk_settled").then(|| (name.to_owned(), said))
+        })
+        .collect()
+}
+
+#[test]
+fn what_a_bot_set_apart_wrote_never_leaves() {
+    let (_hub, pc, server) = machines();
+    let (ada, mcp) = bot(&pc, "full", json!("all"));
+    grace(&server);
+    lists(&mcp, "Grace · server · at rest");
+    off(&server);
+    offline(&pc, "server");
+    passed(&ask(&mcp));
+    let second = ask(&mcp);
+    assert!(passed(&second).contains("(2 wait)"), "{}", second.text);
+
+    pc.user
+        .call("bot.set", json!({"bot": ada, "apart": true}))
+        .unwrap();
+    on(&server);
+    pc.wait_for("server");
+
+    eventually("both said not taken", || {
+        waiting(&pc, &ada)
+            .iter()
+            .filter(|(name, taken)| name == "bot.talk_settled" && !taken)
+            .count()
+            == 2
+    });
+    a_while();
+    assert_eq!(prompts_with(&server, "Is the login merged?"), 0);
+}
+
+#[test]
+fn a_bot_of_another_machine_brings_its_mode_and_no_right() {
+    let (_hub, pc, server) = machines();
+    let (_, mcp) = bot(&pc, "ask", json!(["app"]));
+    let (id, hers) = grace(&server);
+    server
+        .user
+        .call("bot.set", json!({"bot": id, "mode": "full"}))
+        .unwrap();
+    lists(&mcp, "Grace · server · at rest");
+    passed(&ask(&mcp));
+    prompted(&server, "Its scope: app. Its mode: ask.");
+    eventually("her turn's end", || server.agent(&id)["state"] == "idle");
+
+    let made = hers.call(
+        "bot_create",
+        json!({"name": "Nova", "instructions": "Watch."}),
+    );
+
+    assert!(made.text.contains("request #"), "{}", made.text);
 }
 
 #[test]

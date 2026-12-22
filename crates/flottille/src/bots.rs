@@ -192,6 +192,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let asked: Named = serde_json::from_value(params)?;
             let bot = find(daemon, &asked.bot)?;
             crate::bot_sessions::bot_removed(daemon, &bot.id);
+            crate::across::withhold_bot_s(daemon, &bot.id);
             stop_children(daemon, &bot.id);
             crate::agents::tell(daemon, &bot.id, crate::agents::Order::Stop);
             // Its process and its agents' go before what they had: a write of their last words
@@ -776,6 +777,14 @@ pub fn said_to_before(daemon: &Daemon, scope: &Scope) -> String {
     .unwrap_or_default()
 }
 
+/// The scope a call of a bot of another machine carries.
+pub(crate) fn scope_carried(bot: &flottille_link::BotScope) -> Scope {
+    match bot.all {
+        true => Scope::All,
+        false => Scope::Projects(bot.projects.clone()),
+    }
+}
+
 /// The stand-in `stand_in` of a caller of another machine called with `bot`: the scope its bot
 /// covers, through which this machine judges its calls as its own machine does; none for a
 /// session's.
@@ -783,11 +792,7 @@ pub fn stood_in(daemon: &Daemon, stand_in: &str, bot: Option<&flottille_link::Bo
     let mut stand_ins = daemon.bots.stand_ins.lock().unwrap();
     match bot {
         Some(bot) => {
-            let scope = match bot.all {
-                true => Scope::All,
-                false => Scope::Projects(bot.projects.clone()),
-            };
-            stand_ins.insert(stand_in.to_owned(), scope);
+            stand_ins.insert(stand_in.to_owned(), scope_carried(bot));
         }
         None => {
             stand_ins.remove(stand_in);
@@ -1514,6 +1519,7 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         }
         bot.ceiling = tokens;
     }
+    let set_apart = asked.apart == Some(true) && !bot.apart;
     if let Some(apart) = asked.apart {
         bot.apart = apart;
     }
@@ -1574,6 +1580,9 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     })?;
     if rewritten || remodelled {
         crate::agents::release(daemon, &bot.id);
+    }
+    if set_apart {
+        crate::across::withhold_bot_s(daemon, &bot.id);
     }
     // Its scope gives it the forge and the tracker of the projects it covers.
     if rescoped
@@ -1995,7 +2004,8 @@ fn creator(daemon: &Daemon, caller: &str) -> Option<Creator> {
         return Some(Creator {
             name: bot.name,
             scope: bot.scope,
-            mode: bot.mode,
+            // Its mode now, never above that of a bot whose message it acts on.
+            mode: crate::judge::mode(daemon, caller),
         });
     }
     let scope = scope_of(daemon, caller)?;
@@ -2014,7 +2024,7 @@ fn creator(daemon: &Daemon, caller: &str) -> Option<Creator> {
     })
 }
 
-fn rank(mode: GateMode) -> u8 {
+pub(crate) fn rank(mode: GateMode) -> u8 {
     match mode {
         GateMode::Ask => 0,
         GateMode::Auto => 1,

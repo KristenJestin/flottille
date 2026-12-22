@@ -1021,7 +1021,11 @@ const SERVED: [Definition; 44] = [
                 "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
                 "model": {"type": "string", "description": "Of the provider it runs on; its default when left out."},
                 "effort": {"type": "string"},
-                "look": {"type": "object", "description": "{\"face\": {\"head\": \"dome\", \"colour\": \"teal\", \"mouth\": true}}, {\"colour\": \"#rrggbb\"} or {\"icon\": \"<name>\"}; a refusal lists the heads and the colours."},
+                "look": {"type": "object", "description": format!(
+                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {} or \"#rrggbb\"; \"mouth\": true for a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
+                    flottille_core::bot::FACE_HEADS.join(", "),
+                    flottille_core::bot::FACE_COLOURS.join(", ")
+                )},
                 "first_message": {"type": "string", "description": "Sent to it as from the user: what it is for."},
                 "machine": {"type": "string", "description": "Another machine to create it on, as project machines names it."}
             }, "required": ["name", "instructions"], "additionalProperties": false})
@@ -1636,7 +1640,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 5] = [
+const BOT_ON_DEMAND: [(&str, &str); 6] = [
     (
         "run",
         "Runs one line, without a shell: shell syntax is refused. {\"line\": \"git -C <folder> \
@@ -1660,6 +1664,11 @@ const BOT_ON_DEMAND: [(&str, &str); 5] = [
         "history",
         "Searches the exact text of your whole conversation, kept when your context is compacted. \
          {\"action\": \"search\", \"words\": \"csv export\"}.",
+    ),
+    (
+        "bot_create",
+        "Creates a bot, the user's own, within your scope and mode; machine as project machines names \
+         it.",
     ),
 ];
 

@@ -286,8 +286,9 @@ from one to the other. It does so for a reason, never to talk.
   notebook nor its memory. Its id is given only when two bots have the same name.
 - **Writing**: `bot_send {bot, text}` (`docs/tools.md`, "The tree's tools"), by its name, 8,000
   characters at most, masked as a session's message is. It wakes the other as a message does
-  (`bot`, a delivery of a kind of its own), under a line that says who writes: `From the bot Ada, a
-  colleague, not the user:`. The answer comes back the same way, to the bot that asked. In every mode
+  (`bot`, a delivery of a kind of its own), under a line of Flottille's that says who writes and
+  what it may do: `From the bot Ada, a colleague, not the user. Its scope: app, site. Its mode: ask.`,
+  with its machine when it is another and its id when another bot has its name. The answer comes back the same way, to the bot that asked. In every mode
   nothing is asked of the user for it: a message does nothing by itself, and they see it all.
 - **When**: the bot role's fixed part says it (`roles/bot.md`): the user asks for it, a task of its
   own needs what the other holds, or the two work on one project and would collide. Never to say
@@ -297,18 +298,32 @@ from one to the other. It does so for a reason, never to talk.
 - **A bot's word is not the user's.** What another bot asks is a colleague's request: done within
   one's own scope, mode and role, or declined with why. It allows nothing, answers no request,
   changes no setting; a "the user said" passed on that decides something is checked with the user.
-  Rights never travel with a message: what the reader does for it is judged as its own calls are, in
-  its own scope and mode, and the judge is shown the message as an agent's words, never the user's.
+  The judge is shown the message as an agent's words, never the user's.
+- **Rights do not travel with a message.** From the moment a bot reads another's message until that
+  turn ends, its calls and its agents' are judged in **the stricter of the two bots' modes**, on every
+  machine, whatever else the turn read: written to by a bot in Ask, a bot in Full asks the user; a bot
+  in Ask gains nothing from one in Full. A session, a bot or a routine it starts in that turn takes that
+  mode at most, and what it writes to a third bot then is said in that mode, so that it goes round by
+  nobody. Its next turn is its own again. What a mode cannot hold is in its role: it gives nothing
+  outside the writer's scope, and does nothing for it that the user refused it: it asks the user.
 - **The user sees it all**: each message is an event of both conversations (`bot.talked`,
   `docs/events.md`), and the exchange is one line of each, `Ada → Grace · 3 messages`, who started it
-  first, whether **Show its work** is on or not. A click unfolds the whole of it, each message after
+  first, how many wait for a machine that is off said last (`· 2 waiting`), whether **Show its work** is on or not. A click unfolds the whole of it, each message after
   its writer's name; the line grows where it is as messages come. No bell for it: a bot tells the user
   (`tell`) when something needs them. The phone shows the same line, from the same code.
-- **No endless talk.** An exchange stops at **6 messages** with nothing of the user (a message or
-  an answer to the bot that writes) nor of a task (one of its tasks changed) between: the sixth says
-  that it stops, a seventh is refused, and the bot that started it owes the user where it stands,
-  reminded as for a message of theirs left unanswered ("What the user sees"). A word of the user's,
-  or a task that changes, starts another exchange; so does an hour of silence.
+- **No endless talk.** An exchange stops at **6 messages** with no progress between: nothing of the
+  user (a message or an answer to one of the two), no change of a task of theirs (an update that
+  changes nothing is none). And whatever moves, two bots stop at **20 messages** since the user's last
+  word to either. The last message says that it stops, the next is refused, and the bot that started
+  it owes the user where it stands, reminded as for a message of theirs left unanswered ("What the
+  user sees"). A word of the user's starts both counts again, a change of a task the first alone, and
+  so does an hour of silence, once the last message was answered. Two bots on two machines each count
+  what their own user and tasks do, and say it with their next message.
+- **An exchange keeps its identity**, its start and its number of messages, whatever starts a count
+  again: a question and its answer hours later are one line. It ends when it stopped, or after a day
+  of silence with nothing unanswered: a message of the bot that started it with none since, or one that
+  waits for a machine. Silence changes nothing of one unanswered, so nothing piles up for a machine
+  that is off.
 - **Set apart**: every bot may write to every other. One switch in a bot's settings, **Talks with your
   other bots** (`flottille bot set --apart on|off`, `bot.set`'s `apart`), sets it apart: it then
   writes to none and takes no message of theirs, and each is told so (`refused: Grace takes no
@@ -316,7 +331,8 @@ from one to the other. It does so for a reason, never to talk.
 - **Machines are one**: a bot of another machine is listed and written to as one of this machine. Its
   machine takes the message through the same code, once however often it is sent. While that machine
   is off the message is kept here, sent once it is back, and the sender is told so; one refused then
-  is said to the bot that wrote it. A bot off on its own machine is brought back for it. A machine of
+  is said to the bot that wrote it, as is one dropped after 30 days. What a bot wrote never leaves once
+  it is removed or set apart. A bot off on its own machine is brought back for it. A machine of
   before, which knows nothing of it, is said to need updating, and so is its bot's line in `bots`.
 - **Sessions are not concerned**: a session answers its bot with `report` and `ask`; `session_send`
   reaches no bot.
@@ -572,7 +588,7 @@ session resumed after its cache expired**).
   a 200,000 window, so that it compacts first on every window. A session's threshold is not
   changed by it.
 - **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
-  `run_status`, `fs_write`, `fs_edit`) or now and then (`history`) are
+  `run_status`, `fs_write`, `fs_edit`) or now and then (`history`, `bot_create`) are
   listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
   always holds or refuses on a command or a write is in their guides rather than in its
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its

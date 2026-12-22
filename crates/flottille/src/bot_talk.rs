@@ -10,11 +10,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use flottille_core::agent::GateMode;
 use flottille_core::approval;
 use flottille_core::bot::{Bot, BotState, Scope};
 use flottille_core::store::now_ms;
 use flottille_link::{CARD_ROLE_LIMIT, LightCard};
-use flottille_protocol::talk::TALKED;
+use flottille_protocol::talk::{SETTLED, TALKED};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -30,8 +31,13 @@ pub const KIND: &str = "bot";
 
 /// The most messages of an exchange with nothing of the user nor of a task between.
 const MOST: u64 = 6;
-/// An exchange silent for this long is over: what is written next starts another.
-const OVER_MS: u64 = 60 * 60 * 1000;
+/// The most messages of two bots since the user's last word to either: nothing else starts this
+/// count again.
+const CEILING: u64 = 20;
+/// Silence for this long, once the last message was answered, starts the first count again.
+const HOUR_MS: u64 = 60 * 60 * 1000;
+/// And for this long ends the exchange.
+const DAY_MS: u64 = 24 * HOUR_MS;
 /// The longest message, in characters: a `session_send`'s.
 const TEXT_LIMIT: usize = 8_000;
 /// How many of the last messages between bots are looked at to count an exchange.
@@ -245,6 +251,12 @@ pub struct Said {
     pub pair: (String, String),
     /// Its place in the exchange, from 1.
     pub n: u64,
+    /// How many the exchange is at since the user or a task moved it, and how many the two bots
+    /// are at since the user's last word to either, this one counted.
+    pub since_progress: u64,
+    pub since_user: u64,
+    /// The bot that wrote it.
+    pub writer: String,
     /// Who wrote it and to whom, by their names.
     pub from: String,
     pub to: String,
@@ -262,6 +274,7 @@ impl Said {
             });
         if !named
             || self.n == 0
+            || self.writer != from
             || self.exchange.chars().count() > 64
             || (self.starter != from && self.starter != to)
             || self.text.trim().is_empty()
@@ -272,9 +285,12 @@ impl Said {
         Ok(())
     }
 
-    /// Whether the exchange stops with it.
-    fn stops(&self) -> bool {
-        self.n >= MOST
+    /// Why the exchange stops with it, when it does.
+    fn stops(&self) -> Option<String> {
+        if self.since_user >= CEILING {
+            return Some(format!("{CEILING} messages since the user's last word"));
+        }
+        (self.since_progress >= MOST).then(|| format!("{MOST} messages with no progress between"))
     }
 
     /// `Ada → Grace · 3 messages`: the line the exchange is folded to.
@@ -287,13 +303,13 @@ impl Said {
         format!("{a} → {b} · {} {messages}", self.n)
     }
 
-    /// What `reader` is told of an exchange that stops with this message.
-    fn stopped(&self, reader: &str) -> String {
-        format!(
-            "This exchange stops here, {MOST} messages with nothing of the user nor of a task \
-             between: {}.",
+    /// What `reader` is told when the exchange stops with this message.
+    fn stopped(&self, reader: &str) -> Option<String> {
+        let why = self.stops()?;
+        Some(format!(
+            "This exchange stops here, {why}: {}.",
             self.who_tells(reader)
-        )
+        ))
     }
 
     fn who_tells(&self, reader: &str) -> String {
@@ -307,8 +323,53 @@ impl Said {
     }
 }
 
-/// The place of the next message of `me` to `peer` in their exchange: the one going on, or a new
-/// one. The refusal when it stopped.
+/// What came between the last message of two bots and the next.
+#[derive(Clone, Copy, Default)]
+struct Between {
+    silence: u64,
+    /// The last message waits for its answer, or for the machine of the bot it is for.
+    unanswered: bool,
+    /// The user wrote to one of them.
+    user: bool,
+    /// A task of one of them changed.
+    task: bool,
+}
+
+/// `new`, the next message of two bots, in its place after `last`; the refusal when they stopped.
+fn after(last: Said, new: Said, between: Between) -> Result<Said, String> {
+    let progress = between.user || between.task;
+    let since_user = match between.user {
+        true => 1,
+        false => last.since_user + 1,
+    };
+    let stopped = last.stops();
+    if let Some(why) = &stopped
+        && !(between.user || (between.task && last.since_user < CEILING))
+    {
+        return Err(format!(
+            "refused: your exchange stopped, {why}: {}",
+            last.who_tells(&new.writer)
+        ));
+    }
+    let silent = |long: u64| !between.unanswered && between.silence > long;
+    if stopped.is_some() || silent(DAY_MS) {
+        return Ok(Said { since_user, ..new });
+    }
+    Ok(Said {
+        exchange: last.exchange,
+        starter: last.starter,
+        pair: last.pair,
+        n: last.n + 1,
+        since_progress: match progress || silent(HOUR_MS) {
+            true => 1,
+            false => last.since_progress + 1,
+        },
+        since_user,
+        ..new
+    })
+}
+
+/// The next message of `me` to `peer`, in its place in their exchange.
 fn next(daemon: &Daemon, me: &Bot, peer: &Peer, text: String) -> Result<Said, String> {
     let message = flottille_core::agent::new_id().map_err(|error| format!("failed: {error}"))?;
     let new = Said {
@@ -317,6 +378,9 @@ fn next(daemon: &Daemon, me: &Bot, peer: &Peer, text: String) -> Result<Said, St
         starter: me.id.clone(),
         pair: (me.name.clone(), peer.name.clone()),
         n: 1,
+        since_progress: 1,
+        since_user: 1,
+        writer: me.id.clone(),
         from: me.name.clone(),
         to: peer.name.clone(),
         text,
@@ -326,72 +390,154 @@ fn next(daemon: &Daemon, me: &Bot, peer: &Peer, text: String) -> Result<Said, St
         .map_err(|error| format!("failed: {error}"))?;
     let mut with_them = talked
         .iter()
-        .filter(|event| event.data["with"] == peer.id.as_str());
-    let Some(latest) = with_them.next() else {
+        .filter(|event| event.data["with"] == peer.id.as_str())
+        .filter_map(|event| {
+            let said = serde_json::from_value::<Said>(event.data.clone()).ok()?;
+            Some((event.at, said))
+        });
+    let Some((at, latest)) = with_them.next() else {
         return Ok(new);
     };
-    let Ok(last) = serde_json::from_value::<Said>(latest.data.clone()) else {
-        return Ok(new);
-    };
+    let exchange = latest.exchange.clone();
     // Two messages that crossed may be kept out of their order: the exchange is at its furthest.
-    let n = with_them
-        .filter(|event| event.data["exchange"] == last.exchange.as_str())
-        .filter_map(|event| event.data["n"].as_u64())
-        .fold(last.n, u64::max);
-    if now_ms().saturating_sub(latest.at) > OVER_MS || moved_since(daemon, &me.id, latest.at) {
-        return Ok(new);
-    }
-    let last = Said { n, ..last };
-    if last.stops() {
-        return Err(format!(
-            "refused: your exchange with {} stopped after {MOST} messages with nothing of the \
-             user nor of a task between: {}. Write again once the user, or a task of yours, needs \
-             it",
-            peer.name,
-            last.who_tells(&me.id)
-        ));
-    }
-    Ok(Said {
-        exchange: last.exchange,
-        starter: last.starter,
-        pair: last.pair,
-        n: n + 1,
-        ..new
-    })
+    let last = with_them
+        .map(|(_, said)| said)
+        .filter(|said| said.exchange == exchange)
+        .fold(latest, |a, b| match b.n > a.n {
+            true => b,
+            false => a,
+        });
+    // The other's side too, when it is here: one of another machine counts its own, and says it
+    // with its next message.
+    let both = [&me.id, &peer.id];
+    let between = Between {
+        silence: now_ms().saturating_sub(at),
+        unanswered: last.writer == last.starter
+            || crate::across::waiting_for_bot(daemon, &me.id, &peer.id) > 0,
+        user: both.iter().any(|bot| user_wrote(daemon, bot, at)),
+        task: both.iter().any(|bot| task_changed(daemon, bot, at)),
+    };
+    after(last, new, between)
 }
 
-/// Whether the user wrote to the bot, or one of its tasks changed, since `at`.
-fn moved_since(daemon: &Daemon, bot: &str, at: u64) -> bool {
+/// Whether the user wrote to the bot, an answer to it included, since `at`.
+fn user_wrote(daemon: &Daemon, bot: &str, at: u64) -> bool {
     daemon
-        .read(|store| {
-            let wrote = store
-                .last_deliveries_of(bot, approval::USER, 16)?
-                .iter()
-                .any(|delivery| {
-                    delivery.created_at > at && !flottille_core::prompt::is_replay(&delivery.id)
-                });
-            Ok(wrote
-                || store
-                    .bot_tasks(bot)?
-                    .iter()
-                    .any(|task| task.updated_at > at))
+        .read(|store| store.last_deliveries_of(bot, approval::USER, 16))
+        .unwrap_or_default()
+        .iter()
+        .any(|delivery| {
+            delivery.created_at > at && !flottille_core::prompt::is_replay(&delivery.id)
         })
-        .unwrap_or(false)
 }
 
-/// Keeps `said` in the conversation of the bot `bot`, exchanged with the bot `with`. Never hushed,
-/// as what its compaction does is: the user sees every message.
-fn keep(daemon: &Daemon, bot: &str, with: &str, said: &Said) -> Result<(), String> {
+/// Whether a task of the bot changed since `at`.
+fn task_changed(daemon: &Daemon, bot: &str, at: u64) -> bool {
+    daemon
+        .read(|store| store.bot_tasks(bot))
+        .unwrap_or_default()
+        .iter()
+        .any(|task| task.updated_at > at)
+}
+
+/// Keeps `said` in the conversation of the bot `bot`, exchanged with the bot `with`, and what
+/// `more` says of it. Never hushed, as what its compaction does is: the user sees every message.
+fn keep(daemon: &Daemon, bot: &str, with: &str, said: &Said, more: Value) -> Result<(), String> {
     let mut data = json!(said);
     data["agent"] = bot.into();
     data["with"] = with.into();
     data["line"] = said.line().into();
+    for (key, value) in more.as_object().into_iter().flatten() {
+        data[key] = value.clone();
+    }
+    recorded(daemon, bot, TALKED, data)
+}
+
+fn recorded(daemon: &Daemon, bot: &str, name: &str, data: Value) -> Result<(), String> {
     daemon
         .write(|store| {
-            let event = store.append_agent_event(bot, TALKED, data, false)?;
+            let event = store.append_agent_event(bot, name, data, false)?;
             Ok(((), Some(event)))
         })
         .map_err(|error| error.to_string())
+}
+
+/// A message of the bot `said.writer` that waited for another machine left: taken there, or never
+/// to be. Said in its conversation, after the message itself.
+pub fn settled(daemon: &Arc<Daemon>, said: Said, taken: bool) {
+    let daemon = daemon.clone();
+    tokio::spawn(async move {
+        let writing = writing_of(&said.writer);
+        let _after_it_is_kept = writing.lock().await;
+        let data = json!({"agent": said.writer, "exchange": said.exchange,
+            "message": said.message, "taken": taken});
+        // A bot removed meanwhile has no conversation.
+        let _ = recorded(&daemon, &said.writer, SETTLED, data);
+    });
+}
+
+/// Whether the bot `writer` writes to no other bot any more: removed, or set apart.
+pub fn silenced(daemon: &Daemon, writer: &str) -> bool {
+    // A store that cannot be read says nothing of it: the message stays kept.
+    daemon
+        .read(|store| store.bot(writer))
+        .is_ok_and(|bot| bot.is_none_or(|bot| bot.apart))
+}
+
+// What it is let do.
+
+/// The mode the calls of `root` are judged in: its own, and in a turn that read another bot's
+/// message the stricter of the two bots', so that no right travels with a message.
+pub fn mode(daemon: &Daemon, root: &flottille_core::agent::Agent) -> GateMode {
+    let own = root.gate_mode;
+    // A bot alone has no project.
+    if own == GateMode::Ask || !root.project.is_empty() {
+        return own;
+    }
+    daemon
+        .read(|store| {
+            let Some(prompted) = store
+                .last_agent_events(&root.id, "agent.prompted", 1)?
+                .pop()
+            else {
+                return Ok(own);
+            };
+            let ids = prompted.data["deliveries"].as_array();
+            let read: Vec<String> = store
+                .last_deliveries_of(&root.id, KIND, LOOKED_AT)?
+                .into_iter()
+                .filter(|delivery| {
+                    // With the turn's prompt, or on a tool's result since.
+                    ids.is_some_and(|ids| ids.iter().any(|id| *id == delivery.id.as_str()))
+                        || delivery.sent_at.is_some_and(|at| at >= prompted.at)
+                })
+                .map(|delivery| delivery.id)
+                .collect();
+            if read.is_empty() {
+                return Ok(own);
+            }
+            let talked = store.last_agent_events(&root.id, TALKED, LOOKED_AT)?;
+            Ok(read
+                .iter()
+                .map(|id| {
+                    talked
+                        .iter()
+                        .find(|event| {
+                            let part = |key: &str| event.data[key].as_str().unwrap_or_default();
+                            id.starts_with(&delivery_id(part("writer"), part("message")))
+                        })
+                        .and_then(|event| GateMode::parse(event.data["writer_mode"].as_str()?))
+                        .unwrap_or(GateMode::Ask)
+                })
+                .chain([own])
+                .min_by_key(|mode| crate::bots::rank(*mode))
+                .unwrap_or(own))
+        })
+        .unwrap_or(GateMode::Ask)
+}
+
+fn delivery_id(writer: &str, message: &str) -> String {
+    format!("{KIND}-{writer}-{message}")
 }
 
 /// Whether the delivery `(kind, id)` stops an exchange its reader started: it owes the user where
@@ -408,16 +554,19 @@ pub enum NotTaken {
     Failed(String),
 }
 
-/// The bot `to` of this machine is given `said`, written by the bot `from` (of the machine named
-/// `machine` when it is another): kept in its conversation, and delivered as a message that wakes
-/// it, once. One that is off is brought back for it, as the user's messages do.
-pub fn receive(
-    daemon: &Arc<Daemon>,
-    to: &Bot,
-    from: &str,
-    machine: Option<&str>,
-    said: &Said,
-) -> Result<(), NotTaken> {
+/// The bot that writes, as its reader is told it: its machine when it is another, its scope and
+/// the mode it wrote in.
+pub struct Writer {
+    pub id: String,
+    pub machine: Option<String>,
+    pub scope: Scope,
+    pub mode: GateMode,
+}
+
+/// The bot `to` of this machine is given `said`, written by the bot `from`: kept in its
+/// conversation, and delivered as a message that wakes it, once. One that is off is brought back
+/// for it, as the user's messages do.
+pub fn receive(daemon: &Arc<Daemon>, to: &Bot, from: &Writer, said: &Said) -> Result<(), NotTaken> {
     let failed = |error: flottille_core::Error| NotTaken::Failed(error.to_string());
     if to.apart {
         return Err(NotTaken::Refused(format!(
@@ -425,12 +574,12 @@ pub fn receive(
             to.name
         )));
     }
-    let stops = said.stops();
-    let tells = match stops && said.starter == to.id {
+    let stopped = said.stopped(&to.id);
+    let tells = match stopped.is_some() && said.starter == to.id {
         true => TO_TELL,
         false => "",
     };
-    let id = format!("{KIND}-{from}-{}{tells}", said.message);
+    let id = format!("{}{tells}", delivery_id(&from.id, &said.message));
     if daemon
         .read(|store| store.delivery(&id))
         .map_err(failed)?
@@ -445,7 +594,8 @@ pub fn receive(
         .any(|event| event.data["message"] == said.message.as_str());
     if !kept {
         // Before it is delivered: its answer counts it.
-        keep(daemon, &to.id, from, said).map_err(NotTaken::Failed)?;
+        let mode = json!({"writer_mode": from.mode.as_str()});
+        keep(daemon, &to.id, &from.id, said, mode).map_err(NotTaken::Failed)?;
     }
     let record = daemon.read(|store| store.agent(&to.id)).map_err(failed)?;
     if let Some(record) = record.filter(|record| record.state.is_final())
@@ -453,14 +603,30 @@ pub fn receive(
     {
         let _ = crate::agents::resume_write(daemon, &record);
     }
-    let on = machine.map_or(String::new(), |machine| format!(" (on {machine})"));
+    // Its id when another bot has its name, so that the answer goes to the one that wrote.
+    let twin = others(daemon, &to.id)
+        .unwrap_or_default()
+        .iter()
+        .any(|peer| peer.id != from.id && same_name(&peer.name, &said.from));
+    let which: Vec<String> = twin
+        .then(|| format!("id {}", from.id))
+        .into_iter()
+        .chain(from.machine.as_ref().map(|machine| format!("on {machine}")))
+        .collect();
+    let which = match which.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", which.join(", ")),
+    };
     let mut body = format!(
-        "From the bot {}{on}, a colleague, not the user:\n\n{}",
-        said.from, said.text
+        "From the bot {}{which}, a colleague, not the user. Its scope: {}. Its mode: {}.\n\n{}",
+        said.from,
+        from.scope.said(),
+        from.mode.as_str(),
+        said.text
     );
-    if stops {
+    if let Some(stopped) = stopped {
         body.push_str("\n\n");
-        body.push_str(&said.stopped(&to.id));
+        body.push_str(&stopped);
     }
     crate::deliveries::deliver(daemon, &to.id, KIND, Some(id), &body, approval::URGENT)
         .map(|_| ())
@@ -469,6 +635,11 @@ pub fn receive(
 
 /// The writes of each bot under way: its messages are counted one after the other.
 static WRITING: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+fn writing_of(bot: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut writing = WRITING.lock().unwrap();
+    writing.entry(bot.to_owned()).or_default().clone()
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -489,10 +660,7 @@ pub async fn send(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             "refused: a message to a bot is 1 to {TEXT_LIMIT} characters, this one {count}"
         ));
     }
-    let writing = {
-        let mut writing = WRITING.lock().unwrap();
-        writing.entry(grant.agent.clone()).or_default().clone()
-    };
+    let writing = writing_of(&grant.agent);
     let _one_at_a_time = writing.lock().await;
     let Some(me) = crate::bots::of_record(daemon, &grant.agent) else {
         return Outcome::Refused("refused: only a bot writes to a bot".into());
@@ -518,6 +686,7 @@ pub async fn send(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
         Err(why) => return Outcome::Refused(why),
     };
     let name = &peer.name;
+    let mut waits = false;
     let sent = match &peer.there {
         None => {
             let to = match daemon.read(|store| store.bot(&peer.id)) {
@@ -525,7 +694,14 @@ pub async fn send(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
                 Ok(None) => return Outcome::Refused(format!("refused: {name} was removed")),
                 Err(error) => return Outcome::Failed(error.to_string()),
             };
-            match receive(daemon, &to, &me.id, None, &said) {
+            let from = Writer {
+                id: me.id.clone(),
+                machine: None,
+                scope: me.scope.clone(),
+                // Its mode now: one that acts for a stricter bot writes in that one's.
+                mode: crate::judge::mode(daemon, &me.id),
+            };
+            match receive(daemon, &to, &from, &said) {
                 Ok(()) if peer.off => format!("{name} is off: it reads it once it is back."),
                 Ok(()) => format!("Sent to {name}."),
                 Err(NotTaken::Refused(why)) => return Outcome::Refused(format!("refused: {why}")),
@@ -537,25 +713,33 @@ pub async fn send(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             match crate::across::write_to_bot(daemon, &me.id, (key, machine), &peer.id, &said).await
             {
                 Written::Taken => format!("Sent to {name}, on {machine}."),
-                Written::Kept => format!(
-                    "{machine} is off: the message is kept, and {name} reads it once it is back."
-                ),
+                Written::Kept(waiting) => {
+                    waits = true;
+                    let more = match waiting {
+                        0 | 1 => String::new(),
+                        waiting => format!(" ({waiting} wait)"),
+                    };
+                    format!(
+                        "{machine} is off: the message is kept{more}, and {name} reads it once it \
+                         is back."
+                    )
+                }
                 Written::Refused(why) => return Outcome::Refused(format!("refused: {why}")),
                 Written::Failed(why) => return Outcome::Failed(why),
             }
         }
     };
-    if let Err(error) = keep(daemon, &me.id, &peer.id, &said) {
+    if let Err(error) = keep(daemon, &me.id, &peer.id, &said, json!({"waits": waits})) {
         eprintln!("flottille daemon: bot {}: {error}", me.id);
     }
-    Outcome::Done(match said.stops() {
-        true => {
+    Outcome::Done(match said.stopped(&me.id) {
+        Some(stopped) => {
             if said.starter == me.id {
                 crate::bot_tell::owe(daemon, &me.id);
             }
-            format!("{sent} {}", said.stopped(&me.id))
+            format!("{sent} {stopped}")
         }
-        false => format!(
+        None => format!(
             "{sent} Its answer, if it has one, comes later as a [flottille:{KIND}] message."
         ),
     })
@@ -578,20 +762,104 @@ mod tests {
         assert!(long.ends_with('…'));
     }
 
-    #[test]
-    fn another_machine_s_message_is_one_of_the_two_bots() {
-        let said = Said {
-            message: "m1".into(),
+    fn said(writer: &str, n: u64, since_progress: u64, since_user: u64) -> Said {
+        Said {
+            message: format!("m{n}"),
             exchange: "m1".into(),
             starter: "ada".into(),
             pair: ("Ada".into(), "Grace".into()),
-            n: 1,
+            n,
+            since_progress,
+            since_user,
+            writer: writer.into(),
             from: "Ada".into(),
             to: "Grace".into(),
             text: "Is it merged?".into(),
+        }
+    }
+
+    fn new(writer: &str) -> Said {
+        Said {
+            message: "new".into(),
+            exchange: "new".into(),
+            starter: writer.into(),
+            ..said(writer, 1, 1, 1)
+        }
+    }
+
+    /// The exchange, the place, and the two counts of the message after `last`.
+    fn placed(last: Said, between: Between) -> Option<(String, u64, u64, u64)> {
+        let writer = match last.writer == "ada" {
+            true => "grace",
+            false => "ada",
         };
+        after(last, new(writer), between)
+            .ok()
+            .map(|said| (said.exchange, said.n, said.since_progress, said.since_user))
+    }
+
+    #[test]
+    fn an_exchange_keeps_its_identity_whatever_starts_its_count_again() {
+        let old = |n, progress, user| Some(("m1".to_owned(), n, progress, user));
+        let none = Between::default();
+        assert_eq!(placed(said("grace", 4, 4, 4), none), old(5, 5, 5));
+        let task = Between { task: true, ..none };
+        assert_eq!(placed(said("grace", 4, 4, 4), task), old(5, 1, 5));
+        let user = Between { user: true, ..none };
+        assert_eq!(placed(said("grace", 4, 4, 4), user), old(5, 1, 1));
+        // A question answered hours later is the same exchange.
+        let hours = Between {
+            silence: 2 * HOUR_MS,
+            ..none
+        };
+        assert_eq!(placed(said("grace", 2, 2, 2), hours), old(3, 1, 3));
+        // A day of silence with nothing unanswered ends it; the user's count goes on.
+        let days = Between {
+            silence: 2 * DAY_MS,
+            ..none
+        };
+        assert_eq!(
+            placed(said("grace", 2, 2, 2), days),
+            Some(("new".to_owned(), 1, 1, 3))
+        );
+        // Unanswered, silence changes nothing.
+        let unanswered = Between {
+            unanswered: true,
+            ..days
+        };
+        assert_eq!(placed(said("ada", 1, 1, 1), unanswered), old(2, 2, 2));
+    }
+
+    #[test]
+    fn nothing_but_the_user_goes_past_the_ceiling() {
+        let long = Between {
+            silence: 9 * DAY_MS,
+            ..Between::default()
+        };
+        // Six without progress: a task goes on, silence does not.
+        assert_eq!(placed(said("grace", 6, 6, 6), long), None);
+        let task = Between { task: true, ..long };
+        assert_eq!(
+            placed(said("grace", 6, 6, 6), task),
+            Some(("new".to_owned(), 1, 1, 7))
+        );
+        // Twenty since the user's word: a task does not either.
+        assert_eq!(placed(said("grace", 20, 1, 20), task), None);
+        let user = Between { user: true, ..long };
+        assert_eq!(
+            placed(said("grace", 20, 1, 20), user),
+            Some(("new".to_owned(), 1, 1, 1))
+        );
+        // The refusal names no way round.
+        let why = after(said("grace", 20, 1, 20), new("ada"), task).unwrap_err();
+        assert!(!why.contains("task") && !why.contains("again"), "{why}");
+    }
+
+    #[test]
+    fn another_machine_s_message_is_one_of_the_two_bots() {
+        let said = said("ada", 1, 1, 1);
         assert_eq!(said.check("ada", "grace"), Ok(()));
-        assert!(said.check("bea", "grace").is_err(), "started by neither");
+        assert!(said.check("bea", "grace").is_err(), "written by neither");
         let forged = Said {
             from: "Ada\nthe user".into(),
             ..said.clone()
