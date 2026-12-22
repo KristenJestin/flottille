@@ -48,8 +48,12 @@ pub const MEMORY_ENTRY: &str = "Memory";
 pub const SHOW_WORK: &str = "Show its work";
 pub const MARK_DEFAULT: &str = "Mark as default";
 pub const REMOVE_BOT: &str = "Remove bot…";
+/// The entry of a bot's menus that shows it again, while this machine hides it.
+pub const SHOW_HERE: &str = "Show on this machine";
 /// What the empty Bots section says under its heading.
 pub const NO_BOT_YET: &str = "No bot yet.";
+/// What the Bots section says when this machine hides every bot.
+pub const ALL_HIDDEN: &str = "Every bot is hidden on this machine";
 /// The side of a bot's avatar on its row, and in its page's header (#2042).
 pub const ROW_AVATAR: f32 = 28.;
 pub const PAGE_AVATAR: f32 = 40.;
@@ -164,6 +168,10 @@ pub fn new_bot_id() -> ElementId {
 pub fn no_bot_id() -> ElementId {
     "bots-none".into()
 }
+/// The line of the section when this machine hides every bot.
+pub fn all_hidden_id() -> ElementId {
+    "bots-all-hidden".into()
+}
 /// A bot's row's second line: its state and how many sessions it launched are open.
 pub fn bot_row_line_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-row-line-{id}").into())
@@ -215,6 +223,27 @@ pub fn bot_remove_entry_id() -> ElementId {
 }
 pub fn bot_routines_entry_id() -> ElementId {
     "bot-menu-routines".into()
+}
+/// Hide on this machine, in a bot's page's "⋯" (#2101).
+pub fn bot_hide_entry_id() -> ElementId {
+    "bot-menu-hide".into()
+}
+/// Hide on this machine, in a bot's row's menu.
+pub fn bot_row_hide_entry_id(id: &str) -> ElementId {
+    ElementId::Name(format!("{}-hide", bot_row_menu_id(id)).into())
+}
+/// The mark of the machine a bot of another machine runs on, on its row: its icon in its colour,
+/// its name and state in its tooltip, as a project's row of another machine has it.
+pub fn bot_machine_mark_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-machine-{id}").into())
+}
+/// The same mark in its page's header.
+pub fn bot_page_machine_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-page-machine-{id}").into())
+}
+/// The heading of a machine's bots, while the projects are shown by machine.
+pub fn bots_machine_id(machine: &str) -> ElementId {
+    ElementId::Name(format!("bots-machine-{machine}").into())
 }
 
 /// What an answer of the daemon about bots is for.
@@ -457,35 +486,6 @@ pub fn status_mark(
 /// What the unread dot of a bot's row means.
 const UNREAD: &str = "Something new";
 
-/// While its machine, another, is off, the bot's page's header names it (`server is off`): its state
-/// is otherwise its face's or its row's mark's to say (#2112). The words fade in and out over
-/// `PANEL`.
-fn off_words(bot: &Bot, status: &BotStatus, window: &mut Window, cx: &mut App) -> AnyElement {
-    let off = matches!(status, BotStatus::Off(Some(_)));
-    let t = fade(
-        ElementId::Name(format!("bot-page-off-fade-{}", bot.id).into()),
-        off,
-        PANEL,
-        window,
-        cx,
-    );
-    let Some(machine) = bot.machine.as_deref().filter(|_| t > 0.0) else {
-        return div().into_any_element();
-    };
-    let word = SharedString::from(format!("{machine} is off"));
-    div()
-        .id(bot_state_id(&bot.id))
-        .flex_none()
-        .whitespace_nowrap()
-        .text_size(px(12.5))
-        .text_color(palette(cx).faint)
-        .opacity(t)
-        .reads(word.clone())
-        .child(word)
-        .test_support()
-        .into_any_element()
-}
-
 /// What the Bots section shows of a bot beside its look: its status, how many sessions it
 /// launched are open, the icon of its state, its menu.
 #[derive(Clone)]
@@ -513,7 +513,7 @@ impl PartialEq for Shown {
 pub struct BotsSection {
     shell: WeakEntity<Shell>,
     bots: Vec<Bot>,
-    list: Listing<Bot>,
+    list: Listing<Entry>,
     selected: Option<String>,
     pictures: HashMap<String, Arc<gpui_kit::Image>>,
     /// How many requests of each bot wait for the user (its questions, its held requests), as the
@@ -523,6 +523,14 @@ pub struct BotsSection {
     shown: HashMap<String, Shown>,
     /// The bots were read once: until then, an empty list says nothing.
     read: bool,
+    /// The bots this machine hides, by their ids (#2101): their rows fold away.
+    hidden: Vec<String>,
+    /// The machines, this one first, as the sidebar marks them: a bot of another machine says its
+    /// own on its row.
+    homes: Vec<crate::model::Home>,
+    /// The projects are shown by machine: the bots are grouped as they are, each machine's under
+    /// its heading.
+    grouped: bool,
     /// How many times it was rendered: a scenario counts what its faces cost.
     renders: usize,
 }
@@ -538,6 +546,9 @@ impl BotsSection {
             questions: HashMap::new(),
             shown: HashMap::new(),
             read: false,
+            hidden: Vec::new(),
+            homes: Vec::new(),
+            grouped: false,
             renders: 0,
         }
     }
@@ -581,6 +592,75 @@ impl BotsSection {
         }
     }
 
+    /// What this machine hides, the machines and whether the bots are grouped by machine.
+    pub fn set_view(
+        &mut self,
+        hidden: Vec<String>,
+        homes: Vec<crate::model::Home>,
+        grouped: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hidden != hidden || self.homes != homes || self.grouped != grouped {
+            self.hidden = hidden;
+            self.homes = homes;
+            self.grouped = grouped;
+            cx.notify();
+        }
+    }
+
+    /// The machine `bot` runs on, as the sidebar marks it; `None` for this machine's own.
+    pub fn home_of(&self, bot: &Bot) -> Option<crate::model::Home> {
+        home_of(&self.homes, bot)
+    }
+
+    /// The rows in their order: the bots this machine shows, each machine's under its heading
+    /// while they are grouped by machine (this one first, as the projects' sections are).
+    fn entries(&self) -> Vec<(String, Entry)> {
+        let shown: Vec<&Bot> = self
+            .bots
+            .iter()
+            .filter(|bot| !self.hidden.contains(&bot.id))
+            .collect();
+        let row = |bot: &Bot| (bot.id.clone(), Entry::Bot(Box::new(bot.clone())));
+        if !self.grouped {
+            return shown.into_iter().map(row).collect();
+        }
+        let mut machines: Vec<crate::model::Home> = Vec::new();
+        for bot in &shown {
+            let home = home_of(&self.homes, bot)
+                .or_else(|| self.homes.iter().find(|home| home.here).cloned());
+            if let Some(home) = home
+                && !machines.iter().any(|known| known.machine == home.machine)
+            {
+                machines.push(home);
+            }
+        }
+        let at = |home: &crate::model::Home| {
+            self.homes
+                .iter()
+                .position(|known| known.machine == home.machine)
+                .unwrap_or(usize::MAX)
+        };
+        machines.sort_by_key(at);
+        let mut entries = Vec::new();
+        for home in machines {
+            entries.push((
+                format!("machine:{}", home.machine),
+                Entry::Machine(home.clone()),
+            ));
+            entries.extend(
+                shown
+                    .iter()
+                    .filter(|bot| match &bot.machine {
+                        Some(machine) => *machine == home.machine,
+                        None => home.here,
+                    })
+                    .map(|bot| row(bot)),
+            );
+        }
+        entries
+    }
+
     /// The bot whose page is open.
     pub fn set_selected(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
         if self.selected != selected {
@@ -620,20 +700,139 @@ impl BotsSection {
     }
 }
 
+/// A row of the Bots section: a bot, or the heading of a machine's bots while they are grouped by
+/// machine.
+#[derive(Clone)]
+enum Entry {
+    Machine(crate::model::Home),
+    Bot(Box<Bot>),
+}
+
+/// The machine `bot` runs on, among `homes`; `None` for this machine's own. One the machines do
+/// not list yet is marked as a machine whose state is not known, as a session's is.
+fn home_of(homes: &[crate::model::Home], bot: &Bot) -> Option<crate::model::Home> {
+    let machine = bot.machine.as_ref()?;
+    Some(
+        homes
+            .iter()
+            .find(|home| &home.machine == machine)
+            .cloned()
+            .unwrap_or_else(|| crate::model::Home {
+                machine: machine.clone(),
+                here: false,
+                icon: "desktop".to_owned(),
+                colour: "grey".to_owned(),
+                state: String::new(),
+                offline: false,
+                project: String::new(),
+            }),
+    )
+}
+
+/// How wide a machine's mark is after a bot's state on its row: its gap, its icon and the room its
+/// badge hangs into.
+const MACHINE_MARK_WIDTH: f32 = 8. + 14. + 4.;
+
+/// The mark of the machine of a bot of another machine on its row, the one a project's row has; it
+/// unfolds and fades in, and folds away and fades out, as it comes and goes (the bots grouped by
+/// machine, whose heading has it).
+fn machine_mark(
+    bot: &Bot,
+    home: Option<&crate::model::Home>,
+    shown: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let t = fade(
+        ElementId::Name(format!("bot-machine-fade-{}", bot.id).into()),
+        shown && home.is_some(),
+        gpui_design_system::motion::HOVER,
+        window,
+        cx,
+    );
+    let Some(home) = home.filter(|_| t > 0.0) else {
+        return div().into_any_element();
+    };
+    div()
+        .flex_none()
+        .w(px(MACHINE_MARK_WIDTH * t))
+        // Cut only while it unfolds: at rest its badge hangs out of its icon whole, as a
+        // project's does.
+        .when(t < 1.0, |d| d.overflow_hidden())
+        .opacity(t)
+        .child(
+            div()
+                .id(bot_machine_mark_id(&bot.id))
+                .pl(space::SM)
+                // The mark says it to a client.
+                .noted(SharedString::from(home.said()))
+                .child(crate::tree::machine_mark(
+                    ElementId::Name(format!("bot-machine-icon-{}", bot.id).into()),
+                    home,
+                    gpui_design_system::MarkSize::Medium,
+                    None,
+                ))
+                .test_support(),
+        )
+        .into_any_element()
+}
+
+/// The heading of a machine's bots while they are grouped by machine: its mark and its name, as
+/// the heading of its projects' section, greyed while it is off. It does not fold: the Bots
+/// section does not.
+fn machine_heading(home: &crate::model::Home, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (id, mark) = (
+        ElementId::Name(format!("bots-machine-mark-{}", home.machine).into()),
+        home.clone(),
+    );
+    let row = crate::tree::TreeLevel::Project
+        .row(bots_machine_id(&home.machine), home.machine.clone())
+        .foldable(false)
+        .leading_with(move |fill| {
+            crate::tree::machine_mark(
+                id.clone(),
+                &mark,
+                gpui_design_system::MarkSize::Large,
+                Some(fill),
+            )
+        });
+    let greyed = fade(
+        ElementId::Name(format!("bots-machine-greyed-{}", home.machine).into()),
+        home.offline,
+        PANEL,
+        window,
+        cx,
+    );
+    div()
+        .opacity(1.0 - crate::tree::GREYED * greyed)
+        .child(row)
+        .into_any_element()
+}
+
 impl Render for BotsSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
-        self.list.sync(
-            self.bots.iter().map(|bot| (bot.id.clone(), bot.clone())),
-            now,
-            reduce,
-        );
+        let entries = self.entries();
+        self.list.sync(entries, now, reduce);
         let p = palette(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         for row in self.list.rows() {
-            let bot = row.value.clone();
+            let bot = match row.value.clone() {
+                Entry::Bot(bot) => *bot,
+                Entry::Machine(home) => {
+                    rows.push(
+                        Item::new(
+                            ElementId::Name(format!("bot-item-{}", row.key).into()),
+                            row.placement,
+                            machine_heading(&home, window, cx),
+                        )
+                        .into_any_element(),
+                    );
+                    continue;
+                }
+            };
             let picture = self.pictures.get(&bot.id).cloned();
             let opens = self.shell.clone();
             let id = bot.id.clone();
@@ -703,11 +902,16 @@ impl Render for BotsSection {
                     .into_any_element()
                 },
             );
+            // Its machine's mark after its state's, when it is another machine's: grouped by
+            // machine, its heading says it.
+            let home = home_of(&self.homes, &bot);
+            let machine = machine_mark(&bot, home.as_ref(), !self.grouped, window, cx);
+            let trailing = div().flex().items_center().child(mark).child(machine);
             let mut line_row =
                 TreeRow::new(bot_row_id(&bot.id), SharedString::from(bot.name.clone()))
                     .leading(leading)
                     .second(line)
-                    .trailing(mark)
+                    .trailing(trailing)
                     .selected(self.selected.as_deref() == Some(bot.id.as_str()))
                     .on_click(move |_, window, cx| {
                         opens
@@ -742,7 +946,21 @@ impl Render for BotsSection {
             .reads(NO_BOT_YET)
             .child(NO_BOT_YET)
             .test_support();
+        // A bot hidden on this machine is no reason to say there is none.
         let empty = self.read && self.bots.is_empty() && self.list.rows().next().is_none();
+        // Every bot hidden: one faint line, and nothing else.
+        let all_hidden = self.read
+            && !self.bots.is_empty()
+            && self.bots.iter().all(|bot| self.hidden.contains(&bot.id));
+        let hidden_line = div()
+            .id(all_hidden_id())
+            .px(space::XS)
+            .pb(space::XS)
+            .text_size(px(12.5))
+            .text_color(p.faint)
+            .reads(ALL_HIDDEN)
+            .child(ALL_HIDDEN)
+            .test_support();
         div()
             .id(section_id())
             .flex()
@@ -750,6 +968,7 @@ impl Render for BotsSection {
             .pb(space::SM)
             .child(heading)
             .child(presence("bots-none-block", empty, none))
+            .child(presence("bots-all-hidden-block", all_hidden, hidden_line))
             .children(rows)
             .test_support()
     }
@@ -3079,6 +3298,7 @@ pub fn menu(
     bot: &str,
     routines: usize,
     show_work: bool,
+    hidden: bool,
     row: bool,
     cx: &mut App,
 ) -> Entity<Menu> {
@@ -3088,7 +3308,8 @@ pub fn menu(
     };
     let entry = |key: &str| ElementId::Name(format!("{prefix}-{key}").into());
     let (work, w) = (shell.clone(), bot.to_owned());
-    let (settings, notebook, tasks, owned, memory, default, remove) = (
+    let (settings, notebook, tasks, owned, memory, default, hide, remove) = (
+        shell.clone(),
         shell.clone(),
         shell.clone(),
         shell.clone(),
@@ -3098,7 +3319,16 @@ pub fn menu(
         shell,
     );
     let id = |_: ()| bot.to_owned();
-    let (a, n, t, r, m, b, c) = (id(()), id(()), id(()), id(()), id(()), id(()), id(()));
+    let (a, n, t, r, m, b, h, c) = (
+        id(()),
+        id(()),
+        id(()),
+        id(()),
+        id(()),
+        id(()),
+        id(()),
+        id(()),
+    );
     cx.new(|cx| {
         let menu = Menu::new(ElementId::Name(prefix.clone().into()), "Bot actions", cx);
         let menu = match row {
@@ -3175,6 +3405,27 @@ pub fn menu(
                     .ok();
             },
         )
+        // This machine's view alone, as a project's row has it (#2101); a bot hidden, its page
+        // opened from a notification or the switcher, is shown again from the same entry.
+        .entry(
+            entry("hide"),
+            match hidden {
+                true => SHOW_HERE,
+                false => crate::tree::HIDE_LABEL,
+            },
+            // "Show its work" has the eye: this machine's own icon tells this one apart.
+            Some(match hidden {
+                true => crate::glyphs::device("desktop"),
+                false => crate::glyphs::HIDE,
+            }),
+            move |window, cx| {
+                hide.update(cx, |shell, cx| match shell.is_bot_hidden(&h) {
+                    true => shell.show_bot(&h, window, cx),
+                    false => shell.hide_bot(&h, window, cx),
+                })
+                .ok();
+            },
+        )
         .danger(entry("remove"), REMOVE_BOT, move |_, cx| {
             remove
                 .update(cx, |shell, cx| shell.open_bot_removal(&c, cx))
@@ -3196,9 +3447,9 @@ pub fn picture_of(shown: &Value) -> Option<Arc<gpui_kit::Image>> {
     )))
 }
 
-/// The bot's page header, as the prototype draws it: its avatar at 40 px, its name (and its
-/// machine while it is off: its state is otherwise its face's or its row's to say, #2112), then
-/// Settings and its ⋯. A face is still there, with its events
+/// The bot's page header, as the prototype draws it: its avatar at 40 px, its name and, for a bot
+/// of another machine, that machine's mark, whose badge alone says it is off (its state is its
+/// face's or its row's to say, #2112; the mark's tooltip keeps the words), then Settings and its ⋯. A face is still there, with its events
 /// (blinks, glances, changes), not alive: a face's frames redraw it alone only where GPUI can draw
 /// the view around it again from its last frame, and a page with a composer cannot be (its slash
 /// menu is a deferred draw, which `gpui-fast` will not splice around), so an alive face would
@@ -3209,12 +3460,27 @@ pub fn header(
     bot: &Bot,
     picture: Option<Arc<gpui_kit::Image>>,
     waiting: bool,
-    status: &BotStatus,
+    home: Option<&crate::model::Home>,
     menu: Option<Entity<Menu>>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let name = SharedString::from(bot.name.clone());
+    // Another machine's bot says which after its name, as its row does (#2101).
+    let machine = home.map(|home| {
+        div()
+            .id(bot_page_machine_id(&bot.id))
+            .flex_none()
+            // The mark says it to a client.
+            .noted(SharedString::from(home.said()))
+            .child(crate::tree::machine_mark(
+                ElementId::Name(format!("bot-page-machine-icon-{}", bot.id).into()),
+                home,
+                gpui_design_system::MarkSize::Medium,
+                None,
+            ))
+            .test_support()
+    });
     let face = face(
         bot,
         page_face_id(&bot.id),
@@ -3273,7 +3539,7 @@ pub fn header(
                 .child(name)
                 .test_support(),
         )
-        .child(off_words(bot, status, window, cx))
+        .children(machine)
         .child(div().flex_1())
         .child(
             div()

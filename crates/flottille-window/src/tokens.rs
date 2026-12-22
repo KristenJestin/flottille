@@ -147,7 +147,10 @@ pub fn sent_text(pieces: &[Piece], mut marker: impl FnMut(&str) -> Option<String
     let mut text = String::new();
     for piece in pieces {
         match piece {
-            Piece::Text(part) => text.push_str(&flottille_core::pasted::as_typed(part)),
+            // A marker typed by hand, a pasted text's or a quote's, stays text (#848, #2122).
+            Piece::Text(part) => text.push_str(&flottille_core::quote::as_typed(
+                &flottille_core::pasted::as_typed(part),
+            )),
             Piece::Token(token) => match marker(&token.id) {
                 Some(marker) => text.push_str(&marker),
                 None => text.push_str(&token.look.label),

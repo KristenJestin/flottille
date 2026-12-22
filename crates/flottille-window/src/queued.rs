@@ -269,10 +269,14 @@ impl Render for QueuedMessages {
                     Entry::Waiting(m) => (m.text.clone(), m.commands.clone(), m.quotes.clone()),
                     Entry::Sending(p) => (p.text.clone(), Vec::new(), p.quotes.clone()),
                 };
-                // The passages it quotes, each with its answer, above its own words (#1933).
+                // The passages it quotes that do not stand in its words (an older window's), each
+                // with its answer, above its own words (#1933); the others are chips where they
+                // were put (#2122).
+                let placed = crate::quotes::Quotes::placed_in(&text, &quotes);
                 let quoted: Vec<AnyElement> = quotes
                     .iter()
                     .enumerate()
+                    .filter(|(n, _)| !placed[*n])
                     .map(|(n, quote)| {
                         div()
                             .id(ElementId::Name(
@@ -362,6 +366,7 @@ impl Render for QueuedMessages {
                 let pieces = crate::tokens::text_chips(pieces, |found| {
                     crate::tokens::shown_chip(found, sending)
                 });
+                let pieces = crate::quotes::Quotes::shown(pieces, &quotes);
                 let shown = match crate::tokens::has_tokens(&pieces) {
                     false => text.clone().into_any_element(),
                     true => gpui_design_system::TokenText::new(

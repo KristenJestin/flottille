@@ -28,14 +28,18 @@ const SIDEBAR: &str = "sidebar";
 /// the user's view of this machine alone (`project.hide`).
 const HIDDEN: &str = "hidden";
 
+/// The key the ids of the bots this machine hides are kept under (`bot.hide`, #2101), apart from
+/// the projects': a bot's id is no project's name.
+const HIDDEN_BOTS: &str = "hidden_bots";
+
 /// The longest name of a project a window hides: more than any name a project has.
 const MAX_NAME_BYTES: usize = 200;
 
-/// The names the window's state says are hidden, in the order they were hidden.
-fn hidden_names(state: &[(String, Value)]) -> Vec<String> {
+/// The names the window's state says are hidden under `key`, in the order they were hidden.
+fn hidden_names(state: &[(String, Value)], key: &str) -> Vec<String> {
     state
         .iter()
-        .find(|(key, _)| key == HIDDEN)
+        .find(|(kept, _)| kept == key)
         .and_then(|(_, names)| names.as_array())
         .map(|names| {
             names
@@ -44,6 +48,40 @@ fn hidden_names(state: &[(String, Value)]) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Hides `name` under `key` of the window's state, or shows it again: read and written in one
+/// transaction, so that two clients hiding at once keep both. Twice is once. What is hidden now.
+fn keep_hidden(daemon: &Daemon, key: &str, name: &str, hide: bool) -> Result<Vec<String>, Failure> {
+    let name = name.to_owned();
+    Ok(daemon.write(|store| {
+        let mut hidden = hidden_names(&store.window_state()?, key);
+        match hide {
+            true if !hidden.contains(&name) => hidden.push(name.clone()),
+            true => {}
+            false => hidden.retain(|hidden| *hidden != name),
+        }
+        let kept = json!(hidden);
+        store.set_window_state(key, (!hidden.is_empty()).then_some(&kept))?;
+        Ok((hidden, None::<flottille_core::protocol::Event>))
+    })?)
+}
+
+/// The bot `id` leaves the list of the bots this machine hides: it was removed.
+pub fn forget_hidden_bot(daemon: &Daemon, id: &str) {
+    if let Err(failure) = keep_hidden(daemon, HIDDEN_BOTS, id, false) {
+        eprintln!(
+            "flottille daemon: the hidden bot {id} was not forgotten: {}",
+            failure.message
+        );
+    }
+}
+
+/// A bot named by its id.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BotId {
+    bot: String,
 }
 
 #[derive(Deserialize)]
@@ -395,24 +433,28 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     "a project's name is 1 to {MAX_NAME_BYTES} bytes"
                 )));
             }
-            let hide = method == "project.hide";
-            // Read and written in one transaction, so that two clients hiding at once keep both.
-            let hidden = daemon.write(|store| {
-                let mut hidden = hidden_names(&store.window_state()?);
-                match hide {
-                    true if !hidden.contains(&name) => hidden.push(name.clone()),
-                    true => {}
-                    false => hidden.retain(|hidden| *hidden != name),
-                }
-                let kept = json!(hidden);
-                store.set_window_state(HIDDEN, (!hidden.is_empty()).then_some(&kept))?;
-                Ok((hidden, None::<flottille_core::protocol::Event>))
-            })?;
+            let hidden = keep_hidden(daemon, HIDDEN, &name, method == "project.hide")?;
             Ok(json!({"hidden": hidden}))
         }
         "project.hidden" => {
             let state = daemon.read(|store| store.window_state())?;
-            Ok(json!({"hidden": hidden_names(&state)}))
+            Ok(json!({"hidden": hidden_names(&state, HIDDEN)}))
+        }
+        // A bot by its id, the key of its row: not looked up, so that one of another machine not
+        // reached for now is hidden or shown all the same, as a project is.
+        "bot.hide" | "bot.unhide" => {
+            let BotId { bot } = serde_json::from_value(params)?;
+            if bot.is_empty() || bot.len() > MAX_NAME_BYTES {
+                return Err(Failure::refused(format!(
+                    "a bot's id is 1 to {MAX_NAME_BYTES} bytes"
+                )));
+            }
+            let hidden = keep_hidden(daemon, HIDDEN_BOTS, &bot, method == "bot.hide")?;
+            Ok(json!({"hidden": hidden}))
+        }
+        "bot.hidden" => {
+            let state = daemon.read(|store| store.window_state())?;
+            Ok(json!({"hidden": hidden_names(&state, HIDDEN_BOTS)}))
         }
         "window.get" => {
             let state = daemon.read(|store| store.window_state())?;
