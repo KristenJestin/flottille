@@ -20,10 +20,10 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
-    WeakEntity, Window, div, px, relative,
+    SharedString, Styled as _, Task, TestSupportExt as _, WeakEntity, Window, div, px, relative,
 };
 
+use crate::a11y::Told as _;
 use crate::commands::spaced;
 use crate::session::SessionPage;
 
@@ -219,7 +219,7 @@ impl Render for ConversationLoading {
                     .flex()
                     .flex_col()
                     .justify_end()
-                    .aria_label("Reading the conversation…")
+                    .reads("Reading the conversation…")
                     .child(
                         column()
                             .pb(space::LG)
@@ -259,7 +259,7 @@ impl Render for ConversationLoading {
                         .flex_col()
                         .items_start()
                         .gap(space::SM)
-                        .aria_label(why.clone())
+                        .reads(why.clone())
                         .child(div().text_color(p.mute).child(why))
                         .child(
                             Button::secondary(ElementId::Name(again_id.into()), "Try again")
@@ -379,7 +379,7 @@ impl Render for SessionStarting {
                 .flex()
                 .flex_col()
                 .gap(space::SM)
-                .aria_label(message.clone())
+                .reads(message.clone())
                 .children(thumbs)
                 .children(text)
                 .test_support(),
@@ -389,7 +389,7 @@ impl Render for SessionStarting {
             .w_full()
             .flex()
             .flex_col()
-            .aria_label("Starting the session…")
+            .reads("Starting the session…")
             .children(ANSWER.iter().enumerate().map(|(at, share)| {
                 div()
                     .w_full()
@@ -416,7 +416,7 @@ impl Render for SessionStarting {
                 .flex_col()
                 .items_start()
                 .gap(space::SM)
-                .aria_label(why.clone())
+                .reads(why.clone())
                 .child(div().text_color(p.mute).child(why))
                 .child(
                     div()

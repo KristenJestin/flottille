@@ -14,6 +14,7 @@
 //! travels"). Each step's mark and word move as it goes; a step that fails says which file and why
 //! and the launch stays held, Try again resuming at that step.
 
+use crate::a11y::Told as _;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -29,8 +30,8 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task,
-    TestSupportExt as _, Transformation, WeakEntity, Window, div, point, px, radians,
+    ParentElement, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Task, TestSupportExt as _, Transformation, WeakEntity, Window, div, point, px, radians,
 };
 
 use crate::actions::Answer;
@@ -642,7 +643,7 @@ impl Waiting {
                     .flex_1()
                     .text_size(px(13.))
                     .semibold()
-                    .aria_label(SharedString::from(title.clone()))
+                    .reads(SharedString::from(title.clone()))
                     .child(SharedString::from(title))
                     .test_support(),
             )
@@ -678,6 +679,7 @@ impl Waiting {
                     .map(|(i, said)| {
                         div()
                             .id(ElementId::Name(format!("approval-says-{key}-{i}").into()))
+                            .reads(said.clone())
                             .child(SharedString::from(said.clone()))
                             .test_support()
                     }),
@@ -687,7 +689,7 @@ impl Waiting {
                 d.child(
                     div()
                         .id(id("approval-base"))
-                        .aria_label(says)
+                        .reads(says)
                         .text_color(p.fail)
                         .child(says)
                         .test_support(),
@@ -697,7 +699,7 @@ impl Waiting {
                 d.child(
                     div()
                         .id(id("approval-judge"))
-                        .aria_label(SharedString::from(judgement.clone()))
+                        .reads(SharedString::from(judgement.clone()))
                         .child(SharedString::from(judgement))
                         .test_support(),
                 )
@@ -706,7 +708,7 @@ impl Waiting {
                 d.child(
                     div()
                         .id(id("approval-why"))
-                        .aria_label(SharedString::from(why.clone()))
+                        .reads(SharedString::from(why.clone()))
                         .child(SharedString::from(why))
                         .test_support(),
                 )
@@ -724,7 +726,7 @@ impl Waiting {
                     .is_some_and(|run| run.steps[..run.steps.len() - 1].contains(&Step::Shared));
                 let line = div()
                     .id(id("approval-shared-stay"))
-                    .aria_label(SharedString::from(said.clone()))
+                    .reads(SharedString::from(said.clone()))
                     .child(SharedString::from(said))
                     .test_support();
                 d.child(presence(id("approval-shared-stay-block"), shared, line).space(space::SM))
@@ -733,7 +735,7 @@ impl Waiting {
                 d.child(
                     div()
                         .id(id("approval-source"))
-                        .aria_label(SharedString::from(source.clone()))
+                        .reads(SharedString::from(source.clone()))
                         .mono(11.)
                         .text_color(p.faint)
                         .child(SharedString::from(source))
@@ -752,6 +754,8 @@ impl Waiting {
         );
         let body = div()
             .id(id("approval-card"))
+            .role(Role::Group)
+            .aria_label(SharedString::from(format!("Request #{number}")))
             .flex()
             .flex_col()
             .px(space::MD)
@@ -778,7 +782,7 @@ impl Waiting {
                             .whitespace_normal()
                             .mono(11.5)
                             .text_color(p.mute)
-                            .aria_label(SharedString::from(line.clone()))
+                            .reads(SharedString::from(line.clone()))
                             .child(SharedString::from(line))
                             .test_support()
                     }))
@@ -835,7 +839,7 @@ impl Waiting {
                                 div()
                                     .id(id("approval-class"))
                                     .flex_none()
-                                    .aria_label(class)
+                                    .reads(class)
                                     .mono(10.)
                                     .medium()
                                     .text_color(ink)
@@ -846,7 +850,7 @@ impl Waiting {
                                 one_line(div().id(id("approval-reason")))
                                     .text_size(px(12.))
                                     .text_color(p.faint)
-                                    .aria_label(SharedString::from(reason.clone()))
+                                    .reads(SharedString::from(reason.clone()))
                                     .child(SharedString::from(reason))
                                     .test_support(),
                             ),
@@ -899,7 +903,7 @@ impl Waiting {
                     move |error| {
                         div()
                             .id(line)
-                            .aria_label(error.clone())
+                            .reads(error.clone())
                             .text_size(px(12.))
                             .text_color(p.fail)
                             .child(error)
@@ -1014,7 +1018,7 @@ impl Waiting {
                     .min_w_0()
                     .text_size(px(13.))
                     .semibold()
-                    .aria_label(title)
+                    .reads(title)
                     .child(title)
                     .test_support(),
             )
@@ -1359,7 +1363,7 @@ fn files_block(key: &RequestKey, needs: &Needs, run: &Run, p: Palette) -> impl I
     let files = needs.files.len();
     div()
         .id(id("allow-files"))
-        .aria_label(SharedString::from(head.clone()))
+        .reads(SharedString::from(head.clone()))
         .pt(space::XS)
         .flex()
         .flex_col()
@@ -1375,7 +1379,7 @@ fn files_block(key: &RequestKey, needs: &Needs, run: &Run, p: Palette) -> impl I
                 .id(id("approval-sharing"))
                 .text_size(px(12.))
                 .text_color(p.mute)
-                .aria_label(SharedString::from(consent.clone()))
+                .reads(SharedString::from(consent.clone()))
                 .child(SharedString::from(consent))
                 .test_support(),
         )
@@ -1425,7 +1429,7 @@ fn details_toggle(
                 .text_color(p.faint)
                 .with_transformation(Transformation::rotate(radians(PI * (1.0 - turn)))),
         )
-        .on_click(on_click);
+        .presses(on_click);
     hoverable(row, move |d, t| d.text_color(mix(p.faint, p.text, t)))
 }
 

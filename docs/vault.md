@@ -945,6 +945,15 @@ reachable.
 
 The gaps, where the platform does not allow more:
 
+- **a run in Full can answer a card by the window.** It reaches the desktop's accessibility bus as
+  the user's programs do, and a client of that bus clicks in Flottille's window: Allow, Deny, the
+  mode, a vault entry an agent asked for, for its session or another. The daemon takes the click
+  for the user's and records it as theirs. The agent's instructions say never to; nothing in Full
+  enforces it. In Ask and Auto the gate refuses the programs that do it (`docs/tools.md`, "The
+  gate") and the bus is out of a run's reach: its socket is in the runtime folder, or, in a
+  session with no runtime folder, in `~/.cache/at-spi`, which the private mount namespace empties
+  too when it is there as the run starts (a run that renames `~/.cache` leaves a later one a way
+  to it);
 - **what a run in Full wrote outlives it**: `~/.ssh`, the user's git settings and every file of
   theirs are its to write, as the user's own, and a later push in Ask or Auto reads them. What
   such a push runs from them is judged at each push, never trusted by where it is: a program
@@ -983,7 +992,9 @@ The gaps, where the platform does not allow more:
   runtime folders alone;
 - where the kernel refuses user namespaces, a confined process has no private mount namespace:
   below Landlock's ninth ABI it connects to the bus and the other sockets of the runtime folder
-  by their path, and it reaches X11's by theirs. The daemon's log says so at its start, and `flottille doctor` in its warnings
+  by their path, the accessibility bus among them, by which it could answer a card in the window,
+  and it reaches X11's by theirs. At any ABI it then reaches the accessibility bus of
+  `~/.cache/at-spi`. The daemon's log says so at its start, and `flottille doctor` in its warnings
   (`sandbox.private_mounts` false in `--json`). That includes a connection's vault folder: it
   cannot list it, but `/proc/net/unix` names every socket bound in its network, the browser's
   (`…/vault/<connection>/run/playwright/browser/browser-<hex>.sock`) and Chrome's singleton socket

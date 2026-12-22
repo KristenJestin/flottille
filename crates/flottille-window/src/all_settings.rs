@@ -20,11 +20,12 @@ use gpui_design_system::{
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, TestSupportExt as _, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Map, Value, json};
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, boxed_short, line_field, perform_later};
 use crate::shared_mark::{OnlyMark, SharedMark};
@@ -914,7 +915,7 @@ impl AllSettings {
             div().pt(space::XS).child(
                 div()
                     .id(ElementId::Name(format!("all-{id}-default").into()))
-                    .aria_label(DEFAULT_SAID)
+                    .reads(DEFAULT_SAID)
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(DEFAULT_SAID)
@@ -1510,7 +1511,7 @@ impl AllSettings {
         let kept = presence_of("all-connections-kept-block", kept, move |said| {
             div()
                 .id("all-connections-kept")
-                .aria_label(said.clone())
+                .reads(said.clone())
                 .pt(space::SM)
                 .text_size(px(12.5))
                 .text_color(mute)
@@ -1655,7 +1656,7 @@ pub fn scoped(section: Section, scope: Option<&Scope>, cx: &gpui_kit::App) -> Se
         div().pt(space::SM).child(
             div()
                 .id(ElementId::Name(id.into()))
-                .aria_label(said.clone())
+                .reads(said.clone())
                 .text_size(px(12.5))
                 .text_color(p.mute)
                 .child(said)
@@ -1716,7 +1717,7 @@ pub fn around(
         div().pb(space::SM).child(
             div()
                 .id(ElementId::Name(id.into()))
-                .aria_label(said.clone())
+                .reads(said.clone())
                 .text_size(px(12.5))
                 .text_color(p.mute)
                 .child(said)
@@ -1762,7 +1763,7 @@ pub fn around(
                     .child(
                         div()
                             .id(ElementId::Name(format!("shared-{part}-ignored").into()))
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .text_size(px(12.5))
                             .text_color(muted)
                             .child(said)

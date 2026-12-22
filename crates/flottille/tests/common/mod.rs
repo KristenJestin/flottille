@@ -33,7 +33,7 @@ const GIT_ENV: [(&str, &str); 6] = [
 
 /// What a test names that would reach the machine outside the test's folders if it ran: faked by
 /// `User::with_fake_launchers`.
-const LAUNCHERS: [&str; 40] = [
+const LAUNCHERS: [&str; 41] = [
     "systemd-run",
     "systemctl",
     "loginctl",
@@ -59,6 +59,7 @@ const LAUNCHERS: [&str; 40] = [
     "hyprctl",
     "swaymsg",
     "i3-msg",
+    "agent-desktop",
     "niri",
     "kitty",
     "wezterm",

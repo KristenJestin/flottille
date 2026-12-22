@@ -3454,7 +3454,13 @@ fn fitting(line: String, method: &str) -> Option<String> {
         }
         Ok(mut message) => {
             let event = message.event.as_mut()?;
-            crate::fits::cut(event, crate::fits::PAGE_BYTES);
+            if !crate::fits::cut(event, crate::fits::PAGE_BYTES) {
+                eprintln!(
+                    "flottille daemon: an event of {size} bytes of {method} does not fit a link: \
+                     left out"
+                );
+                return None;
+            }
             String::from_utf8(message_bytes(&message)).ok()
         }
         Err(_) => {

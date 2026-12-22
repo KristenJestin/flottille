@@ -4,6 +4,7 @@
 //! every gesture is a `spec.*` method of the daemon, its result a toast. Nothing of it shows in a
 //! project where Specs is off.
 
+use crate::a11y::Told as _;
 use crate::glyphs;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
@@ -402,7 +403,7 @@ pub fn session_value(
                 .text_ellipsis()
                 .child(SharedString::from(of.title.clone())),
         )
-        .on_click(move |_, window, cx| open_spec(&shell, &project, spec, window, cx));
+        .presses(move |_, window, cx| open_spec(&shell, &project, spec, window, cx));
     hoverable(row, move |d, t| d.text_color(color::mix(p.mute, p.text, t))).into_any_element()
 }
 
@@ -447,7 +448,7 @@ fn facts_line(id: String, facts: Vec<(&'static str, String)>, cx: &App) -> impl 
     let rest: Vec<(&'static str, String)> = facts.into_iter().skip(1).collect();
     div()
         .id(SharedString::from(id.clone()))
-        .aria_label(SharedString::from(said))
+        .reads(SharedString::from(said))
         .flex()
         .flex_wrap()
         .gap_x(space::MD)
@@ -2069,7 +2070,7 @@ impl SpecPage {
                         .size(px(12.))
                         .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * turn))),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .presses(cx.listener(move |this, _, _, cx| {
                     flip(this);
                     cx.notify();
                 })),
@@ -2114,7 +2115,7 @@ impl SpecPage {
                             open,
                             div()
                                 .id(SharedString::from(format!("{key}-was-text")))
-                                .aria_label(SharedString::from(was.clone()))
+                                .reads(SharedString::from(was.clone()))
                                 .pt(space::XS)
                                 .text_size(px(12.5))
                                 .text_color(p.faint)
@@ -2139,7 +2140,7 @@ impl SpecPage {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("{key}-decided")))
-                                    .aria_label(SharedString::from(decided.said()))
+                                    .reads(SharedString::from(decided.said()))
                                     .text_size(px(12.))
                                     .text_color(p.mute)
                                     .child(SharedString::from(decided.said()))
@@ -2182,7 +2183,7 @@ impl SpecPage {
             });
         div()
             .id(SharedString::from(id.clone()))
-            .aria_label(SharedString::from(format!(
+            .reads(SharedString::from(format!(
                 "Amendment {n}: {}",
                 amendment.what
             )))
@@ -2206,7 +2207,7 @@ impl SpecPage {
             .child(
                 div()
                     .id(SharedString::from(format!("{id}-text")))
-                    .aria_label(SharedString::from(amendment.text.clone()))
+                    .reads(SharedString::from(amendment.text.clone()))
                     .text_size(px(13.5))
                     .child(SharedString::from(amendment.text.clone()))
                     .test_support(),
@@ -2214,7 +2215,7 @@ impl SpecPage {
             .child(
                 div()
                     .id(SharedString::from(format!("{id}-why")))
-                    .aria_label(SharedString::from(amendment.why.clone()))
+                    .reads(SharedString::from(amendment.why.clone()))
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(SharedString::from(format!("Why: {}", amendment.why)))
@@ -2411,7 +2412,7 @@ impl SpecPage {
                             d.child(
                                 div()
                                     .id(SharedString::from(tag))
-                                    .aria_label("Recommended")
+                                    .reads("Recommended")
                                     .flex_none()
                                     .text_size(px(11.5))
                                     .text_color(p.run)
@@ -2420,7 +2421,7 @@ impl SpecPage {
                             )
                         }
                     })
-                    .on_click(move |_, _, cx| {
+                    .presses(move |_, _, cx| {
                         if busy {
                             return;
                         }
@@ -2451,7 +2452,7 @@ impl SpecPage {
             );
         div()
             .id(SharedString::from(id.clone()))
-            .aria_label(SharedString::from(question.text.clone()))
+            .reads(SharedString::from(question.text.clone()))
             .p(space::LG)
             .flex()
             .flex_col()
@@ -2469,7 +2470,7 @@ impl SpecPage {
             .child(
                 div()
                     .id(SharedString::from(format!("{id}-reason")))
-                    .aria_label(SharedString::from(question.reason.clone()))
+                    .reads(SharedString::from(question.reason.clone()))
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(SharedString::from(format!(
@@ -2493,7 +2494,7 @@ fn paragraph(id: &str, text: &str, cx: &App) -> AnyElement {
     };
     div()
         .id(SharedString::from(id.to_owned()))
-        .aria_label(SharedString::from(said.clone()))
+        .reads(SharedString::from(said.clone()))
         .text_size(px(13.))
         .text_color(color)
         .child(SharedString::from(said))
@@ -2510,7 +2511,7 @@ fn numbered(id: String, number: &str, text: String, below: Option<String>, cx: &
     };
     div()
         .id(SharedString::from(id))
-        .aria_label(SharedString::from(said))
+        .reads(SharedString::from(said))
         .flex()
         .gap(space::MD)
         .text_size(px(13.))
@@ -2629,7 +2630,7 @@ impl Render for SpecPage {
                     .aria_label(SharedString::from(format!("{} /", self.project)))
                     .cursor_pointer()
                     .child(SharedString::from(format!("{} / Specs /", self.project)))
-                    .on_click(move |_, window, cx| {
+                    .presses(move |_, window, cx| {
                         let selection = Selection::Project(project.clone());
                         shell
                             .update(cx, |shell, cx| shell.open(selection, window, cx))
@@ -2642,7 +2643,7 @@ impl Render for SpecPage {
         let chip = changing("spec-status-words", status, move |status| {
             div()
                 .id("spec-status")
-                .aria_label(status.clone())
+                .reads(status.clone())
                 .px(space::SM)
                 .rounded(px(6.))
                 .border_1()
@@ -2719,7 +2720,7 @@ impl Render for SpecPage {
                     move |why| {
                         div()
                             .id("spec-ready-why")
-                            .aria_label(why.clone())
+                            .reads(why.clone())
                             .text_size(px(12.5))
                             .text_color(p.mute)
                             .child(why)
@@ -2769,7 +2770,7 @@ impl Render for SpecPage {
                         changing("spec-ticket-words", said, move |said| {
                             div()
                                 .id("spec-ticket-said")
-                                .aria_label(said.clone())
+                                .reads(said.clone())
                                 .text_size(px(12.5))
                                 .text_color(if ticket_failed { p.fail } else { p.mute })
                                 .child(said)
@@ -3128,7 +3129,7 @@ impl Render for SpecPage {
                         presence_of("spec-departures-posted-block", posted_said, move |said| {
                             div()
                                 .id("spec-departures-posted")
-                                .aria_label(said.clone())
+                                .reads(said.clone())
                                 .text_size(px(12.5))
                                 .text_color(p.mute)
                                 .child(said)
@@ -3277,7 +3278,7 @@ impl Render for SpecPage {
                         presence_of("spec-failed-block", failed, move |why| {
                             div()
                                 .id("spec-failed")
-                                .aria_label(why.clone())
+                                .reads(why.clone())
                                 .text_size(px(12.5))
                                 .text_color(p.fail)
                                 .child(why)
@@ -3401,7 +3402,7 @@ fn findings_section(findings: &[Value], p: gpui_design_system::Palette) -> Secti
                 .flex()
                 .flex_col()
                 .gap(space::XS)
-                .aria_label(SharedString::from(format!("{head} · {status}: {said}")))
+                .reads(SharedString::from(format!("{head} · {status}: {said}")))
                 .child(
                     div()
                         .flex()

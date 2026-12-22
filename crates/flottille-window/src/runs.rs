@@ -7,6 +7,7 @@
 //! into the palette's, every other escape sequence dropped (`flottille_core::ansi`). The stored
 //! output is untouched.
 
+use crate::a11y::Told as _;
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::cell::Cell;
@@ -406,7 +407,7 @@ pub fn coloured_line(id: ElementId, text: &str, base: Hsla, p: &Palette) -> impl
         .text_color(base)
         .whitespace_nowrap()
         .overflow_hidden()
-        .aria_label(SharedString::from(plain))
+        .reads(SharedString::from(plain))
         .children(spans.into_iter().map(|span| {
             div()
                 .flex_none()
@@ -430,6 +431,7 @@ pub fn card(
     let id = |part: &str| ElementId::Name(format!("command-{part}-{at}").into());
     let line = div()
         .id(id("card"))
+        .aria_label(SharedString::from(card.line.clone()))
         .flex()
         .items_center()
         .gap(space::SM)
@@ -439,7 +441,7 @@ pub fn card(
         .border_1()
         .border_color(p.line)
         .cursor_pointer()
-        .on_click(open)
+        .presses(open)
         .child(icon(Icon::Terminal).size(px(13.)).text_color(p.faint))
         .child(
             div()
@@ -450,7 +452,7 @@ pub fn card(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .aria_label(SharedString::from(card.line.clone()))
+                .noted(SharedString::from(card.line.clone()))
                 .child(SharedString::from(card.line.clone()))
                 .test_support(),
         )
@@ -472,7 +474,7 @@ pub fn card(
                 .gap(space::XS)
                 .mono(11.5)
                 .text_color(color)
-                .aria_label(SharedString::from(said.clone()))
+                .reads(SharedString::from(said.clone()))
                 .child(icon(mark).size(px(12.)).text_color(color))
                 // From running to how it ended, and who stopped it: the words cross-fade.
                 .child(changing(id("exit-said"), said, |said| {
@@ -629,7 +631,7 @@ pub(crate) fn ended_row(
                 .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * (1.0 - turn)))),
         )
         .child(label)
-        .on_click(on_click);
+        .presses(on_click);
     hoverable(row, move |d, t| {
         d.bg(p.hover.opacity(t)).text_color(mix(p.faint, p.text, t))
     })
@@ -710,7 +712,7 @@ fn run_mark(
         .flex()
         .items_center()
         .justify_center()
-        .aria_label(SharedString::from(said))
+        .reads(SharedString::from(said))
         .map(|d| match spinner.filter(|_| row.running()) {
             Some(spinner) => d.child(spinner),
             None => d.child(icon(mark).size(px(12.)).text_color(color)),
@@ -785,7 +787,7 @@ pub fn ready_mark(
         .flex_none()
         .w(px(16.))
         .h(px(18.))
-        .aria_label(match readied {
+        .reads(match readied {
             Readied::Starting => "starting",
             Readied::Ready => "ready",
             Readied::Down => "down",
@@ -853,6 +855,7 @@ pub fn address_link(
     // The words are the element `id`, which a test finds; the link around them takes the click.
     let link = div()
         .id(ElementId::Name(format!("{id}-click").into()))
+        .aria_label(SharedString::from(shown.clone()))
         .flex()
         .items_center()
         .gap(space::XS)
@@ -866,12 +869,12 @@ pub fn address_link(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .aria_label(SharedString::from(shown.clone()))
+                .noted(SharedString::from(shown.clone()))
                 .child(SharedString::from(shown))
                 .test_support(),
         )
         .child(icon(Icon::OpenInEditor).size(px(size - 1.)).flex_none())
-        .on_click({
+        .presses({
             let url = url.clone();
             move |_, _, cx| {
                 cx.stop_propagation();
@@ -1175,7 +1178,7 @@ impl CommandList {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .aria_label(SharedString::from(text.clone()))
+                    .reads(SharedString::from(text.clone()))
                     .child(SharedString::from(text.clone())),
                 SharedString::from(text),
                 window,
@@ -1196,13 +1199,14 @@ impl CommandList {
         });
         let card = div()
             .id(ElementId::Name(format!("command-{}", row.run).into()))
+            .aria_label(SharedString::from(row.line.clone()))
             .flex()
             .items_start()
             .gap(space::SM)
             .p(space::SM)
             .rounded(px(8.))
             .cursor_pointer()
-            .on_click(open)
+            .presses(open)
             .child(run_mark(
                 id("mark"),
                 id("dot"),
@@ -1229,7 +1233,7 @@ impl CommandList {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .aria_label(SharedString::from(row.line.clone()))
+                            .noted(SharedString::from(row.line.clone()))
                             .child(SharedString::from(row.line.clone())),
                         SharedString::from(row.line.clone()),
                         window,
@@ -1248,7 +1252,7 @@ impl CommandList {
                                         .id(id("status"))
                                         .flex_none()
                                         .text_color(color)
-                                        .aria_label(SharedString::from(said.clone()))
+                                        .noted(SharedString::from(said.clone()))
                                         .child(SharedString::from(said.clone()))
                                         .test_support(),
                                 )
@@ -1262,7 +1266,7 @@ impl CommandList {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
-                                        .aria_label(SharedString::from(who.clone()))
+                                        .reads(SharedString::from(who.clone()))
                                         .child(SharedString::from(who.clone())),
                                     SharedString::from(who),
                                     window,
@@ -1289,7 +1293,7 @@ impl CommandList {
                             .id(id("needs"))
                             .mono(11.)
                             .text_color(p.wait)
-                            .aria_label(SharedString::from(needs_said(&row.needs_stopped)))
+                            .reads(SharedString::from(needs_said(&row.needs_stopped)))
                             .child(SharedString::from(needs_said(&row.needs_stopped)))
                             .test_support(),
                     ))
@@ -1832,7 +1836,7 @@ fn fact(prefix: &str, fact: &Fact, value: impl IntoElement, p: &Palette) -> AnyE
                 .flex_1()
                 .min_w_0()
                 .mono(12.)
-                .aria_label(SharedString::from(fact.value.clone()))
+                .reads(SharedString::from(fact.value.clone()))
                 .child(value)
                 .test_support(),
         )
@@ -1851,7 +1855,7 @@ fn inline_fact(fact: &Fact, value: Option<AnyElement>, p: &Palette) -> AnyElemen
         .min_w_0()
         .max_w_full()
         .text_size(px(12.5))
-        .aria_label(SharedString::from(fact.value.clone()))
+        .reads(SharedString::from(fact.value.clone()))
         .child(div().flex_none().text_color(p.faint).child(fact.key))
         .child(div().min_w_0().mono(12.).child(
             value.unwrap_or_else(|| SharedString::from(fact.value.clone()).into_any_element()),
@@ -2149,7 +2153,7 @@ impl Render for CommandPanel {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .aria_label(SharedString::from(row.line.clone()))
+                                .reads(SharedString::from(row.line.clone()))
                                 .child(SharedString::from(row.line.clone()))
                                 .test_support(),
                         )
@@ -2158,7 +2162,7 @@ impl Render for CommandPanel {
                                 .id("run-drawer-sub")
                                 .text_size(px(12.))
                                 .text_color(if running { p.faint } else { color })
-                                .aria_label(SharedString::from(sub.clone()))
+                                .reads(SharedString::from(sub.clone()))
                                 .child(SharedString::from(sub.clone()))
                                 .test_support(),
                         )
@@ -2206,10 +2210,11 @@ impl Render for CommandPanel {
             let (page, agent) = (self.page.clone(), row.agent.clone());
             let link = div()
                 .id("run-fact-by-link")
+                .aria_label(SharedString::from(by_said.clone()))
                 .min_w_0()
                 .cursor_pointer()
                 .child(by_sentence("run-fact-by-said", window, cx))
-                .on_click(move |_, window, cx| page.show_agent(&agent, window, cx));
+                .presses(move |_, window, cx| page.show_agent(&agent, window, cx));
             hoverable(link, move |d, t| {
                 d.underline().text_color(mix(p.mute, p.text, t))
             })

@@ -411,7 +411,14 @@ impl Serving {
             let mut size = event.to_string().len();
             // One too large for the link is given cut, as `agent.show` gives it (#2217).
             if size > FRAME_BYTES {
-                crate::fits::cut(&mut event, FRAME_BYTES);
+                if !crate::fits::cut(&mut event, FRAME_BYTES) {
+                    eprintln!(
+                        "flottille daemon: an event of session {id} is too large for its ghost on \
+                         {}: it is left out of it",
+                        self.name
+                    );
+                    continue;
+                }
                 size = event.to_string().len();
             }
             if bytes + size > FRAME_BYTES && !frame.events.is_empty() {

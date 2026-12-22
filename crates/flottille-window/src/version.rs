@@ -33,6 +33,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::shell::Shell;
 use crate::update_bar::Close;
@@ -600,7 +601,7 @@ impl VersionSection {
             .children(self.stopping.iter().enumerate().map(|(n, title)| {
                 div()
                     .id(("version-restart-session", n))
-                    .aria_label(SharedString::from(title.clone()))
+                    .reads(SharedString::from(title.clone()))
                     .text_size(px(13.))
                     .text_color(p.text)
                     .child(SharedString::from(title.clone()))
@@ -699,7 +700,7 @@ impl VersionSection {
                         .child(
                             div()
                                 .id("version-channel-other")
-                                .aria_label(line.clone())
+                                .reads(line.clone())
                                 .child(line)
                                 .test_support(),
                         )
@@ -728,7 +729,7 @@ impl VersionSection {
             .child(
                 div()
                     .id("version-channel-next-line")
-                    .aria_label(NEXT_IS)
+                    .reads(NEXT_IS)
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(NEXT_IS)
@@ -769,7 +770,7 @@ impl VersionSection {
                     .child(
                         div()
                             .id("version-download-amount")
-                            .aria_label(amount.clone())
+                            .reads(amount.clone())
                             .flex_none()
                             .text_size(px(12.5))
                             .text_color(p.mute)
@@ -803,7 +804,7 @@ impl Render for VersionSection {
         let this_build = changing("version-build", shown.build_line(), |text| {
             div()
                 .id("version-build-text")
-                .aria_label(text.clone())
+                .reads(text.clone())
                 .child(text)
                 .test_support()
                 .into_any_element()
@@ -814,7 +815,7 @@ impl Render for VersionSection {
         let state = changing("version-state", shown.state_line(), move |_| {
             div()
                 .id("version-state-text")
-                .aria_label(line.clone())
+                .reads(line.clone())
                 .child(line)
                 .test_support()
                 .into_any_element()
@@ -911,7 +912,7 @@ impl Render for VersionSection {
                                 .aria_label(since.clone())
                                 .cursor_pointer()
                                 .child(since)
-                                .on_click(move |_, window, cx| {
+                                .presses(move |_, window, cx| {
                                     this.update(cx, |this, cx| this.open_whats_new(window, cx))
                                         .ok();
                                 });
@@ -932,7 +933,7 @@ impl Render for VersionSection {
                 presence_of("version-message-line", message, move |why| {
                     div()
                         .id("version-message")
-                        .aria_label(why.clone())
+                        .reads(why.clone())
                         .text_size(px(12.5))
                         .text_color(p.fail)
                         .child(why)
@@ -986,7 +987,7 @@ impl VersionSection {
         let state = changing("update-state", shown.state_line(), |line| {
             div()
                 .id("update-state-text")
-                .aria_label(line.clone())
+                .reads(line.clone())
                 .child(line)
                 .test_support()
                 .into_any_element()
@@ -1030,7 +1031,7 @@ impl VersionSection {
                     .child(
                         div()
                             .id("update-title")
-                            .aria_label(title.clone())
+                            .reads(title.clone())
                             .ui_text()
                             .medium()
                             .text_color(p.text)
@@ -1040,7 +1041,7 @@ impl VersionSection {
                     .child(
                         div()
                             .id("update-build")
-                            .aria_label(build.clone())
+                            .reads(build.clone())
                             .mono(11.)
                             .text_color(p.mute)
                             .child(build)
@@ -1110,7 +1111,7 @@ impl VersionSection {
                 presence_of("update-message-line", message, move |why| {
                     div()
                         .id("update-message")
-                        .aria_label(why.clone())
+                        .reads(why.clone())
                         .text_size(px(12.5))
                         .text_color(p.fail)
                         .child(why)
@@ -1240,7 +1241,7 @@ impl VersionSection {
                     .child(
                         div()
                             .id("update-amount")
-                            .aria_label(amount.clone())
+                            .reads(amount.clone())
                             .flex_1()
                             .min_w_0()
                             .text_size(px(12.5))

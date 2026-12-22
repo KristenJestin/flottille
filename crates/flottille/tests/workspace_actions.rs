@@ -728,7 +728,7 @@ fn what_a_removal_loses_is_grouped_by_folder() {
     let new = at("src/new.rs holds work that is not committed");
     let build = at("target-x/: 15,000 files hold work that is not committed");
     assert!(
-        changed < commits && commits < new && new < build,
+        commits < changed && changed < new && new < build,
         "{says:#?}"
     );
     assert!(asked.to_string().len() < 4_000, "{asked}");
@@ -748,7 +748,10 @@ fn a_request_is_read_whole_by_parts_that_each_fit_a_frame() {
     project(&user);
     let (_, mcp) = root(&user);
     let content = format!("first line\n{}\nthe last line", "é\"\u{1}x".repeat(500_000));
-    let number = held(mcp.call("fs_write", json!({"path": ".env.local", "content": content})));
+    let number = held(mcp.call(
+        "fs_write",
+        json!({"path": ".env.local", "content": content}),
+    ));
 
     let listed = request(&user, number);
     assert!(listed.to_string().len() < 128 * 1024);
@@ -784,6 +787,53 @@ fn a_request_is_read_whole_by_parts_that_each_fit_a_frame() {
         .call("approval.show", json!({"number": number + 1}))
         .unwrap_err();
     assert_eq!(code, "not-found");
+}
+
+#[test]
+fn a_removal_that_waits_across_an_update_is_said_in_the_new_words_and_discarded() {
+    let user = user();
+    project(&user);
+    let folder = login(&user);
+    std::fs::create_dir_all(folder.join("target-x")).unwrap();
+    for n in 0..3 {
+        std::fs::write(folder.join(format!("target-x/object-{n}")), "o\n").unwrap();
+    }
+    let (_, mcp) = root_in_login(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let new = request(&user, number)["says"].clone();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    // As the version before said it: a sentence a file.
+    let mut old: Vec<Value> = new.as_array().unwrap().clone();
+    let at = old
+        .iter()
+        .position(|said| said.as_str().unwrap().starts_with("target-x/: 3 files"))
+        .unwrap();
+    old.splice(
+        at..=at,
+        (0..3).map(|n| format!("target-x/object-{n} holds work that is not committed").into()),
+    );
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .execute(
+            "UPDATE approval_requests SET says = ?2 WHERE number = ?1",
+            rusqlite::params![number, json!(old).to_string()],
+        )
+        .unwrap();
+    drop(store);
+
+    eventually("its card in the new words", || {
+        request(&user, number)["says"] == new
+    });
+    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let body = answer_of(&user, number).body;
+    assert!(body.contains("it was discarded"), "{body}");
+    assert!(!folder.exists());
 }
 
 #[test]

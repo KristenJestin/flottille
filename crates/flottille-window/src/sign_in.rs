@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::{Command, PastedCode};
 use crate::commands::{boxed, perform_later, problem_line, spaced};
 use crate::modals::Modals;
@@ -545,7 +546,7 @@ impl SignInSection {
         let state = changing(format!("{state_id}-text"), said, move |said| {
             div()
                 .id(ElementId::Name(state_id.into()))
-                .aria_label(said.clone())
+                .reads(said.clone())
                 .text_size(px(12.5))
                 .text_color(ink)
                 .child(said)
@@ -711,7 +712,8 @@ impl SignInSection {
             hoverable(
                 div()
                     .id("sign-in-address")
-                    .aria_label(address.clone())
+                    // The user's own to open: it may hold the code.
+                    .noted(address.clone())
                     .text_size(px(13.))
                     .text_color(p.run)
                     .cursor_pointer()
@@ -732,7 +734,7 @@ impl SignInSection {
         let code = presence_of(
             "sign-in-code-block",
             flow.code.clone().map(SharedString::from),
-            move |code| crate::programs::command_row("sign-in-code".into(), code, p),
+            move |code| crate::programs::code_row("sign-in-code".into(), code, p),
         )
         .space(space::MD);
         let no_code = presence(
@@ -740,7 +742,7 @@ impl SignInSection {
             flow.shows_code && flow.code.is_none() && flow.address.is_some(),
             div()
                 .id("sign-in-no-code")
-                .aria_label(NO_CODE_SENTENCE)
+                .reads(NO_CODE_SENTENCE)
                 .text_size(px(12.5))
                 .text_color(p.mute)
                 .child(NO_CODE_SENTENCE)

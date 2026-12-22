@@ -3,6 +3,7 @@
 //! request). Every row is its own view, so one session changing redraws its row and nothing else;
 //! a folded project, and the "Ended" group, show the strongest mark of what they hold.
 
+use crate::a11y::Told as _;
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
@@ -17,8 +18,8 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::end_led::{self, LedEnd};
@@ -383,7 +384,7 @@ fn trailing(id: ElementId, commands: usize, last: impl IntoElement, cx: &App) ->
                 div()
                     .id(id)
                     .flex_none()
-                    .aria_label(SharedString::from(said))
+                    .reads(SharedString::from(said))
                     .child(
                         gpui_design_system::icon(Icon::Terminal)
                             .size(px(12.))
@@ -1195,7 +1196,7 @@ impl Render for Sidebar {
                 move |line| {
                     div()
                         .id("sidebar-refused")
-                        .aria_label(line.clone())
+                        .reads(line.clone())
                         .px(space::LG)
                         .pb(space::MD)
                         .text_size(px(12.5))
@@ -1595,7 +1596,7 @@ impl Render for ProjectNode {
             div()
                 .id(project_apart_id(&self.id_name()))
                 .flex_none()
-                .aria_label(machine.clone())
+                .reads(machine.clone())
                 .child(meta(machine, cx))
                 .test_support()
         });
@@ -1672,7 +1673,7 @@ impl Render for ProjectNode {
                 .pb(space::XS)
                 .text_size(px(11.5))
                 .text_color(p.faint)
-                .aria_label(SharedString::from(since.clone()))
+                .reads(SharedString::from(since.clone()))
                 .child(SharedString::from(since))
                 .test_support(),
         );
@@ -1687,7 +1688,7 @@ impl Render for ProjectNode {
                 .pb(space::XS)
                 .text_size(px(11.5))
                 .text_color(p.faint)
-                .aria_label(SharedString::from(MISSING))
+                .reads(SharedString::from(MISSING))
                 .child(SharedString::from(MISSING))
                 .test_support(),
         );
@@ -2016,7 +2017,7 @@ impl Render for EndedNode {
                 move |line| {
                     div()
                         .id("ended-unlisted")
-                        .aria_label(line.clone())
+                        .reads(line.clone())
                         .px(space::LG)
                         .pb(space::SM)
                         .text_size(px(12.))
@@ -2259,7 +2260,7 @@ impl SessionRow {
         let key = tipped_when_cut(
             div()
                 .id(id)
-                .aria_label(self.key_shown.clone())
+                .reads(self.key_shown.clone())
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -2759,7 +2760,11 @@ impl Render for SessionRow {
                 .flex()
                 .items_center()
                 .h(px(MARK))
-                .aria_label(self.words.clone())
+                .noted(self.words.clone())
+                // The state is its icon's to say; the dot has no other word than these.
+                .when(trailing_now == Trailing::Unread, |d| {
+                    d.reads(self.words.clone())
+                })
                 .child(self.mark.icon(&self.id))
                 .child(unread),
             self.words.clone(),
@@ -2815,6 +2820,7 @@ pub fn section_heading(
         .items_center()
         .justify_between()
         .pr(space::XS)
+        .role(Role::Heading)
         .aria_label(SharedString::from(label.to_uppercase()))
         .child(section_label(label, cx))
         .child(actions)
@@ -2848,7 +2854,7 @@ impl SessionRow {
                 .w(px(PIN_WIDTH * t))
                 .mr(space::SM * t)
                 .opacity(t)
-                .aria_label(crate::session::PINNED)
+                .reads(crate::session::PINNED)
                 .child(
                     gpui_design_system::icon(glyphs::PIN)
                         .size(px(PIN_WIDTH))
@@ -2888,7 +2894,7 @@ impl SessionRow {
                 .id(session_draft_id(&self.id))
                 .flex_none()
                 .h(px(MARK))
-                .aria_label(DRAFT_SAID)
+                .reads(DRAFT_SAID)
                 .child(pencil),
             DRAFT_SAID,
             MARK,
@@ -2944,7 +2950,7 @@ impl SessionRow {
             .child(
                 div()
                     .id(session_waits_id(&self.id))
-                    .aria_label(waits.clone())
+                    .reads(waits.clone())
                     .min_w_0()
                     .h(px(LINE))
                     .child(changing(
@@ -3072,7 +3078,7 @@ impl SessionRow {
         }
         let place = div()
             .id(session_place_id(&self.id))
-            .aria_label(SharedString::from(name.clone()))
+            .reads(SharedString::from(name.clone()))
             .flex()
             .items_center()
             .gap(space::XS)
@@ -3082,7 +3088,7 @@ impl SessionRow {
             .child(
                 div()
                     .id(session_place_icon_id(&self.id))
-                    .aria_label(said)
+                    .noted(said)
                     .flex_none()
                     .child(
                         gpui_design_system::icon(icon)
@@ -3126,7 +3132,7 @@ impl SessionRow {
                     .children(waits.map(|waits| {
                         div()
                             .id(session_waits_id(&self.id))
-                            .aria_label(waits.clone())
+                            .reads(waits.clone())
                             .flex()
                             .items_center()
                             .gap(space::SM)
@@ -3155,7 +3161,7 @@ impl SessionRow {
                     .children(runs.filter(|_| running > 0.0).map(|runs| {
                         div()
                             .id(session_runs_id(&self.id))
-                            .aria_label(runs.clone())
+                            .reads(runs.clone())
                             .flex()
                             .items_center()
                             .gap(space::SM)
@@ -3185,7 +3191,7 @@ impl SessionRow {
                 let (mark, color) = pull_mark(&pull, &p);
                 div()
                     .id(session_pull_id(&self.id))
-                    .aria_label(SharedString::from(pull_said(&pull)))
+                    .reads(SharedString::from(pull_said(&pull)))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -3224,7 +3230,7 @@ impl SessionRow {
         let said = browsers_said(self.browsers).unwrap_or_default();
         let mark = div()
             .id(session_browsers_id(&self.id))
-            .aria_label(SharedString::from(said))
+            .reads(SharedString::from(said))
             .flex()
             .flex_none()
             .items_center()
@@ -3258,7 +3264,7 @@ impl SessionRow {
         let p = *p;
         div()
             .id(session_summary_id(&self.id))
-            .aria_label(words.clone())
+            .reads(words.clone())
             .flex()
             .items_center()
             .gap(space::SM)
@@ -3293,7 +3299,7 @@ impl SessionRow {
                         line = line.child(
                             div()
                                 .id(session_summary_part_id(&id, name))
-                                .aria_label(words.clone())
+                                .noted(words.clone())
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
@@ -3345,7 +3351,7 @@ impl SessionRow {
             .id(ElementId::Name(
                 format!("session-machine-icon-{}", self.id).into(),
             ))
-            .aria_label(SharedString::from(look.unwrap_or_default()))
+            .noted(SharedString::from(look.unwrap_or_default()))
             .flex_none()
             .child(mark)
             .test_support()
@@ -3362,7 +3368,7 @@ impl SessionRow {
         });
         div()
             .id(session_machine_id(&self.id))
-            .aria_label(said)
+            .reads(said)
             .flex()
             .items_center()
             .h(px(LINE))
@@ -3383,7 +3389,7 @@ impl SessionRow {
         let said = SharedString::from(format!("{} · {}", there.machine, there.state));
         let line = div()
             .id(session_machine_id(&self.id))
-            .aria_label(said.clone())
+            .reads(said.clone())
             .flex()
             .items_center()
             .gap(space::XS)

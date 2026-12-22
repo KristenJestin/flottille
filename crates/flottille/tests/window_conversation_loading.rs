@@ -607,6 +607,13 @@ fn a_part_that_cannot_be_read_leaves_the_conversation(cx: &mut TestAppContext) {
             assert!(rows(&shell, cx) > 0, "{method}: its conversation is there");
         }
 
+        // Asked again and refused again, the line stays.
+        let watches = proxy.watches();
+        cx.update(|window, cx| window.click("session-unread-again", cx));
+        let page = session_page(&shell, cx).unwrap();
+        settle(cx);
+        assert!(present(cx, "session-unread"), "{method}: the line stays");
+
         *proxy.refused.lock().unwrap() = None;
         assert_eq!(
             label(cx, "session-unread-again").as_deref(),
@@ -617,6 +624,9 @@ fn a_part_that_cannot_be_read_leaves_the_conversation(cx: &mut TestAppContext) {
         until(&shell, cx, "all of it", |cx| {
             !present(cx, "session-unread") && rows(&shell, cx) > 0
         });
+        // That part alone was read, on the link that is there.
+        assert_eq!(proxy.watches(), watches, "{method}: no other link was made");
+        assert_eq!(session_page(&shell, cx), Some(page));
     }
 }
 
@@ -645,8 +655,10 @@ fn a_waiting_request_that_cannot_be_shown_is_said(cx: &mut TestAppContext) {
     });
 
     *proxy.refused.lock().unwrap() = None;
-    settle(cx);
-    cx.update(|window, cx| window.click("session-unread-again", cx));
+    // Not by a click: the toast of what the window itself could not read is over the button.
+    session_page(&shell, cx)
+        .unwrap()
+        .update(cx, |page, _| page.read_parts_again());
     until(&shell, cx, "its card, and the line gone", |cx| {
         !present(cx, "session-unread")
             && session_page(&shell, cx)

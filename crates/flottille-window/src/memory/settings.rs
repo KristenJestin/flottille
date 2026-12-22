@@ -21,12 +21,12 @@ use gpui_design_system::{
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    TestSupportExt as _, Window, div, px,
+    IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 
 use super::{Entry, Kind, counted, entries_of, kinds_of};
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, menu_of, perform_later, spaced, stack};
 use crate::modals::Modals;
@@ -1074,7 +1074,7 @@ impl MemorySettings {
             .child(changing(named(format!("{id}-change")), said, move |said| {
                 div()
                     .id(value_id.clone())
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .flex_1()
                     .min_w_0()
                     .mono(12.5)
@@ -1255,7 +1255,7 @@ impl MemorySettings {
                         |said| {
                             div()
                                 .id("memory-notes-waiting")
-                                .aria_label(said.clone())
+                                .reads(said.clone())
                                 .text_size(px(13.))
                                 .child(said)
                                 .test_support()
@@ -1269,7 +1269,7 @@ impl MemorySettings {
                             move |said| {
                                 div()
                                     .id("memory-notes-why")
-                                    .aria_label(said.clone())
+                                    .reads(said.clone())
                                     .text_size(px(12.5))
                                     .text_color(p.mute)
                                     .child(said)
@@ -1468,7 +1468,7 @@ impl MemorySettings {
                     changing(named(format!("{hub_id}-change")), said, move |said| {
                         div()
                             .id(named(hub_id))
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .text_size(px(12.))
                             .text_color(p.faint)
                             .child(said)

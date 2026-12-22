@@ -47,6 +47,7 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div, point, px,
 };
 
+use crate::a11y::Told as _;
 use crate::actions::{Command, Details, RepositoryStatus};
 use crate::composer::Composer;
 use crate::items::{Kind, ProjectItems};
@@ -112,7 +113,8 @@ pub struct ProjectData {
     pub machines: Vec<MachineSessions>,
 }
 
-/// A repository's name on the page: the project's own name for the folder itself.
+/// A repository's name on the page: the project's own name for the folder itself. Never what an
+/// element's id is made of, which is the path: a repository may bear the project's name.
 pub fn repository_label(project: &str, path: &str) -> String {
     match path {
         "." => project.to_owned(),
@@ -1506,9 +1508,14 @@ impl Render for NewWorkspace {
                                 .child(SharedString::from(repository_label(&self.project, &path))),
                         )
                         .when(several, |chip| {
-                            chip.on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_repository(&toggled, cx)
-                            }))
+                            chip.aria_label(SharedString::from(repository_label(
+                                &self.project,
+                                &path,
+                            )))
+                            .aria_selected(taken)
+                            .presses(cx.listener(
+                                move |this, _, _, cx| this.toggle_repository(&toggled, cx),
+                            ))
                         });
                     let chip = selectable(chip, taken, move |d, hover, taken| {
                         d.bg(mix(p.hover.opacity(hover), p.card2, taken))

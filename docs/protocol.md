@@ -4612,8 +4612,9 @@ included: the pending requests the user holds, oldest first, the
 first that fit in one answer ("What one answer holds"). A request
 held by an agent is not there. Each is bounded, whatever it holds and whoever wrote it: a text of its
 `says`, `reasons`, `judgement` or `forwards` is given up to 8,000 characters, one of its `call` up to
-500 (8,000 for a `set_about`, which the window signs) (`‹+N chars›` says how many more), a list up to 100 items (`‹+N more›`, its last line when it is
-one of sentences), and all of them within 128 KiB. `cut` is `null`, or `{"chars", "items"}`: how
+500 (8,000 for a `set_about`, which the window signs) (`‹+N chars›` says how many more), a list up to
+100 items (`‹+N more›`, its last line when it is one of sentences), and each field within 64 KiB, its
+keys counted. `cut` is `null`, or `{"chars", "items"}`: how
 much of it is left out (#2217). With `tree`, an agent's id: every request an agent of its root's
 tree asked that reached the user: those that wait first, oldest first, then the decided and the
 cancelled ones, the latest that fit after them, oldest first (`not-found` when there is no such
