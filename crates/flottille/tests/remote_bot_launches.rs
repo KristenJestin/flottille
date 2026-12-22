@@ -15,8 +15,8 @@ use crate::remote_bot_writes::{
 };
 use crate::remote_deliveries::{off, on, prompts_with, script};
 use crate::remote_launch::{
-    Machine, a_while, allowing, done, eventually, folder_of, id_in, pc_and_server, prompted,
-    refused, server_user, titled,
+    Machine, a_while, allowing, done, eventually, folder_of, id_in, pc_and_server,
+    pc_and_server_with, prompted, refused, runner_user, server_user, sign_in, titled,
 };
 
 use flottille_core::store::LaunchFilter;
@@ -401,6 +401,55 @@ fn a_bot_removed_while_its_launch_runs_leaves_the_session_the_user_s() {
         server.agent(session.as_str().unwrap())["launched_by"].is_null()
     });
     assert_eq!(asked(&pc), 0);
+}
+
+#[test]
+fn the_card_of_a_held_launch_goes_with_its_bot() {
+    let (_hub, pc, server) = machines();
+    let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    let task = task_for(&mcp, "Publish the docs");
+    done(&mcp.call("agent_launch", led(task, json!({}))));
+    let number = server.requests()[0]["number"].clone();
+
+    pc.user.call("bot.remove", json!({"bot": ada})).unwrap();
+
+    eventually("the card gone", || no_request(&server));
+    let allowed = server
+        .user
+        .call("approval.approve", json!({"number": number}));
+    assert!(allowed.is_err(), "{allowed:?}");
+    assert_eq!(made(&server), 0);
+}
+
+#[test]
+fn a_held_launch_allowed_after_its_bot_is_removed_leads_no_session() {
+    // pc tells its bots only with what a bot sends: the server never hears this one is gone.
+    let pc_user = runner_user().with_env("FLOTTILLE_TEST_HOLD_BOTS_OFFER", "1");
+    sign_in(&pc_user);
+    let (_hub, pc, server) =
+        pc_and_server_with("runner", pc_user, server_user(allowing()), Some(""));
+    let folder = site(&server);
+    server.user.git_init(&folder);
+    server
+        .user
+        .call("project.add", json!({"folder": folder, "name": "site"}))
+        .unwrap();
+    let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    let task = task_for(&mcp, "Publish the docs");
+    done(&mcp.call("agent_launch", led(task, json!({}))));
+    let number = server.requests()[0]["number"].clone();
+    pc.user.call("bot.remove", json!({"bot": ada})).unwrap();
+
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    let session = titled(&server, "The install page")["id"].clone();
+    eventually("the session let go", || {
+        let there = server.agent(session.as_str().unwrap());
+        there["bot"].is_null() && there["led_by"].is_null() && there["launched_by"].is_null()
+    });
 }
 
 #[test]

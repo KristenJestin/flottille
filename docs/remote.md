@@ -1501,7 +1501,9 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   the launch before it sends it (`asked`), so that a report that comes before the answer finds
   it; named, it is `started`, its session attached to its task and followed as any the bot leads;
   one that started nothing is forgotten. A machine stopped just after it started the session
-  says it did. A machine of before refuses the unknown `launch`, nothing started, and the bot is
+  says it did. A bot removed takes with it what it still asked of the user there, a held launch
+  included, once that machine is told its bots; a launch allowed before that is let go, its
+  session the user's alone. A machine of before refuses the unknown `launch`, nothing started, and the bot is
   told that machine needs updating.
 - **A message kept for a session or a child, then refused** (`session_send`, `agent_send` to one
   its agent started there): its sender, told it was sent, is told it may not have reached it and

@@ -4611,15 +4611,16 @@ async fn answer_brought(
             deliver.agent
         )));
     }
-    if !awaits() {
-        return Ok(Vec::new());
-    }
     // The launch this answers, when it is one: what it started is not known without that machine.
+    // Looked up whether its bot waits or not: one removed meanwhile lets go what it started.
     let launch = daemon
         .read(|store| store.launches("out", Some(&machine), LaunchFilter::Request(number)))
         .map_err(|error| Refused::Now(error.to_string()))?
         .into_iter()
         .find(|launch| launch.agent.is_none() && launch.caller == deliver.agent);
+    if launch.is_none() && !awaits() {
+        return Ok(Vec::new());
+    }
     let left = match kept_there(daemon, name, &deliver.agent, &json!({"request": number})).await {
         Ok(answer) => answer,
         Err(error) if launch.is_some() => return Err(Refused::Now(error.to_string())),
@@ -4907,7 +4908,8 @@ fn task_ended_there(daemon: &Daemon, from: &PublicKey, call: &Call) -> Result<Va
 }
 
 /// The bots of the machine of key `machine` it lists now, `bots`: what one it lists no more owned
-/// here is nobody's. Its routines stay, the user's, and what it watched ends.
+/// here is nobody's. Its routines stay, the user's, what it watched ends, and what it asked of the
+/// user is cancelled, as on its own machine.
 pub(crate) fn bots_listed(daemon: &Daemon, machine: &str, bots: &[flottille_link::LightBot]) {
     let gone = |id: &str| {
         id.split_once('@')
@@ -4935,6 +4937,31 @@ pub(crate) fn bots_listed(daemon: &Daemon, machine: &str, bots: &[flottille_link
     {
         crate::subscriptions::end(daemon, watch, "agent-ended");
     }
+    let mut askers: Vec<String> = daemon
+        .read(|store| store.pending_requests(approval::USER))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|request| request.agent)
+        .filter(|id| gone(id) && stands_for_a_bot(daemon, id))
+        .collect();
+    askers.sort();
+    askers.dedup();
+    for asker in askers {
+        let cancelled = daemon.write_all(|store| {
+            let events = store.cancel_requests(&asker, "its bot was removed")?;
+            Ok(((), events))
+        });
+        if let Err(error) = cancelled {
+            eprintln!("flottille daemon: the requests of agent {asker} stay: {error}");
+        }
+    }
+}
+
+/// Whether the stand-in `id` is a bot's rather than a session's, which its machine lists among no
+/// bots: by its last call since this daemon started, else by its project, which a bot has none of.
+fn stands_for_a_bot(daemon: &Daemon, id: &str) -> bool {
+    crate::bots::acts_as_bot(daemon, id)
+        || matches!(daemon.read(|store| store.agent(id)), Ok(Some(agent)) if agent.project.is_empty())
 }
 
 /// `call`, of a daemon of before that names no project, mode nor tree in a call of a session or
@@ -5208,6 +5235,8 @@ fn older_project(outcome: Outcome, name: &str) -> Outcome {
             if text.contains("unknown field `project`")
                 || text.contains("unknown field `launch`")
                 || text.contains("unknown field `in_project`")
+                // 0.7.1 starts no agent of a bot's, and sends it to a tool that is gone.
+                || text.contains("a bot is the parent of no session")
                 || text.trim_end().ends_with("no project named") =>
         {
             Outcome::Refused(format!(
@@ -5969,6 +5998,18 @@ mod tests {
             fields("forge"),
             Outcome::Failed("no project named ".to_owned()),
             Outcome::Failed("the call failed: no project named ".to_owned()),
+            // `agent_launch`: a session by its arguments, an agent by its kind (`bots::NO_CHILD`).
+            Outcome::Refused(
+                "refused: the arguments do not fit agent_launch: unknown field `launch`, expected \
+                 one of `title`, `brief`; see its input schema"
+                    .to_owned(),
+            ),
+            Outcome::Refused(
+                "refused: a bot is the parent of no session: agent_launch starts a session for \
+                 the user, {\"kind\": \"led\"} that wakes you when it reports, asks, ends or \
+                 fails; for a short read of your own, use helper"
+                    .to_owned(),
+            ),
         ] {
             let told = text_of(older_project(answer, "server"));
 
