@@ -11647,13 +11647,12 @@ impl Shell {
     }
 
     pub fn open_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // Its dot says that something waits: the click brings that card in sight (#2217).
-        let waits = self
-            .bot_statuses
-            .get(id)
-            .is_some_and(|status| status.read(cx).state() == AgentState::NeedsYou);
         self.open(Selection::Bot(id.to_owned()), window, cx);
-        if waits && let Some(page) = self.session_page.clone() {
+    }
+
+    /// Brings the first card that waits on the page shown in sight.
+    pub fn seek_waiting(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.session_page.clone() {
             page.update(cx, |page, cx| page.seek_waiting(cx));
         }
     }

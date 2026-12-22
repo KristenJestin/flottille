@@ -859,6 +859,8 @@ impl Render for BotsSection {
             let status = shown
                 .as_ref()
                 .map_or(BotStatus::Idle, |shown| shown.status.clone());
+            // Its dot says that something waits: the click brings that card in sight (#2217).
+            let waits = status == BotStatus::NeedsYou;
             let launched = shown
                 .as_ref()
                 .map(|shown| shown.launched)
@@ -934,7 +936,12 @@ impl Render for BotsSection {
                     .selected(self.selected.as_deref() == Some(bot.id.as_str()))
                     .on_click(move |_, window, cx| {
                         opens
-                            .update(cx, |shell, cx| shell.open_bot(&id, window, cx))
+                            .update(cx, |shell, cx| {
+                                shell.open_bot(&id, window, cx);
+                                if waits {
+                                    shell.seek_waiting(cx);
+                                }
+                            })
                             .ok();
                     });
             if let Some(shown) = shown {

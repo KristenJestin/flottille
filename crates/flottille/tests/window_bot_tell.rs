@@ -891,9 +891,10 @@ fn a_click_on_a_bot_that_waits_brings_its_card_in_sight(cx: &mut TestAppContext)
         &json!([]),
     );
     let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
-    let row = id.clone();
+    let row = flottille_window::bots::bot_row_id(&id);
     until(&shell, cx, "its card, lit", |cx| {
-        shell.update_in(cx, |shell, window, cx| shell.open_bot(&row, window, cx));
+        cx.update(|window, cx| window.click(row.clone(), cx));
+        cx.run_until_parked();
         let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
         waiting.read_with(cx, |waiting, _| waiting.pointed() == Some(1))
     });

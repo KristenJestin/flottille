@@ -797,7 +797,7 @@ impl Waiting {
                             .flex_col()
                             .text_size(px(12.))
                             .text_color(p.fail)
-                            .aria_label(SharedString::from(format!("Lost: {lost}")))
+                            .reads(format!("Lost for good:\n{lost}"))
                             .child("Lost for good:")
                             .children(lines.into_iter().map(SharedString::from))
                             .test_support()
@@ -816,7 +816,7 @@ impl Waiting {
                                     .min_w_0()
                                     .text_size(px(12.))
                                     .text_color(p.fail)
-                                    .aria_label(said.clone())
+                                    .reads(said.clone())
                                     .child(said)
                                     .test_support(),
                             )
