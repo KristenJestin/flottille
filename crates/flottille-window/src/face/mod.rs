@@ -179,8 +179,7 @@ pub enum FaceSize {
     Tiny,
     /// 22 px, the main size: a row of a list.
     Small,
-    /// 28 px, a bot's row of the sidebar (#2042): the features of 22 px, its strokes and its
-    /// glint fitted to 28.
+    /// 36 px, a bot's row of the sidebar (#2202): tuned between 22 and 40 px, with one glint.
     Row,
     /// 40 px: a second glint.
     Medium,
@@ -189,7 +188,7 @@ pub enum FaceSize {
 }
 
 impl FaceSize {
-    /// The size of a face drawn `side` px: the slot's own (14, 16, 22, 28, 40), else the next
+    /// The size of a face drawn `side` px: the slot's own (14, 16, 22, 36, 40), else the next
     /// one up.
     pub fn of_side(side: f32) -> Self {
         if side <= 14. {
@@ -198,7 +197,7 @@ impl FaceSize {
             Self::Tiny
         } else if side <= 22. {
             Self::Small
-        } else if side <= 28. {
+        } else if side <= 36. {
             Self::Row
         } else if side <= 40. {
             Self::Medium
@@ -212,7 +211,7 @@ impl FaceSize {
             Self::Mini => 14.,
             Self::Tiny => 16.,
             Self::Small => 22.,
-            Self::Row => 28.,
+            Self::Row => 36.,
             Self::Medium => 40.,
             Self::Large => 128.,
         }

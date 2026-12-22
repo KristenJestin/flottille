@@ -655,7 +655,8 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
 }
 
 /// A root's tools as a bot has them: those it has no use of left out, the forge and the tracker
-/// when a project of its scope declares one, and `sessions`, the roots of its scope.
+/// when a project of its scope declares one or is another machine's, and `sessions`, the roots of
+/// its scope.
 pub fn bot_tools(
     daemon: &Daemon,
     provider: &crate::providers::Provider,
@@ -671,10 +672,17 @@ pub fn bot_tools(
         .into_iter()
         .filter(|project| bot.scope.covers(&project.name))
         .collect();
-    let forge = covered
+    // What a project of another machine declares is known there alone, and said by its answer.
+    let elsewhere = crate::link::lists_elsewhere(daemon)
         .iter()
-        .any(|project| project.repositories.iter().any(|r| r.forge.is_some()));
-    let tracker = covered.iter().any(|project| project.tracker.is_some());
+        .flat_map(|list| list["projects"].as_array().into_iter().flatten())
+        .filter_map(|project| project["name"].as_str())
+        .any(|name| bot.scope.covers(name) && covered.iter().all(|project| project.name != name));
+    let forge = elsewhere
+        || covered
+            .iter()
+            .any(|project| project.repositories.iter().any(|r| r.forge.is_some()));
+    let tracker = elsewhere || covered.iter().any(|project| project.tracker.is_some());
     with_bot_tools(provider, forge, tracker, tools);
 }
 
@@ -848,10 +856,7 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             return Some(NOT_A_BOT.to_owned());
         }
         // A session acts in its own project: another is a bot's to name.
-        return ((matches!(tool, "forge" | "workspace" | "tickets" | "routine")
-            || READS.contains(&tool))
-            && project_named(tool, args).is_some())
-        .then(|| {
+        return (in_a_project(tool) && project_named(tool, args).is_some()).then(|| {
             format!(
                 "refused: only a bot names another project to {tool}: yours is the one you work \
                  in; a session of the other project does its work there"
@@ -884,7 +889,11 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
         return Some(why);
     }
     // A call of a project names it when its scope has more than one: no hidden default.
-    if TAKE_A_PROJECT.contains(&tool) && project_named(tool, args).is_none() {
+    // The workspace of a session it launched on another machine is that session's.
+    if TAKE_A_PROJECT.contains(&tool)
+        && project_named(tool, args).is_none()
+        && !crate::across::removes_a_launch_s(daemon, caller, tool, args)
+    {
         return Some(match projects_in(daemon, &scope).as_slice() {
             [] => NO_PROJECT_YET.to_owned(),
             projects => format!("refused: name the project: one of {}", projects.join(", ")),
@@ -895,11 +904,24 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     {
         return Some(outside(&scope, project));
     }
-    if READS.contains(&tool)
+    match whereabouts(daemon, caller, tool, args) {
+        Some(Where::Refused(why)) => return Some(why),
+        Some(Where::There(..)) => return None,
+        Some(Where::Here) | None => {}
+    }
+    if let Some(why) = starts_elsewhere(daemon, caller, tool, args) {
+        return Some(why);
+    }
+    // A `workspace` that names a machine is said what that does (`across::removal_aimed`).
+    if in_a_project(tool)
+        && args["machine"].is_null()
         && let Some(project) = project_named(tool, args)
         && let Err(failure) = projects::load_project(daemon, project)
     {
-        return Some(unread(daemon, project, &failure));
+        return Some(match failure.code {
+            "not-found" => format!("refused: no project named {project}"),
+            _ => format!("refused: {}", failure.message),
+        });
     }
     let field = match tool {
         "session_read" | "session_send" => "session",
@@ -911,32 +933,133 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     (!scope.covers(&project)).then(|| outside(&scope, &project))
 }
 
-/// Why a bot's read of `project`, which `failure` kept from loading here, is refused: no such
-/// project, a project file that cannot be used, or a project of another machine, where a read is
-/// not carried yet.
-fn unread(daemon: &Daemon, project: &str, failure: &projects::Failure) -> String {
-    if failure.code != "not-found" {
-        return format!("refused: {}", failure.message);
-    }
-    let elsewhere = crate::link::lists_elsewhere(daemon).iter().any(|list| {
-        list["projects"]
-            .as_array()
-            .is_some_and(|listed| listed.iter().any(|p| p["name"] == project))
-    });
-    match elsewhere {
-        true => format!(
-            "refused: {project} is on another machine, where a read is not carried yet: a \
-             session of {project} reads it there"
-        ),
-        false => format!("refused: no project named {project}"),
-    }
-}
-
 /// What a call that acts in a project is refused with while the user's machines have none.
 const NO_PROJECT_YET: &str = "refused: there is no project yet: the user adds a project first";
 
 /// The tools of a bot that act in a project, which it names unless its scope has only one.
 const TAKE_A_PROJECT: [&str; 5] = ["forge", "tickets", "workspace", "routine", "agent_launch"];
+
+/// Whether a bot's call of `tool` that names a project of its scope is played in that project's
+/// main checkout: here (`placed`), or on the machine that has it (`placed_there`).
+pub fn in_a_project(tool: &str) -> bool {
+    matches!(tool, "forge" | "workspace" | "tickets" | "routine") || READS.contains(&tool)
+}
+
+/// Where a bot's call that names a project is played.
+enum Where {
+    Here,
+    /// On another machine: its key, as hex, and its name.
+    There(String, String),
+    Refused(String),
+}
+
+/// Where the call of the bot `caller` that names a project of its scope is played: on the machine
+/// it names (`machine`), otherwise on this one when it has the project, else on the one that does.
+/// Other machines that have different projects of that name (`docs/remote.md`, "The same project")
+/// are the bot's to tell apart: refused, naming them. `None` for any other call, for a project no machine has or
+/// whose file cannot be used, and for a caller of another machine, whose own sends its calls.
+fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<Where> {
+    if !in_a_project(tool) || !is_bot(daemon, caller) {
+        return None;
+    }
+    let project = project_named(tool, args)?;
+    let here = match projects::load_project(daemon, project) {
+        Ok(_) => true,
+        Err(failure) if failure.code == "not-found" => false,
+        Err(_) => return None,
+    };
+    let own = crate::across::own_name(daemon).unwrap_or_else(|| "this machine".to_owned());
+    let holders = crate::link::holders_of(daemon, project);
+    let names = || {
+        let mut names: Vec<&str> = here.then_some(own.as_str()).into_iter().collect();
+        names.extend(holders.iter().map(|holder| holder.name.as_str()));
+        names.join(", ")
+    };
+    let machine = args["machine"]
+        .as_str()
+        .map(str::trim)
+        .filter(|machine| !machine.is_empty());
+    if let Some(machine) = machine {
+        // The workspace of a session it launched there is removed as that session's.
+        if crate::across::removal_aimed(daemon, caller, tool, args)
+            .is_some_and(|aimed| aimed.is_ok())
+        {
+            return None;
+        }
+        if here && machine == own {
+            return Some(Where::Here);
+        }
+        if let Some(holder) = holders.iter().find(|holder| holder.name == machine) {
+            return Some(Where::There(holder.key.clone(), holder.name.clone()));
+        }
+        // What `workspace` does with `machine` is said by itself.
+        if tool == "workspace" || (!here && holders.is_empty()) {
+            return (tool != "workspace")
+                .then(|| Where::Refused(format!("refused: no project named {project}")));
+        }
+        return Some(Where::Refused(format!(
+            "refused: {machine} has no project {project}: name one that has it as machine ({})",
+            names()
+        )));
+    }
+    if here {
+        return Some(Where::Here);
+    }
+    let mut remotes = holders.iter().map(|holder| &holder.remotes);
+    let first = remotes.next()?;
+    if holders.len() > 1 && (first.is_empty() || remotes.any(|remotes| remotes != first)) {
+        return Some(Where::Refused(format!(
+            "refused: {project} is not known to be the same project on {}: their repositories' \
+             remotes differ, or one has none. Say which one with machine",
+            names()
+        )));
+    }
+    let holder = holders
+        .iter()
+        .find(|holder| holder.linked)
+        .or(holders.first())?;
+    Some(Where::There(holder.key.clone(), holder.name.clone()))
+}
+
+/// The project a bot's call names that is played on another machine, with that machine's key and
+/// name (`whereabouts`): as `placed` plays it here.
+pub fn placed_there(
+    daemon: &Daemon,
+    caller: &str,
+    tool: &str,
+    args: &Value,
+) -> Option<(String, (String, String))> {
+    match whereabouts(daemon, caller, tool, args)? {
+        Where::There(key, name) => Some((project_named(tool, args)?.to_owned(), (key, name))),
+        Where::Here | Where::Refused(_) => None,
+    }
+}
+
+/// Why a bot starts no session nor agent of its own in a project only another machine has, and what does it
+/// today: a launch there is not carried yet (#2185).
+fn starts_elsewhere(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
+    if tool != "agent_launch" || !is_bot(daemon, caller) {
+        return None;
+    }
+    let project = project_named(tool, args)?;
+    if projects::exists(daemon, project) {
+        return None;
+    }
+    let holders = crate::link::holders_of(daemon, project);
+    let machine = &holders.first()?.name;
+    Some(match crate::tree::starts_session(args) {
+        false => format!(
+            "refused: {project} is on {machine}, and an agent of yours reads on this machine only: \
+             read it yourself, with fs_read, fs_list and search, project {project}"
+        ),
+        true => format!(
+            "refused: {project} is on {machine}, and a bot starts a session only in a project of \
+             its own machine: the user starts it there (flottille --machine {machine} agent start \
+             {project} \"...\", or a new session in the window), then you write to it with \
+             session_send"
+        ),
+    })
+}
 
 /// The call of a bot's `forge`, `workspace`, `routine` or `tickets`, which names a project of its
 /// scope: the grant of that project's main checkout, and the arguments without the project, so that the
@@ -951,12 +1074,15 @@ pub fn placed(
     if READS.contains(&tool) {
         return read_placed(daemon, grant, tool, args);
     }
-    if !matches!(tool, "forge" | "workspace" | "tickets" | "routine") {
+    if !in_a_project(tool) {
         return None;
     }
     let project = project_named(tool, args)?.to_owned();
-    of_record(daemon, &grant.agent)?;
-    let mut args = args.clone();
+    // A stand-in that names one is a bot's: `refusal` refused any other.
+    if !is_bot(daemon, &grant.agent) && !crate::across::is_stand_in(&grant.agent) {
+        return None;
+    }
+    let mut args = here_named(daemon, args);
     let key = if tool == "tickets" {
         "in_project"
     } else {
@@ -974,6 +1100,20 @@ pub fn placed(
     ))
 }
 
+/// `args` without the `machine` that names this one, which no tool takes.
+fn here_named(daemon: &Daemon, args: &Value) -> Value {
+    let mut args = args.clone();
+    if let Some(given) = args.as_object_mut()
+        && given
+            .get("machine")
+            .and_then(Value::as_str)
+            .is_some_and(|name| crate::across::own_name(daemon).as_deref() == Some(name.trim()))
+    {
+        given.remove("machine");
+    }
+    args
+}
+
 /// The tools a bot reads with, which take a project of its scope as `forge` does (#2130).
 const READS: [&str; 3] = ["fs_read", "fs_list", "search"];
 
@@ -987,7 +1127,7 @@ fn read_placed(
     tool: &str,
     args: &Value,
 ) -> Option<(crate::mcp::Grant, Value)> {
-    let mut args = args.clone();
+    let mut args = here_named(daemon, args);
     let project = match args.as_object_mut()?.remove("project") {
         Some(named) => projects::load_project(daemon, named.as_str()?.trim()).ok()?,
         None => {
@@ -1046,10 +1186,10 @@ fn read_placed(
 /// keeps, so that it is played in that project once allowed (`approvals`). Any other call as it is.
 pub fn unplaced(daemon: &Daemon, grant: &crate::mcp::Grant, tool: &str, args: &Value) -> Value {
     let mut args = args.clone();
-    if (matches!(tool, "forge" | "workspace" | "tickets" | "routine") || READS.contains(&tool))
+    if in_a_project(tool)
         && !grant.place.project.is_empty()
         && project_named(tool, &args).is_none()
-        && is_bot(daemon, &grant.agent)
+        && acts_as_bot(daemon, &grant.agent)
         && let Some(given) = args.as_object_mut()
     {
         let key = if tool == "tickets" {
@@ -1844,6 +1984,7 @@ pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value)
     }
     if TAKE_A_PROJECT.contains(&tool)
         && project_named(tool, &args).is_none()
+        && !crate::across::removes_a_launch_s(daemon, caller, tool, &args)
         && let Some(scope) = scope_of(daemon, caller)
         && let [only] = projects_in(daemon, &scope).as_slice()
         && let Some(given) = args.as_object_mut()

@@ -1482,6 +1482,37 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   stand-in has the one it calls. A machine stands in 64 callers of one other machine at most
   (one more is refused, saying so), forgets one idle for 30 days, and those of a machine that left
   the members, with their leaves.
+- **A project of another machine** (#2171): a bot's call that names a project of its scope this
+  machine has not is sent to the machine whose list holds it (one linked now before one that is
+  off) as a `call` whose `agent` is the caller, and played there in that project's main checkout
+  through the code that plays that machine's own bots' calls (`docs/bots.md`, "Its scope").
+  With no `machine` named, a project this machine has is this machine's, always. When it has none
+  and several others list different projects of that name ("The same project"), they are the bot's
+  to tell apart, with `machine`. A machine of before (0.7.1) does not know a project in
+  such a call: it refuses the call, and the bot is told that machine needs updating. A routine
+  such a call makes is owned by the bot's stand-in, whose wake goes to the bot; a watch it makes
+  for a task of the bot is told to the bot's machine as it opens and ends (`watch-told`), which
+  ends it with the task (`task-ended`, a kept call).
+- **A call whose answer is lost** (the link cut once it was sent, either daemon restarted) is
+  never played again: what became of it is asked. The caller's machine keeps each call it sends
+  (its id, its tool, its agent, its machine; none of its arguments) in its store before it sends
+  it, until its answer is handed. Whenever it links to that machine it asks it, in one message for
+  all of them (`call-state`), beside the messages kept for it and every live call, which wait for
+  none of it. A machine keeps the id of each call that writes before it plays it, and what it
+  answered for a day, and answers at once:
+  - done, with that answer (a held call's says its request, whose own answer then comes as ever);
+  - still running: it tells the other when it ends (`call-ended`), which asks again;
+  - its daemon stopped in the middle of it: `check before you call again`;
+  - never come: `it was not done. Call again if it is still wanted`, which the agent does in its
+    mode and scope of now. A call that would come after that answer is not played.
+
+  The agent waits 20 s for it, then goes on and is handed it as a message (`call-answered`). A
+  machine that did not come back in 23 h, that left the user's machines, or of before, cannot say:
+  the agent is told once that it may have been done, to check before it calls again. A bot removed
+  leaves none.
+- **What an answer leaves there is brought here**, held or not: its pictures and the whole text of
+  a result that was cut, read back in parts (`call-kept`, only by the caller's own machine) and
+  kept with the agent, as if the call had been played here.
 - **The mode** is the caller's tree's, Full included, as a launch's ("Starting a session on
   another machine").
 - **Only two differences, said in one machine's terms.** A machine that cannot be reached: its
@@ -1797,7 +1828,8 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   as the window's `Pick::kept` keeps them: a model the list dropped is the newest of its family,
   one of no family offered goes with its effort, an effort the model does not offer goes; the
   naming of models is `flottille_protocol::models`, shared with the daemon and the window), its
-  sign-in warnings as the window says them under its pickers, the mode (the machine's default for
+  sign-in warnings as the window says them under its pickers, the usage limits of its account on that
+  machine (`limits` of `provider.list`) in the words of the window's Settings, the mode (the machine's default for
   new sessions; Full confirmed first), where (`main`, the project's folder, or a workspace, one
   still prepared not chosen) and the first message. **New workspace…**, beside the places as in
   the window's place menu, unfolds the window's New workspace form: its name, each repository's
@@ -2196,10 +2228,13 @@ core reads what each notice is about and the app draws it.
   page of the app's notifications) and **Keep it awake** (the system's question to exempt it). The
   app asks for the notifications' permission once it joined.
 - **Settings, Notification sound** (#2139): this phone's own choice, whatever its computers': **The
-  phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same
-  files) or **None**; the one tapped is heard once. Android fixes a channel's sound when it is made,
+  phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same ones)
+  or **None**; the one tapped is heard once. The phone has one channel for them all, so a family is
+  one sound here, its *notification*. The sounds alone are in four groups (Zen, Minimal, Cinematic,
+  Kenney), each folded until a tap, but the one that holds the sound chosen. A sound this version
+  does not know is the phone's own. Android fixes a channel's sound when it is made,
   and gives a channel made again under an old name its old settings, so each change of sound makes a
-  channel of a new name (`needs-you`, then `needs-you-bell-1`, …), of which only the last is kept,
+  channel of a new name (`needs-you`, then `needs-you-zen-1`, …), of which only the last is kept,
   with the importance the user gave the one before; a channel that still shows a notification goes
   once it shows none.
 - **Tested** on the emulator against a played core (`NotificationsOnThePhoneTest`, one test per
