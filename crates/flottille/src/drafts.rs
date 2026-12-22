@@ -67,6 +67,16 @@ fn keep_hidden(daemon: &Daemon, key: &str, name: &str, hide: bool) -> Result<Vec
     })?)
 }
 
+/// The bot `id` leaves the list of the bots this machine hides: it was removed.
+pub fn forget_hidden_bot(daemon: &Daemon, id: &str) {
+    if let Err(failure) = keep_hidden(daemon, HIDDEN_BOTS, id, false) {
+        eprintln!(
+            "flottille daemon: the hidden bot {id} was not forgotten: {}",
+            failure.message
+        );
+    }
+}
+
 /// A bot named by its id.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
