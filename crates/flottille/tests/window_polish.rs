@@ -547,7 +547,7 @@ fn an_image_dropped_from_a_file_works_like_a_pasted_one(cx: &mut TestAppContext)
     assert!(
         toasts(&shell, cx)
             .iter()
-            .any(|(_, why)| why.contains("png, jpeg, gif and webp"))
+            .any(|(_, why)| why.contains("could not be read"))
     );
 }
 
