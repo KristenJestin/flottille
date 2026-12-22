@@ -194,15 +194,9 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_question_waiting(
     user.call("bot.send", json!({"bot": bot, "message": "ship it"}))
         .unwrap();
     let (shell, cx) = window(&user, cx);
-    let line = gpui_kit::ElementId::Name(format!("bot-row-line-{bot}").into());
+    let dot = gpui_kit::ElementId::Name(format!("bot-row-{bot}-mark").into());
     until(&shell, cx, "its row says it needs you", |cx| {
-        cx.update(|window, _| {
-            window
-                .try_find(line.clone())
-                .and_then(|found| found.label().map(str::to_owned))
-                .as_deref()
-                == Some("needs you")
-        })
+        cx.update(|window, _| window.try_find(dot.clone()).is_some())
     });
     until(&shell, cx, "its card on its page", |cx| {
         shell.read_with(cx, |s, cx| {
@@ -616,10 +610,10 @@ fn the_window_draws_no_frame_at_rest_on_the_memory_tab_with_an_entry_unfolded(
     assert_eq!(frames_at_rest(&shell, cx), (0, 0), "an entry unfolded");
 }
 
-/// #1893: the project's Routines group in the sidebar, while a result is not opened and once it
-/// folded away, leaves the window at rest.
+/// #1893: a project's routine result not opened, and once it is, leaves the window at rest; the
+/// sidebar says nothing of it (#2111).
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_with_and_without_a_project_s_routines_group(
+fn the_window_draws_no_frame_at_rest_with_and_without_a_project_s_unread_routine_result(
     cx: &mut TestAppContext,
 ) {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
@@ -648,18 +642,20 @@ fn the_window_draws_no_frame_at_rest_with_and_without_a_project_s_routines_group
     let present = |cx: &mut VisualTestContext, id: &str| {
         cx.update(|window, _| window.try_find(id.to_owned()).is_some())
     };
-    until(&shell, cx, "the project's group shows", |cx| {
-        present(cx, "project-routines-app")
+    until(&shell, cx, "the project's row shows", |cx| {
+        present(cx, "project-app")
     });
     settle(&shell, cx);
-    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "with the group");
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "with the result");
 
     user.call("routine.open", json!({"run": run})).unwrap();
-    until(&shell, cx, "the group is gone", |cx| {
-        !present(cx, "project-routines-app")
+    eventually("the result is opened", || {
+        user.call("routine.show", json!({"routine": "Tickets to review"}))
+            .unwrap()["routine"]["unread"]
+            == 0
     });
     settle(&shell, cx);
-    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "without the group");
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "once it is opened");
 }
 
 #[gpui_kit::test]
@@ -1441,6 +1437,45 @@ fn the_window_draws_no_frame_at_rest_with_the_notification_centre_open_and_close
         frames_at_rest(&shell, cx),
         (0, 0),
         "closed again: (frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_with_a_bots_messages_in_the_bell(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let tell = |n: u32| json!({"mcp": {"tool": "tell", "arguments": {"text": format!("**Step {n}** done.")}}});
+    user.fake_script(json!({"turns": [{"when": "three steps", "do": [
+        tell(1), tell(2), tell(3), {"say": "Told the user."}]}]}));
+    idle_session(&user);
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    user.call("bot.send", json!({"bot": bot, "message": "three steps"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bell counts the three", |cx| {
+        shell.read_with(cx, |s, cx| s.top().read(cx).count()) == 3
+    });
+
+    cx.update(|window, cx| window.click("bell", cx));
+    until(
+        &shell,
+        cx,
+        "the panel says the bot's messages in one line",
+        |cx| cx.update(|window, _| window.try_find(format!("bell-told-{bot}")).is_some()),
+    );
+    settle(&shell, cx);
+    past_the_pulse(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "open: (frames drawn, frames asked)"
     );
 }
 

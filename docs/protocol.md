@@ -1046,11 +1046,13 @@ asked; with `"install"` it downloads each new build as soon as it sees it and re
   sub-agents has a process, whatever its state), oldest first. The download's progress is told at
   most once a second.
 - `update.set {check?, channel?}` (at least one) writes `updates.toml` (`check: "automatically"`
-  or `"install"` checks at once, and `"install"` downloads what it finds) and/or remembers the channel, `"stable"` or `"beta"` (what `--channel` keeps, an
+  or `"install"` checks at once, and `"install"` downloads what it finds) and/or remembers the channel, `"stable"`, `"beta"` or `"next"` (what `--channel` keeps, an
   alpha's branch forgotten; checked at once, whatever `check` says), and answers as `update.show`.
-  An alpha, an rc or a next is refused: `flottille update --channel alpha --branch <name>` chooses
+  An alpha or an rc is refused: `flottille update --channel alpha --branch <name>` chooses
   an alpha. `update.show` says `channel` and `branch`, and `ahead_of`, the channel's latest build
-  when this one is newer than it (a beta kept above the latest stable).
+  when this one is newer than it (a beta or a next kept above the latest stable), and `no_next`,
+why the next channel has no build now (`there is no next version right now (its line is in beta
+X)`): its state, not a failure of the check.
 - `update.check` checks once now, whatever `check` says.
 - `update.download` downloads the latest build and stages it beside the binary; it answers at once
   and says the rest in `update.changed`.
@@ -3655,14 +3657,17 @@ the kinds that wait for the user's answer (`request`, `question`, `vault`), `fal
 that tell: the daemon says it, so no client keeps a list of kinds. `request` is the number of the
 request a `request` row is about, absent on every other row: what a client answers from the row (the
 phone's Allow), never another request of the same session. `link` is an `incident` row's incident page, absent
-on every other row: what a client opens with the system's handler.
+on every other row: what a client opens with the system's handler. `event` is the number of the
+event a `told` row is (a bot's message), absent on every other row: where a client shows it in the
+bot's conversation.
 
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
-| `question` | `Asks you a question` | the first question | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
+| `question` | `Asks you a question` | the first question, as plain text | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
-| `report` | `Reported` | the first line of its report | never: it tells |
+| `report` | `Reported` | the start of its report, as plain text | never: it tells |
+| `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window | never: it tells |
 | `failure` | `Failed` | its reason | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
@@ -3673,7 +3678,8 @@ on every other row: what a client opens with the system's handler.
 
 The reports, questions and failures of a child go to its parent and are not here, as in the inbox.
 Every kind of the inbox and every one the window's bell rang before is a notification. A row is
-kept 30 days, or the newest 1,000, whichever is less, and is made once for what it is about: the
+kept 30 days, or the newest 1,000, whichever is less, a row read leaving once it is a day old (what
+it told stays where it was told), and is made once for what it is about: the
 events read twice change nothing. The centre starts with the events that come after it: what was
 told before the daemon kept it is in the inbox, not in rows, but what still waited for the user at
 the upgrade (a request held for them, a vault entry asked for, a root's unanswered question) is a
@@ -3985,7 +3991,7 @@ for a run with no list. The texts are masked and have no control character.
 `{"project"?}`: `{"routines": [...], "zone"}`, by name, each with `last`, its last run, null before
 the first, `running` whether a run of it is under way (one running, or one whose work goes on in
 a session still open), whatever came after it (a run due meanwhile is skipped and is then the
-last), and `unread` its results with something to say not opened: what a project's Routines group
+last), and `unread` its results with something to say not opened: what a project's Routines tab
 counts (#1893). `routine.show` and the routine of `routine.changed`, `routine.ran` and
 `routine.opened` say both too; `zone` is the IANA name of the time zone of the daemon's machine, which a routine
 without its own runs in, null when the machine's has none.
