@@ -90,9 +90,9 @@
 //! The review threads of a pull request (#359): `api graphql`, its queries and mutations described
 //! at `graphql`.
 //!
-//! `commit_pulls` (`{"acme/app": {"<sha>": [12]}}`) gives the numbers `api
-//! repos/<owner>/<name>/commits/<sha>/pulls` lists, one a line for its `--jq`, none for another
-//! commit; `commit_logins` (`{"acme/app": {"<sha>": "maya"}}`) the login `…/commits/<sha>` says of its
+//! `commit_pulls` (`{"acme/app": {"<sha>": [{"number": 12, "merged": true, "base": "main"}]}}`)
+//! gives the pull requests `api repos/<owner>/<name>/commits/<sha>/pulls` lists: the numbers of the
+//! merged ones whose base its `--jq` names, one a line; `commit_logins` (`{"acme/app": {"<sha>": "maya"}}`) the login `…/commits/<sha>` says of its
 //! author, an empty answer for another.
 //!
 //! `events` gives, by repository and number, what `gh api repos/<owner>/<name>/issues/<number>/events`
@@ -1110,8 +1110,18 @@ fn answer(script: &Value, args: &[String]) -> i32 {
             match commit.strip_suffix("/pulls") {
                 Some(sha) => {
                     let pulls = script["commit_pulls"][repository][sha].as_array();
-                    for number in pulls.into_iter().flatten() {
-                        println!("{number}");
+                    let jq = words
+                        .iter()
+                        .position(|w| *w == "--jq")
+                        .and_then(|at| words.get(at + 1))
+                        .copied()
+                        .unwrap_or_default();
+                    for pull in pulls.into_iter().flatten() {
+                        // The filter Flottille gives keeps those merged into one base.
+                        let base = format!(".base.ref == {}", pull["base"]);
+                        if pull["merged"] == true && jq.contains(&base) {
+                            println!("{}", pull["number"]);
+                        }
                     }
                 }
                 None => println!(

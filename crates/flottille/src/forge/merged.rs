@@ -6,8 +6,8 @@ use flottille_core::declared;
 use serde_json::Value;
 
 use super::{ALL, ALL_COUNT, Forge, bitbucket, gh_json, gh_text, masked, shared};
-use crate::done::at_once;
 use crate::done::people::Who;
+use crate::done::{Memo, at_once, one};
 use crate::session_read::{form, shown_date};
 
 /// A merged pull request.
@@ -77,10 +77,10 @@ pub(crate) async fn between(
             let repo = forge.gh_repository();
             // The search says days and seconds, both ends included: the exact cut is below.
             let search = format!("merged:{}..{}", shown_date(from), shown_date(to));
-            let listed = gh_json(&[
+            let listed = one(gh_json(&[
                 "pr", "list", "-R", &repo, "--state", "merged", "--limit", ALL, "--search",
                 &search, "--json", FIELDS,
-            ])
+            ]))
             .await?;
             let listed = listed.as_array().cloned().unwrap_or_default();
             let note = (listed.len() >= ALL_COUNT).then(|| {
@@ -101,39 +101,50 @@ pub(crate) async fn between(
     Ok((merged, note))
 }
 
-/// Whether the commit `sha` came with a pull request, as the forge says it.
-async fn came_with_one(forge: &Forge, sha: &str) -> Result<bool, String> {
-    match forge {
-        Forge::GitHub { owner, name } => {
-            let path = format!("repos/{owner}/{name}/commits/{sha}/pulls");
-            match gh_text(&[
-                "api",
-                &path,
-                "--hostname",
-                declared::GITHUB,
-                "--jq",
-                ".[].number",
-            ])
-            .await
-            {
-                Ok(numbers) => Ok(!numbers.trim().is_empty()),
-                // A commit GitHub does not have was never pushed: it came with none.
-                Err(why) if why.contains("(HTTP 422)") || why.contains("(HTTP 404)") => Ok(false),
-                Err(why) => Err(why),
+/// The filter of the pull requests a commit is in: the ones merged into `base` alone. One merged
+/// elsewhere, or a release's still open that holds the commit, is not how it came there.
+fn merged_into(base: &str) -> String {
+    format!(
+        ".[] | select(.merged_at != null and .base.ref == {}) | .number",
+        Value::from(base)
+    )
+}
+
+/// Whether each commit came with a pull request: what became of a commit never changes, so it is
+/// asked once for the daemon's life.
+static CAME: Memo<bool> = Memo::new();
+
+/// Whether the commit `sha` came to the branch `base` with a pull request, as the forge says it.
+async fn came_with_one(forge: &Forge, base: &str, sha: &str) -> Result<bool, String> {
+    let asked = async {
+        match forge {
+            Forge::GitHub { owner, name } => {
+                let path = format!("repos/{owner}/{name}/commits/{sha}/pulls");
+                let jq = merged_into(base);
+                gh_text(&["api", &path, "--hostname", declared::GITHUB, "--jq", &jq])
+                    .await
+                    .map(|numbers| !numbers.trim().is_empty())
             }
+            Forge::Bitbucket { .. } => bitbucket::came_with_a_pull(forge, base, sha).await,
         }
-        Forge::Bitbucket { .. } => bitbucket::came_with_a_pull(forge, sha).await,
+    };
+    let key = format!("{}\t{base}\t{sha}", forge.slug());
+    match CAME.of(&key, asked).await {
+        // A commit GitHub does not have was not pushed yet: it came with none, for now.
+        Err(why) if why.contains("(HTTP 422)") || why.contains("(HTTP 404)") => Ok(false),
+        came => came,
     }
 }
 
-/// Of the commits `shas`, those that came with no pull request, and why some could not be told,
-/// with how many: an unknown is never said to be on its own.
+/// Of the commits `shas` of the branch `base`, those that came with no pull request, and why some
+/// could not be told, with how many: an unknown is never said to be on its own.
 pub(crate) async fn on_their_own(
     forge: &Forge,
+    base: &str,
     shas: Vec<String>,
 ) -> (Vec<String>, Option<(usize, String)>) {
     let read = at_once(shas.into_iter().map(|sha| async move {
-        let came = came_with_one(forge, &sha).await;
+        let came = came_with_one(forge, base, &sha).await;
         (sha, came)
     }))
     .await;
@@ -150,6 +161,24 @@ pub(crate) async fn on_their_own(
         }
     }
     (own, unknown)
+}
+
+/// The user's account on the forge, by what matches it to the names the forge gives: GitHub's
+/// login, Bitbucket Cloud's account. Data Center does not say whom it is signed in as.
+pub(crate) async fn mine(daemon: &crate::daemon::Daemon, forge: &Forge) -> Option<Who> {
+    static CLOUD: Memo<Who> = Memo::new();
+    let who = match forge {
+        Forge::GitHub { .. } => Who {
+            source: "GitHub".into(),
+            logins: vec![crate::items::me_of(daemon, forge).await?],
+            ..Who::default()
+        },
+        Forge::Bitbucket { host, .. } if bitbucket::cloud(forge) => {
+            CLOUD.of(host, bitbucket::my_account(forge)).await.ok()?
+        }
+        Forge::Bitbucket { .. } => return None,
+    };
+    Some(Who { you: true, ..who })
 }
 
 /// The login of the author of the commit `sha`, which GitHub finds by their e-mail; none for an

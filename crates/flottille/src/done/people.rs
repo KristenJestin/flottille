@@ -67,10 +67,11 @@ impl Who {
         }
     }
 
-    /// What their source calls them: their login, else their name.
+    /// What their source calls them in its lists: their login, or their name on Bitbucket.
     pub fn handle(&self) -> Option<String> {
         self.logins
             .first()
+            .filter(|_| self.source != "Bitbucket")
             .or(Some(&self.name))
             .filter(|handle| !handle.is_empty())
             .cloned()
@@ -140,6 +141,7 @@ impl Person {
             "you": self.you,
             "emails": self.emails,
             "logins": self.logins,
+            "ids": self.ids,
             "sources": self.sources,
         })
     }
@@ -227,7 +229,12 @@ impl People {
                     .into_iter()
                     .find_map(|set| set.iter().next().cloned());
                 if person.name.is_empty() {
-                    person.name = handle.clone().unwrap_or_default();
+                    // An account's id says no one to a reader.
+                    person.name = match person.logins.is_empty() && person.emails.is_empty() {
+                        true if person.you => String::new(),
+                        true => "someone with no name".to_owned(),
+                        false => handle.clone().unwrap_or_default(),
+                    };
                 }
                 person.id = handle.unwrap_or_else(|| match person.you {
                     true => "you".to_owned(),

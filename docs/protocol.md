@@ -4353,12 +4353,14 @@ dollars is never in it.
 
 ### `done.show`
 
-`{"project"?, "bot"?, "from"?, "to"?, "by"?, "by_ticket"?, "zone"?}`: what was done between two days
+`{"project"?, "bot"?, "from"?, "to"?, "by"?, "by_ticket"?, "zone"?, "fresh"?, "view"?}`: what was done between two days
 ([`done.md`](done.md)). `from` and `to` are days (`2026-12-14`), both included, in `zone` (the
 machine's without); the last seven days when left out; 366 at most. `project` keeps one project,
 `bot` (its id or its name) reads those of its scope with its own tasks and decisions, every project
-without either. `by` keeps one person: `me`, a login, an e-mail or a name. `by_ticket` groups by
-ticket rather than by day. It reads the forge, the tracker and the other machines: it answers in
+without either. `by` keeps one person: `me`, a login, an e-mail or a name, or a
+person as `people` says them (`{"name", "emails", "logins", "ids"}`). `by_ticket` groups by
+ticket rather than by day. `fresh` goes past what is kept of the period. `view` names the view that
+asks: its next read ends this one, answered `replaced`. It reads the forge, the tracker and the other machines: it answers in
 seconds, not at once. `refused` for a period, a zone or a person that is none or several,
 `not-found` for no such project or bot. It answers:
 
@@ -4366,6 +4368,7 @@ seconds, not at once. `refused` for a period, a zone or a person that is none or
 {
   "from": "2026-12-14", "to": "2026-12-20", "zone": "Europe/Paris",
   "project": "app", "bot": null, "projects": ["app"], "by": null, "by_ticket": false,
+  "read_at": 1797800000000, "nothing": null,
   "totals": {"pulls": 1, "tickets_closed": 1, "tickets_moved": 0, "seconds": 5400,
     "commits": 0, "sessions": 0, "tasks": 0, "decisions": 0},
   "said": "1 pull request merged, 1 ticket closed, 1h30 logged",
@@ -4376,7 +4379,7 @@ seconds, not at once. `refused` for a period, a zone or a person that is none or
       "ticket": "ABC-1", "url": "https://github.com/acme/app/pull/12", "project": "app",
       "repository": ".", "seconds": null, "agent": null, "machine": null}]}],
   "people": [{"id": "maya", "name": "Maya Lind", "you": false, "emails": ["maya@example.com"],
-    "logins": ["maya"], "sources": ["GitHub", "Jira", "git"]}],
+    "logins": ["maya"], "ids": ["5b10a2844c20165700ede21a"], "sources": ["GitHub", "Jira", "git"]}],
   "apart": [], "not_read": [{"project": "app", "source": "Time logged", "machine": null,
     "why": "…", "key": "time"}],
   "markdown": "# What was done, …"
@@ -4387,7 +4390,9 @@ A line's `kind` is `pull`, `ticket_closed`, `ticket_moved`, `time`, `commit`, `s
 `decision`; `who` is `null` when no source names anyone, `by` is who merged a pull request, `agent`
 the session that reported or the bot, `machine` the other machine a session, a task or a decision is
 on. A group's `key` is a day, or `<project>/<ticket>` with `by_ticket` (empty for the lines of no
-ticket, the last group). `people` are those seen in the period, whoever `by` keeps. `not_read` says
+ticket, the last group). `people` are those seen in the period, whoever `by` keeps; the answer's `by` is the person kept, as
+one of them. `nothing` is the sentence for no line, `said` then `null`. `read_at` is when the forges
+and the trackers were read. `not_read` says
 what could not be read, and `apart` who could not be matched. `markdown` is the whole, in words.
 
 ### The memory methods

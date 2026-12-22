@@ -4,13 +4,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::Arc;
 
 use flottille_core::declared::ProjectTracker;
 use flottille_core::project::{Project, Repository};
 
 use super::people::Who;
-use super::{Kind, Line, NotRead, Part, Read, at_once, own};
+use super::{Kind, Line, Memo, NotRead, Part, Read, at_once, one};
 use crate::daemon::Daemon;
 use crate::forge::merged::{self, Merged};
 use crate::forge::{self, Checkout, Forge, masked};
@@ -24,7 +24,7 @@ const MOST_EMAILS: usize = 50;
 
 /// The logins GitHub gave the e-mails of commits, kept for the daemon's life: none for an e-mail
 /// of no account.
-static LOGINS: LazyLock<Mutex<HashMap<String, Option<String>>>> = LazyLock::new(Mutex::default);
+static LOGINS: Memo<Option<String>> = Memo::new();
 
 /// The period of `project` as its sources say it, those in `have` left to who read them.
 pub(super) async fn of_project(
@@ -32,6 +32,7 @@ pub(super) async fn of_project(
     project: &Project,
     bounds: (u64, u64),
     have: &HashSet<(String, String)>,
+    seen: &[Line],
 ) -> Part {
     let wanted = |key: &str| !have.contains(&(project.name.clone(), key.to_owned()));
     let links = Links::of(daemon, project);
@@ -41,7 +42,7 @@ pub(super) async fn of_project(
             .iter()
             .map(|repository| of_repository(daemon, project, repository, bounds, &wanted, &links)),
     );
-    let tracker = of_tracker(daemon, project, bounds, &wanted);
+    let tracker = of_tracker(daemon, project, bounds, &wanted, seen);
     let (repositories, tracker) = futures::future::join(repositories, tracker).await;
     let mut part = Part::default();
     for one in repositories.into_iter().chain([tracker]) {
@@ -283,16 +284,7 @@ async fn pulls_of(
         ..Read::default()
     };
     // Whose account the machine is signed in as: the user's, whatever else they are called.
-    if let Forge::GitHub { .. } = forge
-        && let Some(login) = crate::items::me_of(daemon, forge).await
-    {
-        read.people.push(Who {
-            source: "GitHub".into(),
-            logins: vec![login],
-            you: true,
-            ..Who::default()
-        });
-    }
+    read.people.extend(merged::mine(daemon, forge).await);
     read.lines = merged
         .iter()
         .map(|pull| Line {
@@ -399,17 +391,22 @@ async fn commits_of(
     links: &Links,
 ) -> Result<Read, String> {
     let folder: &PathBuf = &checkout.folder;
-    let base = crate::workspaces::up_to_date_base(
+    let base = one(crate::workspaces::up_to_date_base(
         folder,
         &checkout.path,
         &checkout.remote,
         &repository.base,
         false,
-    )
+    ))
     .await
     .map_err(|failure| failure.message)?;
     let mut read = Read {
-        notes: base.note.into_iter().collect(),
+        // A repository with no remote has its own branch alone: nothing of it is missing.
+        notes: base
+            .note
+            .into_iter()
+            .filter(|note| !note.starts_with("no remote "))
+            .collect(),
         ..Read::default()
     };
     let most = format!("-n{}", MOST_COMMITS + 1);
@@ -476,7 +473,7 @@ async fn commits_of(
                 ));
             }
             let asked = left.into_iter().take(MOST_ASKED).collect();
-            let (own, unknown) = merged::on_their_own(forge, asked).await;
+            let (own, unknown) = merged::on_their_own(forge, &base.branch, asked).await;
             if let Some((count, why)) = unknown {
                 read.notes.push(format!(
                     "whether {count} of them came with a pull request could not be read ({why})"
@@ -521,22 +518,9 @@ async fn logins_of(forge: &Forge, commits: &[Commit]) -> Vec<Who> {
             .into_iter()
             .take(MOST_EMAILS)
             .map(|(email, sha)| async move {
-                let known = LOGINS
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(email)
-                    .cloned();
-                if let Some(login) = known {
-                    return (email, login);
-                }
-                let Ok(login) = merged::login_of(forge, sha).await else {
-                    return (email, None);
-                };
-                LOGINS
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(email.to_owned(), login.clone());
-                (email, login)
+                // One that cannot be asked ties nothing, and is asked again.
+                let login = LOGINS.of(email, merged::login_of(forge, sha)).await;
+                (email, login.ok().flatten())
             }),
     )
     .await;
@@ -559,6 +543,7 @@ async fn of_tracker(
     project: &Project,
     bounds: (u64, u64),
     wanted: &(impl Fn(&str) -> bool + Sync),
+    seen: &[Line],
 ) -> Part {
     let mut part = Part::default();
     let Some(tracker) = &project.tracker else {
@@ -569,17 +554,18 @@ async fn of_tracker(
         let mut read = crate::tickets::done::tickets(daemon, project, bounds).await;
         // Jira's changes are whole once read; GitHub lists no reopening, and a tracker that
         // cannot be read lists nothing: what Flottille saw of them stands in, dated when it did.
-        if read.is_err() || !is_jira {
-            let seen = own::seen_moves(daemon, &project.name, bounds, read.is_err());
-            match (&mut read, seen) {
-                (Ok(read), Ok(seen)) => read.lines.extend(seen),
-                (Err(why), Ok(seen)) => {
-                    if !seen.is_empty() {
-                        why.push_str("; the moves Flottille saw are listed, dated when it did");
-                    }
-                    part.lines.extend(seen);
+        match &mut read {
+            Ok(_) if is_jira => {}
+            Ok(read) => read.lines.extend(
+                seen.iter()
+                    .filter(|line| line.kind == Kind::TicketMoved)
+                    .cloned(),
+            ),
+            Err(why) => {
+                if !seen.is_empty() {
+                    why.push_str("; the moves Flottille saw are listed, dated when it did");
                 }
-                (_, Err(_)) => {}
+                part.lines.extend(seen.iter().cloned());
             }
         }
         part.take(&project.name, "tickets", "Tickets", read);

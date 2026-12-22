@@ -13,8 +13,8 @@ mod own;
 mod said;
 mod sources;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use flottille_core::bot::Scope;
 use flottille_core::project::Project;
@@ -29,22 +29,63 @@ use crate::mcp::Outcome;
 use crate::projects::{self, Failure};
 use people::{People, Who};
 
-/// How many reads of one source run at once.
+/// How many calls these reads make at once, whatever the projects, the repositories and the clients.
 const AT_ONCE: usize = 6;
+/// How long what the forges, the trackers and the other machines said of a period is kept: grouping
+/// it or keeping one person of it asks nothing again. One that lacks a source is kept less.
+const KEPT_MS: u64 = 5 * 60_000;
+const LACKING_MS: u64 = 60_000;
+/// How many periods are kept.
+const KEPT: usize = 16;
 /// The longest period one read takes, in days.
 const MOST_DAYS: i32 = 366;
 /// The most of an answer, in bytes: it fits what a link to another machine carries.
 const MOST_BYTES: usize = 900_000;
 
-/// The results of `futures`, in their order, `AT_ONCE` of them running at a time.
+static CALLS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_ONCE);
+
+/// `call`, one of the `AT_ONCE` made at a time. A call to a forge, a tracker or a remote, never
+/// what waits on others.
+pub(crate) async fn one<F: Future>(call: F) -> F::Output {
+    let _turn = CALLS.acquire().await;
+    call.await
+}
+
+/// The results of `futures`, in their order, all going on together: what each calls takes its turn
+/// ([`one`]).
 pub(crate) async fn at_once<F: Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
-    use futures::StreamExt as _;
-    // Gathered first: a stream over the iterator itself would carry its borrows in its type.
-    let futures: Vec<F> = futures.collect();
-    futures::stream::iter(futures)
-        .buffered(AT_ONCE)
-        .collect()
-        .await
+    futures::future::join_all(futures).await
+}
+
+/// What a source said that never changes, kept for the daemon's life by what was asked: a failure
+/// is not kept.
+pub(crate) struct Memo<V>(LazyLock<Mutex<HashMap<String, V>>>);
+
+impl<V: Clone> Memo<V> {
+    pub(crate) const fn new() -> Memo<V> {
+        Memo(LazyLock::new(|| Mutex::new(HashMap::new())))
+    }
+
+    /// The answer kept for `asked`, else `call`'s, which takes its turn ([`one`]).
+    pub(crate) async fn of(
+        &self,
+        asked: &str,
+        call: impl Future<Output = Result<V, String>>,
+    ) -> Result<V, String> {
+        let known = |kept: &Mutex<HashMap<String, V>>| {
+            let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.get(asked).cloned()
+        };
+        if let Some(known) = known(&self.0) {
+            return Ok(known);
+        }
+        let said = one(call).await?;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(asked.to_owned(), said.clone());
+        Ok(said)
+    }
 }
 
 /// What a line is.
@@ -138,6 +179,8 @@ struct Ask {
     to: u64,
     projects: Vec<String>,
     have: Vec<(String, String)>,
+    /// Its bots' tasks are asked: not when one bot's are, which are its own machine's.
+    bots: bool,
     /// Every project is asked: the bots' tasks of no known project, and the global decisions, too.
     all: bool,
 }
@@ -145,10 +188,15 @@ struct Ask {
 /// Whose tasks and decisions are read beside the projects'.
 #[derive(Clone, Copy)]
 enum Bots<'a> {
+    /// None: they are another machine's to say.
+    No,
     /// Every bot's, those of the projects read alone unless `all`.
     Any { all: bool },
-    /// One bot's, whatever the project.
-    One(&'a flottille_core::bot::Bot),
+    /// One bot's: whatever the project, or those of the one project named.
+    One {
+        bot: &'a flottille_core::bot::Bot,
+        named: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -160,11 +208,24 @@ struct Asked {
     from: Option<String>,
     to: Option<String>,
     /// One person's alone.
-    by: Option<String>,
+    by: Option<By>,
     /// The lines of one ticket together, rather than those of one day.
     by_ticket: bool,
     /// The zone the days are in; the machine's when left out.
     zone: Option<String>,
+    /// Read again what is kept of it.
+    fresh: bool,
+    /// The view that asks: its last read replaces the one before, which is dropped.
+    view: Option<String>,
+}
+
+/// Whose work is asked: a name as someone writes it, or a person an answer said (`people`), whom a
+/// period with nothing of theirs still knows.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum By {
+    Named(String),
+    Known(Who),
 }
 
 fn day(key: &str, text: &str) -> Result<Date, Failure> {
@@ -244,68 +305,132 @@ impl Period {
     }
 }
 
-/// The bounds of the days `since` to `until`, in milliseconds, the end excluded: what a list of
-/// pull requests is kept to, read as a period is.
-pub(crate) fn days(since: Option<&str>, until: Option<&str>) -> Result<(u64, u64), String> {
+/// The bounds of the days `since` to `until`, in milliseconds, the end excluded, and
+/// as they are said: what a list of pull requests is kept to, read as a period is.
+pub(crate) fn days(
+    since: Option<&str>,
+    until: Option<&str>,
+) -> Result<((u64, u64), String), String> {
     let asked = Asked {
         from: since.map(str::to_owned),
         to: until.map(str::to_owned),
         ..Asked::default()
     };
     Period::of(&asked)
-        .map(|period| period.bounds)
+        .map(|period| {
+            (
+                period.bounds,
+                format!("from {} to {}", period.from, period.to),
+            )
+        })
         .map_err(|failure| failure.message)
 }
 
-/// This machine's part: the sources of `projects` that are not in `have`, then what it holds.
-async fn part(
+/// What the sources of `projects` that are not in `have` say.
+async fn sources_part(
     daemon: &Arc<Daemon>,
     projects: &[Project],
     bounds: (u64, u64),
     have: &HashSet<(String, String)>,
-    bots: Bots<'_>,
 ) -> Part {
-    let mut part = Part::default();
-    let read = at_once(
-        projects
-            .iter()
-            .map(|project| sources::of_project(daemon, project, bounds, have)),
-    )
+    let names: BTreeSet<String> = projects.iter().map(|p| p.name.clone()).collect();
+    let seen = {
+        let daemon = daemon.clone();
+        crate::timings::spawn_blocking(move || own::seen_moves(&daemon, &names, bounds)).await
+    };
+    let seen = seen.ok().and_then(Result::ok).unwrap_or_default();
+    let read = at_once(projects.iter().map(|project| {
+        let seen = seen.get(&project.name).map_or(&[][..], Vec::as_slice);
+        sources::of_project(daemon, project, bounds, have, seen)
+    }))
     .await;
+    let mut part = Part::default();
     for one in read {
         part.add(one, None);
-    }
-    let names: BTreeSet<&str> = projects.iter().map(|p| p.name.as_str()).collect();
-    match own::read(daemon, &names, bounds, bots) {
-        Ok(read) => {
-            part.lines.extend(read.lines);
-            part.people.extend(read.people);
-            part.not_read
-                .extend(read.notes.into_iter().map(|why| NotRead {
-                    source: "Sessions and bots".into(),
-                    why,
-                    ..NotRead::default()
-                }));
-        }
-        Err(error) => part.not_read.push(NotRead {
-            source: "Sessions and bots".into(),
-            why: error.to_string(),
-            ..NotRead::default()
-        }),
     }
     part
 }
 
+/// What this machine's store holds for `projects` and `bots`.
+fn own_part(
+    daemon: &Daemon,
+    projects: &BTreeSet<&str>,
+    bounds: (u64, u64),
+    bots: Bots<'_>,
+) -> Part {
+    let not_read = |why: String| NotRead {
+        source: "Sessions and bots".into(),
+        why,
+        ..NotRead::default()
+    };
+    match own::read(daemon, projects, bounds, bots) {
+        Ok(read) => Part {
+            lines: read.lines,
+            people: read.people,
+            not_read: read.notes.into_iter().map(not_read).collect(),
+            read: Vec::new(),
+        },
+        Err(error) => Part {
+            not_read: vec![not_read(error.to_string())],
+            ..Part::default()
+        },
+    }
+}
+
 impl Part {
+    /// Whether a source or a machine gave nothing.
+    fn lacks(&self) -> bool {
+        self.not_read
+            .iter()
+            .any(|gone| gone.key.is_some() || gone.machine.is_some())
+    }
+
+    /// Calls each project as `name` does: a machine may have the same one under another name.
+    fn renamed(mut self, name: impl Fn(&str) -> String) -> Part {
+        for line in self
+            .lines
+            .iter_mut()
+            .filter(|line| !line.project.is_empty())
+        {
+            line.project = name(&line.project);
+        }
+        for project in self
+            .not_read
+            .iter_mut()
+            .filter_map(|gone| gone.project.as_mut())
+        {
+            *project = name(project);
+        }
+        for (project, _) in &mut self.read {
+            *project = name(project);
+        }
+        self
+    }
+
     /// Adds what `machine` gave (`None`: this one): a line already here is one line, and a source
     /// it read is no longer one that could not be.
     fn add(&mut self, other: Part, machine: Option<&str>) {
-        let known: HashSet<String> = self.lines.iter().map(|line| line.id.clone()).collect();
+        // What Flottille saw stood in for a tracker this one read.
+        let stood_in: HashSet<&String> = self
+            .not_read
+            .iter()
+            .filter(|gone| gone.key.as_deref() == Some("tickets"))
+            .filter_map(|gone| gone.project.as_ref())
+            .filter(|project| {
+                other
+                    .read
+                    .iter()
+                    .any(|(of, key)| of == *project && key == "tickets")
+            })
+            .collect();
+        self.lines
+            .retain(|line| !(line.id.starts_with(own::SEEN) && stood_in.contains(&line.project)));
+        let mut known: HashSet<String> = self.lines.iter().map(|line| line.id.clone()).collect();
         self.lines.extend(
             other
                 .lines
                 .into_iter()
-                .filter(|line| line.kind != Kind::Unknown && !known.contains(&line.id))
+                .filter(|line| line.kind != Kind::Unknown && known.insert(line.id.clone()))
                 .map(|mut line| {
                     // Where a pull request was read says nothing; where a session is, does.
                     if matches!(line.kind, Kind::Session | Kind::Task | Kind::Decision) {
@@ -369,7 +494,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
                 Value::Null => Asked::default(),
                 params => serde_json::from_value(params)?,
             };
-            show(&daemon, asked).await
+            viewed(&daemon, asked).await
         }
         method => Err(Failure::new(
             "unknown-method",
@@ -378,7 +503,266 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
     }
 }
 
-async fn show(daemon: &Arc<Daemon>, mut asked: Asked) -> Result<Value, Failure> {
+/// The read each view waits for: dropped when the view asks another.
+type Views = HashMap<String, tokio::sync::oneshot::Sender<()>>;
+static VIEWS: LazyLock<Mutex<Views>> = LazyLock::new(Mutex::default);
+
+/// [`show`], until the view that asked asks something else.
+async fn viewed(daemon: &Arc<Daemon>, asked: Asked) -> Result<Value, Failure> {
+    let Some(view) = asked.view.clone() else {
+        return show(daemon, asked, None).await;
+    };
+    let (this, replaced) = tokio::sync::oneshot::channel();
+    let before = {
+        let mut views = VIEWS.lock().unwrap_or_else(PoisonError::into_inner);
+        views.retain(|_, read| !read.is_closed());
+        views.insert(view, this)
+    };
+    tokio::select! {
+        answer = show(daemon, asked, before) => answer,
+        _ = replaced => Err(Failure::new("replaced", "another read took its place")),
+    }
+}
+
+/// What the forges, the trackers and the machines said of a period, without what this machine's
+/// store holds, which is read each time.
+struct Gathered {
+    part: Part,
+    /// The projects read, and those of this machine among them.
+    names: BTreeSet<String>,
+    here: BTreeSet<String>,
+    at: u64,
+}
+
+type Gathering = futures::future::BoxFuture<'static, Arc<Gathered>>;
+
+/// What is kept of a period of a scope, and the read of it going on, which every client that wants
+/// it waits for: it is dropped with the last of them.
+#[derive(Default)]
+struct Slot {
+    kept: Option<Arc<Gathered>>,
+    going: Option<futures::future::WeakShared<Gathering>>,
+}
+
+static SLOTS: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(Mutex::default);
+
+/// What [`gather`] gives, as kept unless `fresh`. `before`, the read the asking view waited for, is
+/// let go once this one is joined: it may be the same.
+async fn gathered(
+    daemon: &Arc<Daemon>,
+    wanted: Wanted,
+    fresh: bool,
+    before: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Arc<Gathered> {
+    use futures::FutureExt as _;
+    let key = format!("{wanted:?}");
+    let now = flottille_core::store::now_ms();
+    let going = {
+        let mut slots = SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = |kept: &Gathered| {
+            let most = match kept.part.lacks() {
+                true => LACKING_MS,
+                false => KEPT_MS,
+            };
+            now >= kept.at + most
+        };
+        for slot in slots.values_mut() {
+            slot.kept.take_if(|kept| old(kept));
+        }
+        slots.retain(|of, slot| {
+            *of == key
+                || slot.kept.is_some()
+                || slot
+                    .going
+                    .as_ref()
+                    .is_some_and(|read| read.upgrade().is_some())
+        });
+        if slots.len() > KEPT {
+            let oldest = slots
+                .iter()
+                .filter(|(of, _)| **of != key)
+                .min_by_key(|(_, slot)| slot.kept.as_ref().map_or(now, |kept| kept.at))
+                .map(|(of, _)| of.clone());
+            oldest.and_then(|of| slots.remove(&of));
+        }
+        let slot = slots.entry(key.clone()).or_default();
+        if !fresh && let Some(kept) = &slot.kept {
+            return kept.clone();
+        }
+        match slot.going.as_ref().and_then(|going| going.upgrade()) {
+            Some(going) => going,
+            None => {
+                let daemon = daemon.clone();
+                // The daemon's own reads for GitHub's reserve: a long period never takes what is
+                // left for the agents and the user.
+                let read = async move {
+                    let read = crate::forge::budget::counted("done", true, gather(&daemon, wanted));
+                    Arc::new(read.await)
+                };
+                let going = read.boxed().shared();
+                slot.going = going.downgrade();
+                going
+            }
+        }
+    };
+    drop(before);
+    let read = going.await;
+    let mut slots = SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(slot) = slots.get_mut(&key) {
+        slot.kept = Some(read.clone());
+        slot.going = None;
+    }
+    read
+}
+
+/// What is gathered: a period of a scope, `named` when it is one project's, `bots` when every bot's
+/// tasks are asked.
+#[derive(Debug)]
+struct Wanted {
+    bounds: (u64, u64),
+    scope: Scope,
+    named: bool,
+    bots: bool,
+}
+
+/// Reads the sources of the scope here, then asks each other machine for its part.
+async fn gather(daemon: &Arc<Daemon>, wanted: Wanted) -> Gathered {
+    let Wanted {
+        bounds,
+        scope,
+        named,
+        bots,
+    } = wanted;
+    let at = flottille_core::store::now_ms();
+    let (projects, invalid) = projects_of(daemon, |name| scope.covers(name));
+    let mut all = sources_part(daemon, &projects, bounds, &HashSet::new()).await;
+    all.not_read.extend(invalid);
+    let here: BTreeSet<String> = projects.iter().map(|p| p.name.clone()).collect();
+    let mut names = here.clone();
+    // Each project known so far by the remotes it is told apart by.
+    let mut known: Vec<(String, Vec<String>)> = remotes_of(&projects).await.into_iter().collect();
+    for machine in crate::link::projects_elsewhere(daemon) {
+        // Its name there, and here.
+        let mut shared: Vec<(String, String)> = Vec::new();
+        for (theirs, remotes) in machine.projects {
+            let same = known
+                .iter()
+                .find(|(_, ours)| !remotes.is_empty() && *ours == remotes)
+                .map(|(name, _)| name.clone());
+            let ours = match same {
+                Some(ours) => ours,
+                None if !scope.covers(&theirs) => continue,
+                None if !names.contains(&theirs) => theirs.clone(),
+                // Another project of that name, as far as anyone can tell.
+                None if named => {
+                    all.not_read.push(NotRead {
+                        project: Some(theirs),
+                        source: "The project of that name".into(),
+                        machine: Some(machine.name.clone()),
+                        why: "its repositories lead elsewhere, or have no remote: nothing says \
+                              it is the same project"
+                            .into(),
+                        key: None,
+                    });
+                    continue;
+                }
+                None => format!("{theirs} ({})", machine.name),
+            };
+            if names.insert(ours.clone()) {
+                known.push((ours.clone(), remotes));
+            }
+            shared.push((theirs, ours));
+        }
+        let asks_bots = bots && machine.has_bots;
+        if shared.is_empty() && !asks_bots {
+            continue;
+        }
+        let theirs = |ours: &str| {
+            let found = shared.iter().find(|(_, name)| name == ours);
+            found.map(|(theirs, _)| theirs.clone())
+        };
+        let ask = Ask {
+            from: bounds.0,
+            to: bounds.1,
+            projects: shared.iter().map(|(theirs, _)| theirs.clone()).collect(),
+            have: all
+                .read
+                .iter()
+                .filter_map(|(ours, key)| Some((theirs(ours)?, key.clone())))
+                .collect(),
+            bots,
+            all: bots && !named,
+        };
+        let answer = match machine.off {
+            Some(why) => Err(why),
+            None => crate::across::done_there(daemon, &machine.name, &json!({"part": ask}))
+                .await
+                .and_then(|said| {
+                    serde_json::from_value::<Part>(said)
+                        .map_err(|_| format!("{} answered what is not known here", machine.name))
+                }),
+        };
+        match answer {
+            Ok(part) => {
+                let part = part.renamed(|theirs| {
+                    let found = shared.iter().find(|(name, _)| name == theirs);
+                    found.map_or_else(|| theirs.to_owned(), |(_, ours)| ours.clone())
+                });
+                all.add(part, Some(&machine.name));
+            }
+            Err(why) => all.not_read.push(NotRead {
+                source: "What its sessions and its bots did".into(),
+                machine: Some(machine.name),
+                why,
+                ..NotRead::default()
+            }),
+        }
+    }
+    Gathered {
+        part: all,
+        names,
+        here,
+        at,
+    }
+}
+
+/// The projects of this machine `keeps` wants, and those whose file cannot be used, said.
+fn projects_of(daemon: &Daemon, keeps: impl Fn(&str) -> bool) -> (Vec<Project>, Vec<NotRead>) {
+    match projects::files(daemon) {
+        Ok(files) => (
+            files
+                .projects
+                .into_iter()
+                .filter(|project| keeps(&project.name))
+                .collect(),
+            files
+                .invalid
+                .into_iter()
+                .filter(|invalid| keeps(&invalid.name))
+                .map(|invalid| NotRead {
+                    source: "The project's file".into(),
+                    why: format!("{}: {}", invalid.file(), invalid.message),
+                    project: Some(invalid.name),
+                    ..NotRead::default()
+                })
+                .collect(),
+        ),
+        Err(why) => (
+            Vec::new(),
+            vec![NotRead {
+                source: "The projects' files".into(),
+                why,
+                ..NotRead::default()
+            }],
+        ),
+    }
+}
+
+async fn show(
+    daemon: &Arc<Daemon>,
+    mut asked: Asked,
+    before: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Result<Value, Failure> {
     let period = Period::of(&asked)?;
     let bot = match &asked.bot {
         None => None,
@@ -400,6 +784,7 @@ async fn show(daemon: &Arc<Daemon>, mut asked: Asked) -> Result<Value, Failure> 
                 asked.to = Some(period.to.to_string());
                 asked.zone = period.zone.iana_name().map(str::to_owned);
                 let machine = elsewhere["machine"].as_str().unwrap_or_default();
+                drop(before);
                 return crate::across::done_there(daemon, machine, &json!({"show": asked}))
                     .await
                     .map_err(|why| Failure::new("unavailable", why));
@@ -418,75 +803,48 @@ async fn show(daemon: &Arc<Daemon>, mut asked: Asked) -> Result<Value, Failure> 
         (None, Some(bot)) => bot.scope.clone(),
         (None, None) => Scope::All,
     };
-    let here: Vec<Project> = projects::usable(daemon)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|project| scope.covers(&project.name))
-        .collect();
-    let elsewhere = crate::link::projects_elsewhere(daemon);
     if let Some(project) = &asked.project
-        && here.is_empty()
-        && !elsewhere
+        && !crate::link::projects_elsewhere(daemon)
             .iter()
             .any(|machine| machine.projects.iter().any(|(name, _)| name == project))
     {
         // The file of one that is here and cannot be used says why.
         projects::load_project(daemon, project)?;
     }
-    let bots = match &bot {
-        Some(bot) => Bots::One(bot),
-        None => Bots::Any {
-            all: asked.project.is_none(),
-        },
+    let named = asked.project.is_some();
+    let wanted = Wanted {
+        bounds: period.bounds,
+        scope,
+        named,
+        bots: bot.is_none(),
     };
-    let mut all = part(daemon, &here, period.bounds, &HashSet::new(), bots).await;
-    let mut names: BTreeSet<String> = here.iter().map(|p| p.name.clone()).collect();
-    let remotes = remotes_of(&here).await;
-    for machine in elsewhere {
-        // A project of the same name whose repositories lead elsewhere is another project.
-        let shared: Vec<String> = machine
-            .projects
-            .iter()
-            .filter(|(name, _)| scope.covers(name))
-            .filter(|(name, theirs)| {
-                remotes
-                    .get(name)
-                    .is_none_or(|ours| ours.is_empty() || theirs.is_empty() || ours == theirs)
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        let asks_bots = bot.is_none() && machine.has_bots;
-        if shared.is_empty() && !asks_bots {
-            continue;
-        }
-        names.extend(shared.iter().cloned());
-        let ask = Ask {
-            from: period.bounds.0,
-            to: period.bounds.1,
-            projects: shared,
-            have: all.read.clone(),
-            all: matches!(bots, Bots::Any { all: true }),
-        };
-        let answer = match machine.off {
-            Some(why) => Err(why),
-            None => crate::across::done_there(daemon, &machine.name, &json!({"part": ask}))
-                .await
-                .and_then(|said| {
-                    serde_json::from_value::<Part>(said)
-                        .map_err(|_| format!("{} answered what is not known here", machine.name))
-                }),
-        };
-        match answer {
-            Ok(part) => all.add(part, Some(&machine.name)),
-            Err(why) => all.not_read.push(NotRead {
-                source: "What its sessions and its bots did".into(),
-                machine: Some(machine.name),
-                why,
-                ..NotRead::default()
-            }),
-        }
-    }
-    answered(daemon, &asked, &period, bot.as_ref(), names, all)
+    let gathered = gathered(daemon, wanted, asked.fresh, before).await;
+    let mut all = gathered.part.clone();
+    let own = {
+        let (daemon, bot, here) = (daemon.clone(), bot.clone(), gathered.here.clone());
+        let bounds = period.bounds;
+        crate::timings::spawn_blocking(move || {
+            let here = here.iter().map(String::as_str).collect();
+            let bots = match &bot {
+                Some(bot) => Bots::One { bot, named },
+                None => Bots::Any { all: !named },
+            };
+            own_part(&daemon, &here, bounds, bots)
+        })
+        .await
+        .map_err(|error| Failure::new("unavailable", error.to_string()))?
+    };
+    all.add(own, None);
+    let names = gathered.names.clone();
+    answered(
+        daemon,
+        &asked,
+        &period,
+        bot.as_ref(),
+        names,
+        gathered.at,
+        all,
+    )
 }
 
 /// The remotes each of `projects` is told apart by.
@@ -514,29 +872,49 @@ pub(crate) async fn serve(daemon: &Arc<Daemon>, asked: &Value) -> Result<Value, 
         if let Some(bot) = &asked.bot {
             crate::bots::find(daemon, bot).map_err(|failure| failure.message)?;
         }
-        return show(daemon, asked).await.map_err(|failure| failure.message);
+        return viewed(daemon, asked)
+            .await
+            .map_err(|failure| failure.message);
     }
     let ask: Ask = serde_json::from_value(asked["part"].clone())
         .map_err(|_| "it asks what this version does not know".to_owned())?;
-    let projects: Vec<Project> = projects::usable(daemon)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|project| ask.projects.contains(&project.name))
-        .collect();
+    let (projects, invalid) = projects_of(daemon, |name| {
+        ask.projects.iter().any(|asked| asked == name)
+    });
     let have = ask.have.into_iter().collect();
-    let bots = Bots::Any { all: ask.all };
-    Ok(part(daemon, &projects, (ask.from, ask.to), &have, bots)
+    let bounds = (ask.from, ask.to);
+    let reads = sources_part(daemon, &projects, bounds, &have);
+    let mut part = crate::forge::budget::counted("done", true, reads).await;
+    part.not_read.extend(invalid);
+    let own = {
+        let daemon = daemon.clone();
+        let bots = match ask.bots {
+            true => Bots::Any { all: ask.all },
+            false => Bots::No,
+        };
+        crate::timings::spawn_blocking(move || {
+            let names = projects.iter().map(|p| p.name.as_str()).collect();
+            own_part(&daemon, &names, bounds, bots)
+        })
         .await
-        .fitted())
+        .map_err(|error| error.to_string())?
+    };
+    part.add(own, None);
+    Ok(part.fitted())
 }
 
-/// The totals of `lines`.
+/// The totals of `lines`: a ticket moved, or closed, several times is one ticket.
 fn totals(lines: &[&Line]) -> Value {
+    let tickets = |kind: Kind| {
+        let of = lines.iter().filter(|line| line.kind == kind);
+        let tickets: HashSet<_> = of.map(|line| (&line.project, &line.ticket)).collect();
+        tickets.len()
+    };
     let count = |kind: Kind| lines.iter().filter(|line| line.kind == kind).count();
     json!({
         "pulls": count(Kind::Pull),
-        "tickets_closed": count(Kind::TicketClosed),
-        "tickets_moved": count(Kind::TicketMoved),
+        "tickets_closed": tickets(Kind::TicketClosed),
+        "tickets_moved": tickets(Kind::TicketMoved),
         "seconds": lines.iter().filter_map(|line| line.seconds).sum::<u64>(),
         "commits": count(Kind::Commit),
         "sessions": count(Kind::Session),
@@ -623,6 +1001,7 @@ fn answered(
     period: &Period,
     bot: Option<&flottille_core::bot::Bot>,
     projects: BTreeSet<String>,
+    read_at: u64,
     mut all: Part,
 ) -> Result<Value, Failure> {
     all.lines.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
@@ -630,17 +1009,19 @@ fn answered(
         all.lines
             .iter()
             .flat_map(|line| line.who.iter().chain(&line.by))
-            .chain(&all.people),
+            .chain(&all.people)
+            // Someone an answer said, with all it knew of them, whatever this period says.
+            .chain(match &asked.by {
+                Some(By::Known(who)) => Some(who),
+                _ => None,
+            }),
     );
     let mut not_read = std::mem::take(&mut all.not_read);
-    let by = asked
-        .by
-        .as_deref()
-        .map(str::trim)
-        .filter(|by| !by.is_empty());
-    let one = match by {
+    let one = match &asked.by {
+        Some(By::Named(name)) if name.trim().is_empty() => None,
         None => None,
-        Some(by) => Some(people.named(by).map_err(Failure::refused)?),
+        Some(By::Known(who)) => Some(people.number(who)),
+        Some(By::Named(name)) => Some(people.named(name).map_err(Failure::refused)?),
     };
     let mut lines: Vec<&Line> = all.lines.iter().collect();
     if let Some(one) = one {
@@ -651,26 +1032,31 @@ fn answered(
         lines.retain(|line| {
             one.is_some() && line.who.as_ref().and_then(|who| people.number(who)) == one
         });
-        if one.is_none() {
-            not_read.push(NotRead {
-                source: "This person".into(),
-                why: format!(
-                    "nobody seen in this period is {}",
-                    by.unwrap_or_default().escape_debug()
-                ),
-                ..NotRead::default()
-            });
-        }
         if unsaid > 0 {
             not_read.push(NotRead {
-                source: "Whose they are".into(),
-                why: format!(
-                    "{unsaid} of the lines of everyone say no one: they are not among these"
-                ),
+                source: "Authors".into(),
+                why: match unsaid {
+                    1 => "1 line has no known author: it is not counted here".into(),
+                    n => format!("{n} lines have no known author: they are not counted here"),
+                },
                 ..NotRead::default()
             });
         }
     }
+    let person = one.map(|one| match (one, &asked.by) {
+        (Some(at), _) => people.all()[at].said(),
+        (None, Some(By::Named(name))) => name.trim().to_owned(),
+        (None, _) => "this person".to_owned(),
+    });
+    let nothing = lines
+        .is_empty()
+        .then(|| match (&person, one, not_read.is_empty()) {
+            (Some(name), Some(None), _) => format!("Nobody seen in this period is called {name}."),
+            (Some(name), _, true) => format!("Nothing by {name} in this period."),
+            (Some(name), _, false) => format!("Nothing by {name} in what could be read."),
+            (None, _, true) => "Nothing was done in this period.".to_owned(),
+            (None, _, false) => "Nothing was found in what could be read.".to_owned(),
+        });
     let totals = totals(&lines);
     let count = lines.len();
     let seen: Vec<&people::Person> = {
@@ -687,10 +1073,8 @@ fn answered(
         period,
         project: asked.project.as_deref(),
         bot: bot.map(|bot| bot.name.as_str()),
-        person: one.map(|one| match one {
-            Some(at) => people.all()[at].said(),
-            None => by.unwrap_or_default().to_owned(),
-        }),
+        person,
+        nothing: nothing.as_deref(),
         several: projects.len() > 1,
         by_ticket: asked.by_ticket,
         people: &people,
@@ -706,10 +1090,12 @@ fn answered(
             "project": asked.project,
             "bot": bot.map(|bot| json!({"id": bot.id, "name": bot.name})),
             "projects": projects,
-            "by": one.flatten().map(|at| people.all()[at].id.clone()),
+            "by": one.flatten().map(|at| people.all()[at].to_json()),
             "by_ticket": asked.by_ticket,
             "totals": totals,
-            "said": said::totals_said(&totals),
+            "said": nothing.is_none().then(|| said::totals_said(&totals)),
+            "nothing": nothing,
+            "read_at": read_at,
             "groups": groups.iter().map(|group| json!({
                 "key": group.key,
                 "name": group.name,
@@ -798,15 +1184,64 @@ pub async fn tool(
         bot: is_bot.then(|| grant.agent.clone()),
         from: told.from,
         to: told.to,
-        by: told.by,
+        by: told.by.map(By::Named),
         by_ticket: told.by_ticket,
-        zone: None,
+        ..Asked::default()
     };
-    match show(daemon, asked).await {
+    match show(daemon, asked, None).await {
         Ok(answer) => Ok(answer["markdown"].as_str().unwrap_or_default().to_owned()),
         Err(failure) if failure.code == "refused" => {
             Err(Outcome::Refused(format!("refused: {}", failure.message)))
         }
         Err(failure) => Err(Outcome::Failed(failure.message)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn six_calls_are_made_at_once_whatever_asks_them() {
+        static NOW: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        let call = || {
+            one(async {
+                MOST.fetch_max(NOW.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                NOW.fetch_sub(1, Ordering::SeqCst);
+            })
+        };
+        // Projects, their repositories, their commits.
+        at_once((0..4).map(|_| at_once((0..4).map(|_| at_once((0..4).map(|_| call())))))).await;
+        assert_eq!(MOST.load(Ordering::SeqCst), AT_ONCE);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_never_changes_is_asked_once_and_a_failure_again() {
+        let kept: Memo<u32> = Memo::new();
+        assert!(kept.of("a", async { Err("no".to_owned()) }).await.is_err());
+        assert_eq!(kept.of("a", async { Ok(1) }).await, Ok(1));
+        assert_eq!(kept.of("a", async { Ok(2) }).await, Ok(1));
+    }
+
+    #[test]
+    fn a_ticket_moved_twice_is_one_ticket() {
+        let line = |kind: Kind, ticket: &str| Line {
+            kind,
+            ticket: Some(ticket.into()),
+            project: "app".into(),
+            ..Line::default()
+        };
+        let lines = [
+            line(Kind::TicketMoved, "ABC-1"),
+            line(Kind::TicketMoved, "ABC-1"),
+            line(Kind::TicketMoved, "ABC-2"),
+            line(Kind::TicketClosed, "ABC-1"),
+        ];
+        let totals = totals(&lines.iter().collect::<Vec<_>>());
+        assert_eq!(totals["tickets_moved"], 2);
+        assert_eq!(totals["tickets_closed"], 1);
     }
 }

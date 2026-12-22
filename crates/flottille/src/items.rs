@@ -216,9 +216,6 @@ pub struct Items {
     /// Why a source cannot tell which of its items are the user's, by source (`source_key`), as
     /// its last round found: `items.list` says it of each source.
     mine_unknown: crate::locks::Lock<HashMap<String, String>>,
-    /// The sources of GitHub whose merged pull requests stored without their date were listed again
-    /// for it, once a daemon.
-    dated: crate::locks::Lock<std::collections::HashSet<String>>,
     /// Rung when items were stored or the user was learned: what blocks a session may have
     /// changed with no event (a reviewer asked or withdrawn), which `blocked` reads again.
     pub stored: tokio::sync::Notify,
@@ -704,15 +701,6 @@ async fn read_changed(
         }
     }
     unread
-}
-
-/// Whether it is a merged pull request of GitHub stored before its merge date was: one GitHub gave
-/// no date of says so (`null`).
-fn undated(item: &Item) -> bool {
-    item.kind == "pull"
-        && item.source == "github"
-        && item.state == "merged"
-        && item.details.get("merged_at").is_none()
 }
 
 /// Whether an item needs its details read: one open, or one changed in a round after the first
@@ -1204,31 +1192,6 @@ async fn read_round(
             Ok(swept) => listing.items.extend(swept),
             Err(why) if forge::budget::waits(&why) => unread = Some(why),
             Err(why) => return Err(why),
-        }
-    }
-    if !first
-        && stored.iter().any(undated)
-        && daemon.items.dated.lock().unwrap().insert(swept_key.clone())
-    {
-        match reader.list(None, started, stored).await {
-            Ok(all) => {
-                let missing = all.items.into_iter().filter(|fetched| {
-                    let same = |item: &Item| {
-                        item.repository == fetched.item.repository && item.key == fetched.item.key
-                    };
-                    stored.iter().any(|old| same(old) && undated(old))
-                        && !listing.items.iter().any(|listed| same(&listed.item))
-                });
-                let missing: Vec<Fetched> = missing.collect();
-                listing.items.extend(missing);
-            }
-            // The round goes on: a date is no change, and it is asked again at the next one.
-            Err(why) => {
-                daemon.items.dated.lock().unwrap().remove(&swept_key);
-                if forge::budget::waits(&why) {
-                    unread = Some(why);
-                }
-            }
         }
     }
     // Unknown when the forge cannot say it, or did not this time: then what is stored is kept.

@@ -258,7 +258,7 @@ impl ProjectPage {
         let done = {
             let of = crate::done::Of::Project(name.clone());
             let shell = shell.clone();
-            cx.new(|_| crate::done::DoneTab::new(shell, of))
+            cx.new(|cx| crate::done::DoneTab::new(shell, of, cx))
         };
         let ended = {
             let tasks = tasks.downgrade();
@@ -348,15 +348,18 @@ impl ProjectPage {
             .update(cx, |memory, cx| memory.filter_session(session, title, cx));
     }
 
-    /// The page is scrolled: on the Memory tab, within a screen of its end, the memory's next
-    /// page is read.
+    /// The page is scrolled: on the Memory and Done tabs, within a screen of its end, the next page
+    /// of the list comes.
     fn near_the_end(&mut self, cx: &mut Context<Self>) {
-        if self.tab != PageTab::Memory {
+        if !matches!(self.tab, PageTab::Memory | PageTab::Done) {
             return;
         }
         let left = self.scroll.max_offset().y + self.scroll.offset().y;
         if left < self.scroll.bounds().size.height {
-            self.memory.update(cx, |memory, cx| memory.load_more(cx));
+            match self.tab {
+                PageTab::Done => self.done.update(cx, |done, cx| done.load_more(cx)),
+                _ => self.memory.update(cx, |memory, cx| memory.load_more(cx)),
+            }
         }
     }
 

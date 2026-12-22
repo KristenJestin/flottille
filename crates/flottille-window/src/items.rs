@@ -857,6 +857,10 @@ impl ProjectItems {
 
     pub fn toggle_mine(&mut self, cx: &mut Context<Self>) {
         self.mine = !self.mine;
+        // "Mine" and an author are one choice, whose: the last one made.
+        if self.mine {
+            self.author = None;
+        }
         self.to_the_top();
         cx.notify();
     }
@@ -882,9 +886,39 @@ impl ProjectItems {
         cx.notify();
     }
 
-    /// Whether the filter of the merge's date is there: no open pull request has one.
-    fn offers_merged(&self) -> bool {
-        self.tab == Kind::Pulls && self.shown != Shown::Open
+    /// The merged pull requests read, and those of them whose forge said when (Bitbucket Cloud's
+    /// list never does).
+    fn merges(&self) -> (usize, usize) {
+        let Some(Ok(read)) = &self.read else {
+            return (0, 0);
+        };
+        let merged = || read.items.iter().filter(|row| row.state == "merged");
+        let dated = merged().filter(|row| row.merged_at.is_some()).count();
+        (merged().count(), dated)
+    }
+
+    /// Whether the filter of the merge's date is there: no open pull request has one, and where no
+    /// date is known it would keep nothing.
+    pub fn offers_merged(&self) -> bool {
+        self.tab == Kind::Pulls && self.shown != Shown::Open && self.merges().1 > 0
+    }
+
+    /// Whether the pull requests are kept by the date of their merge now.
+    fn keeps_merged(&self) -> bool {
+        self.merged > 0 && self.offers_merged()
+    }
+
+    /// How many merged pull requests the filter leaves out for want of a date.
+    fn undated_said(&self) -> Option<SharedString> {
+        let (merged, dated) = self.merges();
+        match merged - dated {
+            _ if !self.keeps_merged() => None,
+            0 => None,
+            1 => Some("1 merged pull request has no known date: it is left out.".into()),
+            n => Some(
+                format!("{n} merged pull requests have no known date: they are left out.").into(),
+            ),
+        }
     }
 
     /// Those who opened the project's pull requests, by name.
@@ -945,7 +979,7 @@ impl ProjectItems {
             .0
             .parse::<u64>()
             .ok()
-            .filter(|_| self.shown != Shown::Open)
+            .filter(|_| self.keeps_merged())
             .map(|days| now_ms().saturating_sub(days * 24 * 3_600_000));
         read.into_iter()
             .flat_map(|read| read.items.iter())
@@ -1751,8 +1785,8 @@ impl Render for ProjectItems {
         let present = !self.lists[tab.index()].is_empty();
         // The list crossfades into the one a tab or a filter chooses; a search narrows it in place.
         let list_key = format!(
-            "{tab:?}-{:?}-{}-{:?}",
-            self.shown, self.mine, self.repository
+            "{tab:?}-{:?}-{}-{:?}-{:?}-{}",
+            self.shown, self.mine, self.repository, self.author, self.merged
         );
         self.write_spec.update(cx, |write, _| write.begin_draw());
         let card = listed.into_iter().fold(
@@ -1817,9 +1851,14 @@ impl Render for ProjectItems {
             (Kind::Tickets, Shown::All) => "No ticket.",
         };
         let empty_said = if searching {
-            "Nothing matches the search."
+            "Nothing matches the search.".to_owned()
+        } else if tab == Kind::Pulls && self.keeps_merged() {
+            format!(
+                "No pull request merged in the {}.",
+                MERGED[self.merged].1.to_lowercase()
+            )
         } else {
-            empty_said
+            empty_said.to_owned()
         };
         let empty = set == Some(true) && !present;
         let body = div()
@@ -1837,6 +1876,20 @@ impl Render for ProjectItems {
                         .gap(space::SM)
                         .child(filters)
                         .child(count_line)
+                        .child(presence_of(
+                            "project-items-undated-block",
+                            self.undated_said(),
+                            move |said| {
+                                div()
+                                    .id("project-items-undated")
+                                    .reads(said.clone())
+                                    .text_size(px(12.5))
+                                    .text_color(p.mute)
+                                    .child(said)
+                                    .test_support()
+                                    .into_any_element()
+                            },
+                        ))
                 },
             ))
             .child(presence_of(

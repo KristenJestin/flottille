@@ -11815,6 +11815,13 @@ impl Shell {
         Some(serde_json::json!(kept.copied().unwrap_or(true)))
     }
 
+    /// Closes the dialog of what was done in a bot's scope, when it is open.
+    pub fn close_bot_done(&mut self, cx: &mut Context<Self>) {
+        if self.bot_done.read(cx).is_open() {
+            self.bot_done.update(cx, |dialog, cx| dialog.close(cx));
+        }
+    }
+
     /// Opens what was done in the scope of the bot `id`, read on the machine it runs on.
     pub fn open_bot_done(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(bot) = self.snapshot.bot(id).cloned() else {
@@ -11830,7 +11837,7 @@ impl Shell {
             id: bot.id.clone(),
             machine,
         };
-        let tab = cx.new(|_| crate::done::DoneTab::new(asks, of));
+        let tab = cx.new(|cx| crate::done::DoneTab::new(asks, of, cx));
         self.bot_done
             .update(cx, |dialog, cx| dialog.show(&bot.name, tab, cx));
     }

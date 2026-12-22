@@ -41,13 +41,24 @@ fn at(n: i32) -> String {
 }
 
 fn user() -> User {
-    User::with_fake_agent().with_fake_gh().with_env("TZ", "UTC")
+    User::with_fake_agent()
+        .with_fake_gh()
+        .with_fake_ssh(&[])
+        .with_env("TZ", "UTC")
+}
+
+/// What the remote `name` serves over the fake `ssh`: the clone's own branch, always up to date.
+fn served(user: &User, name: &str, folder: &Path) {
+    std::fs::create_dir_all(user.path("remotes")).unwrap();
+    let remote = user.path(&format!("remotes/{name}.git"));
+    std::os::unix::fs::symlink(folder.join(".git"), remote).unwrap();
 }
 
 /// A project `app` on GitHub with `tracker`: its folder.
 fn project(user: &User, tracker: Value) -> PathBuf {
     let folder = user.path("work/app");
     user.git_init(&folder);
+    served(user, "app", &folder);
     user.git(
         &folder,
         &["remote", "add", "origin", "git@github.com:acme/app.git"],
@@ -139,7 +150,11 @@ fn two_weeks(folder: &Path) -> Value {
             "feat/login": pull(13, "Login page", "kim", at(8), &"c".repeat(40)),
             "feat/old": pull(9, "Old work", "maya", "2020-02-01T10:00:00Z".into(), &"d".repeat(40)),
         }},
-        "commit_pulls": {"acme/app": {with_one: [11]}},
+        // One came with #11; Kim's is in an open release and in a pull request merged elsewhere.
+        "commit_pulls": {"acme/app": {
+            with_one: [{"number": 11, "merged": true, "base": "main"}],
+            kim.clone(): [{"number": 20, "merged": false, "base": "main"},
+                {"number": 21, "merged": true, "base": "stable"}]}},
         "commit_logins": {"acme/app": {merge: "maya", maya: "maya", kim: "kim"}},
     })
 }
@@ -417,10 +432,35 @@ fn by_one_person() {
     // Nobody is guessed.
     let nobody = asked("zoe");
     assert_eq!(nobody["totals"]["pulls"], 0);
-    assert!(
-        nobody["not_read"].to_string().contains("nobody seen"),
+    assert_eq!(
+        nobody["nothing"], "Nobody seen in this period is called zoe.",
         "{nobody:#}"
     );
+    assert!(nobody["said"].is_null());
+    // A person as an answer said them is known in a period that holds nothing of theirs, and by
+    // an account alone where they only logged time.
+    let known = answer["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|person| person["id"] == "maya")
+        .unwrap();
+    let known = json!({"name": known["name"], "emails": known["emails"],
+        "logins": known["logins"], "ids": known["ids"]});
+    let empty = done(
+        &user,
+        json!({"project": "app", "from": day(10), "to": day(12), "by": known}),
+    );
+    assert_eq!(
+        empty["nothing"], "Nothing by Maya Lind in this period.",
+        "{empty:#}"
+    );
+    assert_eq!(empty["by"]["name"], "Maya Lind");
+    let by_account = done(
+        &user,
+        json!({"project": "app", "from": day(0), "to": day(13), "by": {"ids": ["m1"]}}),
+    );
+    assert_eq!(by_account["totals"], answer["totals"]);
     assert_eq!(answer["people"].as_array().unwrap().len(), 2, "{answer:#}");
 }
 
@@ -451,8 +491,15 @@ fn a_source_that_cannot_be_read_is_said() {
     assert!(why("Tickets").contains("no tracker key"));
     assert!(why("Time logged").contains("no tracker key"));
     let text = answer["markdown"].as_str().unwrap();
-    let said = text.find("**Not read:**").unwrap();
-    assert!(said > text.find("**Totals:**").unwrap(), "{text}");
+    assert_eq!(
+        answer["nothing"],
+        "Nothing was found in what could be read."
+    );
+    assert!(
+        answer["said"].is_null() && !text.contains("**Totals:**"),
+        "{text}"
+    );
+    assert!(text.contains("**Not read:**"), "{text}");
     assert!(
         text.contains("- Tickets: this project has no tracker key"),
         "{text}"
@@ -550,6 +597,20 @@ fn forge_list_says_the_author_and_the_merge_and_keeps_by_them() {
     assert!(hers.contains("#12") && !hers.contains("#13"), "{hers}");
     let week = list(json!({"since": day(0), "until": day(6)}));
     assert!(week.contains("#12"), "{week}");
+    // The days are said, those left out too.
+    assert!(
+        week.contains(&format!(
+            "from {} to {}, both days included",
+            day(0),
+            day(6)
+        )),
+        "{week}"
+    );
+    let until = list(json!({"until": day(6)}));
+    assert!(
+        until.contains(&format!("from {} to {}, both", day(0), day(6))),
+        "{until}"
+    );
     assert!(!week.contains("#13") && !week.contains("#9"), "{week}");
     let refused = mcp.call(
         "forge",
@@ -559,6 +620,180 @@ fn forge_list_says_the_author_and_the_merge_and_keeps_by_them() {
         refused.error && refused.text.contains("leave state out"),
         "{}",
         refused.text
+    );
+}
+
+/// The calls of the fake `gh` since the first `after`, each as its words.
+fn asked_since(user: &User, after: usize) -> Vec<String> {
+    user.gh_received()[after..]
+        .iter()
+        .map(|call| {
+            let words = call["args"].as_array().unwrap().iter();
+            words
+                .map(|w| w.as_str().unwrap())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+#[test]
+fn grouping_and_keeping_a_person_ask_nothing_again() {
+    let user = user();
+    let folder = project(&user, json!({"kind": "github", "repository": "."}));
+    let mut script = two_weeks(&folder);
+    script["issues"] = json!({"acme/app": {"3": {"number": 3, "title": "Search", "state": "CLOSED",
+        "url": "https://github.com/acme/app/issues/3", "closedAt": at(3)}}});
+    user.gh_script(script);
+    let asked = json!({"project": "app", "from": day(0), "to": day(13)});
+    done(&user, asked.clone());
+    let first = user.gh_received().len();
+    for (key, value) in [("by_ticket", json!(true)), ("by", json!("maya"))] {
+        let mut again = asked.clone();
+        again[key] = value;
+        assert!(done(&user, again)["totals"]["pulls"].as_u64().unwrap() > 0);
+    }
+    assert_eq!(asked_since(&user, first), Vec::<String>::new());
+
+    // Checked again, the lists are read; what never changes is not: how each commit came, whose
+    // it is, who closed each issue.
+    let mut fresh = asked;
+    fresh["fresh"] = json!(true);
+    done(&user, fresh);
+    let again = asked_since(&user, first);
+    assert!(
+        again.iter().any(|call| call.starts_with("pr list")),
+        "{again:?}"
+    );
+    assert!(
+        !again
+            .iter()
+            .any(|call| call.contains("/commits/") || call.contains("/issues/")),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn a_read_replaced_by_another_of_its_view_is_dropped() {
+    let user = user();
+    let folder = project(&user, Value::Null);
+    let mut script = two_weeks(&folder);
+    script["listing_delay_ms"] = json!(3000);
+    user.gh_script(script);
+    let asked =
+        |from: i32| json!({"project": "app", "from": day(from), "to": day(13), "view": "window"});
+    std::thread::scope(|scope| {
+        let before =
+            scope.spawn(|| user.call_within("done.show", asked(0), Duration::from_secs(60)));
+        std::thread::sleep(Duration::from_millis(1000));
+        let after = done(&user, asked(5));
+        assert_eq!(after["from"], day(5));
+        assert_eq!(before.join().unwrap().unwrap_err().0, "replaced");
+    });
+}
+
+#[test]
+fn a_project_whose_file_cannot_be_used_is_said() {
+    let user = user();
+    let folder = project(&user, Value::Null);
+    user.gh_script(two_weeks(&folder));
+    user.write_project_file("site", "folder = 3\n");
+    let answer = done(&user, json!({"from": day(0), "to": day(13)}));
+    let said = answer["not_read"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|gone| gone["project"] == "site")
+        .unwrap_or_else(|| panic!("site is not said: {answer:#}"));
+    assert!(
+        said["why"].as_str().unwrap().contains("site.toml"),
+        "{said}"
+    );
+    assert_eq!(answer["totals"]["pulls"], 2);
+}
+
+#[test]
+fn a_title_and_a_detail_never_become_markdown() {
+    let user = user();
+    let folder = project(&user, Value::Null);
+    user.gh_script(two_weeks(&folder));
+    user.call(
+        "memory.write",
+        json!({"scope": "project", "project": "app", "type": "decision",
+            "title": "Keep <b>snake_case</b>", "fields": {"why": "*Every* [name] has it"}}),
+    )
+    .unwrap();
+    let answer = done(&user, json!({"project": "app"}));
+    let text = answer["markdown"].as_str().unwrap();
+    assert!(text.contains("Keep \\<b\\>snake\\_case\\</b\\>"), "{text}");
+}
+
+#[test]
+fn on_bitbucket_cloud_a_merge_has_its_day_and_the_user_is_you() {
+    let user = User::with_fake_agent()
+        .with_fake_bkt()
+        .with_fake_ssh(&[])
+        .with_env("TZ", "UTC");
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    served(&user, "app", &folder);
+    user.git(
+        &folder,
+        &["remote", "add", "origin", "git@bitbucket.org:acme/app.git"],
+    );
+    commit(
+        &folder,
+        "Start",
+        "Kim Doe",
+        "kim@example.com",
+        "2020-01-01T10:00:00Z",
+    );
+    let direct = commit(&folder, "By hand", "Kim Doe", "kim@example.com", &at(4));
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [{"path": ".",
+            "forge": {"kind": "bitbucket-cloud", "repository": "acme/app"}}]}),
+    )
+    .unwrap();
+    let kim = json!({"display_name": "Kim Doe", "account_id": "k1"});
+    let maya = json!({"display_name": "Maya Lind", "account_id": "m1"});
+    let pull = |id: u64, author: &Value| {
+        json!({"id": id, "title": format!("Work {id}"), "state": "MERGED", "author": author,
+            "updated_on": at(12), "description": "",
+            "source": {"branch": {"name": format!("work-{id}")}},
+            "destination": {"branch": {"name": "main"}},
+            "links": {"html": {"href": format!("https://bitbucket.org/acme/app/pull-requests/{id}")}}})
+    };
+    let merged = |by: &Value, on: i32| json!({"values": [{"update": {"state": "MERGED", "date": at(on), "author": by}}]});
+    let base = "/repositories/acme/app";
+    user.bkt_script(json!({"api": {
+        "/user": kim,
+        format!("{base}/pullrequests"): {"values": [pull(1, &kim), pull(2, &maya)]},
+        format!("{base}/pullrequests/1/activity"): merged(&maya, 2),
+        format!("{base}/pullrequests/2/activity"): merged(&kim, 3),
+        format!("{base}/commit/{direct}/pullrequests"): {"values": [
+            {"id": 9, "state": "OPEN", "destination": {"branch": {"name": "main"}}}]},
+    }}));
+    let mine = done(
+        &user,
+        json!({"project": "app", "from": day(0), "to": day(13), "by": "me"}),
+    );
+    let named = of_kind(&mine, "pull");
+    assert_eq!(
+        named,
+        [(day(2), "Kim Doe (you)".to_owned(), "#1 Work 1".to_owned())],
+        "{mine:#}"
+    );
+    let all = done(
+        &user,
+        json!({"project": "app", "from": day(0), "to": day(13)}),
+    );
+    assert_eq!(all["totals"]["pulls"], 2);
+    assert_eq!(
+        all["totals"]["commits"], 1,
+        "an open one hides no commit: {all:#}"
     );
 }
 

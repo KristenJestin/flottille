@@ -2,16 +2,23 @@
 //! page, and the dialog of a bot's "⋯", of the projects of its scope. A period (7, 14 or 30 days,
 //! or two dates), a person, the lines by day or by ticket, and Copy as Markdown. The window
 //! computes nothing: the totals, the lines, the names and the Markdown are the daemon's
-//! (`done.show`), read when it is first shown, when one of these changes, and on Read again.
+//! (`done.show`), read when it is first shown, when one of these changes, and on Check again. An
+//! answer is parsed once, when it comes; its lines are drawn fifty at a time. What was chosen is
+//! kept while the window is open: a session opened from it and left finds it as it was.
 //!
-//! What moves: the sections enter one after the other; the first read waits behind its skeleton;
-//! the highlights of the period and of the grouping slide; the date fields, what could not be read
-//! and the line of a period with nothing unfold and fold away; the totals fade as they change; a
+//! What moves: the sections enter one after the other; every read waits behind the skeleton, which
+//! takes the place of the totals and of the lines;
+//! the highlights of the period and of the grouping slide; the date fields and their errors, what could not
+//! be read and the line of a period with nothing unfold and fold away; the totals fade as they change; a
 //! line unfolds when it comes, folds away when it leaves and slides when it moves, its group too;
 //! the buttons, the select and the rows are the kit's (their hover and press fade).
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Button, EmptyLine, Field, Group, Grouped, Icon, Item, ListRow, Placement, Section, Segmented,
     Select, SelectOption, Skeleton, Toast, awaiting, changing, enter, palette, presence,
@@ -19,10 +26,13 @@ use gpui_design_system::{
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter,
+    Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
+use jiff::ToSpan as _;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
@@ -43,7 +53,12 @@ pub const GROUPINGS: [(&str, &str); 2] = [("day", "By day"), ("ticket", "By tick
 /// The entry of a bot's menu that opens its dialog.
 pub const ENTRY: &str = "What was done";
 
-const DAY: u64 = 24 * 3_600_000;
+/// How many lines a page of the list holds.
+pub const PAGE: usize = 50;
+
+/// The reads asked by this window's views, one count for them all: a view made again never takes
+/// the answer of the one before for its own.
+static ASKED: AtomicU64 = AtomicU64::new(0);
 
 /// Whose work is shown.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,11 +96,83 @@ struct Line {
     machine: Option<String>,
 }
 
-/// A person seen in the period: what names them back, and their name.
-type Person = (String, String);
+/// A person an answer named: what the list calls them, and all that is known of them, which the
+/// next read is asked with, whether or not its period holds a line of theirs.
+#[derive(Clone, Debug, PartialEq)]
+struct Person {
+    id: String,
+    name: String,
+    known: Value,
+}
+
+impl Person {
+    fn of(value: &Value) -> Option<Person> {
+        let id = value["id"].as_str()?.to_owned();
+        let name = value["name"].as_str()?.to_owned();
+        let you = value["you"] == true;
+        Some(Person {
+            id,
+            known: json!({"name": name.trim_end_matches(" (you)"), "you": you,
+                "emails": value["emails"], "logins": value["logins"], "ids": value["ids"]}),
+            name,
+        })
+    }
+
+    /// Whether `other` is the same person: the user, or an identity in common.
+    fn is(&self, other: &Person) -> bool {
+        let you = |person: &Person| person.known["you"] == true;
+        (you(self) && you(other))
+            || ["emails", "logins", "ids"].into_iter().any(|key| {
+                let names = |person: &Person| -> Vec<String> {
+                    let names = person.known[key].as_array().into_iter().flatten();
+                    names
+                        .filter_map(|name| name.as_str().map(str::to_lowercase))
+                        .collect()
+                };
+                let theirs = names(other);
+                names(self).iter().any(|name| theirs.contains(name))
+            })
+            || self.id == other.id
+    }
+}
+
+/// A group of the answer: its key, its name, its page, and its lines by their ids.
+struct Lines {
+    key: String,
+    name: String,
+    url: Option<String>,
+    lines: Vec<(String, Rc<Line>)>,
+}
+
+/// An answer, parsed once.
+struct Answer {
+    said: Option<SharedString>,
+    nothing: Option<SharedString>,
+    missing: Option<SharedString>,
+    markdown: String,
+    groups: Vec<Lines>,
+    several: bool,
+}
 
 /// A group as drawn: its key, how many lines it holds, and its rows.
-type GroupRows = (String, usize, Vec<(String, Placement, Line)>);
+type GroupRows = (String, usize, Vec<(String, Placement, Rc<Line>)>);
+
+/// What was chosen of a view, kept while the window is open.
+#[derive(Clone, Default)]
+struct Choice {
+    /// An index of [`PERIODS`].
+    period: usize,
+    /// The two dates, once they were typed.
+    dates: Option<(Date, Date)>,
+    person: Option<Person>,
+    by_ticket: bool,
+    folded: HashSet<String>,
+}
+
+#[derive(Default)]
+struct Choices(HashMap<String, Choice>);
+
+impl Global for Choices {}
 
 /// What a kind of line is called.
 fn kind_said(kind: &str) -> &'static str {
@@ -158,6 +245,11 @@ impl Line {
         }
     }
 
+    /// A ticket's change of status, which its line says whole.
+    fn is_move(&self) -> bool {
+        matches!(self.kind.as_str(), "ticket_closed" | "ticket_moved")
+    }
+
     /// What it is, whose and where, in one line.
     fn facts(&self, by_ticket: bool, several: bool) -> String {
         let mut facts = vec![kind_said(&self.kind).to_owned()];
@@ -165,6 +257,9 @@ impl Line {
             facts.insert(0, date_said(&self.day));
         }
         facts.extend(self.seconds.map(span));
+        if self.is_move() {
+            facts.extend(self.detail.clone());
+        }
         match (&self.who, self.kind.as_str()) {
             (Some(who), _) => facts.push(who.clone()),
             (None, "pull" | "ticket_closed" | "ticket_moved" | "time") => {
@@ -194,10 +289,110 @@ impl Line {
     }
 }
 
-struct Typed {
+/// The two dates of a period, a view of its own: a letter typed, or the caret that blinks, draws
+/// it alone. It says a period ([`Typed`]) once both dates are whole and in order.
+pub struct DateFields {
     from: Entity<InputState>,
     to: Entity<InputState>,
+    /// The period last said, or filled in.
+    said: (Date, Date),
+    errors: [Option<SharedString>; 2],
     _subscriptions: Vec<Subscription>,
+}
+
+/// Both dates are whole.
+struct Typed(Date, Date);
+
+impl EventEmitter<Typed> for DateFields {}
+
+/// A day typed whole (`2026-12-14`); what is wrong with it, once it can no longer become one.
+fn typed_day(text: &str) -> Result<Date, Option<SharedString>> {
+    let text = text.trim();
+    let shape = |at: usize, c: char| match at {
+        4 | 7 => c == '-',
+        _ => c.is_ascii_digit(),
+    };
+    let begun = text.len() < 10 && text.chars().enumerate().all(|(at, c)| shape(at, c));
+    if begun {
+        return Err(None);
+    }
+    text.parse::<Date>()
+        .ok()
+        .filter(|_| text.len() == 10)
+        .ok_or_else(|| Some("A day is written as 2026-12-14.".into()))
+}
+
+impl DateFields {
+    fn new((from, to): (Date, Date), window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = |day: Date, window: &mut Window, cx: &mut Context<Self>| {
+            let field = line_field("2026-12-14", window, cx);
+            field.update(cx, |field, cx| field.set_value(day.to_string(), window, cx));
+            field
+        };
+        let fields = [field(from, window, cx), field(to, window, cx)];
+        let subscriptions = fields
+            .iter()
+            .map(|field| {
+                cx.subscribe(field, |this, _, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.typed(cx);
+                    }
+                })
+            })
+            .collect();
+        let [from_field, to_field] = fields;
+        Self {
+            from: from_field,
+            to: to_field,
+            said: (from, to),
+            errors: [None, None],
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        let days = [&self.from, &self.to].map(|field| typed_day(&field.read(cx).value()));
+        let mut errors = [None, None];
+        for (error, day) in errors.iter_mut().zip(&days) {
+            *error = day.as_ref().err().cloned().flatten();
+        }
+        if let [Ok(from), Ok(to)] = days {
+            match from <= to {
+                false => errors[1] = Some("It is before the first day.".into()),
+                true if self.said != (from, to) => {
+                    self.said = (from, to);
+                    cx.emit(Typed(from, to));
+                }
+                true => {}
+            }
+        }
+        if self.errors != errors {
+            self.errors = errors;
+            cx.notify();
+        }
+    }
+}
+
+impl Render for DateFields {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let short =
+            |id: &'static str, label: &'static str, input: &Entity<InputState>, at: usize| {
+                let boxed = boxed(
+                    ElementId::Name(format!("{id}-box").into()),
+                    Input::new(input),
+                    cx,
+                );
+                div()
+                    .w(px(190.))
+                    .child(Field::new(id, label, boxed).error(self.errors[at].clone()))
+            };
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(space::LG)
+            .child(short("done-from", "From", &self.from, 0))
+            .child(short("done-to", "To", &self.to, 1))
+    }
 }
 
 pub struct DoneTab {
@@ -206,36 +401,52 @@ pub struct DoneTab {
     started: bool,
     asked: u64,
     reading: bool,
-    read: Option<Result<Value, String>>,
-    /// An index of [`PERIODS`].
-    period: usize,
-    /// The person chosen, kept with its name while a period does not hold them.
-    person: Option<Person>,
-    by_ticket: bool,
-    typed: Option<Typed>,
-    rows: Grouped<String, Line>,
-    /// The name of each group.
+    read: Option<Result<Answer, String>>,
+    choice: Choice,
+    /// The days last asked.
+    days: (Date, Date),
+    dates: Option<Entity<DateFields>>,
+    _dates_said: Option<Subscription>,
+    /// Those the last answer named: kept while another is waited for.
+    people: Vec<Person>,
+    rows: Grouped<String, Rc<Line>>,
+    /// How many lines are drawn.
+    most: usize,
+    /// When the lines that left have folded away, and are let go.
+    tidy_at: Option<Instant>,
+    /// The name of each group, those that leave too.
     names: HashMap<String, String>,
-    folded: HashSet<String>,
+}
+
+fn today() -> Date {
+    jiff::Zoned::now().date()
 }
 
 impl DoneTab {
-    pub fn new(shell: ShellOf, of: Of) -> Self {
-        Self {
+    pub fn new(shell: ShellOf, of: Of, cx: &mut Context<Self>) -> Self {
+        let mut tab = Self {
             shell,
             of,
             started: false,
             asked: 0,
             reading: false,
             read: None,
-            period: 0,
-            person: None,
-            by_ticket: false,
-            typed: None,
+            choice: Choice::default(),
+            days: (today(), today()),
+            dates: None,
+            _dates_said: None,
+            people: Vec::new(),
             rows: Grouped::new("done-groups"),
+            most: PAGE,
+            tidy_at: None,
             names: HashMap::new(),
-            folded: HashSet::new(),
+        };
+        let kept = cx.try_global::<Choices>();
+        if let Some(kept) = kept.and_then(|kept| kept.0.get(&tab.subject())) {
+            tab.choice = kept.clone();
         }
+        tab.days = tab.chosen_days();
+        tab
     }
 
     /// Whose work it shows.
@@ -243,8 +454,12 @@ impl DoneTab {
         &self.of
     }
 
-    /// The last answer.
-    pub fn answer(&self) -> Option<&Value> {
+    /// What it is a view of, among the window's.
+    fn subject(&self) -> String {
+        format!("{:?} {:?}", self.shell.machine(), self.of)
+    }
+
+    fn answer(&self) -> Option<&Answer> {
         self.read.as_ref().and_then(|read| read.as_ref().ok())
     }
 
@@ -252,68 +467,60 @@ impl DoneTab {
     fn ensure(&mut self, cx: &mut Context<Self>) {
         if !self.started {
             self.started = true;
+            self.reading = true;
             let this = cx.entity().downgrade();
             cx.defer(move |cx| {
-                this.update(cx, |tab, cx| tab.read(cx)).ok();
+                this.update(cx, |tab, cx| tab.read(false, cx)).ok();
             });
         }
     }
 
-    fn make_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.typed.is_some() {
-            return;
-        }
-        let from = line_field("2026-12-14", window, cx);
-        let to = line_field("2026-12-20", window, cx);
-        let subscriptions = [&from, &to]
-            .into_iter()
-            .map(|field| {
-                cx.subscribe(field, |this: &mut Self, _, event, cx| {
-                    if matches!(event, InputEvent::Change) && this.dates_typed(cx) {
-                        this.read(cx);
-                    }
-                })
-            })
-            .collect();
-        self.typed = Some(Typed {
-            from,
-            to,
-            _subscriptions: subscriptions,
-        });
-    }
-
-    /// The two dates typed, each left out while it is empty.
-    fn dates(&self, cx: &App) -> (Option<String>, Option<String>) {
-        let text = |field: &Entity<InputState>| {
-            let text = field.read(cx).value().trim().to_owned();
-            (!text.is_empty()).then_some(text)
-        };
-        match &self.typed {
-            Some(typed) => (text(&typed.from), text(&typed.to)),
-            None => (None, None),
-        }
-    }
-
-    /// Whether what is typed is worth asking: a date half typed is not refused at each letter.
-    fn dates_typed(&self, cx: &App) -> bool {
-        let whole = |date: &Option<String>| date.as_ref().is_none_or(|date| date.len() == 10);
-        let (from, to) = self.dates(cx);
-        PERIODS[self.period].0 == "dates" && whole(&from) && whole(&to)
-    }
-
-    /// Asks the daemon for the period and the person chosen.
-    pub fn read(&mut self, cx: &mut Context<Self>) {
-        self.asked += 1;
-        self.reading = true;
-        let (from, to) = match PERIODS[self.period].0.parse::<u64>() {
+    /// The days of the period chosen, in this machine's zone: whole days, whatever their hours.
+    fn chosen_days(&self) -> (Date, Date) {
+        match PERIODS[self.choice.period].0.parse::<i32>() {
             Ok(days) => {
-                let first = crate::shell::now_ms().saturating_sub((days - 1) * DAY);
-                (Some(crate::memory::tab::day_of(first).0), None)
+                let today = today();
+                (today.saturating_sub((days - 1).days()), today)
             }
-            Err(_) => self.dates(cx),
-        };
-        let mut params = json!({"from": from, "to": to, "by_ticket": self.by_ticket,
-            "by": self.person.as_ref().map(|(id, _)| id)});
+            Err(_) => self.choice.dates.unwrap_or(self.days),
+        }
+    }
+
+    /// The fields of the two dates, filled with the period shown.
+    fn make_dates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let days = self.days;
+        let dates = cx.new(|cx| DateFields::new(days, window, cx));
+        self._dates_said = Some(cx.subscribe(&dates, |tab, _, Typed(from, to), cx| {
+            tab.choice.dates = Some((*from, *to));
+            tab.read(false, cx);
+        }));
+        self.dates = Some(dates);
+    }
+
+    /// Keeps what is chosen for the next view of the same.
+    fn keep(&self, cx: &mut Context<Self>) {
+        let (subject, choice) = (self.subject(), self.choice.clone());
+        cx.default_global::<Choices>().0.insert(subject, choice);
+    }
+
+    /// Asks the daemon for what is chosen; `fresh`, past what it keeps.
+    pub fn read(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        self.asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+        self.reading = true;
+        self.most = PAGE;
+        self.days = self.chosen_days();
+        self.keep(cx);
+        let subject = self.subject();
+        let mut params = json!({
+            "from": self.days.0.to_string(),
+            "to": self.days.1.to_string(),
+            // The days are this machine's, whichever machine reads them.
+            "zone": TimeZone::system().iana_name(),
+            "by_ticket": self.choice.by_ticket,
+            "by": self.choice.person.as_ref().map(|person| &person.known),
+            "fresh": fresh,
+            "view": format!("{}:{subject}", std::process::id()),
+        });
         match &self.of {
             Of::Project(project) => params["project"] = json!(project),
             Of::Bot { id, .. } => params["bot"] = json!(id),
@@ -343,87 +550,159 @@ impl DoneTab {
         cx.notify();
     }
 
+    /// The number of its last read: a test answers in its name.
+    pub fn asked(&self) -> Then {
+        Then {
+            of: self.of.clone(),
+            asked: self.asked,
+        }
+    }
+
     /// The daemon's answer: one to an older reading is late.
     pub fn answered(&mut self, then: Then, answer: Result<Value, String>, cx: &mut Context<Self>) {
         if then.asked != self.asked {
             return;
         }
         self.reading = false;
-        self.read = Some(answer);
+        self.read = Some(match answer {
+            Ok(answer) => {
+                self.people = people_of(&answer);
+                // Who was asked, with all this answer adds of them.
+                if let Some(by) = Person::of(&answer["by"]) {
+                    self.choice.person = Some(by);
+                }
+                Ok(Answer::of(&answer))
+            }
+            Err(why) => Err(why),
+        });
+        let named: Vec<(String, String)> = self
+            .answer()
+            .map(|answer| {
+                let groups = answer.groups.iter();
+                groups.map(|of| (of.key.clone(), of.name.clone())).collect()
+            })
+            .unwrap_or_default();
+        self.names.extend(named);
+        self.arrange(cx);
         cx.notify();
     }
 
-    pub fn choose_period(&mut self, period: usize, cx: &mut Context<Self>) {
-        if period == self.period || period >= PERIODS.len() {
+    /// Draws the next lines after those shown.
+    pub fn load_more(&mut self, cx: &mut Context<Self>) {
+        if self.has_more() {
+            self.most += PAGE;
+            self.arrange(cx);
+            cx.notify();
+        }
+    }
+
+    fn has_more(&self) -> bool {
+        self.answer().is_some_and(|answer| {
+            answer
+                .groups
+                .iter()
+                .map(|group| group.lines.len())
+                .sum::<usize>()
+                > self.most
+        })
+    }
+
+    /// Brings the rows to the answer's lines, those of the pages shown: what an answer or a page
+    /// changes, never what a frame does.
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
+        let mut left = self.most;
+        let mut keys: Vec<String> = Vec::new();
+        let mut lines: Vec<(String, String, Rc<Line>)> = Vec::new();
+        for group in self.answer().map_or(&[][..], |answer| &answer.groups) {
+            if left == 0 {
+                break;
+            }
+            keys.push(group.key.clone());
+            for (id, line) in group.lines.iter().take(left) {
+                lines.push((id.clone(), group.key.clone(), line.clone()));
+            }
+            left = left.saturating_sub(group.lines.len());
+        }
+        // The groups drawn before stay while their last lines fold away.
+        let gone: Vec<String> = self
+            .rows
+            .groups()
+            .filter(|group| group.rows().next().is_some() && !keys.contains(group.group))
+            .map(|group| group.group.clone())
+            .collect();
+        keys.extend(gone);
+        let is_day = |key: &String| key.len() == 10 && !key.contains('/');
+        if keys.iter().all(is_day) {
+            keys.sort();
+        }
+        self.rows.sync(keys, lines, now, reduce);
+        self.tidy_at = Some(now + PANEL);
+    }
+
+    pub fn choose_period(&mut self, period: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if period == self.choice.period || period >= PERIODS.len() {
             return;
         }
-        self.period = period;
-        cx.notify();
-        // Two dates are asked once they are typed.
-        if PERIODS[period].0 != "dates" || self.dates(cx) != (None, None) && self.dates_typed(cx) {
-            self.read(cx);
+        self.choice.period = period;
+        if PERIODS[period].0 == "dates" {
+            // The days shown, to be changed: nothing to read yet.
+            self.choice.dates = Some(self.days);
+            self.make_dates(window, cx);
+            cx.notify();
+            return;
         }
+        self.read(false, cx);
     }
 
-    fn people(&self) -> Vec<Person> {
-        let mut people: Vec<Person> = self
-            .answer()
-            .and_then(|answer| answer["people"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|person| {
-                Some((
-                    person["id"].as_str()?.to_owned(),
-                    person["name"].as_str()?.to_owned(),
-                ))
-            })
-            .collect();
-        people.sort_by_key(|(_, name)| name.to_lowercase());
-        if let Some(chosen) = &self.person
-            && !people.iter().any(|(id, _)| *id == chosen.0)
-        {
+    /// Those to choose from: the last answer's, and the one chosen when it does not hold them.
+    fn people(&self) -> (Vec<Person>, usize) {
+        let mut people = self.people.clone();
+        let Some(chosen) = &self.choice.person else {
+            return (people, 0);
+        };
+        let at = people.iter().position(|person| person.is(chosen));
+        let at = at.unwrap_or_else(|| {
             people.insert(0, chosen.clone());
-        }
-        people
+            0
+        });
+        (people, at + 1)
     }
 
     fn filters(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         let this = cx.entity().downgrade();
-        let period = Segmented::new("done-period", "Period", PERIODS, self.period).on_choose({
-            let this = this.clone();
-            move |at, _, cx| {
-                this.update(cx, |tab, cx| tab.choose_period(at, cx)).ok();
-            }
-        });
+        let period = Segmented::new("done-period", "Period", PERIODS, self.choice.period)
+            .on_choose({
+                let this = this.clone();
+                move |at, window, cx| {
+                    this.update(cx, |tab, cx| tab.choose_period(at, window, cx))
+                        .ok();
+                }
+            });
         let grouping = Segmented::new(
             "done-grouping",
             "Lines",
             GROUPINGS,
-            usize::from(self.by_ticket),
+            usize::from(self.choice.by_ticket),
         )
         .on_choose({
             let this = this.clone();
             move |at, _, cx| {
                 this.update(cx, |tab, cx| {
-                    if tab.by_ticket != (at == 1) {
-                        tab.by_ticket = at == 1;
-                        tab.read(cx);
+                    if tab.choice.by_ticket != (at == 1) {
+                        tab.choice.by_ticket = at == 1;
+                        tab.read(false, cx);
                     }
                 })
                 .ok();
             }
         });
-        let people = self.people();
-        let chosen = self
-            .person
-            .as_ref()
-            .and_then(|(id, _)| people.iter().position(|(seen, _)| seen == id))
-            .map_or(0, |at| at + 1);
+        let (people, chosen) = self.people();
         let options = std::iter::once(SelectOption::new("everyone", "Everyone")).chain(
             people
                 .iter()
-                .map(|(id, name)| SelectOption::new(id.clone(), name.clone())),
+                .map(|person| SelectOption::new(person.id.clone(), person.name.clone())),
         );
         let person = Select::new("done-person", options, chosen)
             .fit()
@@ -432,9 +711,9 @@ impl DoneTab {
                 move |at, _, cx| {
                     let person = at.checked_sub(1).and_then(|at| people.get(at).cloned());
                     this.update(cx, |tab, cx| {
-                        if tab.person != person {
-                            tab.person = person;
-                            tab.read(cx);
+                        if tab.choice.person != person {
+                            tab.choice.person = person;
+                            tab.read(false, cx);
                         }
                     })
                     .ok();
@@ -454,25 +733,8 @@ impl DoneTab {
                     .test_support(),
             )
             .child(person);
-        let Some(typed) = &self.typed else {
-            return div().into_any_element();
-        };
-        let short = |id: &'static str, label: &'static str, input: &Entity<InputState>| {
-            div().w(px(150.)).child(Field::new(
-                id,
-                label,
-                boxed(
-                    ElementId::Name(format!("{id}-box").into()),
-                    Input::new(input),
-                    cx,
-                ),
-            ))
-        };
-        let dates = div()
-            .flex()
-            .gap(space::LG)
-            .child(short("done-from", "From", &typed.from))
-            .child(short("done-to", "To", &typed.to));
+        let shows_dates = PERIODS[self.choice.period].0 == "dates";
+        let dates = div().children(self.dates.clone());
         div()
             .flex()
             .flex_col()
@@ -486,70 +748,14 @@ impl DoneTab {
                     .child(labelled)
                     .child(grouping),
             )
-            .child(
-                presence("done-dates", PERIODS[self.period].0 == "dates", dates).space(space::MD),
-            )
+            .child(presence("done-dates", shows_dates, dates).space(space::MD))
             .into_any_element()
     }
 
-    /// The groups of the answer, by day in their order or by ticket in the daemon's.
-    fn list(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
-        let groups: Vec<(String, Vec<(String, Line)>)> = self
-            .answer()
-            .and_then(|answer| answer["groups"].as_array())
-            .into_iter()
-            .flatten()
-            .map(|group| {
-                let lines = group["lines"].as_array().into_iter().flatten();
-                (
-                    group["key"].as_str().unwrap_or_default().to_owned(),
-                    lines
-                        .map(|line| {
-                            let id = line["id"].as_str().unwrap_or_default().to_owned();
-                            (id, Line::of(line))
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
-        let named: Vec<(String, String)> = self
-            .answer()
-            .and_then(|answer| answer["groups"].as_array())
-            .into_iter()
-            .flatten()
-            .map(|group| {
-                let text = |key: &str| group[key].as_str().unwrap_or_default().to_owned();
-                (text("key"), text("name"))
-            })
-            .collect();
-        self.names.extend(named);
-        let several = self
-            .answer()
-            .and_then(|answer| answer["projects"].as_array())
-            .is_some_and(|projects| projects.len() > 1);
-        // A refused read leaves no line of the one before under its reason.
-        if self.read.is_some() {
-            // The groups drawn before stay while their last lines fold away.
-            let mut keys: Vec<String> = groups.iter().map(|(key, _)| key.clone()).collect();
-            let gone: Vec<String> = self
-                .rows
-                .groups()
-                .filter(|group| group.rows().next().is_some() && !keys.contains(group.group))
-                .map(|group| group.group.clone())
-                .collect();
-            keys.extend(gone);
-            let is_day = |key: &String| key.len() == 10 && !key.contains('/');
-            if keys.iter().all(is_day) {
-                keys.sort();
-            }
-            let lines = groups.into_iter().flat_map(|(key, lines)| {
-                lines
-                    .into_iter()
-                    .map(move |(id, line)| (id, key.clone(), line))
-            });
-            self.rows.sync(keys, lines, now, reduce);
-        }
+    /// The groups of the answer, the pages shown of them.
+    fn list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let several = self.answer().is_some_and(|answer| answer.several);
+        let groups = self.answer().map_or(&[][..], |answer| &answer.groups);
         let drawn: Vec<GroupRows> = self
             .rows
             .groups()
@@ -558,7 +764,10 @@ impl DoneTab {
                     .rows()
                     .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
                     .collect();
-                (group.group.clone(), group.len(), rows)
+                // All its lines, those of the next pages too; none once it leaves.
+                let of = groups.iter().find(|of| of.key == *group.group);
+                let count = of.map_or(0, |of| of.lines.len());
+                (group.group.clone(), count, rows)
             })
             .collect();
         let mut column = div().flex().flex_col();
@@ -581,25 +790,43 @@ impl DoneTab {
             };
             let this = cx.entity().downgrade();
             let toggled = key.clone();
+            let mut group = Group::new(
+                ElementId::Name(format!("done-group-{key}").into()),
+                name,
+                count,
+            );
+            let page = groups.iter().find(|of| of.key == key);
+            if let Some(url) = page.and_then(|page| page.url.clone()) {
+                let shell = (*self.shell).clone();
+                group = group.trailing(
+                    Button::quiet(
+                        ElementId::Name(format!("done-group-{key}-open").into()),
+                        "Open ticket",
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(shell) = shell.upgrade() {
+                            shell.read(cx).open_link(&url);
+                        }
+                    }),
+                );
+            }
             column = column.child(
-                Group::new(
-                    ElementId::Name(format!("done-group-{key}").into()),
-                    name,
-                    count,
-                )
-                .open(!self.folded.contains(&key))
-                .on_toggle(move |open, _, cx| {
-                    let toggled = toggled.clone();
-                    this.update(cx, |tab, cx| {
-                        match open {
-                            true => tab.folded.remove(&toggled),
-                            false => tab.folded.insert(toggled),
-                        };
-                        cx.notify();
+                group
+                    .open(!self.choice.folded.contains(&key))
+                    .on_toggle(move |open, _, cx| {
+                        let toggled = toggled.clone();
+                        this.update(cx, |tab, cx| {
+                            match open {
+                                true => tab.choice.folded.remove(&toggled),
+                                false => tab.choice.folded.insert(toggled),
+                            };
+                            tab.keep(cx);
+                            cx.notify();
+                        })
+                        .ok();
                     })
-                    .ok();
-                })
-                .child(items),
+                    .child(items),
             );
         }
         column.into_any_element()
@@ -611,8 +838,8 @@ impl DoneTab {
             ElementId::Name(format!("done-line-{id}").into()),
             line.title(),
         )
-        .line(line.facts(self.by_ticket, several));
-        if let Some(detail) = &line.detail {
+        .line(line.facts(self.choice.by_ticket, several));
+        if let Some(detail) = line.detail.as_ref().filter(|_| !line.is_move()) {
             let detail = SharedString::from(detail.clone());
             row = row.below(
                 div()
@@ -638,6 +865,8 @@ impl DoneTab {
                 let (session, machine) = (session.clone(), machine.clone());
                 shell
                     .update(cx, |shell, cx| {
+                        // A bot's dialog would stay over the page that opens.
+                        shell.close_bot_done(cx);
                         let own = shell.this_machine(cx);
                         match machine.filter(|machine| Some(machine) != own.as_ref()) {
                             Some(machine) => shell.open_elsewhere(machine, session, window, cx),
@@ -654,51 +883,101 @@ impl DoneTab {
             (None, None) => row,
         }
     }
+}
 
-    /// What could not be read, and who could not be matched, each as a sentence.
-    fn missing(&self) -> Option<SharedString> {
-        let answer = self.answer()?;
-        let mut lines: Vec<String> = answer["not_read"]
+fn people_of(answer: &Value) -> Vec<Person> {
+    let people = answer["people"].as_array().into_iter().flatten();
+    let mut people: Vec<Person> = people.filter_map(Person::of).collect();
+    people.sort_by_key(|person| person.name.to_lowercase());
+    people
+}
+
+impl Answer {
+    fn of(value: &Value) -> Answer {
+        let text = |key: &str| {
+            value[key]
+                .as_str()
+                .map(|said| SharedString::from(said.to_owned()))
+        };
+        let several = value["projects"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .map(|gone| {
-                let of: Vec<&str> = ["source", "project", "machine"]
-                    .into_iter()
-                    .filter_map(|key| gone[key].as_str())
-                    .collect();
-                format!(
-                    "Not read: {}: {}",
-                    of.join(", "),
-                    gone["why"].as_str().unwrap_or_default()
-                )
-            })
-            .collect();
-        let apart: Vec<&str> = answer["apart"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        if !apart.is_empty() {
-            lines.push(format!(
-                "Not matched, with no e-mail nor login in common: {}",
-                apart.join(", ")
-            ));
+            .is_some_and(|projects| projects.len() > 1);
+        let groups = value["groups"].as_array().into_iter().flatten();
+        Answer {
+            said: text("said"),
+            nothing: text("nothing"),
+            missing: missing(value, several),
+            markdown: value["markdown"].as_str().unwrap_or_default().to_owned(),
+            groups: groups
+                .map(|group| {
+                    let text = |key: &str| group[key].as_str().map(str::to_owned);
+                    let lines = group["lines"].as_array().into_iter().flatten();
+                    Lines {
+                        key: text("key").unwrap_or_default(),
+                        name: text("name").unwrap_or_default(),
+                        url: text("url"),
+                        lines: lines
+                            .map(|line| {
+                                let id = line["id"].as_str().unwrap_or_default().to_owned();
+                                (id, Rc::new(Line::of(line)))
+                            })
+                            .collect(),
+                    }
+                })
+                .collect(),
+            several,
         }
-        (!lines.is_empty()).then(|| lines.join("\n").into())
     }
+}
+
+/// What could not be read, and who may be one person, each as a sentence.
+fn missing(answer: &Value, several: bool) -> Option<SharedString> {
+    let mut lines: Vec<String> = answer["not_read"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|gone| {
+            let of: Vec<&str> = ["source", "project", "machine"]
+                .into_iter()
+                .filter(|key| several || *key != "project")
+                .filter_map(|key| gone[key].as_str())
+                .collect();
+            let why = gone["why"].as_str().unwrap_or_default();
+            format!("{}: {why}", of.join(", "))
+        })
+        .collect();
+    let apart = answer["apart"].as_array().into_iter().flatten();
+    let apart: Vec<&str> = apart.filter_map(Value::as_str).collect();
+    if !apart.is_empty() {
+        lines.push(format!(
+            "Maybe the same person, with no e-mail nor login in common to say so: {}",
+            apart.join(", ")
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n").into())
 }
 
 impl Render for DoneTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure(cx);
-        self.make_typed(window, cx);
+        if PERIODS[self.choice.period].0 == "dates" && self.dates.is_none() {
+            self.make_dates(window, cx);
+        }
+        // The lines that left are let go once they folded away.
+        if self
+            .tidy_at
+            .is_some_and(|at| cx.background_executor().now() >= at)
+        {
+            self.arrange(cx);
+            self.tidy_at = None;
+        }
         let p = palette(cx);
-        let markdown = self
-            .answer()
-            .and_then(|answer| answer["markdown"].as_str())
-            .map(str::to_owned);
+        let markdown = self.answer().map(|answer| answer.markdown.clone());
+        // The dialog says what it is and whose: its section says of what.
+        let title = match &self.of {
+            Of::Project(_) => "What was done",
+            Of::Bot { .. } => "In the projects of its scope",
+        };
         let sentence = match &self.of {
             Of::Project(_) => {
                 "What was merged, closed, logged and decided in this project, read from its forge, \
@@ -709,12 +988,12 @@ impl Render for DoneTab {
                  own tasks and decisions."
             }
         };
-        let header = Section::new("done", "What was done")
+        let header = Section::new("done", title)
             .sentence(sentence)
             .action(
-                Button::quiet("done-again", "Read again")
+                Button::quiet("done-again", "Check again")
                     .disabled(self.reading)
-                    .on_click(cx.listener(|tab, _, _, cx| tab.read(cx))),
+                    .on_click(cx.listener(|tab, _, _, cx| tab.read(true, cx))),
             )
             .action(
                 Button::quiet("done-copy", "Copy as Markdown")
@@ -728,47 +1007,51 @@ impl Render for DoneTab {
                     }),
             )
             .child(self.filters(cx));
-        let said = self
-            .answer()
-            .and_then(|answer| answer["said"].as_str())
-            .unwrap_or_default()
-            .to_owned();
-        let totals = changing("done-totals-change", said, move |said| {
-            div()
-                .id("done-totals")
-                .reads(said.clone())
-                .text_size(px(14.))
-                .text_color(p.text)
-                .child(said)
-                .test_support()
-                .into_any_element()
+        let said = self.answer().and_then(|answer| answer.said.clone());
+        let totals = presence_of("done-totals-block", said, move |said| {
+            changing("done-totals-change", said, move |said| {
+                div()
+                    .id("done-totals")
+                    .reads(said.clone())
+                    .text_size(px(14.))
+                    .text_color(p.text)
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            })
+            .into_any_element()
         });
-        let missing = presence_of("done-missing-block", self.missing(), move |said| {
-            div()
-                .id("done-missing")
-                .reads(said.clone())
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .text_size(px(12.5))
-                .text_color(p.mute)
-                .children(
-                    said.lines()
-                        .map(|line| div().child(SharedString::from(line.to_owned())))
-                        .collect::<Vec<_>>(),
-                )
-                .test_support()
-                .into_any_element()
-        })
+        let missing = presence_of(
+            "done-missing-block",
+            self.answer().and_then(|answer| answer.missing.clone()),
+            move |said| {
+                div()
+                    .id("done-missing")
+                    .reads(said.clone())
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .text_size(px(12.5))
+                    .text_color(p.mute)
+                    .children(
+                        said.lines()
+                            .map(|line| {
+                                div()
+                                    .whitespace_normal()
+                                    .child(SharedString::from(line.to_owned()))
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .test_support()
+                    .into_any_element()
+            },
+        )
         .space(space::SM);
         let failed = match &self.read {
             Some(Err(why)) => Some(SharedString::from(why.clone())),
             _ => None,
         };
-        let nothing = self
-            .answer()
-            .filter(|answer| answer["groups"].as_array().is_some_and(Vec::is_empty))
-            .map(|_| SharedString::from("Nothing was done in this period."));
+        let nothing = self.answer().and_then(|answer| answer.nothing.clone());
         let list = self.list(cx);
         let content = div()
             .flex()
@@ -776,6 +1059,17 @@ impl Render for DoneTab {
             .child(totals)
             .child(missing)
             .child(div().pt(space::LG).child(list))
+            .child(
+                presence(
+                    "done-more-block",
+                    self.has_more(),
+                    div().flex().justify_center().child(
+                        Button::quiet("done-more", "Show more")
+                            .on_click(cx.listener(|tab, _, _, cx| tab.load_more(cx))),
+                    ),
+                )
+                .space(space::MD),
+            )
             .child(presence_of("done-nothing-block", nothing, |said| {
                 EmptyLine::new("done-nothing", Icon::Text, said).into_any_element()
             }))
@@ -790,7 +1084,7 @@ impl Render for DoneTab {
                 1,
                 awaiting(
                     "done-awaiting",
-                    self.read.is_none(),
+                    self.reading,
                     Skeleton::new("done-skeleton").h(px(160.)),
                     content,
                 ),
@@ -857,5 +1151,33 @@ impl Render for BotDone {
             ),
             None => modal,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_date_is_an_error_only_once_it_can_no_longer_become_one() {
+        for begun in ["", "2", "2026-", "2026-12", "2026-12-1"] {
+            assert_eq!(typed_day(begun), Err(None), "{begun:?}");
+        }
+        for wrong in ["2026-2-3", "14/12", "2026-13-01", "2026-12-145"] {
+            assert!(matches!(typed_day(wrong), Err(Some(_))), "{wrong:?}");
+        }
+        assert_eq!(typed_day(" 2026-12-14 ").unwrap().to_string(), "2026-12-14");
+    }
+
+    #[test]
+    fn a_person_is_the_same_by_any_identity_in_common() {
+        let person = |id: &str, logins: Value, ids: Value| {
+            let said = json!({"id": id, "name": "Maya", "logins": logins, "ids": ids});
+            Person::of(&said).unwrap()
+        };
+        let whole = person("maya", json!(["maya"]), json!(["m1"]));
+        assert!(whole.is(&person("m1", json!([]), json!(["m1"]))));
+        assert!(whole.is(&person("Maya", json!(["MAYA"]), json!([]))));
+        assert!(!whole.is(&person("bob", json!(["bob"]), json!(["b1"]))));
     }
 }

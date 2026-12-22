@@ -17,7 +17,7 @@ use super::worklogs::{
 use super::{github_of, jql_quoted};
 use crate::daemon::Daemon;
 use crate::done::people::Who;
-use crate::done::{Kind, Line, Read, at_once};
+use crate::done::{Kind, Line, Read, at_once, one};
 use crate::forge::{self, masked};
 use crate::session_read::{form, shown_date};
 
@@ -59,7 +59,7 @@ async fn github_closed(
     forge::shared::signed_in().await?;
     let repo = forge.gh_repository();
     let search = format!("closed:{}..{}", shown_date(from), shown_date(to));
-    let listed = forge::gh_json(&[
+    let listed = one(forge::gh_json(&[
         "issue",
         "list",
         "-R",
@@ -72,7 +72,7 @@ async fn github_closed(
         &search,
         "--json",
         "number,title,url,closedAt",
-    ])
+    ]))
     .await?;
     let issues: Vec<(u64, u64, Value)> = listed
         .as_array()
@@ -187,7 +187,7 @@ async fn found(jira: &Site<'_>, jql: &str) -> Result<(Vec<(String, String)>, boo
         if let Some(next) = &next {
             query.push(("nextPageToken", next));
         }
-        let page = jira.get("search/jql", &query).await?;
+        let page = one(jira.get("search/jql", &query)).await?;
         let before = items.len();
         items.extend(
             page["issues"]
@@ -327,7 +327,12 @@ async fn jira_moved(
         .filter(|status| status["statusCategory"]["key"] == "done")
         .filter_map(|status| status["id"].as_str().map(str::to_owned))
         .collect();
-    let changed = at_once(items.iter().map(|(key, _)| changes_of(&jira, key, &done))).await;
+    let changed = at_once(
+        items
+            .iter()
+            .map(|(key, _)| one(changes_of(&jira, key, &done))),
+    )
+    .await;
     for ((key, title), moves) in items.iter().zip(changed) {
         for change in moves? {
             if !(from..to).contains(&change.at) {
@@ -378,7 +383,7 @@ pub(crate) async fn time(
     let logged = at_once(
         items
             .iter()
-            .map(|(key, _)| item_worklogs(&jira, key, (&after, &before))),
+            .map(|(key, _)| one(item_worklogs(&jira, key, (&after, &before)))),
     )
     .await;
     for ((key, title), logged) in items.iter().zip(logged) {

@@ -17,8 +17,8 @@ use super::{
     blocks, commit_hash, gh_time, masked, masked_cut, method_refused, run, run_within,
 };
 use crate::daemon::Daemon;
-use crate::done::at_once;
 use crate::done::people::Who;
+use crate::done::{Memo, at_once, one};
 use crate::mcp::Outcome;
 
 /// The size of every page asked of Bitbucket: its pull request list takes 50 at most (`bkt` v0.37.0
@@ -1774,6 +1774,17 @@ fn cloud_merge(activity: &[Value]) -> Option<(&Value, u64)> {
 /// The merged pull request `value` lists, with who merged it and when; none for one that says no
 /// number.
 async fn one_merged(forge: &Forge, context: &str, value: &Value) -> Result<Option<Merged>, String> {
+    // Merged once, it stays so: its activity is read once for the daemon's life.
+    static READ: Memo<Option<Merged>> = Memo::new();
+    let key = format!("{}\t{}", forge.slug(), value["id"]);
+    READ.of(&key, merged_page(forge, context, value)).await
+}
+
+async fn merged_page(
+    forge: &Forge,
+    context: &str,
+    value: &Value,
+) -> Result<Option<Merged>, String> {
     let Some(found) = listed(forge, value) else {
         return Ok(None);
     };
@@ -1824,16 +1835,16 @@ pub(super) async fn merged(
             "q=state=\"MERGED\" AND updated_on>=\"{}\"",
             crate::session_read::shown_date(from)
         );
-        cloud_values_with(
+        one(cloud_values_with(
             context,
             &format!("/repositories/{owner}/{name}/pullrequests"),
             ALL,
             &["sort=-updated_on", "state=MERGED", &since],
-        )
+        ))
         .await?
     } else {
         let path = format!("{}/pull-requests", dc_repository(forge));
-        let (mut values, cut) = dc_values_cut(context, &path, ALL, &["state=MERGED"]).await?;
+        let (mut values, cut) = one(dc_values_cut(context, &path, ALL, &["state=MERGED"])).await?;
         values.retain(|pull| pull["closedDate"].as_u64().is_some_and(|at| at >= from));
         (values, cut)
     };
@@ -1859,9 +1870,9 @@ pub(super) async fn merged(
     ))
 }
 
-/// Whether the commit `sha` came with a pull request: asked of the server, which Cloud answers
-/// once it has indexed the repository's commits.
-pub(super) async fn came_with_a_pull(forge: &Forge, sha: &str) -> Result<bool, String> {
+/// Whether the commit `sha` came to `base` with a pull request merged into it: asked of the
+/// server, which Cloud answers once it has indexed the repository's commits.
+pub(super) async fn came_with_a_pull(forge: &Forge, base: &str, sha: &str) -> Result<bool, String> {
     let context = Contexts::default().of(forge).await?;
     let Forge::Bitbucket { owner, name, .. } = forge else {
         unreachable!("a Bitbucket repository")
@@ -1869,14 +1880,29 @@ pub(super) async fn came_with_a_pull(forge: &Forge, sha: &str) -> Result<bool, S
     let found = match cloud(forge) {
         true => {
             let path = format!("/repositories/{owner}/{name}/commit/{sha}/pullrequests");
-            cloud_values(&context, &path, 1).await?.0
+            // What this list leaves out of each without being asked.
+            let fields = ["fields=+values.state,+values.destination.branch.name"];
+            cloud_values_with(&context, &path, PAGE, &fields).await?.0
         }
         false => {
             let path = format!("{}/commits/{sha}/pull-requests", dc_repository(forge));
-            dc_values(&context, &path, 1, &[]).await?
+            dc_values(&context, &path, PAGE, &[]).await?
         }
     };
-    Ok(!found.is_empty())
+    Ok(found.iter().any(|pull| was_merged_into(pull, base)))
+}
+
+/// Whether a listed pull request, Cloud's or Data Center's, was merged into `base`.
+fn was_merged_into(pull: &Value, base: &str) -> bool {
+    pull["state"] == "MERGED"
+        && (pull["destination"]["branch"]["name"] == base || pull["toRef"]["displayId"] == base)
+}
+
+/// The account `bkt` is signed in with on Cloud.
+pub(super) async fn my_account(forge: &Forge) -> Result<Who, String> {
+    let context = Contexts::default().of(forge).await?;
+    let user = json(&["api", "/user", "--context", &context]).await?;
+    who(forge, &user).ok_or_else(|| "Bitbucket did not say whom it is signed in as".to_owned())
 }
 
 /// The comments among a Data Center pull request's activities, replies after what they answer.
@@ -2491,6 +2517,16 @@ mod tests {
         let maya = who(&forge("bitbucket.org"), author).unwrap();
         assert_eq!(maya.ids, ["5b10a2844c20165700ede21a"]);
         assert!(cloud_merge(&activity[3..]).is_none());
+    }
+
+    #[test]
+    fn a_commit_came_with_a_pull_request_merged_into_its_base_alone() {
+        let cloud = |state: &str, base: &str| json!({"state": state, "destination": {"branch": {"name": base}}});
+        assert!(was_merged_into(&cloud("MERGED", "main"), "main"));
+        assert!(!was_merged_into(&cloud("OPEN", "main"), "main"));
+        assert!(!was_merged_into(&cloud("MERGED", "release"), "main"));
+        let dc = json!({"state": "MERGED", "toRef": {"displayId": "main"}});
+        assert!(was_merged_into(&dc, "main"));
     }
 
     #[test]

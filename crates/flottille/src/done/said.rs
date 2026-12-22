@@ -14,6 +14,8 @@ pub(super) struct Of<'a> {
     pub bot: Option<&'a str>,
     /// The person it is kept to.
     pub person: Option<String>,
+    /// What is said when there is no line.
+    pub nothing: Option<&'a str>,
     /// More than one project is read: each line says its own.
     pub several: bool,
     /// The groups are tickets, not days: each line says its own day.
@@ -58,17 +60,29 @@ pub(super) fn totals_said(totals: &Value) -> String {
     }
 }
 
-/// A text inside a link: what would end it is escaped, and it is one line.
-fn linked(text: &str, url: Option<&str>) -> String {
+/// A text as Markdown that reads as it is written: its marks escaped, on one line.
+fn escaped(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut said = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(
+            c,
+            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '~' | '|'
+        ) {
+            said.push('\\');
+        }
+        said.push(c);
+    }
+    said
+}
+
+/// A text, escaped, that leads to `url` when there is one a link can hold.
+fn linked(text: &str, url: Option<&str>) -> String {
     match url {
-        Some(url) if !url.contains([' ', ')', '(', '<', '>']) => format!(
-            "[{}]({url})",
-            text.replace('\\', "\\\\")
-                .replace('[', "\\[")
-                .replace(']', "\\]")
-        ),
-        _ => text,
+        Some(url) if !url.contains([' ', ')', '(', '<', '>']) => {
+            format!("[{}]({url})", escaped(text))
+        }
+        _ => escaped(text),
     }
 }
 
@@ -140,10 +154,10 @@ fn line_said(line: &Line, of: &Of<'_>) -> String {
         parts.push(format!("on {machine}"));
     }
     if !parts.is_empty() {
-        said.push_str(&format!(" ({})", parts.join(", ")));
+        said.push_str(&format!(" ({})", escaped(&parts.join(", "))));
     }
     if let Some(detail) = &line.detail {
-        said.push_str(&format!(" — {detail}"));
+        said.push_str(&format!(" — {}", escaped(detail)));
     }
     said
 }
@@ -164,25 +178,34 @@ pub(super) fn markdown(
     };
     let who = of.person.clone().unwrap_or_else(|| "everyone".to_owned());
     let mut text = format!(
-        "# What was done, {} to {}\n\n{whose} · {who} · the days in {}\n\n**Totals:** {}.\n",
+        "# What was done, {} to {}\n\n{} · {} · the days in {}\n\n",
         period.from,
         period.to,
+        escaped(&whose),
+        escaped(&who),
         period.zone_name,
-        totals_said(totals)
     );
+    match of.nothing {
+        Some(nothing) => text.push_str(&format!("{}\n", escaped(nothing))),
+        None => text.push_str(&format!("**Totals:** {}.\n", totals_said(totals))),
+    }
     if !not_read.is_empty() {
         text.push_str("\n**Not read:**\n\n");
         for gone in not_read {
             let mut of_what: Vec<&str> = vec![&gone.source];
             of_what.extend(gone.project.as_deref().filter(|_| of.several));
             of_what.extend(gone.machine.as_deref());
-            text.push_str(&format!("- {}: {}\n", of_what.join(", "), gone.why));
+            text.push_str(&format!(
+                "- {}: {}\n",
+                escaped(&of_what.join(", ")),
+                escaped(&gone.why)
+            ));
         }
     }
     if !apart.is_empty() {
         text.push_str(&format!(
-            "\n**Not matched** (no e-mail nor login in common, they may be the same): {}.\n",
-            apart.join(", ")
+            "\n**Maybe the same person** (nothing says so: no e-mail nor login in common): {}.\n",
+            escaped(&apart.join(", "))
         ));
     }
     for group in groups {
@@ -219,5 +242,6 @@ mod tests {
             "[Fix \\[web\\] login](https://example.com/1)"
         );
         assert_eq!(linked("Fix", Some("https://example.com/a)b")), "Fix");
+        assert_eq!(escaped("a_b *c* <d> `e`"), "a\\_b \\*c\\* \\<d\\> \\`e\\`");
     }
 }

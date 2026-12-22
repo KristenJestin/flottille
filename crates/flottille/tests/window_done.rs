@@ -48,10 +48,16 @@ fn script() -> Value {
 }
 
 fn user() -> User {
-    let user = User::with_fake_agent().with_fake_gh().with_env("TZ", "UTC");
+    let user = User::with_fake_agent()
+        .with_fake_gh()
+        .with_fake_ssh(&[])
+        .with_env("TZ", "UTC");
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
     user.git_init(&folder);
+    // What the remote serves over the fake `ssh`: the clone's own branch.
+    std::fs::create_dir_all(user.path("remotes")).unwrap();
+    std::os::unix::fs::symlink(folder.join(".git"), user.path("remotes/app.git")).unwrap();
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
     user.git(&folder, &["add", "."]);
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
@@ -162,7 +168,9 @@ fn done_tab<'a>(
     let (shell, cx) = window(user, cx);
     click(&shell, cx, "project-app");
     click(&shell, cx, "project-tabs-done");
-    until(&shell, cx, "it is read", |cx| present(cx, "done-totals"));
+    until(&shell, cx, "it is read", |cx| {
+        present(cx, "done-totals") || present(cx, "done-nothing")
+    });
     (shell, cx)
 }
 
@@ -223,20 +231,182 @@ fn its_period_its_person_and_its_grouping_are_chosen(cx: &mut TestAppContext) {
     // Two dates: the fields unfold, and what they say is read once both are whole.
     click(&shell, cx, "done-period-dates");
     until(&shell, cx, "the fields", |cx| present(cx, "done-from-box"));
-    for (field, day) in [
-        ("done-from-box", "2020-01-01"),
-        ("done-to-box", "2020-01-07"),
-    ] {
-        click(&shell, cx, field);
-        cx.simulate_input(day);
-        settle(cx);
-    }
+    // Filled with the days shown: nothing is read before one changes.
+    let days = |cx: &mut VisualTestContext| label(cx, "done-totals");
+    assert!(days(cx).is_some(), "the lines stay");
+    retype(&shell, cx, "done-from-box", "2020-1-1");
+    shows(&shell, cx, "done-from-error", "A day is written as");
+    assert!(days(cx).is_some(), "a date that is none asks nothing");
+    retype(&shell, cx, "done-to-box", "2020-01-07");
+    retype(&shell, cx, "done-from-box", "2020-02-01");
+    shows(&shell, cx, "done-to-error", "before the first day");
+    retype(&shell, cx, "done-from-box", "2020-01-01");
     shows(
         &shell,
         cx,
         "done-nothing",
         "Nothing was done in this period.",
     );
+    // Said once: no total beside it.
+    gone(&shell, cx, "done-totals");
+}
+
+/// `text` in the date field of the box `id`, in place of what it holds.
+fn retype(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str, text: &str) {
+    click(shell, cx, id);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(text);
+    settle(cx);
+}
+
+/// The Done tab of the project page shown.
+fn tab(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+) -> Entity<flottille_window::done::DoneTab> {
+    shell.read_with(cx, |shell, cx| {
+        let page = shell.main().read(cx).project_page().unwrap().read(cx);
+        page.done().clone()
+    })
+}
+
+#[gpui_kit::test]
+fn an_answer_to_a_view_that_left_is_not_taken_by_the_next(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = done_tab(&user, cx);
+    let before = tab(&shell, cx).read_with(cx, |tab, _| tab.asked());
+    click(&shell, cx, "done-period-14");
+    shows(&shell, cx, &row(13), "#13");
+    // Another page, then this one again: a view of its own, what was chosen kept.
+    user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "scope": ["app"]}),
+    )
+    .unwrap();
+    click(&shell, cx, "settings");
+    until(&shell, cx, "the settings", |cx| !present(cx, "done-tab"));
+    click(&shell, cx, "project-app");
+    click(&shell, cx, "project-tabs-done");
+    shows(&shell, cx, &row(13), "#13");
+    let again = tab(&shell, cx);
+    again.update_in(cx, |tab, _, cx| {
+        assert_ne!(tab.asked(), before);
+        tab.answered(before.clone(), Err("late".into()), cx);
+    });
+    settle(cx);
+    assert!(!present(cx, "done-problem"), "a late answer is dropped");
+    assert!(present(cx, &row(13)));
+}
+
+#[gpui_kit::test]
+fn a_new_read_takes_the_place_of_the_lines_while_it_runs(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = done_tab(&user, cx);
+    shows(&shell, cx, &row(12), "#12");
+    let mut slow = script();
+    slow["listing_delay_ms"] = json!(2000);
+    user.gh_script(slow);
+    click(&shell, cx, "done-period-14");
+    until(&shell, cx, "the wait shows", |cx| {
+        present(cx, "done-skeleton")
+    });
+    shows(&shell, cx, &row(13), "#13");
+}
+
+#[gpui_kit::test]
+fn someone_with_nothing_in_the_new_period_is_still_named(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = done_tab(&user, cx);
+    click(&shell, cx, "done-person");
+    click(&shell, cx, "done-person-maya");
+    shows(&shell, cx, "done-totals", "1 pull request merged");
+    click(&shell, cx, "done-period-dates");
+    retype(&shell, cx, "done-from-box", "2020-01-01");
+    retype(&shell, cx, "done-to-box", "2020-01-07");
+    shows(
+        &shell,
+        cx,
+        "done-nothing",
+        "Nothing by maya in this period.",
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_list_is_drawn_fifty_lines_at_a_time(cx: &mut TestAppContext) {
+    let user = user();
+    let mut long = script();
+    for number in 100..180u64 {
+        long["pulls"]["acme/app"][format!("work-{number}")] = json!({"number": number,
+            "title": format!("Work {number}"), "state": "MERGED", "isDraft": false,
+            "baseRefName": "main", "url": format!("https://github.com/acme/app/pull/{number}"),
+            "author": {"login": "maya"}, "mergedBy": {"login": "kim"}, "mergedAt": ago(30),
+            "updatedAt": ago(30), "body": ""});
+    }
+    user.gh_script(long);
+    let (shell, cx) = done_tab(&user, cx);
+    shows(&shell, cx, "done-totals", "81 pull requests merged");
+    let drawn = |cx: &mut VisualTestContext| {
+        (100..180)
+            .filter(|number| present(cx, &row(*number)))
+            .count()
+    };
+    assert_eq!(drawn(cx), flottille_window::done::PAGE);
+    cx.simulate_resize(size(px(1280.), px(6000.)));
+    click(&shell, cx, "done-more");
+    until(&shell, cx, "all of them", |cx| drawn(cx) == 80);
+    assert!(!present(cx, "done-more"));
+}
+
+#[gpui_kit::test]
+fn a_session_of_a_bot_s_dialog_opens_with_the_dialog_closed(cx: &mut TestAppContext) {
+    let user = user();
+    let opened = user.received_requests("session/new").len();
+    let run = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Add the export"}),
+        )
+        .unwrap();
+    let (url, authorization) = common::mcp::server_of(&user, opened);
+    let said = common::mcp::Mcp::initialize(&url, &authorization)
+        .call("report", json!({"text": "The export is in."}));
+    assert!(!said.error, "{}", said.text);
+    user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true, "scope": ["app"]}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    click(&shell, cx, "bot-menu");
+    click(&shell, cx, "bot-menu-done");
+    let id = run["agent"]["id"].as_str().unwrap();
+    click(&shell, cx, &format!("done-line-session:{id}"));
+    gone(&shell, cx, "done-tab");
+    until(&shell, cx, "the session's page", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            let page = shell.main().read(cx).session_page().cloned();
+            page.is_some_and(|page| page.read(cx).id() == id)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_long_title_stays_in_a_narrow_window(cx: &mut TestAppContext) {
+    let user = user();
+    let mut long = script();
+    long["pulls"]["acme/app"]["feat/export"]["title"] =
+        json!("Write the invoices of every shop as one file ".repeat(6));
+    user.gh_script(long);
+    let (shell, cx) = done_tab(&user, cx);
+    cx.simulate_resize(size(px(480.), px(1600.)));
+    settle(cx);
+    shows(&shell, cx, &row(12), "#12 Write the invoices");
+    for id in [row(12), "done-totals".to_owned(), "done-person".to_owned()] {
+        let bounds = cx.update(|window, _| window.find(id.clone()).bounds());
+        let right = f32::from(bounds.origin.x + bounds.size.width);
+        assert!(right <= 480., "{id} ends at {right}");
+    }
 }
 
 #[gpui_kit::test]
@@ -246,8 +416,21 @@ fn what_could_not_be_read_is_said_in_the_tab(cx: &mut TestAppContext) {
     script["fail"] = json!({"acme/app": "HTTP 502: Bad Gateway"});
     user.gh_script(script);
     let (shell, cx) = done_tab(&user, cx);
-    shows(&shell, cx, "done-missing", "Not read: Pull requests, app:");
+    shows(
+        &shell,
+        cx,
+        "done-missing",
+        "Pull requests: gh pr list failed",
+    );
     shows(&shell, cx, "done-missing", "502");
+    // Nothing found is not nothing done, and no total says it twice.
+    shows(
+        &shell,
+        cx,
+        "done-nothing",
+        "Nothing was found in what could be read.",
+    );
+    gone(&shell, cx, "done-totals");
 }
 
 #[gpui_kit::test]
@@ -297,6 +480,24 @@ fn the_pull_requests_are_kept_by_their_author_and_their_merge(cx: &mut TestAppCo
     until(&shell, cx, "none this week", |cx| {
         listed(cx, &shell).is_empty()
     });
+    until(&shell, cx, "the line names the filter", |cx| {
+        cx.update(|window, _| window.try_find("project-items-empty").is_some())
+    });
+    shows(
+        &shell,
+        cx,
+        "project-items-empty",
+        "merged in the last 7 days",
+    );
+    // "Mine" takes the author's place: never both.
+    click(&shell, cx, "project-items-merged");
+    click(&shell, cx, "project-items-merged-any");
+    click(&shell, cx, "project-items-author");
+    click(&shell, cx, "project-items-author-maya");
+    click(&shell, cx, "project-items-mine");
+    until(&shell, cx, "the user's own", |cx| {
+        listed(cx, &shell) == ["13"]
+    });
     // The daemon keeps by them too.
     let kept = |params: Value| {
         let mut asked = json!({"project": "app", "kind": "pull"});
@@ -314,4 +515,26 @@ fn the_pull_requests_are_kept_by_their_author_and_their_merge(cx: &mut TestAppCo
     let week = jiff::Timestamp::now().as_millisecond() - 7 * 24 * 3_600_000;
     assert_eq!(kept(json!({"merged_since": week})), ["12"]);
     assert_eq!(kept(json!({"merged_until": week})), ["13"]);
+}
+
+/// Where no merge date is known (Bitbucket Cloud's list says none), the filter is not offered.
+#[gpui_kit::test]
+fn the_merge_s_filter_is_offered_where_a_date_is_known(cx: &mut TestAppContext) {
+    let user = user();
+    let mut undated = script();
+    for branch in ["feat/export", "feat/login"] {
+        undated["pulls"]["acme/app"][branch]["mergedAt"] = Value::Null;
+    }
+    user.gh_script(undated);
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    let (shell, cx) = window(&user, cx);
+    click(&shell, cx, "project-app");
+    click(&shell, cx, "project-tabs-pulls");
+    click(&shell, cx, "project-items-state-closed");
+    until(&shell, cx, "the lists", |cx| {
+        present(cx, "project-items-author")
+    });
+    settle(cx);
+    assert!(!present(cx, "project-items-merged"));
 }

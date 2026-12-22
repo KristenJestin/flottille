@@ -2640,6 +2640,8 @@ struct ListFilter {
     author: Option<String>,
     /// Merged from the first on and before the second, in milliseconds.
     merged: Option<(u64, u64)>,
+    /// Those days as they are said, the ones left out included.
+    days: Option<String>,
 }
 
 /// `forge list`: the pull requests of the place's repositories, by state and source branch, as
@@ -2681,9 +2683,13 @@ async fn forge_list(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome
         format!("{state} ")
     };
     let mut text = match branch {
-        Some(branch) => format!("The {kind}pull requests of {branch}:\n"),
-        None => format!("The {kind}pull requests:\n"),
+        Some(branch) => format!("The {kind}pull requests of {branch}"),
+        None => format!("The {kind}pull requests"),
     };
+    if let Some(days) = &filter.days {
+        text.push_str(&format!(" {days}, both days included"));
+    }
+    text.push_str(":\n");
     let mut contexts = bitbucket::Contexts::default();
     let cursors = daemon
         .read(|store| store.cursors(&place.project))
@@ -2708,9 +2714,17 @@ async fn forge_list(daemon: &Daemon, place: &Place, asked: ForgeCall) -> Outcome
                 .map(|(pulls, note)| (pulls.into_iter().rev().map(Listed::from).collect(), note)),
             (Ok(forge @ Forge::GitHub { .. }), None) => match signed_in().await {
                 Err(problem) => Err(problem),
-                Ok(()) => gh_list(&forge, state, branch)
-                    .await
-                    .map(|pulls| (pulls, None)),
+                Ok(()) => gh_list(&forge, state, branch).await.map(|pulls| {
+                    // `gh` keeps by no author here: those it lists are looked through.
+                    let cut = filter.author.is_some() && pulls.len().to_string() == LISTED;
+                    let note = cut.then(|| {
+                        format!(
+                            "Only the newest {LISTED} pull requests were looked through; \
+                                 older ones, if any, are not listed."
+                        )
+                    });
+                    (pulls, note)
+                }),
             },
             (Ok(forge @ Forge::Bitbucket { .. }), None) => match contexts.of(&forge).await {
                 Err(problem) => Err(problem),
@@ -2763,11 +2777,18 @@ impl ListFilter {
             .as_deref()
             .map(crate::people::fold)
             .filter(|author| !author.is_empty());
-        let merged = match (&asked.since, &asked.until) {
-            (None, None) => None,
-            (since, until) => Some(crate::done::days(since.as_deref(), until.as_deref())?),
+        let (merged, days) = match (&asked.since, &asked.until) {
+            (None, None) => (None, None),
+            (since, until) => {
+                let (merged, days) = crate::done::days(since.as_deref(), until.as_deref())?;
+                (Some(merged), Some(days))
+            }
         };
-        Ok(ListFilter { author, merged })
+        Ok(ListFilter {
+            author,
+            merged,
+            days,
+        })
     }
 
     fn keeps(&self, author: Option<&str>) -> bool {

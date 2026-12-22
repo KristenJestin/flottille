@@ -294,16 +294,23 @@ async fn history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
 
 /// Who closed the issue `number` at `at` (milliseconds), by the login its history says: the actor
 /// of its last `closed` event no later than that, to the minute; none when it names no one.
+/// Asked once for the daemon's life: who closed it then never changes.
 pub(crate) async fn closer(forge: &Forge, number: &str, at: u64) -> Result<Option<String>, String> {
-    Ok(history(forge, number)
-        .await?
-        .iter()
-        .rev()
-        .find(|event| {
-            event["event"] == "closed" && time_of(event).is_some_and(|said| said <= at + 60_000)
+    static CLOSED: crate::done::Memo<Option<String>> = crate::done::Memo::new();
+    CLOSED
+        .of(&format!("{}\t{number}\t{at}", forge.slug()), async {
+            Ok(history(forge, number)
+                .await?
+                .iter()
+                .rev()
+                .find(|event| {
+                    event["event"] == "closed"
+                        && time_of(event).is_some_and(|said| said <= at + 60_000)
+                })
+                .and_then(login_of)
+                .map(forge::masked))
         })
-        .and_then(login_of)
-        .map(forge::masked))
+        .await
 }
 
 /// The login of the actor of an event of the history.

@@ -17,12 +17,16 @@ use crate::forge::masked;
 
 /// How much of a report or of a decision a line says.
 const DETAIL_CHARS: usize = 300;
+/// How the id of a line Flottille saw starts: it stands in for its tracker, and goes once the
+/// tracker is read.
+pub(super) const SEEN: &str = "seen:";
 /// How many events one read of the store takes.
 const EVENTS: usize = 500;
 
-/// The first words of a text, as one line.
+/// The first words of a text, as one line: the words of its Markdown, without its marks.
 fn opening(text: &str) -> Option<String> {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = flottille_core::notification::plain(&flottille_core::notification::preview(text));
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut said: String = line.chars().take(DETAIL_CHARS).collect();
     if said.len() < line.len() {
         said.push('…');
@@ -157,9 +161,15 @@ fn tasks(
     read: &mut Read,
 ) -> flottille_core::Result<()> {
     let asked = match bots {
-        Bots::One(bot) => vec![bot.clone()],
+        Bots::No => return Ok(()),
+        Bots::One { bot, .. } => vec![bot.clone()],
         Bots::Any { .. } => store.bots()?,
     };
+    // One bot's own are all told, whatever their project, unless one project is asked.
+    let every = matches!(
+        bots,
+        Bots::Any { all: true } | Bots::One { named: false, .. }
+    );
     let mut unplaced = 0;
     for bot in asked {
         let done = store
@@ -169,7 +179,7 @@ fn tasks(
         for task in done {
             let of = projects_of(store, &task, &bot.scope, elsewhere)?;
             let project = of.iter().find(|name| projects.contains(name.as_str()));
-            if let (None, Bots::Any { all: false }) = (project, bots) {
+            if project.is_none() && !every {
                 unplaced += usize::from(of.is_empty());
                 continue;
             }
@@ -256,12 +266,13 @@ fn decisions(
         });
     }
     let own = match bots {
-        Bots::One(bot) => vec![bot.id.clone()],
+        // A decision of its own is of no project.
+        Bots::One { bot, named: false } => vec![bot.id.clone()],
         Bots::Any { all: true } => {
             filters.push(filter("global"));
             store.bots()?.into_iter().map(|bot| bot.id).collect()
         }
-        Bots::Any { all: false } => Vec::new(),
+        Bots::Any { all: false } | Bots::One { named: true, .. } | Bots::No => Vec::new(),
     };
     filters.extend(own.into_iter().map(|bot| Filter {
         bot: Some(bot),
@@ -309,20 +320,23 @@ fn decision(entry: Entry, machine: &str) -> Line {
     }
 }
 
-/// The moves of the project's tickets Flottille saw as they came, dated when it saw them:
-/// what a tracker does not list. With `closed`, their closings too.
+/// The moves and the closings of the projects' tickets Flottille saw as they came, dated when it saw
+/// them, by project: what a tracker does not list. Read once for them all.
 pub(super) fn seen_moves(
     daemon: &Daemon,
-    project: &str,
+    projects: &BTreeSet<String>,
     bounds: (u64, u64),
-    closed: bool,
-) -> flottille_core::Result<Vec<Line>> {
-    let mut lines = Vec::new();
+) -> flottille_core::Result<HashMap<String, Vec<Line>>> {
+    let mut lines: HashMap<String, Vec<Line>> = HashMap::new();
     daemon.read(|store| {
         events(store, &["item.changed", "item.closed"], bounds, |event| {
             let data = &event.data;
-            if data["project"] == project && data["kind"] == "ticket" {
-                lines.extend(seen_move(&event, closed));
+            if let Some(project) = data["project"].as_str()
+                && data["kind"] == "ticket"
+                && projects.contains(project)
+                && let Some(line) = seen_move(&event)
+            {
+                lines.entry(project.to_owned()).or_default().push(line);
             }
         })
     })?;
@@ -330,7 +344,7 @@ pub(super) fn seen_moves(
 }
 
 /// The move an event of a ticket says, if it says one.
-fn seen_move(event: &Event, closed: bool) -> Option<Line> {
+fn seen_move(event: &Event) -> Option<Line> {
     let data = &event.data;
     let (kind, detail, actor) = if event.name == "item.closed" {
         (Kind::TicketClosed, None, &data["actor"])
@@ -347,9 +361,6 @@ fn seen_move(event: &Event, closed: bool) -> Option<Line> {
         let said = format!("{} → {}", text("from"), text("to"));
         (Kind::TicketMoved, Some(said), &change["actor"])
     };
-    if kind == Kind::TicketClosed && !closed {
-        return None;
-    }
     let key = data["key"].as_str()?;
     let ticket = match key.bytes().all(|b| b.is_ascii_digit()) {
         true => format!("#{key}"),
@@ -358,8 +369,7 @@ fn seen_move(event: &Event, closed: bool) -> Option<Line> {
     Some(Line {
         // Two machines see it a few minutes apart: the same change of the same day is one.
         id: format!(
-            "seen:{}:{ticket}:{}:{}",
-            data["project"].as_str().unwrap_or_default(),
+            "{SEEN}{ticket}:{}:{}",
             detail.as_deref().unwrap_or("closed"),
             event.at / (24 * 3_600_000)
         ),
@@ -423,23 +433,30 @@ mod tests {
             json!({"project": "app", "source": "jira", "key": "ABC-1", "state": "open",
                 "title": "Login", "changes": {"status": {"from": "To Do", "to": "In Review"}}}),
         );
-        let line = seen_move(&moved, false).unwrap();
+        let line = seen_move(&moved).unwrap();
         assert_eq!(line.detail.as_deref(), Some("To Do → In Review"));
         assert_eq!(line.ticket.as_deref(), Some("ABC-1"));
         assert!(line.who.is_none(), "Jira's rounds name no one");
 
         let mut with_closing = moved.clone();
         with_closing.data["state"] = json!("closed");
-        assert!(seen_move(&with_closing, true).is_none());
+        assert!(seen_move(&with_closing).is_none());
         let closed = event(
             "item.closed",
             json!({"project": "app", "source": "github", "key": "7", "state": "closed",
                 "actor": {"name": "maya", "bot": false, "you": false}}),
         );
-        assert!(seen_move(&closed, false).is_none());
-        let line = seen_move(&closed, true).unwrap();
+        let line = seen_move(&closed).unwrap();
         assert_eq!(line.ticket.as_deref(), Some("#7"));
         assert_eq!(line.who.unwrap().logins, ["maya"]);
+    }
+
+    #[test]
+    fn a_report_is_quoted_in_plain_words() {
+        assert_eq!(
+            opening("## Done\n\n- **The export** is in `main`\n").as_deref(),
+            Some("Done The export is in main")
+        );
     }
 
     #[test]
