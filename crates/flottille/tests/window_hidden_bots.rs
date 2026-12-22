@@ -599,3 +599,296 @@ fn hiding_or_showing_another_bot_leaves_a_hidden_bot_s_open_page_where_it_is(
     settle(&shell, cx);
     assert_eq!(selected(&shell, cx), Some(Selection::Bot(ada)));
 }
+
+// Review 1 of #2165: one test a point.
+
+/// The bots Settings, General, Hidden lists: each id with the name its row says.
+fn hidden_listed(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .settings_page()
+            .map(|page| page.read(cx).hidden().read(cx).bots().to_vec())
+            .unwrap_or_default()
+    })
+}
+
+#[gpui_kit::test]
+fn settings_names_a_hidden_bot_after_a_restart_and_follows_its_rename(cx: &mut TestAppContext) {
+    let user = user();
+    let ada = made(&user, "Ada", false);
+    // Hidden before the window opens: what it keeps comes before the bots are read.
+    user.call("bot.hide", json!({"bot": ada})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bots read", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().bot(&ada).is_some())
+    });
+    general_settings(&shell, cx);
+    until(&shell, cx, "its name, not its id", |cx| {
+        hidden_listed(&shell, cx) == [(ada.clone(), "Ada".to_owned())]
+    });
+
+    user.call("bot.set", json!({"bot": ada, "name": "Ava"}))
+        .unwrap();
+    until(&shell, cx, "its new name", |cx| {
+        hidden_listed(&shell, cx) == [(ada.clone(), "Ava".to_owned())]
+    });
+}
+
+#[gpui_kit::test]
+fn removing_a_bot_never_opens_a_hidden_bot_s_page(cx: &mut TestAppContext) {
+    let user = user();
+    let ada = made(&user, "Ada", true);
+    let bea = made(&user, "Bea", false);
+    user.call("bot.hide", json!({"bot": bea})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "Ada's page", |cx| {
+        selected(&shell, cx) == Some(Selection::Bot(ada.clone())) && present(cx, "bot-header")
+    });
+    settle(&shell, cx);
+
+    let bot = shell.read_with(cx, |s, _| s.snapshot().bot(&ada).cloned().unwrap());
+    shell.update_in(cx, |s, _, cx| s.remove_bot(&bot, cx));
+    until(&shell, cx, "a page after the removal", |cx| {
+        selected(&shell, cx) != Some(Selection::Bot(ada.clone()))
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::Project("app".to_owned())),
+        "the first project's, never the hidden Bea's"
+    );
+}
+
+#[gpui_kit::test]
+fn the_row_s_machine_mark_is_a_project_s_whole_mark(cx: &mut TestAppContext) {
+    let (_hub, pc, _server, _bea, ada) = two_machines();
+    let (shell, cx) = window(&pc.user, cx);
+    until(&shell, cx, "both marks", |cx| {
+        present(cx, bot_machine_mark_id(&ada))
+            && present(
+                cx,
+                flottille_window::tree::project_mark_id("site", "server"),
+            )
+    });
+    settle(&shell, cx);
+    let size = |cx: &mut VisualTestContext, id: String| {
+        cx.update(|window, _| {
+            let found = window
+                .try_find(id.clone())
+                .unwrap_or_else(|| panic!("{id}"));
+            let size = found.bounds().size;
+            (f32::from(size.width), f32::from(size.height))
+        })
+    };
+    // The same mark at the same size, its badge whole: at rest nothing cuts it.
+    let bot = format!("bot-machine-icon-{ada}");
+    let project = "project-mark-site-server".to_owned();
+    assert_eq!(size(cx, bot.clone()), size(cx, project.clone()));
+    assert_eq!(
+        size(cx, format!("{bot}-badge")),
+        size(cx, format!("{project}-badge"))
+    );
+}
+
+#[gpui_kit::test]
+fn a_hidden_bot_s_menu_offers_show_on_this_machine(cx: &mut TestAppContext) {
+    let user = user();
+    let ada = made(&user, "Ada", false);
+    user.call("bot.hide", json!({"bot": ada})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot read", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().bot(&ada).is_some())
+    });
+    shell.update_in(cx, |s, window, cx| s.open_bot(&ada, window, cx));
+    until(&shell, cx, "its page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+
+    click(&shell, cx, bot_menu_id());
+    assert_eq!(
+        label(cx, "bot-menu-hide-label").as_deref(),
+        Some("Show on this machine")
+    );
+    click(&shell, cx, bot_hide_entry_id());
+    until(&shell, cx, "its row back", |cx| {
+        present(cx, bot_row_id(&ada))
+    });
+    until(&shell, cx, "the daemon shows it", |_| {
+        hidden(&user).is_empty()
+    });
+    assert_eq!(selected(&shell, cx), Some(Selection::Bot(ada)));
+    click(&shell, cx, bot_menu_id());
+    assert_eq!(
+        label(cx, "bot-menu-hide-label").as_deref(),
+        Some("Hide on this machine")
+    );
+}
+
+#[gpui_kit::test]
+fn the_page_header_s_mark_follows_its_machine_going_off_and_back(cx: &mut TestAppContext) {
+    let (_hub, pc, server, _bea, ada) = two_machines();
+    let (shell, cx) = window(&pc.user, cx);
+    until(&shell, cx, "the server's bot", |cx| {
+        present(cx, bot_row_id(&ada))
+    });
+    shell.update_in(cx, |s, window, cx| s.open_bot(&ada, window, cx));
+    until(&shell, cx, "its mark, online", |cx| {
+        label(cx, bot_page_machine_id(&ada)).as_deref() == Some("server · online")
+    });
+
+    let stopped = server.user.run(&["daemon", "stop"]);
+    assert!(stopped.status.success(), "{}", server.log());
+    pc.wait_for("server", "offline");
+    until(&shell, cx, "the header's mark says it is off", |cx| {
+        label(cx, bot_page_machine_id(&ada))
+            .is_some_and(|said| said.starts_with("server · offline"))
+            && label(cx, bot_machine_mark_id(&ada))
+                .is_some_and(|said| said.starts_with("server · offline"))
+    });
+    assert!(
+        !present(cx, flottille_window::bots::bot_state_id(&ada)),
+        "no words: the mark says it"
+    );
+
+    server.user.status();
+    pc.wait_for("server", "online");
+    until(&shell, cx, "back online", |cx| {
+        label(cx, bot_page_machine_id(&ada)).as_deref() == Some("server · online")
+    });
+}
+
+#[gpui_kit::test]
+fn removing_a_hidden_bot_takes_it_out_of_the_hidden_list(cx: &mut TestAppContext) {
+    let user = user();
+    let ada = made(&user, "Ada", false);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| present(cx, bot_row_id(&ada)));
+    shell.update_in(cx, |s, window, cx| s.hide_bot(&ada, window, cx));
+    until(&shell, cx, "the daemon hides it", |_| {
+        hidden(&user) == [ada.clone()]
+    });
+
+    let bot = shell.read_with(cx, |s, _| s.snapshot().bot(&ada).cloned().unwrap());
+    shell.update_in(cx, |s, _, cx| s.remove_bot(&bot, cx));
+    until(&shell, cx, "the daemon forgot it", |_| {
+        hidden(&user).is_empty()
+    });
+    until(&shell, cx, "the window too", |cx| {
+        shell.read_with(cx, |s, _| s.hidden_bots().is_empty())
+    });
+}
+
+#[gpui_kit::test]
+fn a_hidden_bot_s_question_is_said_in_the_bell(cx: &mut TestAppContext) {
+    let user = user();
+    let ada = made(&user, "Ada", false);
+    user.call("bot.hide", json!({"bot": ada})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the project's row", |cx| {
+        present(cx, project_id("app"))
+    });
+    user.call("bot.send", json!({"bot": ada, "message": "ship it"}))
+        .unwrap();
+    until(&shell, cx, "the bell says its question", |cx| {
+        crate::window_notifications::bell_said(&shell, cx)
+            .iter()
+            .any(|(group, title, why)| {
+                [group, title, why]
+                    .iter()
+                    .any(|said| said.contains("Ada") || said.contains("Merge the export"))
+            })
+    });
+}
+
+#[gpui_kit::test]
+fn a_hide_the_daemon_refuses_brings_the_bot_s_row_back(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let user = user();
+    let ada = made(&user, "Ada", false);
+    let (down, real) = (Arc::new(AtomicBool::new(false)), user.connector());
+    let connect: flottille_window::link::Connect = {
+        let down = down.clone();
+        Arc::new(move || match down.load(Ordering::SeqCst) {
+            true => Err(std::io::Error::other("the daemon is not answering")),
+            false => real(),
+        })
+    };
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let device = Some(Device::in_folder(user.path("state/flottille/remote")));
+    let (shell, cx) =
+        cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
+    cx.simulate_resize(size(px(1280.), px(900.)));
+    until(&shell, cx, "its row", |cx| present(cx, bot_row_id(&ada)));
+    settle(&shell, cx);
+    let full = height(cx, item(&ada));
+
+    down.store(true, Ordering::SeqCst);
+    shell.update_in(cx, |s, window, cx| s.hide_bot(&ada, window, cx));
+    until(&shell, cx, "the refusal said", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.toasts()
+                .read(cx)
+                .toasts()
+                .any(|toast| toast.title() == "Not hidden")
+        })
+    });
+    down.store(false, Ordering::SeqCst);
+    settle(&shell, cx);
+    assert_eq!(height(cx, item(&ada)), full, "its row is back as it was");
+    assert!(shell.read_with(cx, |s, _| !s.is_bot_hidden(&ada)));
+    assert!(hidden(&user).is_empty());
+}
+
+#[gpui_kit::test]
+fn show_unfolds_the_bot_s_row_in_the_sidebar(cx: &mut TestAppContext) {
+    let user = user();
+    let ada = made(&user, "Ada", false);
+    user.call("bot.hide", json!({"bot": ada})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot read", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().bot(&ada).is_some())
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, bot_row_id(&ada)));
+
+    shell.update_in(cx, |s, window, cx| s.show_bot(&ada, window, cx));
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        step(&shell, cx);
+        seen.push(height(cx, item(&ada)));
+    }
+    let full = *seen.last().unwrap();
+    assert!(full > 0., "it ends drawn: {seen:?}");
+    assert!(
+        seen.iter().any(|h| *h > 0. && *h < full),
+        "it unfolds through its height: {seen:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn every_bot_hidden_says_so_in_one_faint_line(cx: &mut TestAppContext) {
+    let user = user();
+    let ada = made(&user, "Ada", false);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| present(cx, bot_row_id(&ada)));
+    settle(&shell, cx);
+    assert!(!present(cx, flottille_window::bots::all_hidden_id()));
+
+    shell.update_in(cx, |s, window, cx| s.hide_bot(&ada, window, cx));
+    until(&shell, cx, "the line", |cx| {
+        label(cx, flottille_window::bots::all_hidden_id()).as_deref()
+            == Some("Every bot is hidden on this machine")
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, "bots-none"), "and nothing else");
+    assert!(!present(cx, bot_row_id(&ada)));
+
+    shell.update_in(cx, |s, window, cx| s.show_bot(&ada, window, cx));
+    until(&shell, cx, "the line folds away", |cx| {
+        !present(cx, flottille_window::bots::all_hidden_id())
+    });
+}

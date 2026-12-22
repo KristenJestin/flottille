@@ -147,3 +147,45 @@ fn the_daemon_keeps_the_hidden_bots_in_the_windows_state_apart_from_the_projects
     let shown = user.call("bot.unhide", json!({"bot": ada})).unwrap();
     assert_eq!(shown, json!({"hidden": []}));
 }
+
+#[test]
+fn bot_hide_takes_a_name_in_any_case_as_the_other_bot_commands() {
+    let user = User::with_fake_agent();
+    let ada = bot(&user, "Ada");
+    let hidden = user.run(&["bot", "hide", "ada"]);
+    assert!(hidden.status.success(), "{}", stderr(&hidden));
+    assert_eq!(hidden_json(&user), std::slice::from_ref(&ada));
+    let shown = user.run(&["bot", "unhide", "ADA"]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    assert!(hidden_json(&user).is_empty());
+}
+
+#[test]
+fn two_bots_of_one_name_are_refused_with_their_ids_and_unhide_takes_the_hidden_one() {
+    let user = User::with_fake_agent();
+    let first = bot(&user, "Ada");
+    let second = bot(&user, "Ada");
+    let refused = user.run(&["bot", "hide", "Ada"]);
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(
+        said.contains("2 bots are named Ada") && said.contains(&first) && said.contains(&second),
+        "{said}"
+    );
+    assert!(hidden_json(&user).is_empty());
+
+    // By its id, then shown again by its name: the hidden one of the two is meant.
+    assert!(user.run(&["bot", "hide", &second]).status.success());
+    let shown = user.run(&["bot", "unhide", "Ada"]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    assert!(hidden_json(&user).is_empty());
+}
+
+#[test]
+fn removing_a_bot_forgets_that_this_machine_hid_it() {
+    let user = User::with_fake_agent();
+    let ada = bot(&user, "Ada");
+    user.call("bot.hide", json!({"bot": ada})).unwrap();
+    user.call("bot.remove", json!({"bot": ada})).unwrap();
+    assert!(hidden_json(&user).is_empty());
+}

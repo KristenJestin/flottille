@@ -502,15 +502,22 @@ fn what_is_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_once_
         label(cx, "bot-off").as_deref(),
         Some("Ada runs on server, which is off: what you write waits for it there.")
     );
-    // Its header names the machine once; its row says it by the dashed ring alone (#2112).
+    // Its header says it by its machine's mark alone, the words in its tooltip (#2101); its row
+    // by the dashed ring alone (#2112).
     assert_eq!(
-        state_in(cx, "bot-header", &state).as_deref(),
-        Some("server is off")
+        state_in(cx, "bot-header", &state),
+        None,
+        "no word in its header"
     );
-    assert_eq!(
-        cx.update(|window, _| window.find_all_by_label("server is off").len()),
-        1,
-        "said once"
+    let mark = flottille_window::bots::bot_page_machine_id(&id);
+    until(
+        &shell,
+        cx,
+        "the header's mark says the machine is off",
+        |cx| {
+            state_in(cx, "bot-header", &mark)
+                .is_some_and(|said| said.starts_with("server · offline"))
+        },
     );
     assert_eq!(
         state_in(cx, "bots-section", &state),

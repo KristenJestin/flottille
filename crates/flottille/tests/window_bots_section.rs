@@ -729,7 +729,7 @@ fn the_rows_off_ring_comes_and_goes_with_its_machine(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_bot_whose_machine_is_off_names_it_once_in_its_header(cx: &mut TestAppContext) {
+fn a_bot_whose_machine_is_off_says_it_once_by_its_header_s_mark(cx: &mut TestAppContext) {
     use crate::remote::{Machine, pc_and_server_on};
     let (_hub, pc, server) = pc_and_server_on(
         Machine::of(User::with_fake_agent()),
@@ -761,12 +761,19 @@ fn a_bot_whose_machine_is_off_names_it_once_in_its_header(cx: &mut TestAppContex
     let stopped = server.user.run(&["daemon", "stop"]);
     assert!(stopped.status.success(), "{}", server.log());
     pc.wait_for("server", "offline");
-    until(&shell, cx, "the header names the machine", |cx| {
-        label_in(cx, "bot-header", state.clone()).as_deref() == Some("server is off")
-    });
+    // The mark's badge says it, its words in its tooltip (#2101): no words in the header.
+    let mark = flottille_window::bots::bot_page_machine_id(&id);
+    until(
+        &shell,
+        cx,
+        "the header's mark says the machine is off",
+        |cx| {
+            label_in(cx, "bot-header", mark.clone())
+                .is_some_and(|said| said.starts_with("server · offline"))
+        },
+    );
     settle(&shell, cx);
-    let said = cx.update(|window, _| window.find_all_by_label("server is off").len());
-    assert_eq!(said, 1, "said once");
+    assert_eq!(label_in(cx, "bot-header", state.clone()), None, "no word");
     assert_eq!(
         label_in(cx, "bots-section", state.clone()),
         None,
