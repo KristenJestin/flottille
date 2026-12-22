@@ -716,3 +716,51 @@ fn codexs_usage_windows_are_shown_as_claudes(cx: &mut TestAppContext) {
     assert!(present(cx, "provider-state-claude"));
     assert!(!present(cx, "provider-limits-claude"));
 }
+
+/// A user on the fake `claude`, whose account's windows are used at `five_hour` and `weekly` (a
+/// share of one) once a session said hello.
+fn claude_runner(five_hour: f64, weekly: f64) -> User {
+    let user = User::with_fake_claude().with_env("FLOTTILLE_TEST_OFFER_MS", "300");
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let window = |used: f64, ahead: u64| json!({"utilization": used, "resetsAt": now + ahead, "status": "allowed"});
+    user.claude_script(json!({"turns": [{"when": "hello", "do": [
+        {"rate_limit": {"status": "allowed", "unifiedWindows": {
+            "five_hour": window(five_hour, 3600), "seven_day": window(weekly, 5 * 86_400)}}},
+        {"say": "Hello"}]}]}));
+    user
+}
+
+#[gpui_kit::test]
+fn claudes_usage_windows_are_shown_as_codexs(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(claude_runner(0.67, 0.11)),
+        claude_runner(0.23, 0.04),
+    );
+    for machine in [&pc, &server] {
+        project(&machine.user, "app");
+        machine
+            .user
+            .call("agent.run", json!({"project": "app", "message": "hello"}))
+            .unwrap();
+    }
+    let (shell, cx) = window(&pc, cx);
+    settings(&shell, "agents", cx);
+    let says = |five_hour: u64, weekly: u64| {
+        move |cx: &mut VisualTestContext| {
+            label(cx, "provider-limits-claude").is_some_and(|said| {
+                said.starts_with(&format!("5-hour limit: {five_hour}% used, resets "))
+                    && said.contains(&format!(" · Weekly limit: {weekly}% used, resets on "))
+            })
+        }
+    };
+
+    until(&shell, cx, "pc's limits are shown", says(67, 11));
+
+    // On another machine, its own, on the same row.
+    choose(&shell, "server", cx);
+    until(&shell, cx, "the server's limits are shown", says(23, 4));
+}
