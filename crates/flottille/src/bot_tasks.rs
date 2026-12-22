@@ -273,6 +273,11 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     {
         return refused;
     }
+    if task.state.is_open()
+        && let Some(refused) = held_elsewhere(daemon, &task)
+    {
+        return refused;
+    }
     if task.state == TaskState::Done && task.proof.is_none() {
         return Outcome::Invalid(NO_PROOF.into());
     }

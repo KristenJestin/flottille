@@ -107,17 +107,47 @@ pub fn named(agent: &Agent) -> String {
     }
 }
 
-/// How a session hears of an agent that writes to it or started it: a bot by its name, which the
-/// window shows as the sender (`"Ada" (agent 3d6a4748503a)`), any other agent as [`named`].
+/// How a session hears of an agent that writes to it or started it: a bot by its name alone, as
+/// one names a colleague (`Ada`), never by an id (#2113); any other agent as [`named`].
 pub fn sender_named(daemon: &Daemon, agent: &Agent) -> String {
-    if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
-        return format!("\"{}\" (agent {})", bot.name, agent.id);
+    crate::bot_sessions::bot_named(daemon, &agent.id).unwrap_or_else(|| named(agent))
+}
+
+pub use flottille_protocol::words::SESSION_WROTE;
+
+/// How a session hears of a session that writes to it: as a session, so that it never takes it
+/// for the user or for a bot (`the session "Login" (agent …)`, `the session (agent …)`).
+fn session_named(agent: &Agent) -> String {
+    let named = named(agent);
+    match named.starts_with('"') {
+        true => format!("the session {named}"),
+        false => format!("the session ({named})"),
     }
-    if let Some((name, machine)) = crate::link::bot_stood_in(daemon, &agent.id) {
-        let (id, _) = agent.id.split_once('@').unwrap_or((&agent.id, ""));
-        return format!("\"{name}\" (agent {id} of {machine})");
+}
+
+/// Whether the bot `writer` leads `session`: the session works for it, and its `ask` and `report`
+/// reach it.
+fn leads_as_bot(session: &Agent, writer: &str) -> bool {
+    session.led && session.launched_by.as_deref() == Some(writer)
+}
+
+/// The line a session that does not work for the bot `name` (`writer`) gets under the bot's first
+/// message to it: who the bot is, so that it says "Ada sent me…", not "the session Ada", and how
+/// an answer reaches a bot that is not written to and that this session does not wake. Told once:
+/// a session an earlier message already told, whatever its sender's id then, is not told again.
+fn who_the_bot_is(daemon: &Daemon, session: &Agent, writer: &str, name: &str) -> String {
+    if leads_as_bot(session, writer) {
+        return String::new();
     }
-    named(agent)
+    // The line whole, at the end of a message: "Release Bot" told is not "Bot" told.
+    let line = format!("\n\n{}", flottille_protocol::words::who_the_bot_is(name));
+    let told = daemon
+        .read(|store| store.last_deliveries_of(&session.id, "session", 10_000))
+        .is_ok_and(|written| written.iter().any(|d| d.body.ends_with(&line)));
+    match told {
+        true => String::new(),
+        false => line,
+    }
 }
 
 /// One of the caller's children, or the refusal.
@@ -972,17 +1002,14 @@ pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
         }
         // Led from there, it is told where its questions go as a session led here is; the off case
         // stays inside that paragraph, which the window cuts whole.
-        // A bot of there is named as that machine lists it.
+        // A bot of there is named as that machine lists it, by its name alone as one here is.
         let bot = agent
             .launched_by
             .as_deref()
             .and_then(|pilot| crate::link::bot_stood_in(daemon, pilot))
             .map(|(name, _)| name);
         let (who, leads) = match &bot {
-            Some(name) => (
-                format!("\"{name}\" (agent {caller} of {machine})"),
-                format!("the bot {name}"),
-            ),
+            Some(name) => (name.clone(), format!("the bot {name}")),
             None => (
                 format!("agent {caller} of {machine}"),
                 format!("agent {caller} of {machine}"),
@@ -1328,9 +1355,6 @@ pub fn grant_leave(daemon: &Daemon, writer: &str, session: &str, request: u64) {
     }
 }
 
-/// What follows the sender's name on the first line of a message `session_send` delivers.
-pub const SESSION_WROTE: &str = " wrote to this session:";
-
 /// `session_send`: a message to another session of the caller's project, once the gate let it
 /// through (`Relation`), delivered as `session` under a line naming the sender: an agent's words, never the user's.
 /// The delivery's id names the sender, for the judge (`judge::session_messages`).
@@ -1368,25 +1392,39 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
              again."
         )));
     }
+    let (from, who) = match crate::bot_sessions::bot_named(daemon, &caller.id) {
+        Some(name) => {
+            let who = who_the_bot_is(daemon, &session, &caller.id, &name);
+            (name, who)
+        }
+        None => (session_named(caller), String::new()),
+    };
     let id = flottille_core::agent::new_id().map_err(failed)?;
     deliveries::deliver(
         daemon,
         &session.id,
         "session",
         Some(format!("session-{}-{id}", caller.id)),
-        &format!(
-            "{}{SESSION_WROTE}\n\n{}",
-            sender_named(daemon, caller),
-            asked.text
-        ),
+        &format!("{from}{SESSION_WROTE}\n\n{}{who}", asked.text),
         approval::URGENT,
     );
     if let Some((starter, followed)) = following {
         crate::subscriptions::exchanged(daemon, starter, followed);
     }
+    // A session does not write to a bot: what it answers comes by the bot's own ways.
+    let answer = match crate::bots::acts_as_bot(daemon, &caller.id) {
+        false => "An answer comes as a [flottille:session] message.",
+        true if leads_as_bot(&session, &caller.id) => {
+            "It does not write back to a bot: what it needs reaches you as its ask, and its work \
+             as its report, each waking you."
+        }
+        true => {
+            "It does not write back to a bot, and this session does not wake you: read its \
+             answer with session_read."
+        }
+    };
     Ok(Outcome::Done(format!(
-        "Sent to {}: it reaches it on its next tool result, or as a new turn. An answer comes \
-         as a [flottille:session] message.",
+        "Sent to {}: it reaches it on its next tool result, or as a new turn. {answer}",
         named(&session)
     )))
 }
