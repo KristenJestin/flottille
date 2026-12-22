@@ -7,7 +7,7 @@
 //! have made is read by a process of its own, shut in (`web::confined`).
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -68,13 +68,13 @@ pub fn keep(paths: &Paths, agent: &str, files: &[FileUpload]) -> Result<Vec<Writ
         let name = attached::file_name(&stamp, at + 1, &named);
         let path = folder.join(&name);
         let extension = attached::extension(&named).unwrap_or_default();
-        let mut pages = None;
+        let (mut pages, mut blank) = (None, 0);
         let (bytes, text, extracted) = match readable(&extension, bytes) {
             Ok(text) => (secrets.mask(&text).into_bytes(), Text::Itself, None),
             Err(bytes) => {
                 let left = deadline.saturating_duration_since(Instant::now());
                 let read = extract(&extension, &bytes, left);
-                pages = read.pages;
+                (pages, blank) = (read.pages, read.blank);
                 match read.text {
                     Some(text) => (bytes, Text::Extracted, Some(secrets.mask(&text))),
                     None => {
@@ -91,6 +91,7 @@ pub fn keep(paths: &Paths, agent: &str, files: &[FileUpload]) -> Result<Vec<Writ
         let placed = Placed {
             bytes: bytes.len(),
             pages,
+            blank,
             path: path.to_string_lossy().into_owned(),
             text,
         };
@@ -233,6 +234,8 @@ pub struct Read {
     text: Option<String>,
     /// The pages of a PDF.
     pages: Option<usize>,
+    /// Those of its pages that hold no text, when others do.
+    blank: usize,
     /// A password keeps it shut.
     locked: bool,
 }
@@ -272,10 +275,12 @@ pub fn read(extension: &str, bytes: Vec<u8>) -> Read {
     read
 }
 
-/// At most [`TEXT_BYTES`] of `text`, saying when the rest is left out.
+/// At most [`TEXT_BYTES`] of `text`, saying when the rest is left out. It ends between two words:
+/// it is masked once cut, and half a secret would not be known for one.
 fn cut(mut text: String) -> String {
     if text.len() > TEXT_BYTES {
         text.truncate(text.floor_char_boundary(TEXT_BYTES));
+        text.truncate(text.rfind(char::is_whitespace).unwrap_or(0));
         text.push_str("\n[the rest of the text is left out]\n");
     }
     text
@@ -297,22 +302,32 @@ fn read_pdf(bytes: Vec<u8>) -> Read {
             ..Read::default()
         };
     };
-    let mut text = String::new();
+    let (mut text, mut blank, mut read) = (String::new(), 0, 0);
     for page in 0..pages {
         if text.len() > TEXT_BYTES {
             break;
         }
-        // A page that cannot be read leaves the others.
-        let page = document.extract_text(page).unwrap_or_default();
+        // A page that cannot be read, or holds none, leaves the others and is said in its place:
+        // what follows is not taken for the whole.
+        let said = document.extract_text(page).unwrap_or_default();
         if !text.is_empty() {
             text.push_str("\n\n");
         }
-        text.push_str(page.trim());
+        read += 1;
+        match said.trim() {
+            "" => {
+                blank += 1;
+                text.push_str(&format!("[page {} has no text]", page + 1));
+            }
+            said => text.push_str(said),
+        }
     }
+    let nothing = blank == read;
     Read {
-        locked: document.is_encrypted() && text.trim().is_empty(),
-        text: Some(text),
+        locked: document.is_encrypted() && nothing,
+        text: (!nothing).then_some(text),
         pages: Some(pages),
+        blank: if nothing { 0 } else { blank },
     }
 }
 
@@ -396,7 +411,7 @@ pub struct Shown {
 
 /// The scans an agent was shown, kept beside them.
 #[derive(Default, Deserialize, Serialize)]
-struct Given {
+pub struct Given {
     /// The session of its program the pages and the bytes are counted for.
     session: String,
     pages: usize,
@@ -406,16 +421,17 @@ struct Given {
 }
 
 /// Shows each of `scans` to `agent` whose program's session is `session`, once, while the session
-/// has room for it; the marker of each says what became of it, and why.
+/// has room for it; the marker of each says what became of it, and why. With what the agent was
+/// shown once the turn is taken, to [`record`] then: a turn that fails gives its messages back,
+/// and what it showed with them.
 pub fn shown(
     paths: &Paths,
     agent: &str,
     session: &str,
     takes: bool,
     scans: Vec<Marker>,
-) -> Vec<Shown> {
-    let kept = paths.images(agent).join("shown.json");
-    let mut given: Given = std::fs::read(&kept)
+) -> (Vec<Shown>, Option<Given>) {
+    let mut given: Given = std::fs::read(record_of(paths, agent))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
@@ -470,12 +486,20 @@ pub fn shown(
             data,
         });
     }
-    if result.iter().any(|scan| scan.data.is_some())
-        && let Ok(text) = serde_json::to_vec(&given)
-    {
-        let _ = std::fs::write(&kept, text);
+    let any = result.iter().any(|scan| scan.data.is_some());
+    (result, any.then_some(given))
+}
+
+/// Where the scans an agent was shown are kept.
+fn record_of(paths: &Paths, agent: &str) -> PathBuf {
+    paths.images(agent).join("shown.json")
+}
+
+/// The turn that showed them was taken: `given` is what the agent was shown.
+pub fn record(paths: &Paths, agent: &str, given: &Given) {
+    if let Ok(text) = serde_json::to_vec(given) {
+        let _ = std::fs::write(record_of(paths, agent), text);
     }
-    result
 }
 
 /// `agent.forget_file`: a file taken back with its message, which the user then left out, goes. One
@@ -500,4 +524,22 @@ pub fn forget_one(daemon: &Daemon, agent: &str, name: &str) -> Result<Value, Fai
     let _ = std::fs::remove_file(attached::text_name(&path.to_string_lossy()));
     let _ = std::fs::remove_file(path);
     Ok(json!({"agent": agent, "name": name}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_cut_at_its_most_never_ends_inside_a_word() {
+        // An invented value, shaped as a token, which the cut falls in.
+        let token = format!("ghp_{}", "InventedValue1".repeat(3));
+        let before = "a word ".repeat((TEXT_BYTES - 20) / 7);
+        let text = format!("{before}{token} and the rest");
+        assert!(before.len() < TEXT_BYTES && before.len() + token.len() > TEXT_BYTES);
+        let kept = cut(text);
+        assert!(!kept.contains("ghp_"), "{}", &kept[kept.len() - 80..]);
+        assert!(kept.ends_with("a word\n[the rest of the text is left out]\n"));
+        assert_eq!(cut("short".into()), "short");
+    }
 }

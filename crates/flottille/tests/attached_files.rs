@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::User;
-use common::files::{docx, docx_bomb, locked_pdf, pdf, scan};
+use common::files::{docx, docx_bomb, letter_with_annexes, locked_pdf, pdf, scan};
 use serde_json::{Value, json};
 
 fn base64_of(bytes: &[u8]) -> String {
@@ -136,6 +136,13 @@ fn each_file_says_what_of_it_the_agent_reads() {
     }
 }
 
+/// The turn under way ended: what it held is taken.
+fn taken(user: &User, agent: &str) {
+    eventually("the turn ends", || {
+        user.call("agent.show", json!({"agent": agent})).unwrap()["agent"]["state"] == "idle"
+    });
+}
+
 /// The documents among the blocks of a prompt.
 fn documents(blocks: &[Value]) -> Vec<Vec<u8>> {
     blocks
@@ -229,6 +236,7 @@ fn a_second_scan_over_the_session_s_budget_is_a_file_and_its_marker_says_why() {
     let first = scan(15);
     let blocks = send(&user, &agent, "", json!([file("first.pdf", &first)]));
     assert_eq!(documents(&blocks), [first]);
+    taken(&user, &agent);
 
     let blocks = send(&user, &agent, "", json!([file("second.pdf", &scan(6))]));
     assert!(documents(&blocks).is_empty(), "{blocks:?}");
@@ -240,6 +248,7 @@ fn a_second_scan_over_the_session_s_budget_is_a_file_and_its_marker_says_why() {
         ),
         "{text}"
     );
+    taken(&user, &agent);
     // What still fits is shown, and one marker's change leaves the other in its place.
     let small = scan(5);
     let blocks = send(
@@ -250,6 +259,71 @@ fn a_second_scan_over_the_session_s_budget_is_a_file_and_its_marker_says_why() {
     );
     assert_eq!(documents(&blocks), [small]);
     assert_eq!(blocks.last().unwrap()["text"], " end", "{blocks:?}");
+}
+
+/// A turn that fails gives its message back: the scan it showed goes with the message again, and
+/// counts once.
+#[test]
+fn a_scan_whose_turn_failed_is_shown_when_the_message_goes_again() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"pdf": true, "turns": [
+        {"when": "sum up", "error": "Not logged in · Please run /login", "times": 1}
+    ]}));
+    project(&user);
+    let agent = idle_agent(&user);
+    // Most of the budget: counted at the failed turn too, it would not fit again.
+    let bytes = scan(15);
+    let blocks = send(
+        &user,
+        &agent,
+        "sum up [File 1: signed.pdf]",
+        json!([file("signed.pdf", &bytes)]),
+    );
+    assert_eq!(documents(&blocks), std::slice::from_ref(&bytes));
+    eventually("the turn fails", || {
+        user.call("agent.show", json!({"agent": agent})).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "agent.turn_ended" && e["data"]["stop_reason"] == "failed")
+    });
+
+    let blocks = send(&user, &agent, "signed in, go on", json!([]));
+    assert_eq!(documents(&blocks), [bytes], "it goes with its message");
+    let text = text_of(&blocks);
+    assert!(text.contains("(a scan, its pages follow)"), "{text}");
+    // Taken this time: it counts, once.
+    taken(&user, &agent);
+    let five = scan(5);
+    let blocks = send(&user, &agent, "", json!([file("five.pdf", &five)]));
+    assert_eq!(documents(&blocks), [five]);
+    taken(&user, &agent);
+    let blocks = send(&user, &agent, "", json!([file("one.pdf", &scan(1))]));
+    assert!(documents(&blocks).is_empty(), "the twenty pages are used");
+}
+
+#[test]
+fn a_letter_with_scanned_annexes_says_which_pages_have_no_text() {
+    let (user, agent) = takes_pdf();
+    let blocks = send(
+        &user,
+        &agent,
+        "",
+        json!([file("letter.pdf", &letter_with_annexes("Dear tenant", 3))]),
+    );
+    assert!(documents(&blocks).is_empty(), "it has a text");
+    let text = text_of(&blocks);
+    assert!(
+        text.contains(" bytes · 3 of 5 pages have no text · its text was extracted"),
+        "{text}"
+    );
+    let read = std::fs::read_to_string(path_after(&text, 1, "its text was extracted, read it at "))
+        .unwrap();
+    assert_eq!(
+        read,
+        "Dear tenant\n\n[page 2 has no text]\n\n[page 3 has no text]\n\n\
+         [page 4 has no text]\n\nSigned in June"
+    );
 }
 
 #[test]

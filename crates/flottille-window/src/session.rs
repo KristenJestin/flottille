@@ -14322,10 +14322,6 @@ pub struct Accepted {
     pub waits: Option<String>,
 }
 
-/// How long a file of a message taken back is kept once its chip is removed: the removal may be
-/// undone meanwhile.
-const FILE_KEPT: Duration = Duration::from_secs(30);
-
 /// A message sent from the composer and not recorded yet: shown from the moment it is sent, in
 /// the conversation, or under it where a message waits when a turn ran as it was sent.
 #[derive(Clone, Debug)]
@@ -14489,11 +14485,6 @@ impl Reply {
                 this.attached.chip_changed(event, cx);
                 this.quotes.chip_changed(event, &this.tokens, cx);
                 this.draft_changed(cx);
-                if let TokenEvent::Removed(id) = event
-                    && let Some(id) = crate::tokens::file_of(id)
-                {
-                    this.forget_later(id, cx);
-                }
             }),
             cx.subscribe_in(
                 &field,
@@ -15518,21 +15509,7 @@ impl Reply {
         }
     }
 
-    /// A file kept from a message taken back is deleted once it is left out, after the time an undo
-    /// may take: the one whose chip was `file`, when it still is.
-    fn forget_later(&self, file: u64, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(FILE_KEPT).await;
-            this.update(cx, |this, _| {
-                if let Some(name) = this.attached.forget(file) {
-                    this.forget_file(name);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
+    /// Deletes a file kept from a message taken back, which the message sent now leaves out.
     fn forget_file(&self, name: String) {
         self.asks.send(Command::ForgetFile {
             session: self.session.clone(),
@@ -15558,7 +15535,7 @@ impl Reply {
         if message.is_empty() && self.attached.is_empty() && self.quotes.is_empty() {
             return;
         }
-        for name in self.attached.forget_all() {
+        for name in self.attached.forget() {
             self.forget_file(name);
         }
         let key = self.next_pending;
@@ -15836,9 +15813,7 @@ impl Render for Reply {
             self.chip_commands(true, window, cx);
         }
         let strip = self.attached.strip(window, cx, |this, tile, window, cx| {
-            if let Some(file) = this.attached.detach_tile(tile, window, cx) {
-                this.forget_later(file, cx);
-            }
+            this.attached.detach_tile(tile, window, cx);
             this.draft_changed(cx);
         });
         let slash = self.render_slash(window, cx);

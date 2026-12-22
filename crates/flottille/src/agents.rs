@@ -2096,6 +2096,7 @@ async fn process(
         env,
         started_at: Mutex::new(None),
         checks: Mutex::new(Vec::new()),
+        showing: Mutex::new(None),
     });
     let events = recorder.clone();
     let server = acp::Server {
@@ -2729,6 +2730,8 @@ struct Recorder {
     started_at: Mutex<Option<u64>>,
     /// The checks of the pictures of its messages still running.
     checks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// What the agent was shown of its files once the turn under way is taken.
+    showing: Mutex<Option<attached::Given>>,
 }
 
 /// Events of the session that say nothing of the conversation: they may come between two pieces
@@ -3223,7 +3226,10 @@ impl acp::Events for Recorder {
     }
 
     fn scans(&self, native_id: &str, takes: bool, scans: Vec<Marker>) -> Vec<attached::Shown> {
-        attached::shown(&self.daemon.paths, &self.agent, native_id, takes, scans)
+        let (shown, given) =
+            attached::shown(&self.daemon.paths, &self.agent, native_id, takes, scans);
+        *self.showing.lock().unwrap() = given;
+        shown
     }
 
     fn offered(&self, options: &Value, fresh: bool, own_effort: bool) {
@@ -3304,7 +3310,9 @@ impl acp::Events for Recorder {
     fn turn_ended(&self, stop_reason: &str, usage: Value, used: Vec<Used>) {
         self.said();
         self.record_usage(stop_reason, used);
-        // A failed turn gives back what it carried: read by no one, it goes with the next one.
+        let showing = self.showing.lock().unwrap().take();
+        // A failed turn gives back what it carried: read by no one, it goes with the next one, and
+        // a scan is shown with it again.
         if stop_reason == "failed" {
             let _ = self
                 .daemon
@@ -3313,6 +3321,9 @@ impl acp::Events for Recorder {
             let _ = self
                 .daemon
                 .read(|store| store.deliveries_taken(&self.agent));
+            if let Some(given) = showing {
+                attached::record(&self.daemon.paths, &self.agent, &given);
+            }
         }
         // Before the agent is idle: the sweep takes the waits of idle sessions only, and this turn
         // may have ended an old wait or made a new one.

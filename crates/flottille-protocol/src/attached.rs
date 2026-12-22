@@ -109,6 +109,8 @@ pub struct Placed {
     pub bytes: usize,
     /// How many pages a PDF has, when it says so.
     pub pages: Option<usize>,
+    /// How many of them hold no text, when its text was extracted: the scanned ones among them.
+    pub blank: usize,
     /// The file as the user gave it.
     pub path: String,
     pub text: Text,
@@ -142,6 +144,10 @@ pub fn placed(number: usize, name: &str, file: &Placed) -> String {
         Text::Nothing(Some(why)) => format!("{NO_TEXT} ({why}){AT}{path}"),
     };
     let pages = match file.pages {
+        Some(pages) if file.blank > 0 => {
+            let have = if file.blank == 1 { "has" } else { "have" };
+            format!("{} of {pages} pages {have} no text{SEPARATOR}", file.blank)
+        }
         Some(1) => format!("1 page{SEPARATOR}"),
         Some(pages) => format!("{pages} pages{SEPARATOR}"),
         None => String::new(),
@@ -167,14 +173,21 @@ pub struct Marker {
 fn placed_of(bytes: &str, said: &str) -> Option<Placed> {
     let bytes = bytes.strip_suffix(" bytes")?.parse().ok()?;
     let counted = said.split_once(SEPARATOR).and_then(|(pages, rest)| {
+        let some_blank = pages
+            .strip_suffix(" pages have no text")
+            .or_else(|| pages.strip_suffix(" pages has no text"));
+        if let Some(counts) = some_blank {
+            let (blank, pages) = counts.split_once(" of ")?;
+            return Some((pages.parse().ok()?, blank.parse().ok()?, rest));
+        }
         let pages = pages
             .strip_suffix(" pages")
             .or_else(|| pages.strip_suffix(" page"))?;
-        Some((pages.parse().ok()?, rest))
+        Some((pages.parse().ok()?, 0, rest))
     });
-    let (pages, said) = match counted {
-        Some((pages, rest)) => (Some(pages), rest),
-        None => (None, said),
+    let (pages, blank, said) = match counted {
+        Some((pages, blank, rest)) => (Some(pages), blank, rest),
+        None => (None, 0, said),
     };
     let (path, text) = if let Some(path) = said.strip_prefix(READ) {
         (path, Text::Itself)
@@ -191,6 +204,7 @@ fn placed_of(bytes: &str, said: &str) -> Option<Placed> {
     Some(Placed {
         bytes,
         pages,
+        blank,
         path: path.to_owned(),
         text,
     })
@@ -327,6 +341,7 @@ mod tests {
         Placed {
             bytes: 10,
             pages: None,
+            blank: 0,
             path: path.into(),
             text,
         }
@@ -396,9 +411,15 @@ mod tests {
             assert_eq!(file.file_name(), Some("s-file-1.docx"));
             assert_eq!(named(&said), "a [File 1: a - b .docx] b");
         }
-        for (pages, says) in [(1, "· 1 page · its"), (12, "· 12 pages · its")] {
+        for (pages, blank, says) in [
+            (1, 0, "· 1 page · its"),
+            (12, 0, "· 12 pages · its"),
+            (32, 30, "· 30 of 32 pages have no text · its"),
+            (2, 1, "· 1 of 2 pages has no text · its"),
+        ] {
             let file = Placed {
                 pages: Some(pages),
+                blank,
                 ..at("/f/s-file-1.pdf", Text::Extracted)
             };
             let said = placed(1, "terms.pdf", &file);

@@ -691,8 +691,19 @@ fn a_file_taken_back_with_its_message_then_removed_is_deleted(cx: &mut TestAppCo
     cx.simulate_keystrokes("end backspace");
     settle(cx);
     assert_eq!(pieces(&reply, cx), ["text:see "]);
-    assert_eq!(files(), 1, "an undo may bring it back");
-    cx.executor().advance_clock(Duration::from_secs(31));
+    // However late, an undo brings the chip back with its file.
+    cx.executor().advance_clock(Duration::from_secs(120));
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-z");
+    settle(cx);
+    assert_eq!(pieces(&reply, cx), ["text:see ", "chip:File 1"]);
+    assert_eq!(details(&reply, cx), ["shares.csv · 29 B"]);
+    assert_eq!(files(), 1);
+
+    // Left out of the message sent, it goes.
+    cx.simulate_keystrokes("end backspace");
+    settle(cx);
+    cx.simulate_keystrokes("enter");
     until(&shell, cx, "the file is deleted", |_| files() == 0);
 }
 

@@ -2852,7 +2852,9 @@ through:
 - an office document (Word, Excel, PowerPoint) or a PDF whose text could be extracted (at most 2 MiB
   of it, masked, in 20 s for the whole message), which is written beside it as `<file>.txt`:
   `[File N: <name> · <bytes> bytes · its text was extracted, read it at <path>.txt]`, a PDF with
-  its pages first (`· 12 pages ·`). The text is all an agent gets of it, never the PDF;
+  its pages first (`· 12 pages ·`), or how many hold no text (`· 30 of 32 pages have no text ·`: a
+  letter with scanned annexes), each said at its place in the text (`[page 3 has no text]`). A text
+  cut at 2 MiB ends between two words. The text is all an agent gets of it, never the PDF;
 - any other: `[File N: <name> · <bytes> bytes · no text could be extracted from it, the file is at
   <path>]`, with why when it is known (`from it (it is behind a password), the file`).
 
@@ -2862,7 +2864,8 @@ deadline: 64 MiB inflated, 2,000 parts at most. What it cannot read is a file wi
 
 A PDF with pages and no text, a scan, is shown to an agent whose `initialize` says it takes a PDF
 (`docs/agents.md`, "PDFs"): a document block right after its marker, once, in the prompt that brings
-the user's message for the first time, never when a message is given again (a compaction, a session
+the user's message for the first time (again when that turn fails, which gives the message back),
+never when a message is given again (a compaction, a session
 that replaces another). One session of the agent's program is shown 20 pages and 5 MiB of scans at
 most, since each stays in its conversation. The marker says what became of it: `(a scan, its pages
 follow)`, or why it is not shown (`(a scan, not shown: this agent takes no PDF)`). The markers with no file yet take the

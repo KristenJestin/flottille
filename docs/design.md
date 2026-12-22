@@ -2142,7 +2142,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   why. In the conversation a click on the chip opens the file with the system's default handler,
   from a copy on this machine whichever machine the session is on; one a desktop would run (a
   script, a program) is not opened. A message taken back to be edited keeps its files; one whose chip is then removed is
-  deleted when the message is sent again, or 30 s later. A machine that runs a Flottille from before
+  deleted when the next message is sent, since an undo may bring it back until then. A machine that runs a Flottille from before
   this says to update it, and the message stays to be sent again. A passage of a message of the conversation (the
   agent's, the user's own, a led session's) is answered in place (#1933): selecting it shows a
   **Quote** button by the end of the selection, fading in and away, and standing while it is

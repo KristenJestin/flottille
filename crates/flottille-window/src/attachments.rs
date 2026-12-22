@@ -531,30 +531,27 @@ impl Attachments {
     }
 
     /// The remove button of the tile `tile`, or Delete on it: what it stands for leaves with its
-    /// chip. The id of the file, when it is one.
+    /// chip.
     pub fn detach_tile<T: 'static>(
         &mut self,
         tile: Tile,
         window: &mut Window,
         cx: &mut Context<T>,
-    ) -> Option<u64> {
+    ) {
         let at = match tile {
             Tile::Picture(at) => {
-                self.detach(at, window, cx);
-                return None;
+                return self.detach(at, window, cx);
             }
             Tile::File(at) if at < self.files.len() => at,
-            Tile::File(_) => return None,
+            Tile::File(_) => return,
         };
         let gone = self.files.remove(at);
-        let id = gone.id;
         if let Some(field) = &self.field {
-            let chip = tokens::file_id(id);
+            let chip = tokens::file_id(gone.id);
             field.update(cx, |field, cx| field.remove(&chip, window, cx));
         }
         self.gone_files.push(gone);
         cx.notify();
-        Some(id)
     }
 
     /// The tiles of the strip, each by its key, in the order of the chips; what has no chip yet
@@ -657,23 +654,16 @@ impl Attachments {
         }
     }
 
-    /// The file the removed chip `id` stands for, when it is one the daemon keeps from the message
-    /// taken back: no longer the composer's, an undo does not bring it back.
-    pub fn forget(&mut self, id: u64) -> Option<String> {
-        let at = self
-            .gone_files
-            .iter()
-            .position(|file| file.id == id && matches!(file.held, Held::Kept(_)))?;
-        match self.gone_files.remove(at).held {
-            Held::Kept(file) => file.file_name().map(str::to_owned),
-            Held::Bytes(_) => None,
-        }
-    }
-
-    /// [`Attachments::forget`], of every one of them.
-    pub fn forget_all(&mut self) -> Vec<String> {
-        let ids: Vec<u64> = self.gone_files.iter().map(|file| file.id).collect();
-        ids.into_iter().filter_map(|id| self.forget(id)).collect()
+    /// The files the daemon keeps from a message taken back whose chips were removed: the message
+    /// sent now leaves them out, and no undo brings them back from then on.
+    pub fn forget(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.gone_files)
+            .into_iter()
+            .filter_map(|file| match file.held {
+                Held::Kept(file) => file.file_name().map(str::to_owned),
+                Held::Bytes(_) => None,
+            })
+            .collect()
     }
 
     /// Puts in the chips of the pictures attached since the owner was drawn, at the caret. Called
