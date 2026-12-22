@@ -353,29 +353,45 @@ pub(crate) fn child_of_bot(daemon: &Daemon, agent: &Agent) -> bool {
         .is_some_and(|launch| launch.kind == "child" && !launch.asked["asked"]["bot"].is_null())
 }
 
-/// One line of each child `caller` started on another machine that has not ended, of the
-/// launches `shown` (`Store::launches_shown`): what its machine last said of it, and when.
+/// The children this machine's agents started on other machines and that have not ended, those of
+/// a machine that is off or no longer the user's left out: nothing can be done of them now.
+pub(crate) fn children_linked(daemon: &Daemon) -> Vec<(Launch, Option<Heard>)> {
+    let mut children = daemon
+        .read(|store| store.children_elsewhere())
+        .unwrap_or_default();
+    children.retain(|(launch, _)| linked_now(daemon, &launch.machine));
+    children
+}
+
+/// One line of each child of `caller` among `children` (`Store::children_elsewhere`): what its
+/// machine last said of it, and when, and whether that machine is off.
 pub(crate) fn children_there(
     daemon: &Daemon,
     caller: &str,
-    shown: &[(Launch, Option<Heard>)],
+    children: &[(Launch, Option<Heard>)],
 ) -> Vec<String> {
     let now = now_ms();
-    shown
+    children
         .iter()
-        .filter(|(launch, _)| {
-            launch.caller == caller && launch.kind == "child" && launch.state != "ended"
-        })
+        .filter(|(launch, _)| launch.caller == caller)
         .map(|(launch, heard)| {
             let (said, at, news) = match heard {
-                Some((kind, at)) if kind == "child-question" => {
+                // A question asked since the caller last wrote to it.
+                Some((kind, at))
+                    if kind == "child-question"
+                        && launch.asked["answered"].as_u64().is_none_or(|to| *at > to) =>
+                {
                     ("last heard", *at, ", its question to you")
                 }
                 Some((_, at)) => ("last heard", *at, ""),
                 None => ("started", launch.at, ""),
             };
+            let off = match linked_now(daemon, &launch.machine) {
+                true => "",
+                false => ", which is off",
+            };
             format!(
-                "\"{}\" (agent {}), on {}: {said} {} ago{news}",
+                "\"{}\" (agent {}), on {}{off}: {said} {} ago{news}",
                 launch.asked["title"].as_str().unwrap_or_default(),
                 launch.agent.as_deref().unwrap_or_default(),
                 machine_name(daemon, launch),
@@ -3330,6 +3346,8 @@ pub(crate) async fn call(
             if link.is_ok() {
                 ANSWERS.lock().unwrap().insert(id.clone(), None);
             }
+            // Before it is sent: what the child asks once it read this is a question of its own.
+            let sent_at = now_ms();
             let kept = keep(
                 daemon,
                 &launch.machine,
@@ -3356,7 +3374,12 @@ pub(crate) async fn call(
             {
                 return Some(call_answered(Ok(answer.clone()), &name, &agent, place));
             }
-            if !child {
+            if child {
+                let _ = daemon.write(|store| {
+                    store.answered_launch(&launch.machine, &launch.launch, sent_at)?;
+                    Ok(((), None))
+                });
+            } else {
                 crate::subscriptions::exchanged(daemon, &caller.id, &agent);
             }
             // What that machine says after the sentence, which names the agent as this one does.

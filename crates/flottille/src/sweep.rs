@@ -66,12 +66,12 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     forget_runs(daemon);
     let agents = daemon.read(Store::live_agents).unwrap_or_default();
     let now = now_ms();
-    let shown = daemon.read(Store::launches_shown).unwrap_or_default();
+    let elsewhere = crate::across::children_linked(daemon);
     for agent in &agents {
         match agent.state {
             AgentState::Working if agent.reported_at.is_none() => stuck(daemon, agent, now),
             AgentState::Idle => {
-                children_status(daemon, agent, &shown, now);
+                children_status(daemon, agent, &elsewhere, now);
                 crate::compaction::at_rest(daemon, agent, now);
             }
             _ => {}
@@ -80,7 +80,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     // The bots, which the live agents leave out: their agents that run, and their cache's expiry.
     for bot in crate::compaction::bot::agents(daemon) {
         if bot.state == AgentState::Idle {
-            children_status(daemon, &bot, &shown, now);
+            children_status(daemon, &bot, &elsewhere, now);
         }
         crate::compaction::at_rest(daemon, &bot, now);
     }
@@ -180,15 +180,15 @@ fn stuck(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent, now: u64) {
 }
 
 /// A lead between turns with children running and no delivery for its interval gets one line per
-/// child, those it started on other machines (`shown`, `Store::launches_shown`) included.
+/// child, those it started on other machines (`elsewhere`, `across::children_linked`) included.
 fn children_status(
     daemon: &Arc<Daemon>,
     agent: &flottille_core::agent::Agent,
-    shown: &[(Launch, Option<Heard>)],
+    elsewhere: &[(Launch, Option<Heard>)],
     now: u64,
 ) {
     let children = tree::running_children(daemon, &agent.id);
-    let there = crate::across::children_there(daemon, &agent.id, shown);
+    let there = crate::across::children_there(daemon, &agent.id, elsewhere);
     if children.is_empty() && there.is_empty() {
         return;
     }

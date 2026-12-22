@@ -537,7 +537,7 @@ fn state(daemon: &Daemon, agent: &str) -> String {
         false => format!("Open tasks:\n{}", tasks.join("\n")),
     };
     let launches = daemon
-        .read(flottille_core::store::Store::launches_shown)
+        .read(flottille_core::store::Store::children_elsewhere)
         .unwrap_or_default();
     let agents: Vec<String> = crate::tree::running_children(daemon, agent)
         .iter()
