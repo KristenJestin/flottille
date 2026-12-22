@@ -10,6 +10,7 @@
 //! never writes the project's file: a save asks the daemon (`project.set_settings`), which checks
 //! each forge against its remote and keeps the file's comments.
 
+use crate::a11y::Told as _;
 use crate::glyphs;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -85,7 +86,7 @@ pub(crate) fn value_row(
     let words = changing(id("value-change"), said, move |said| {
         div()
             .id(value_id)
-            .aria_label(said.clone())
+            .reads(said.clone())
             .mono(12.5)
             .line_height(px(20.))
             .text_color(ink)
@@ -1742,7 +1743,6 @@ impl ProjectSettingsPage {
     fn repository_menu(&mut self, path: &str, cx: &mut Context<Self>) -> Entity<Menu> {
         let this = cx.entity().downgrade();
         let repositories = self.repositories.downgrade();
-        let label = repository_label(&self.name, path);
         menu_of(
             &mut self.menus,
             "repository",
@@ -1752,7 +1752,7 @@ impl ProjectSettingsPage {
                 let (edit, path_edit, path_remove) =
                     (this.clone(), path.to_owned(), path.to_owned());
                 menu.entry(
-                    format!("edit-repository-{label}"),
+                    format!("edit-repository-{path}"),
                     "Edit",
                     None,
                     move |window, cx| {
@@ -1761,7 +1761,7 @@ impl ProjectSettingsPage {
                     },
                 )
                 .danger(
-                    format!("remove-repository-{label}"),
+                    format!("remove-repository-{path}"),
                     "Remove from the project…",
                     move |_, cx| {
                         repositories
@@ -1789,7 +1789,7 @@ impl ProjectSettingsPage {
                     .child(
                         div()
                             .id(label_id)
-                            .aria_label(label)
+                            .reads(label)
                             .text_size(px(11.))
                             .text_color(p.faint)
                             .child(label)
@@ -1798,7 +1798,7 @@ impl ProjectSettingsPage {
                     .child(
                         div()
                             .id(id)
-                            .aria_label(SharedString::from(text.clone()))
+                            .reads(SharedString::from(text.clone()))
                             .mono(12.)
                             .text_color(p.mute)
                             .whitespace_nowrap()
@@ -1839,7 +1839,7 @@ impl ProjectSettingsPage {
                             .child(
                                 div()
                                     .id(id("forge"))
-                                    .aria_label(SharedString::from(said.clone()))
+                                    .reads(SharedString::from(said.clone()))
                                     .flex_1()
                                     .min_w_0()
                                     .mono(12.)
@@ -1864,7 +1864,7 @@ impl ProjectSettingsPage {
                                     .text_color(p.text)
                                     .cursor_pointer()
                                     .child("Use")
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    .presses(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         cx.stop_propagation();
                                         this.use_proposal(&used, cx)
                                     })),
@@ -1886,7 +1886,7 @@ impl ProjectSettingsPage {
                 .child(
                     div()
                         .id(id("forge"))
-                        .aria_label(SharedString::from(forge_said(forge)))
+                        .reads(SharedString::from(forge_said(forge)))
                         .mono(12.)
                         .text_color(p.fail)
                         .whitespace_nowrap()
@@ -1980,7 +1980,7 @@ impl ProjectSettingsPage {
                 let menu = self.repository_menu(&info.path, cx);
                 let path = info.path.clone();
                 let mut row = ListRow::new(
-                    ElementId::Name(format!("repository-{label}").into()),
+                    ElementId::Name(format!("repository-{}", info.path).into()),
                     SharedString::from(label),
                 )
                 .mono()
@@ -2017,7 +2017,7 @@ impl ProjectSettingsPage {
                 let busy = self.repositories.read(cx).is_busy();
                 let (added, repositories) = (path.clone(), self.repositories.downgrade());
                 ListRow::new(
-                    ElementId::Name(format!("found-repository-{label}").into()),
+                    ElementId::Name(format!("found-repository-{path}").into()),
                     SharedString::from(format!("{label}/")),
                 )
                 .mono()
@@ -2025,7 +2025,7 @@ impl ProjectSettingsPage {
                 .detail("found in the folder")
                 .trailing(
                     Button::secondary(
-                        ElementId::Name(format!("add-repository-{label}").into()),
+                        ElementId::Name(format!("add-repository-{path}").into()),
                         if adding { "Adding…" } else { "Add" },
                     )
                     .leading(Icon::Plus)
@@ -2830,7 +2830,7 @@ impl ProjectSettingsPage {
                 state == name,
                 div()
                     .id(SharedString::from(format!("tracker-key-{name}")))
-                    .aria_label(SharedString::from(format!("Key: {text}")))
+                    .reads(SharedString::from(format!("Key: {text}")))
                     .text_size(px(12.))
                     .text_color(ink)
                     .child(format!("Key: {text}"))
@@ -2843,7 +2843,7 @@ impl ProjectSettingsPage {
         let lend_for = match uses.is_empty() {
             true => div()
                 .id("tracker-lend-none")
-                .aria_label(NO_CONNECTION)
+                .reads(NO_CONNECTION)
                 .text_size(px(12.5))
                 .text_color(p.mute)
                 .child(NO_CONNECTION)
@@ -2882,7 +2882,7 @@ impl ProjectSettingsPage {
             .child(
                 div()
                     .id("tracker-lend-note")
-                    .aria_label(LEND_NOTE)
+                    .reads(LEND_NOTE)
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(LEND_NOTE)
@@ -2929,7 +2929,7 @@ impl ProjectSettingsPage {
                                 .text_color(p.run)
                                 .cursor_pointer()
                                 .child("Lend it to agents too")
-                                .on_click(move |_: &ClickEvent, _, cx| {
+                                .presses(move |_: &ClickEvent, _, cx| {
                                     this.update(cx, |this, cx| this.toggle_lend(cx)).ok();
                                 }),
                             move |link, t| link.bg(p.hover.opacity(t)),
@@ -3347,7 +3347,7 @@ impl ProjectSettingsPage {
         });
         let picker = div()
             .id("project-settings-machine-field")
-            .aria_label("Settings of")
+            .reads("Settings of")
             .flex_none()
             .pl(space::LG)
             .children(picker)
@@ -3379,7 +3379,7 @@ impl ProjectSettingsPage {
         let folder = SharedString::from(folder);
         let path = div()
             .id("project-settings-header-path")
-            .aria_label(folder.clone())
+            .reads(folder.clone())
             .mono(12.)
             .text_color(p.mute)
             .overflow_hidden()
@@ -3420,7 +3420,7 @@ impl Render for ProjectSettingsPage {
                         .child(
                             div()
                                 .id("project-settings-unread")
-                                .aria_label(line.clone())
+                                .reads(line.clone())
                                 .text_size(px(12.5))
                                 .text_color(p.wait)
                                 .child(line)
@@ -3442,7 +3442,7 @@ impl Render for ProjectSettingsPage {
                         .child(
                             div()
                                 .id("project-settings-unlent")
-                                .aria_label(line.clone())
+                                .reads(line.clone())
                                 .text_size(px(12.5))
                                 .text_color(p.wait)
                                 .child(line)

@@ -92,6 +92,25 @@ pub(crate) fn runtime_folders() -> Vec<PathBuf> {
     folders
 }
 
+/// The folder the accessibility bus has its socket in where the session has no runtime folder:
+/// `at-spi` in the user's cache folder. A client of that bus clicks in the user's windows, on a
+/// card of Flottille's included. For the private mount namespace to empty: Landlock would take
+/// from the cache folder and the home the right to make an entry in them. A link is no such
+/// folder: what it leads to is not emptied.
+fn accessibility_folders() -> impl Iterator<Item = PathBuf> {
+    let caches = [
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")),
+    ];
+    caches
+        .into_iter()
+        .flatten()
+        .filter(|cache| cache.is_absolute())
+        .map(|cache| cache.join("at-spi"))
+        .filter(|folder| std::fs::symlink_metadata(folder).is_ok_and(|found| found.is_dir()))
+        .filter_map(|folder| folder.canonicalize().ok())
+}
+
 /// X11's socket folder: `/tmp/.X11-unix`, or in a test build the tests' own
 /// (`FLOTTILLE_X11_SOCKETS`). The one place it is named, for the private mount namespace to empty
 /// (`mounts.rs`).
@@ -193,6 +212,7 @@ fn confine<'a>(
                 .cloned()
                 .chain(x11_folder().filter(|_| !given_x11))
                 .chain(browsers.map(Path::to_owned))
+                .chain(accessibility_folders())
                 .collect();
             let kept: Vec<PathBuf> = open
                 .iter()

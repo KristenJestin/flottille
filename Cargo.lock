@@ -2396,6 +2396,7 @@ dependencies = [
  "oo7",
  "pdf_oxide",
  "pulseaudio",
+ "raw-window-handle",
  "reqwest",
  "rmcp",
  "rusqlite",

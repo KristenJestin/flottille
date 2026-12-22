@@ -456,7 +456,10 @@ fn a_card_that_fits_does_not_scroll(cx: &mut TestAppContext) {
             t.resize(height, scale);
             let first = t.bounds("question-0-option-0");
             let over = t.bounds("question-0-area-scroll").center();
-            assert!(t.find(t.id("question-0-area-scrollbar")).is_none(), "no bar");
+            assert!(
+                t.find(t.id("question-0-area-scrollbar")).is_none(),
+                "no bar"
+            );
             for by in [-300., 300.] {
                 t.wheel(over, by);
                 for _ in 0..4 {

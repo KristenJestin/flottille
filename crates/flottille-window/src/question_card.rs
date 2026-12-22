@@ -24,17 +24,18 @@ use flottille_core::question::{Answer, Question};
 use gpui_design_system::{
     Block, Button, Card, ChoiceRow, Dots, Field, Icon, ScrollArea, Toast, Type as _, changing,
     fade, hoverable, icon, look, palette, presence, pressable, quoted_title, sliding, space,
-    tipped, tipped_when_cut, toast, turning,
+    text_input, tipped, tipped_when_cut, toast, turning,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
-    TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, Focusable as _,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Role,
+    ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
 };
 
+use crate::a11y::Told as _;
 use crate::commands::{spaced, stack};
 use crate::dock_layout::{Fitted, Growth, Room, Sheet, Sight};
 use crate::session::{MarkdownText, SessionPage};
@@ -472,7 +473,13 @@ impl QuestionCard {
         cx.notify();
     }
 
-    fn block(&self, n: usize, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn block(
+        &self,
+        n: usize,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = palette(cx);
         let prefix = self.prefix();
         let id = |part: String| ElementId::Name(format!("{prefix}-{part}").into());
@@ -500,12 +507,20 @@ impl QuestionCard {
                 None => self.sight.keep(row),
             }
         });
+        // A field with its words, for a reader of the screen: gpui-kit's own says nothing.
+        let mut told = |part: &str, label: &'static str, field: &Entity<TextareaState>| {
+            let element = div().id(id(format!("{part}-{n}-input")));
+            text_input(element, field, label, window, cx).child(field.clone())
+        };
+        let other_field = told("other", "Your answer", &self.fields[n]);
+        let answer_field = told("answer", "Your answer", &self.fields[n]);
+        let note_field = told("note", "Note with your choice", &self.notes[n]);
         // The words of "Something else…" are its field, in its row: the row's words are its label,
         // so the field is named for readers of the screen only.
         let inline = {
             let frame = div()
                 .id(id(format!("answer-{n}-frame")))
-                .aria_label("Your answer")
+                .noted("Your answer")
                 .px(space::MD)
                 .py(space::XS)
                 .rounded(px(8.))
@@ -514,7 +529,7 @@ impl QuestionCard {
                 .border_color(p.line2)
                 .text_size(px(13.))
                 .line_height(px(20.))
-                .child(self.fields[n].clone())
+                .child(other_field)
                 .test_support();
             gpui_design_system::growing(id(format!("answer-{n}-height")), frame)
         };
@@ -545,7 +560,7 @@ impl QuestionCard {
             }
             self.sight.keep(row)
         });
-        let field = |part: &str, label: &'static str, field: &Entity<TextareaState>| {
+        let field = |part: &str, label: &'static str, field: Stateful<Div>| {
             let frame = div()
                 .id(id(format!("{part}-{n}-frame")))
                 .px(space::MD)
@@ -556,7 +571,7 @@ impl QuestionCard {
                 .border_color(p.line2)
                 .text_size(px(13.))
                 .line_height(px(20.))
-                .child(field.clone())
+                .child(field)
                 .test_support();
             self.sight.keep(div().ml(space::XXL).child(Field::new(
                 id(format!("{part}-{n}-field")),
@@ -567,7 +582,7 @@ impl QuestionCard {
         let several = question.multiple.then(|| {
             div()
                 .id(id(format!("question-{n}-several")))
-                .aria_label("several")
+                .reads("several")
                 .flex_none()
                 .ml_auto()
                 .whitespace_nowrap()
@@ -614,7 +629,7 @@ impl QuestionCard {
                 presence(
                     id(format!("question-{n}-words")),
                     open && question.options.is_empty(),
-                    field("answer", "Your answer", &self.fields[n]),
+                    field("answer", "Your answer", answer_field),
                 )
                 .space(space::SM),
             )
@@ -622,7 +637,7 @@ impl QuestionCard {
                 presence(
                     id(format!("note-{n}-open")),
                     open && self.note_open(n),
-                    field("note", "Note with your choice", &self.notes[n]),
+                    field("note", "Note with your choice", note_field),
                 )
                 .space(space::SM),
             )
@@ -650,6 +665,8 @@ impl QuestionCard {
         div()
             .id(id(format!("question-{n}")))
             .flex_none()
+            .role(Role::Group)
+            .aria_label(SharedString::from(question.question.clone()))
             .px(space::LG)
             .py(space::MD)
             .flex()
@@ -685,7 +702,7 @@ impl QuestionCard {
             .size(px(28.))
             .rounded(px(8.))
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .presses(cx.listener(|this, _, _, cx| {
                 // The header around it folds on a click too.
                 cx.stop_propagation();
                 this.fold(!this.folded, cx);
@@ -728,7 +745,7 @@ impl QuestionCard {
         changing(fade, said, move |text| {
             div()
                 .id(id)
-                .aria_label(text.clone())
+                .reads(text.clone())
                 .flex_none()
                 .whitespace_nowrap()
                 .text_size(px(12.))
@@ -793,11 +810,8 @@ impl QuestionCard {
             .title_text()
             .child(header);
         let current = self.current;
-        let question = self.block(current, !sent, cx).into_any_element();
-        let (area, page) = (
-            id(&format!("question-{current}-area")),
-            id("question-page"),
-        );
+        let question = self.block(current, !sent, window, cx).into_any_element();
+        let (area, page) = (id(&format!("question-{current}-area")), id("question-page"));
         let (scroll, above) = (self.sight.scroll.clone(), line());
         let questions = move |most: Pixels| {
             let area = ScrollArea::new(area, &scroll, most - look().border)
@@ -820,7 +834,7 @@ impl QuestionCard {
             move |text| {
                 div()
                     .id(id)
-                    .aria_label(text.clone())
+                    .reads(text.clone())
                     .text_size(px(12.5))
                     .text_color(p.faint)
                     .child(text)
@@ -838,7 +852,7 @@ impl QuestionCard {
             move |text| {
                 div()
                     .id(id)
-                    .aria_label(text.clone())
+                    .reads(text.clone())
                     .text_size(px(12.5))
                     .text_color(p.faint)
                     .child(text)
@@ -860,7 +874,7 @@ impl QuestionCard {
                     .child(
                         div()
                             .id(id("answer-keys"))
-                            .aria_label("Ctrl+Enter")
+                            .noted("Ctrl+Enter")
                             .mono(11.5)
                             .text_color(p.faint)
                             .child("Ctrl+Enter")
@@ -877,7 +891,7 @@ impl QuestionCard {
             .id(id("answer-waits"))
             .text_size(px(12.5))
             .text_color(p.faint)
-            .aria_label(ANSWER_WAITS)
+            .reads(ANSWER_WAITS)
             .child(ANSWER_WAITS)
             .test_support();
         let footer = div()
@@ -1003,7 +1017,7 @@ impl QuestionCard {
                 move |text| {
                     div()
                         .id(id)
-                        .aria_label(text.clone())
+                        .reads(text.clone())
                         .flex_none()
                         .whitespace_nowrap()
                         .mono(11.5)
@@ -1063,7 +1077,7 @@ fn head(
         .child(
             div()
                 .id(ElementId::Name(format!("{prefix}-{part}-tag").into()))
-                .aria_label(tag)
+                .reads(tag)
                 .flex_none()
                 .px(space::SM)
                 .rounded_full()
@@ -1086,7 +1100,7 @@ pub(crate) fn heading(prefix: &str, part: &str, said: String) -> impl IntoElemen
     let said = SharedString::from(said);
     div()
         .id(ElementId::Name(format!("{prefix}-{part}").into()))
-        .aria_label(said.clone())
+        .reads(said.clone())
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
@@ -1161,7 +1175,7 @@ pub fn answered_card(
                     .child(tipped_when_cut(
                         div()
                             .id(id(format!("answered-{n}-question")))
-                            .aria_label(SharedString::from(asked.clone()))
+                            .reads(SharedString::from(asked.clone()))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
@@ -1175,7 +1189,7 @@ pub fn answered_card(
                     .child(
                         div()
                             .id(id(format!("answered-{n}-answer")))
-                            .aria_label(SharedString::from(said.clone()))
+                            .reads(SharedString::from(said.clone()))
                             .flex()
                             .flex_col()
                             .gap(space::XS)

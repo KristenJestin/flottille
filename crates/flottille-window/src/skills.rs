@@ -23,6 +23,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::actions::{ClaudeKind, Command, SkillWrite};
 use crate::claude::{Found, found_block};
 use crate::commands::{
@@ -712,7 +713,8 @@ impl SkillsSection {
                         .text_color(p.mute)
                         .child("..")
                         .cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| this.up(window, cx))),
+                        .aria_label("The folder above")
+                        .presses(cx.listener(|this, _, window, cx| this.up(window, cx))),
                     move |d, t| d.bg(p.hover.opacity(t)),
                 ))
             })
@@ -745,7 +747,9 @@ impl SkillsSection {
                         entry.name.clone()
                     }))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .aria_label(SharedString::from(entry.name.clone()))
+                    .aria_selected(picked)
+                    .presses(cx.listener(move |this, _, window, cx| {
                         this.pick(&name, entry.folder, window, cx)
                     }));
                 gpui_design_system::selectable(row, picked, move |d, t, chosen| {

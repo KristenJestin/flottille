@@ -1310,6 +1310,10 @@ fn an_item_not_read_yet_is_no_longer_opened_once_the_user_clicked_elsewhere(
         "issues": {"acme/api": {"5": a_ticket()}},
         "pulls": {}
     }));
+    // The first round of a source tells no event: without this one, the refresh below may be it,
+    // and the window would not hear of the pull request.
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
     let (_, mcp) = bot(&user);
     let id = add(&mcp, "Open the export");
     watching_its_ticket(&mcp, id);

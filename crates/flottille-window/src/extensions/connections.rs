@@ -23,11 +23,11 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _,
-    WeakEntity, Window, div, px, relative,
+    SharedString, Styled, Subscription, TestSupportExt as _, WeakEntity, Window, div, px, relative,
 };
 use serde_json::{Map, Value, json};
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{
     boxed, boxed_short, line_field, optional_line, perform_later, problem_line, section_blocks,
@@ -2441,7 +2441,7 @@ impl ConnectionsSection {
                         move |said| {
                             div()
                                 .id(SharedString::from(format!("connection-elsewhere-{name}")))
-                                .aria_label(said.clone())
+                                .reads(said.clone())
                                 .text_size(px(12.5))
                                 .text_color(mute)
                                 .child(said)
@@ -2463,7 +2463,7 @@ impl ConnectionsSection {
                 move |said| {
                     div()
                         .id(SharedString::from(format!("connection-from-all-{name}")))
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .flex()
                         .pt(space::XS)
                         .child(Tag::new(
@@ -2490,7 +2490,7 @@ impl ConnectionsSection {
                         .id(SharedString::from(format!(
                             "connection-browser-version-{name}"
                         )))
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .text_size(px(12.5))
                         .text_color(mute)
                         .child(said)
@@ -3205,7 +3205,7 @@ impl ConnectionsSection {
         let dim = fade(part("dim"), removed || setting == "off", HOVER, window, cx);
         let name = div()
             .id(part("name"))
-            .aria_label(SharedString::from(action.name.clone()))
+            .reads(SharedString::from(action.name.clone()))
             // One width for every name, so that the pills and the sentences line up.
             .w(space::XL * 7.)
             .flex_none()
@@ -3222,7 +3222,7 @@ impl ConnectionsSection {
         };
         let said = div()
             .id(part("about"))
-            .aria_label(SharedString::from(about.clone()))
+            .reads(SharedString::from(about.clone()))
             .flex_1()
             .min_w_0()
             .overflow_hidden()
@@ -3337,7 +3337,7 @@ impl ConnectionsSection {
                 body = body.child(
                     div()
                         .id(part("locked"))
-                        .aria_label(SharedString::from(said.clone()))
+                        .reads(SharedString::from(said.clone()))
                         .text_size(px(12.5))
                         .text_color(p.mute)
                         .child(SharedString::from(said))
@@ -3415,7 +3415,7 @@ impl ConnectionsSection {
                     .child(
                         div()
                             .id("connection-review-instructions-title")
-                            .aria_label("Instructions")
+                            .reads("Instructions")
                             .flex_none()
                             .medium()
                             .text_color(p.text)
@@ -3429,7 +3429,7 @@ impl ConnectionsSection {
                     .child(
                         div()
                             .id("connection-review-instructions-about")
-                            .aria_label(SharedString::from(about.clone()))
+                            .reads(SharedString::from(about.clone()))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -3610,7 +3610,7 @@ impl ConnectionsSection {
             move |said| {
                 div()
                     .id("connection-review-none")
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(said)
@@ -3638,7 +3638,7 @@ impl ConnectionsSection {
                 .id(SharedString::from(format!(
                     "connection-review-limit-{argument}"
                 )))
-                .aria_label(SharedString::from(said.clone()))
+                .reads(SharedString::from(said.clone()))
                 .text_size(px(12.5))
                 .text_color(p.mute)
                 .child(SharedString::from(said))
@@ -3651,7 +3651,7 @@ impl ConnectionsSection {
             );
             div()
                 .id("connection-review-refused")
-                .aria_label(SharedString::from(said.clone()))
+                .reads(SharedString::from(said.clone()))
                 .text_size(px(12.5))
                 .text_color(p.wait)
                 .child(SharedString::from(said))
@@ -3804,7 +3804,7 @@ impl ConnectionsSection {
             .child(
                 div()
                     .id("connection-review-left")
-                    .aria_label(SharedString::from(sentence.clone()))
+                    .reads(SharedString::from(sentence.clone()))
                     .text_size(px(12.5))
                     .child(changing(
                         "connection-review-left-words",
@@ -3860,7 +3860,7 @@ impl ConnectionsSection {
         let this = section.clone();
         let said = div()
             .id("connection-review-adapter")
-            .aria_label(SharedString::from(adapter.said.clone()))
+            .reads(SharedString::from(adapter.said.clone()))
             .text_size(px(13.))
             .text_color(p.text)
             .child(SharedString::from(adapter.said.clone()))
@@ -3869,7 +3869,7 @@ impl ConnectionsSection {
             .line(
                 div()
                     .id("connection-review-adapter-changes-title")
-                    .aria_label("What it changed")
+                    .reads("What it changed")
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child("What it changed")
@@ -3882,7 +3882,7 @@ impl ConnectionsSection {
                         .id(SharedString::from(format!(
                             "connection-review-adapter-change-{at}"
                         )))
-                        .aria_label(SharedString::from(line.clone()))
+                        .reads(SharedString::from(line.clone()))
                         .text_size(px(12.5))
                         .text_color(p.mute)
                         .child(SharedString::from(line))
@@ -3952,7 +3952,7 @@ impl ConnectionsSection {
             .child(
                 div()
                     .id("connection-review-tally")
-                    .aria_label(SharedString::from(tally.clone()))
+                    .reads(SharedString::from(tally.clone()))
                     .mono(11.)
                     .text_color(p.faint)
                     .child(SharedString::from(tally))
@@ -4109,7 +4109,7 @@ impl ConnectionsSection {
                         "server",
                         div()
                             .id("connection-review-server")
-                            .aria_label(SharedString::from(server.clone()))
+                            .reads(SharedString::from(server.clone()))
                             .mono(13.)
                             .text_color(p.text)
                             .child(SharedString::from(server))
@@ -4163,7 +4163,7 @@ impl ConnectionsSection {
                 ),
                 div()
                     .id("connection-review-needs-entry")
-                    .aria_label(SharedString::from(why.clone()))
+                    .reads(SharedString::from(why.clone()))
                     .text_size(px(12.5))
                     .text_color(p.wait)
                     .child(SharedString::from(why.clone()))
@@ -4180,7 +4180,7 @@ impl ConnectionsSection {
                     Some("Its server asks you to sign in before it can be read.".to_owned()),
                     div()
                         .id("connection-review-needs-sign-in")
-                        .aria_label(SharedString::from(format!("{name} needs a sign-in")))
+                        .reads(SharedString::from(format!("{name} needs a sign-in")))
                         .text_size(px(12.5))
                         .text_color(p.wait)
                         .child(SharedString::from(format!(
@@ -4198,7 +4198,7 @@ impl ConnectionsSection {
                 Some("Its server did not start, so there is nothing to read yet.".to_owned()),
                 div()
                     .id("connection-review-error")
-                    .aria_label(SharedString::from(why.clone()))
+                    .reads(SharedString::from(why.clone()))
                     .text_size(px(12.5))
                     .text_color(p.fail)
                     .child(SharedString::from(why.clone()))

@@ -68,8 +68,9 @@ const REFUSED: &str = "FLOTTILLE_TEST_NO_USER_NAMESPACES";
 /// `flottille doctor` say it.
 pub const REFUSED_GAP: &str = "the kernel gives no user namespace to the commands Flottille \
      confines: they run without their private mount namespace, and reach the sockets of the \
-     user's runtime folder (the session bus) and X11's by their path where Landlock does not \
-     deny connecting (docs/vault.md, \"The gaps\")";
+     user's runtime folder (the session bus, and the accessibility bus, by which a run could \
+     answer a card in the window) and X11's by their path where Landlock does not deny connecting \
+     (docs/vault.md, \"The gaps\")";
 
 /// The session bus's socket, where the daemon's `DBUS_SESSION_BUS_ADDRESS` names one by its path
 /// (`unix:path=…`, as a `dbus-launch` outside the runtime folders makes): read at the daemon's

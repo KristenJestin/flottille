@@ -26,6 +26,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::{Item, Routine, RoutineForm, Run, Status, mode_line, mode_said};
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later, spaced, stack};
 use crate::extensions::Then as Extension;
@@ -592,7 +593,7 @@ impl RoutinesTab {
                     .aria_label(SharedString::from(words.clone()))
                     .cursor_pointer()
                     .child(SharedString::from(words))
-                    .on_click(move |_, window, cx| on_click(window, cx)),
+                    .presses(move |_, window, cx| on_click(window, cx)),
                 move |d, hover| d.text_color(mix(p.faint, p.text, hover)),
             )
         };
@@ -604,7 +605,7 @@ impl RoutinesTab {
         };
         let line = div()
             .id("routines-path")
-            .aria_label(SharedString::from(said))
+            .reads(SharedString::from(said))
             .flex()
             .items_baseline()
             .gap(space::SM)
@@ -679,7 +680,7 @@ impl RoutinesTab {
                 d.child(
                     div()
                         .id(ElementId::Name(format!("routine-{name}-dot").into()))
-                        .aria_label("Unread result")
+                        .reads("Unread result")
                         .aria_value(format!("{shown}"))
                         .absolute()
                         .top(px(-2.))
@@ -703,7 +704,7 @@ impl RoutinesTab {
         let row_id = format!("routine-{}", routine.name);
         let meta = div()
             .id(ElementId::Name(format!("{row_id}-meta").into()))
-            .aria_label(SharedString::from(last.clone()))
+            .reads(SharedString::from(last.clone()))
             .mono(11.)
             .text_color(p.faint)
             .whitespace_nowrap()
@@ -790,7 +791,7 @@ impl RoutinesTab {
                     .child(
                         div()
                             .id("routines-only")
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .text_color(p.mute)
                             .child(said)
                             .test_support(),
@@ -798,13 +799,14 @@ impl RoutinesTab {
                     .child(
                         div()
                             .id("routines-show-all")
-                            .aria_label("Show all")
+                            .noted("Show all")
                             .child(hoverable(
                                 div()
                                     .id("routines-show-all-link")
+                                    .aria_label("Show all")
                                     .cursor_pointer()
                                     .child("Show all")
-                                    .on_click(move |_, _, cx| {
+                                    .presses(move |_, _, cx| {
                                         shows_all.update(cx, |tab, cx| tab.show_all(cx)).ok();
                                     }),
                                 move |d, hover| d.text_color(mix(p.acc, p.text, hover)),
@@ -825,7 +827,7 @@ impl RoutinesTab {
                 presence_of("routines-failed-block", failed, move |why| {
                     div()
                         .id("routines-failed")
-                        .aria_label(why.clone())
+                        .reads(why.clone())
                         .text_size(px(12.5))
                         .text_color(p.fail)
                         .child(why)
@@ -1013,7 +1015,7 @@ impl RoutinesTab {
             .child(edited_by);
         let prompt = div()
             .id("routine-prompt")
-            .aria_label(SharedString::from(routine.prompt.clone()))
+            .reads(SharedString::from(routine.prompt.clone()))
             .p(space::MD)
             .rounded(px(10.))
             .bg(p.card)
@@ -1025,7 +1027,7 @@ impl RoutinesTab {
             .test_support();
         let next_line = div()
             .id("routine-next")
-            .aria_label(SharedString::from(next.clone()))
+            .reads(SharedString::from(next.clone()))
             .text_size(px(12.5))
             .text_color(p.mute)
             .child(SharedString::from(next))
@@ -1119,7 +1121,7 @@ impl RoutinesTab {
             .child(
                 div()
                     .id("result-title")
-                    .aria_label(SharedString::from(routine.name.clone()))
+                    .reads(SharedString::from(routine.name.clone()))
                     .text_size(px(22.))
                     .text_color(p.text)
                     .child(SharedString::from(routine.name.clone())),
@@ -1127,21 +1129,21 @@ impl RoutinesTab {
             .child(
                 div()
                     .id("result-when")
-                    .aria_label(SharedString::from(said_at(run.started_at)))
+                    .reads(SharedString::from(said_at(run.started_at)))
                     .mono(12.)
                     .text_color(p.faint)
                     .child(SharedString::from(said_at(run.started_at))),
             );
         let summary_line = div()
             .id("result-summary")
-            .aria_label(SharedString::from(summary.clone()))
+            .reads(SharedString::from(summary.clone()))
             .text_size(px(15.))
             .text_color(p.text)
             .child(SharedString::from(summary))
             .test_support();
         let report = div()
             .id("result-report")
-            .aria_label(SharedString::from(report_text))
+            .reads(SharedString::from(report_text))
             .p(space::LG)
             .rounded(px(12.))
             .bg(p.card)
@@ -1159,7 +1161,7 @@ impl RoutinesTab {
                 .into_any_element(),
             None => div()
                 .id("result-no-session")
-                .aria_label("This run was skipped: it has no session.")
+                .reads("This run was skipped: it has no session.")
                 .text_size(px(12.5))
                 .text_color(p.mute)
                 .child("This run was skipped, so it has no session.")
@@ -1223,7 +1225,7 @@ impl RoutinesTab {
             move |said| {
                 div()
                     .id("result-left")
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(said)
@@ -1346,7 +1348,7 @@ impl RoutinesTab {
                     space::SM,
                     div()
                         .id("result-status-last")
-                        .aria_label(SharedString::from(text.clone()))
+                        .reads(SharedString::from(text.clone()))
                         .p(space::MD)
                         .rounded(px(10.))
                         .bg(p.card2)

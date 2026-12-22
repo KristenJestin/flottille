@@ -25,6 +25,7 @@ use gpui_kit::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::perform_later;
 use crate::rules::RulesEditor;
@@ -1120,7 +1121,7 @@ pub fn usage_line(id: impl Into<SharedString>, usage: &str, cx: &App) -> impl In
     };
     div()
         .id(id.into())
-        .aria_label(SharedString::from(plain.clone()))
+        .reads(SharedString::from(plain.clone()))
         .text_size(px(12.5))
         .text_color(p.mute)
         .child(StyledText::new(plain).with_highlights(bold.into_iter().map(|at| (at, strong))))
@@ -1162,7 +1163,7 @@ fn card(
                         .child(
                             div()
                                 .id(SharedString::from(id))
-                                .aria_label(error.clone())
+                                .reads(error.clone())
                                 .text_size(px(12.5))
                                 .text_color(p.fail)
                                 .child(error)
@@ -1298,7 +1299,7 @@ fn projects_line(registry: &Entity<Registry>, name: &str, on: bool, cx: &App) ->
                 .aria_label(SharedString::from(words.clone()))
                 .cursor_pointer()
                 .child(SharedString::from(words))
-                .on_click(move |_, window, cx| {
+                .presses(move |_, window, cx| {
                     let at = crate::project_settings::Reveal::Feature(feature.clone());
                     shell
                         .update(cx, |shell, cx| {
@@ -1314,7 +1315,7 @@ fn projects_line(registry: &Entity<Registry>, name: &str, on: bool, cx: &App) ->
         !said.is_empty(),
         div()
             .id(SharedString::from(id))
-            .aria_label(SharedString::from(said))
+            .reads(SharedString::from(said))
             .flex()
             .flex_wrap()
             .gap(space::MD)

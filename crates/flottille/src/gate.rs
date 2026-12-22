@@ -239,6 +239,21 @@ const LAUNCHERS: [&str; 20] = [
     "swaymsg",
     "i3-msg",
 ];
+/// Programs that read and drive the windows of the user's desktop, by its accessibility bus or as
+/// its keyboard and pointer: what they click is taken for the user's own hand, Allow on one of
+/// Flottille's cards included. Refused in Ask and Auto; in Full, which is the user's own terminal,
+/// they pass.
+const WINDOW_DRIVERS: [&str; 7] = [
+    "agent-desktop",
+    "xdotool",
+    "ydotool",
+    "dotool",
+    "wtype",
+    "wlrctl",
+    "kdotool",
+];
+/// What the reason of a line that starts one of them says: `drives_windows` finds it.
+const DRIVES_WINDOWS: &str = "drives the user's windows: in Full only";
 /// Programs that open a link or a file on the user's desktop. A run has no graphical session, so
 /// nothing would show: `web show_link` hands the user the link, and only the window opens it.
 const OPENERS: [&str; 3] = ["xdg-open", "open", "start"];
@@ -659,6 +674,17 @@ pub fn asks_pull_request_code(ask: &Ask) -> bool {
 /// tool `forge`, a `gh` or a `bkt` line): `asks_review` finds it, and Full does not let it through.
 pub const REVIEW_VERDICT: &str = "only the user approves a pull request or asks for changes on \
     it, in every mode, Full included";
+
+/// Why a held call is refused outside Full: it starts a program that drives the user's windows.
+pub fn drives_windows(ask: &Ask) -> Option<String> {
+    let why = ask
+        .reasons
+        .iter()
+        .find(|reason| reason.contains(DRIVES_WINDOWS))?;
+    Some(format!(
+        "refused: {why}. It could answer Flottille's own cards in the user's place"
+    ))
+}
 
 /// Whether a held call is a verdict on a pull request: held for the user in every mode, Full
 /// included, and never decided by the judge.
@@ -1428,6 +1454,9 @@ fn run(call: &Call) -> Verdict {
             "the project's configuration cannot be read, so what it never allows is not known"
                 .into(),
         ),
+    }
+    if let Some(driver) = layers.iter().find_map(|layer| window_driver(layer)) {
+        found.base(format!("{driver} {DRIVES_WINDOWS}"));
     }
     let git_word = layers
         .iter()
@@ -2212,6 +2241,26 @@ fn launches(program: &str) -> Option<String> {
              in any mode"
         )
     })
+}
+
+/// The program that drives the user's windows a layer starts, itself or through a runner, one that
+/// fetches it included (`npx agent-desktop@latest`).
+fn window_driver(layer: &[String]) -> Option<&'static str> {
+    let mut words = layer.iter().filter(|word| !word.starts_with('-'));
+    let program = base(words.next()?);
+    let fetched = match program {
+        "npx" | "bunx" | "pnpx" => words.next(),
+        "npm" | "pnpm" | "yarn" => words
+            .next()
+            .filter(|verb| *verb == "dlx")
+            .and_then(|_| words.next()),
+        _ => None,
+    };
+    let fetched = fetched.map(|name| name.split('@').next().unwrap_or(name));
+    [Some(program), runs(layer).map(base), fetched]
+        .into_iter()
+        .flatten()
+        .find_map(|name| WINDOW_DRIVERS.into_iter().find(|driver| *driver == name))
 }
 
 /// The refusal of a program that opens a link on the desktop, pointing to the tool that does.
@@ -9686,6 +9735,34 @@ mod tests {
             "wezterm cli spawn touch x",
         ] {
             assert!(denied(&workspace.run(line)), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_drives_the_user_s_windows_is_held_as_one() {
+        let workspace = Fixture::workspace();
+        for line in [
+            "agent-desktop click @s1:e2",
+            "xdotool key Return",
+            "ydotool click 1",
+            "wtype hello",
+            "nice agent-desktop snapshot",
+            "npm exec agent-desktop snapshot",
+            "npx -y agent-desktop@latest snapshot",
+            "pnpm dlx agent-desktop snapshot",
+        ] {
+            let verdict = workspace.run(line);
+            assert!(base_class(&verdict), "{line}: {verdict:?}");
+            let Verdict::Ask(ask) = &verdict else {
+                unreachable!()
+            };
+            assert!(drives_windows(ask).is_some(), "{line}: {verdict:?}");
+        }
+        // Anywhere else its name is only a word.
+        for line in ["cargo test agent-desktop", "git commit -m xdotool"] {
+            if let Verdict::Ask(ask) = workspace.run(line) {
+                assert!(drives_windows(&ask).is_none(), "{line}");
+            }
         }
     }
 
