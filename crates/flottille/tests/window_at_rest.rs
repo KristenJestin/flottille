@@ -459,7 +459,7 @@ fn the_window_draws_no_frame_at_rest_on_the_session_page_with_quotes_and_a_quote
 ) {
     let user = User::with_fake_agent();
     let id = idle_session(&user);
-    // A message sent with a quote, and a draft that quotes twice, one answer open.
+    // A message sent with a quote, and a draft that quotes twice, one answered: chips in the field.
     user.call(
         "agent.send",
         json!({"agent": id, "message": "and restart it", "quotes": [
@@ -498,9 +498,14 @@ fn the_window_draws_no_frame_at_rest_on_the_session_page_with_quotes_and_a_quote
         })
     });
     settle(&shell, cx);
-    assert!(
-        cx.update(|window, _| window.try_find("quote-0-answer").is_some()),
-        "the answered quote is open"
+    let text = shell.read_with(cx, |s, cx| {
+        s.reply_of(&id)
+            .map(|reply| reply.read(cx).message_text(cx))
+            .unwrap_or_default()
+    });
+    assert_eq!(
+        text, "[Quote 1] yes\n[Quote 2]\nhalf a thought",
+        "its chips in the field first, each answer after its chip"
     );
 
     assert_eq!(

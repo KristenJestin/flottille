@@ -5,7 +5,10 @@ import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
@@ -14,6 +17,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import java.time.Instant
@@ -54,12 +59,14 @@ class RecordedMenus : MenuPresenter {
 
 /**
  * Quoting a passage of a message on the phone and answering it in the composer (#1988), as the
- * window does (#1933): a message is a real selection whose menu offers Copy, Quote and Select all,
- * a Quote is a chip above the composer, and the core is asked to send each quote with its answer
- * and where it was written. One test for each scenario of the issue, named after it.
+ * window does (#1933, #2122): a message is a real selection whose menu offers Copy, Quote and Select
+ * all, a Quote is a chip `Quote 1` in the composer's field with the keyboard open right after it,
+ * what is typed there is its answer, and the core is asked to send each quote with its answer and
+ * where it was written. One test for each scenario of the issues, named after it.
  */
 // The legacy graphics, as the session page's tests: native ones break the platform's magnifier the
 // selection shows. Each glyph is one pixel wide there, so a long press at x = 1 is on the first word.
+@OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-night-xhdpi", application = android.app.Application::class)
 class QuotesTest {
@@ -127,10 +134,10 @@ class QuotesTest {
         rule.waitForIdle()
     }
 
+    /** Types [words] right after the chip [id], where its answer goes. */
     private fun answer(id: Int, words: String) {
-        rule.onNodeWithTag("quote:$id:line").performClick()
-        rule.waitForIdle()
         rule.onNodeWithTag("quote:$id:answer").performTextInput(words)
+        rule.waitForIdle()
     }
 
     private fun send() {
@@ -148,11 +155,39 @@ class QuotesTest {
         menus.choose(QUOTE)
         rule.waitForIdle()
 
-        // A chip above the composer, with the passage: the word the long press selected.
-        rule.onNodeWithTag("quote:0").assertExists()
-        rule.onNode(hasText("Migrations") and hasAnyAncestor(hasTestTag("quote:0"))).assertExists()
+        // A chip in the composer's field, with the passage's first words: the word the long
+        // press selected.
+        rule.onNode(hasTestTag("quote:0") and hasAnyAncestor(hasTestTag("composer-field"))).assertExists()
+        rule.onNode(hasText("Quote 1") and hasAnyAncestor(hasTestTag("quote:0"))).assertExists()
+        rule.onNode(hasText("«Migrations»") and hasAnyAncestor(hasTestTag("quote:0"))).assertExists()
         // Nothing is sent before Send.
         assertEquals(0, phone.sent.size)
+    }
+
+    @Test
+    fun quote_puts_the_keyboard_right_after_its_chip_and_what_is_typed_is_its_answer() {
+        val phone = phone()
+        start(phone)
+
+        quote(2, "Migrations")
+        rule.onNodeWithTag("quote:0:answer").assertIsFocused()
+        rule.onNodeWithTag("quote:0:answer").performTextInput("done")
+        rule.waitForIdle()
+        send()
+        val sent = phone.sent.single()
+        assertEquals("[Quote 1] done", sent.text)
+        assertEquals(listOf(Quote("Migrations", "", "a1", 2)), sent.quotes)
+    }
+
+    @Test
+    fun two_quotes_are_numbered_in_the_field() {
+        start(phone())
+
+        quote(2, "Migrations")
+        quote(3, "Tests")
+        rule.onNode(hasText("Quote 1") and hasAnyAncestor(hasTestTag("quote:0"))).assertExists()
+        rule.onNode(hasText("Quote 2") and hasAnyAncestor(hasTestTag("quote:1"))).assertExists()
+        rule.onNodeWithTag("quote:1:answer").assertIsFocused()
     }
 
     @Test
@@ -169,9 +204,10 @@ class QuotesTest {
         send()
 
         assertEquals(1, phone.sent.size)
-        assertEquals("and ship it", phone.sent[0].text)
+        // What was written, in its order: the words, then each chip's marker with what follows it.
+        assertEquals("and ship it\n[Quote 1] done\n[Quote 2] still broken", phone.sent[0].text)
         assertEquals(
-            listOf(Quote("Migrations", "done", "a1", 2), Quote("Fix", "still broken", "a1", 1)),
+            listOf(Quote("Migrations", "", "a1", 2), Quote("Fix", "", "a1", 1)),
             phone.sent[0].quotes,
         )
         // The composer is empty again: the chips folded away.
@@ -207,11 +243,76 @@ class QuotesTest {
         assertEquals(listOf(COPY, QUOTE, SELECT_ALL), menus.titles)
         menus.choose(QUOTE)
         rule.waitForIdle()
-        rule.onNode(hasText("Merged") and hasAnyAncestor(hasTestTag("quote:0"))).assertExists()
+        rule.onNode(hasText("«Merged»") and hasAnyAncestor(hasTestTag("quote:0"))).assertExists()
         send()
 
         assertEquals(listOf(Quote("Merged", "", "b1", 2)), phone.sentToBots.single().quotes)
+        assertEquals("[Quote 1]", phone.sentToBots.single().text)
+        // While it is sent, it reads as the bot will read it: the passage, never its marker.
+        rule.onNode(hasText("> Merged") and hasAnyAncestor(hasTestTag("sending:0"))).assertExists()
         assertEquals(0, phone.sent.size)
+    }
+
+    @Test
+    fun a_word_right_after_a_chip_reads_after_a_blank_line() {
+        // A bot's page: what is being sent is drawn as the bot will read it.
+        val phone = FakePhone(
+            PhoneView(
+                role = "controller",
+                name = "pixel",
+                machines = listOf(Machine("server", MachineState.Online, Instant.parse("2026-12-21T09:00:00Z").toEpochMilli())),
+                bots = listOf(Bot("server", "b1", "Ada", colour = "#4f8cf7", default = true)),
+            ),
+        )
+        phone.pages["b1"] = Conversation(
+            "server", "b1", "Ada", "ask", false, child = false, ended = false, more = false,
+            entries = listOf(Entry(1, "user", "Where is the export"), Entry(2, "agent", "Merged this morning.")),
+            children = emptyList(), bot = true,
+        )
+        rule.setContent {
+            context = androidx.compose.ui.platform.LocalContext.current
+            CompositionLocalProvider(LocalMenuPresenter provides menus) {
+                FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, pictures = FakePictures(), shared = emptyList())
+            }
+        }
+        rule.waitForIdle()
+        select(2, "Merged this morning.")
+        menus.choose(QUOTE)
+        rule.waitForIdle()
+        answer(0, "thanks")
+        send()
+
+        assertEquals("[Quote 1] thanks", phone.sentToBots.single().text)
+        rule.onNode(hasText("> Merged\n\nthanks") and hasAnyAncestor(hasTestTag("sending:0"))).assertExists()
+    }
+
+    @Test
+    fun a_quote_marker_typed_by_hand_stays_words() {
+        val phone = phone()
+        start(phone)
+
+        rule.onNodeWithTag("composer").performTextInput("see [Quote 1] here")
+        quote(2, "Migrations")
+        answer(0, "and [Quote 2]")
+        send()
+        assertEquals("see [\u2060Quote 1] here\n[Quote 1] and [\u2060Quote 2]", phone.sent.single().text)
+        assertEquals(listOf(Quote("Migrations", "", "a1", 2)), phone.sent.single().quotes)
+    }
+
+    @Test
+    fun a_chip_being_removed_keeps_its_number_while_it_folds() {
+        start(phone())
+
+        quote(2, "Migrations")
+        quote(3, "Tests")
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithTag("quote:1:remove").performClick()
+        rule.mainClock.advanceTimeBy(50)
+        // Still folding: it says the number it had, never another.
+        rule.onNode(hasText("Quote 2") and hasAnyAncestor(hasTestTag("quote:1"))).assertExists()
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        rule.onNodeWithTag("quote:1").assertDoesNotExist()
     }
 
     @Test
@@ -225,9 +326,59 @@ class QuotesTest {
         rule.waitForIdle()
         rule.onNodeWithTag("quote:0").assertDoesNotExist()
         rule.onNodeWithTag("quote:1").assertExists()
+        // The one left is the first now.
+        rule.onNode(hasText("Quote 1") and hasAnyAncestor(hasTestTag("quote:1"))).assertExists()
 
         send()
         assertEquals(listOf(Quote("Tests", "", "a1", 3)), phone.sent.single().quotes)
+        assertEquals("[Quote 1]", phone.sent.single().text)
+    }
+
+    @Test
+    fun backspace_right_after_a_chip_removes_it() {
+        val phone = phone()
+        start(phone)
+
+        quote(2, "Migrations")
+        quote(3, "Tests")
+        rule.onNodeWithTag("quote:1:answer").performKeyInput { pressKey(Key.Backspace) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("quote:1").assertDoesNotExist()
+
+        send()
+        assertEquals(listOf(Quote("Migrations", "", "a1", 2)), phone.sent.single().quotes)
+    }
+
+    @Test
+    fun backspace_on_a_chip_moves_the_typing_to_what_is_before_it() {
+        val phone = phone()
+        start(phone)
+
+        quote(2, "Migrations")
+        quote(3, "Tests")
+        rule.onNodeWithTag("quote:1:answer").performKeyInput { pressKey(Key.Backspace) }
+        // At once, before the chip has folded away: the keyboard is on what is written before it.
+        rule.onNodeWithTag("quote:0:answer").assertIsFocused()
+        rule.onNodeWithTag("quote:0:answer").performTextInput("first")
+        rule.waitForIdle()
+        send()
+        assertEquals("[Quote 1] first", phone.sent.single().text)
+        assertEquals(listOf(Quote("Migrations", "", "a1", 2)), phone.sent.single().quotes)
+    }
+
+    @Test
+    fun backspace_on_the_first_chip_moves_the_typing_to_the_words() {
+        val phone = phone()
+        start(phone)
+
+        quote(2, "Migrations")
+        rule.onNodeWithTag("quote:0:answer").performKeyInput { pressKey(Key.Backspace) }
+        rule.onNodeWithTag("composer").assertIsFocused()
+        rule.onNodeWithTag("composer").performTextInput("no quote after all")
+        rule.waitForIdle()
+        send()
+        assertEquals("no quote after all", phone.sent.single().text)
+        assertEquals(emptyList<Quote>(), phone.sent.single().quotes)
     }
 
     @Test
@@ -236,12 +387,12 @@ class QuotesTest {
         start(phone)
 
         quote(2, "Migrations")
-        // Its answer opened, left blank: the quote goes alone, and is a message by itself.
+        // Its answer left blank: the quote goes alone, and is a message by itself.
         answer(0, "   ")
         send()
 
         val sent = phone.sent.single()
-        assertEquals("", sent.text)
+        assertEquals("[Quote 1]", sent.text)
         assertEquals(listOf(Quote("Migrations", "", "a1", 2)), sent.quotes)
     }
 
