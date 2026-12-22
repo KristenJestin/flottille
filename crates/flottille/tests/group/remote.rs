@@ -31,6 +31,8 @@ mod remote_accounts;
 mod remote_asks;
 #[path = "../remote_bot_attached_sessions.rs"]
 mod remote_bot_attached_sessions;
+#[path = "../remote_bot_launches.rs"]
+mod remote_bot_launches;
 #[path = "../remote_bot_reads.rs"]
 mod remote_bot_reads;
 #[path = "../remote_bot_scope.rs"]

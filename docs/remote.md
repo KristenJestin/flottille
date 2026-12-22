@@ -1489,6 +1489,26 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   such a call makes is owned by the bot's stand-in, whose wake goes to the bot; a watch it makes
   for a task of the bot is told to the bot's machine as it opens and ends (`watch-told`), which
   ends it with the task (`task-ended`, a kept call).
+- **A launch in a project of another machine** (#2185): a bot's `agent_launch` that names one goes
+  the same way, as a `call`, not as the `launch` of "Starting a session on another machine": no code
+  travels, the project is there. The bot's machine completes it with what it alone knows (the
+  provider, the models of the bot's settings, its task's handoff) and names it, `launch: {id,
+  bot}` in its arguments: the call's id, and the bot's scope. That machine plays it through the code
+  that plays its own bots' launches, the bot's stand-in the pilot of the session or the parent of
+  the agent, and records it as a launch it was sent; its answer names what it started
+  (`launched: {session, workspace}`), and so does what it says later of a call whose answer was
+  lost (`call-state`) or that was held (`call-kept`, with the request). The bot's machine records
+  the launch before it sends it (`asked`), so that a report that comes before the answer finds
+  it; named, it is `started`, its session attached to its task and followed as any the bot leads;
+  one that started nothing is forgotten. A machine stopped just after it started the session
+  says it did. A bot removed takes with it what it still asked of the user there, a held launch
+  included, once that machine is told its bots; a launch allowed before that is let go, its
+  session the user's alone. A machine of before refuses the unknown `launch`, nothing started, and the bot is
+  told that machine needs updating.
+- **A message kept for a session or a child, then refused** (`session_send`, `agent_send` to one
+  its agent started there): its sender, told it was sent, is told it may not have reached it and
+  why (`call-answered`), that machine having stopped while it delivered it among others. It is
+  never delivered twice.
 - **A call whose answer is lost** (the link cut once it was sent, either daemon restarted) is
   never played again: what became of it is asked. The caller's machine keeps each call it sends
   (its id, its tool, its agent, its machine; none of its arguments) in its store before it sends

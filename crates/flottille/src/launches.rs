@@ -62,7 +62,7 @@ fn refused(text: impl Into<String>) -> Outcome {
     Outcome::Refused(text.into())
 }
 
-fn kind_word(kind: LaunchKind) -> &'static str {
+pub(crate) fn kind_word(kind: LaunchKind) -> &'static str {
     match kind {
         LaunchKind::Child => "child",
         LaunchKind::Led => "led",
