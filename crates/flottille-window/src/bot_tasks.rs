@@ -7,8 +7,9 @@ use std::collections::{HashMap, HashSet};
 
 use flottille_protocol::words;
 use gpui_design_system::color::mix;
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Icon, Item, Listing, Palette, Skeleton, Type as _, awaiting, changing, hoverable, icon,
+    Icon, Item, Listing, Palette, Skeleton, Type as _, awaiting, changing, fade, hoverable, icon,
     palette, presence, presence_of, space, turning,
 };
 use gpui_kit::{
@@ -72,6 +73,11 @@ pub struct Task {
 pub struct Watch {
     pub id: String,
     pub named: String,
+    /// What it follows, a pull request or a ticket of a project (`pull`, `#12`), which a click
+    /// on it opens; none for a watch of something else.
+    pub project: Option<String>,
+    pub kind: Option<String>,
+    pub key: Option<String>,
 }
 
 /// The handoff of the last session a bot stopped before the work of its task was done.
@@ -175,6 +181,9 @@ impl Task {
                     Some(Watch {
                         id: text_of(&watch["id"])?,
                         named: text_of(&watch["named"]).unwrap_or_default(),
+                        project: text_of(&watch["project"]),
+                        kind: text_of(&watch["kind"]),
+                        key: text_of(&watch["key"]),
                     })
                 })
                 .collect(),
@@ -302,6 +311,10 @@ pub fn card_watch_id(task: u64, watch: &str) -> ElementId {
 pub fn card_held_id(task: u64, key: &str) -> ElementId {
     ElementId::Name(format!("task-card-{task}-held-{key}").into())
 }
+/// What the card says of where its task is: `in the rail →`; a click on the card shows it there.
+pub fn card_rail_id(task: u64) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-rail").into())
+}
 /// The card's title, which wraps on words at the card's width.
 pub fn card_title_id(task: u64) -> ElementId {
     ElementId::Name(format!("task-card-{task}-title").into())
@@ -322,6 +335,10 @@ pub fn task_refs_id(task: u64) -> ElementId {
 pub fn task_watch_id(task: u64, watch: &str) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-watch-{watch}").into())
 }
+/// One of the tickets and pull requests a task's line names, a link when its page is known.
+pub fn task_ref_id(task: u64, said: &str) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-ref-{said}").into())
+}
 /// What is under a task's line once it is unfolded: its sessions and what it watches.
 pub fn task_body_id(task: u64) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-body").into())
@@ -341,23 +358,60 @@ pub fn card_state_pending_id(task: u64) -> ElementId {
     ElementId::Name(format!("task-card-{task}-state-pending").into())
 }
 
-/// A session's line, a link to its page: its title, then its state, machine and pull request,
-/// which cross-fade as they change.
-fn session_link(
+/// A session's title as its row in the rail says it, as the prototype does: what comes before its
+/// first colon or comma (`Fix the login redirect: users land on /` reads `Fix the login redirect`).
+pub fn short_title(title: &str) -> &str {
+    title
+        .split([':', ','])
+        .next()
+        .map(str::trim)
+        .filter(|short| !short.is_empty())
+        .unwrap_or(title)
+}
+
+/// What a session's row in the rail says under its title: `app · Sonnet 5.5 · working · on laptop
+/// · #12`.
+pub fn rail_session_facts(session: &TaskSession) -> String {
+    let state = words::task_session_said(&session.state).to_owned();
+    let machine = session
+        .machine
+        .as_ref()
+        .map(|machine| format!("on {machine}"));
+    [
+        session.project.clone(),
+        session.model.clone(),
+        Some(state),
+        machine,
+        session.pull_key.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+/// A session's row under its task in the rail, a link to its page, on two lines as the
+/// prototype draws it: its short title, then its project, model, state, machine and pull request,
+/// each wrapping whole in the rail's width; its mark on the right. Its words cross-fade as they
+/// change.
+fn rail_session_row(
     id: ElementId,
     session: &TaskSession,
+    mark: Entity<StateIcon>,
     shell: WeakEntity<Shell>,
     bot_machine: Option<String>,
     p: Palette,
 ) -> AnyElement {
-    let title = SharedString::from(session.title.clone());
-    let facts = SharedString::from(session_facts(session));
-    let label = SharedString::from(format!("{} · {}", session.title, facts));
+    let title = SharedString::from(short_title(&session.title).to_owned());
+    let facts = SharedString::from(rail_session_facts(session));
+    let label = SharedString::from(format!("{} · {}", session.title, session_facts(session)));
     let opens = session.id.clone();
     // Its machine as the bot's machine names it, else the bot's own: a session of another machine
     // than this one opens as its row there does.
     let machine = session.machine.clone().or(bot_machine);
-    // Its whole title, wrapped on words: the row grows to hold it (#2044).
+    let part =
+        |name: &str| ElementId::NamedChild(std::sync::Arc::new(id.clone()), name.to_owned().into());
     let row = div()
         .id(id.clone())
         .flex()
@@ -366,32 +420,47 @@ fn session_link(
         .min_w_0()
         .px(space::SM)
         .py(space::XS)
-        .rounded(px(6.))
+        .rounded(px(7.))
         .cursor_pointer()
-        .text_size(px(12.5))
         .aria_label(label)
         .child(
             div()
-                .id(ElementId::NamedChild(
-                    std::sync::Arc::new(id.clone()),
-                    "title".into(),
-                ))
                 .flex_1()
                 .min_w_0()
-                .child(title)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id(part("title"))
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .aria_label(title.clone())
+                        .child(changing(part("title-fade"), title, |title| {
+                            div().child(title).into_any_element()
+                        }))
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .id(part("facts"))
+                        .min_w_0()
+                        .mono(11.5)
+                        .text_color(p.faint)
+                        .aria_label(facts.clone())
+                        .child(changing(part("facts-fade"), facts, |facts| {
+                            div().child(facts).into_any_element()
+                        }))
+                        .test_support(),
+                ),
+        )
+        .child(
+            div()
+                .id(part("mark"))
+                .flex_none()
+                .mt(px(3.))
+                .child(mark)
                 .test_support(),
         )
-        .child(changing(
-            ElementId::NamedChild(std::sync::Arc::new(id), "facts".into()),
-            facts,
-            move |facts| {
-                div()
-                    .flex_none()
-                    .text_color(p.faint)
-                    .child(facts)
-                    .into_any_element()
-            },
-        ))
         .on_click(move |_, window, cx| {
             shell
                 .update(cx, |shell, cx| {
@@ -654,6 +723,8 @@ fn card_session_row(
                 )),
         )
         .on_click(move |_, window, cx| {
+            // The card around it shows its task in the rail on a click: this one opens the session.
+            cx.stop_propagation();
             opener
                 .update(cx, |shell, cx| {
                     shell.show_session_on(&opens, machine.as_deref(), window, cx)
@@ -676,6 +747,11 @@ pub struct TaskList {
     sessions: HashMap<u64, Listing<TaskSession>>,
     /// What each task watches, as it comes and goes.
     watches: HashMap<u64, Listing<Watch>>,
+    /// The mark of each task (`task:<id>`) and of each of its sessions (`session:<id>:<session>`),
+    /// which moves as its state changes.
+    marks: HashMap<String, (Entity<Status>, Entity<StateIcon>)>,
+    /// When each task was shown from its card: its line rings for [`RING`], then rests.
+    rings: HashMap<u64, std::time::Instant>,
     /// The machine the bot runs on, `None` for this one: its sessions' links open there.
     machine: Option<String>,
 }
@@ -689,6 +765,8 @@ impl TaskList {
             unfolded: HashSet::new(),
             sessions: HashMap::new(),
             watches: HashMap::new(),
+            marks: HashMap::new(),
+            rings: HashMap::new(),
             machine: None,
         }
     }
@@ -720,11 +798,59 @@ impl TaskList {
         cx.notify();
     }
 
+    /// The task `task`, shown from its card in the conversation: unfolded, its line rings.
+    pub fn reveal(&mut self, task: u64, cx: &mut Context<Self>) {
+        self.unfolded.insert(task);
+        if !cx.reduce_motion() {
+            self.rings.insert(task, cx.background_executor().now());
+        }
+        cx.notify();
+    }
+
+    /// The state the mark of `task` is drawn with, when it is a state's icon (in progress, or
+    /// waiting for the user); `None` for a dot.
+    pub fn task_mark(&self, task: u64, cx: &App) -> Option<AgentState> {
+        let (status, _) = self.marks.get(&format!("task:{task}"))?;
+        let open = self.tasks.open.iter().find(|t| t.id == task)?;
+        matches!(words::task_rail_rank(&open.state, open.stuck_days), 0 | 2)
+            .then(|| status.read(cx).state())
+    }
+
+    /// Whether the line of `task` rings now.
+    pub fn is_ringing(&self, task: u64) -> bool {
+        self.rings.contains_key(&task)
+    }
+
+    /// The mark of `key` in `state`, made the first time and moved as the state changes.
+    fn mark(&mut self, key: String, state: AgentState, cx: &mut App) -> Entity<StateIcon> {
+        let (status, icon) = self.marks.entry(key).or_insert_with(|| {
+            let status = cx.new(|_| Status::new(state));
+            let icon = cx.new(|cx| StateIcon::new(status.clone(), cx));
+            (status, icon)
+        });
+        if status.read(cx).state() != state {
+            status.update(cx, |status, cx| status.set(state, cx));
+        }
+        icon.clone()
+    }
+
     /// The open tasks in the order the rail lists them.
     pub fn ordered(&self) -> Vec<Task> {
         let mut open: Vec<(usize, Task)> = self.tasks.open.iter().cloned().enumerate().collect();
         open.sort_by_key(|(at, task)| (words::task_rail_rank(&task.state, task.stuck_days), *at));
         open.into_iter().map(|(_, task)| task).collect()
+    }
+}
+
+/// How long a task's line rings once it was shown from its card, as the prototype's does.
+pub const RING: std::time::Duration = std::time::Duration::from_millis(1300);
+
+/// How far a ring is drawn `t` of the way through it, 0 to 1: it comes in over its first quarter
+/// and fades out over the rest.
+fn ring_at(t: f32) -> f32 {
+    match t {
+        t if t <= 0.25 => t / 0.25,
+        t => (1.0 - (t - 0.25) / 0.75).max(0.0),
     }
 }
 
@@ -758,6 +884,23 @@ impl Render for TaskList {
             .retain(|id, _| open.iter().any(|task| task.id == *id));
         self.watches
             .retain(|id, _| open.iter().any(|task| task.id == *id));
+        // A ring ends, and goes with a task that left.
+        self.rings.retain(|id, at| {
+            open.iter().any(|task| task.id == *id) && now.saturating_duration_since(*at) < RING
+        });
+        if !self.rings.is_empty() {
+            window.request_animation_frame();
+        }
+        // The marks of what left the rail go with it.
+        self.marks.retain(|key, _| {
+            open.iter().any(|task| {
+                *key == format!("task:{}", task.id)
+                    || task
+                        .sessions
+                        .iter()
+                        .any(|session| *key == format!("session:{}:{}", task.id, session.id))
+            })
+        });
         let shell = self.shell.clone();
         let machine = self.machine.clone();
         let rows: Vec<(Task, gpui_design_system::listing::Placement)> = self
@@ -778,15 +921,25 @@ impl Render for TaskList {
                 now,
                 reduce,
             );
-            let sessions: Vec<AnyElement> = listing
+            let rows: Vec<(TaskSession, gpui_design_system::listing::Placement)> = listing
                 .rows()
-                .map(|row| {
+                .map(|row| (row.value.clone(), row.placement))
+                .collect();
+            let sessions: Vec<AnyElement> = rows
+                .into_iter()
+                .map(|(session, placement)| {
+                    let mark = self.mark(
+                        format!("session:{id}:{}", session.id),
+                        session_state(&session),
+                        cx,
+                    );
                     Item::new(
-                        ElementId::Name(format!("bot-task-{id}-item-{}", row.key).into()),
-                        row.placement,
-                        session_link(
-                            task_session_id(id, row.key),
-                            row.value,
+                        ElementId::Name(format!("bot-task-{id}-item-{}", session.id).into()),
+                        placement,
+                        rail_session_row(
+                            task_session_id(id, &session.id),
+                            &session,
+                            mark,
                             shell.clone(),
                             machine.clone(),
                             p,
@@ -808,28 +961,54 @@ impl Render for TaskList {
                 .map(|row| {
                     let said =
                         SharedString::from(format!("{} {}", words::TASK_WATCH, row.value.named));
+                    // A click opens what it follows, in its project's lists.
+                    let opens = match (&row.value.project, &row.value.kind, &row.value.key) {
+                        (Some(project), Some(kind), Some(key)) => {
+                            Some((project.clone(), kind.clone(), key.clone()))
+                        }
+                        _ => None,
+                    };
+                    let element = div()
+                        .id(task_watch_id(id, row.key))
+                        .flex()
+                        .items_start()
+                        .gap(space::SM)
+                        .px(space::SM)
+                        .py(space::XS)
+                        .rounded(px(7.))
+                        .text_size(px(12.5))
+                        .aria_label(said.clone())
+                        .child(
+                            icon(crate::glyphs::SHOW)
+                                .mt(px(2.))
+                                .size(px(13.))
+                                .flex_none()
+                                .text_color(p.faint),
+                        )
+                        .child(div().flex_1().min_w_0().child(said));
+                    let shown = match opens {
+                        Some((project, kind, key)) => {
+                            let shell = shell.clone();
+                            hoverable(
+                                element.cursor_pointer().on_click(move |_, window, cx| {
+                                    shell
+                                        .update(cx, |shell, cx| {
+                                            shell.open_watched(&project, &kind, &key, window, cx)
+                                        })
+                                        .ok();
+                                }),
+                                move |d, t| {
+                                    d.bg(p.hover.opacity(t)).text_color(mix(p.mute, p.text, t))
+                                },
+                            )
+                            .into_any_element()
+                        }
+                        None => element.text_color(p.mute).test_support().into_any_element(),
+                    };
                     Item::new(
                         ElementId::Name(format!("bot-task-{id}-watch-item-{}", row.key).into()),
                         row.placement,
-                        div()
-                            .id(task_watch_id(id, row.key))
-                            .flex()
-                            .items_start()
-                            .gap(space::SM)
-                            .px(space::SM)
-                            .py(space::XS)
-                            .text_size(px(12.5))
-                            .text_color(p.mute)
-                            .aria_label(said.clone())
-                            .child(
-                                icon(crate::glyphs::SHOW)
-                                    .mt(px(2.))
-                                    .size(px(13.))
-                                    .flex_none()
-                                    .text_color(p.faint),
-                            )
-                            .child(div().flex_1().min_w_0().child(said))
-                            .test_support(),
+                        shown,
                     )
                     .into_any_element()
                 })
@@ -838,19 +1017,62 @@ impl Render for TaskList {
             let title = SharedString::from(task.title.clone());
             let colour = rail_colour(&task, &p);
             let refs = SharedString::from(refs_of(&task).join(", "));
+            // Its tickets and pull requests, each a link when its page is known.
+            let page_of = |link: &str| {
+                let link = link.trim();
+                (link.starts_with("https://") || link.starts_with("http://"))
+                    .then(|| link.to_owned())
+            };
+            let ref_links: Vec<AnyElement> = task
+                .tickets
+                .iter()
+                .map(|ticket| (ticket.clone(), page_of(ticket)))
+                .chain(
+                    task.pulls
+                        .iter()
+                        .map(|pull| (pull.clone(), task_pull_url(&task, pull))),
+                )
+                .map(|(said, url)| {
+                    link(
+                        task_ref_id(id, &said),
+                        SharedString::from(said),
+                        url,
+                        shell.clone(),
+                        p,
+                    )
+                })
+                .collect();
+            // The gap after them goes with them: a line without one says its state at the same
+            // edge as a line with some.
+            let refs_shown = fade(
+                ElementId::Name(format!("bot-task-{id}-refs-shown").into()),
+                !refs.is_empty(),
+                PANEL,
+                window,
+                cx,
+            );
             let toggles = cx.entity().downgrade();
             // Its state's mark: a dot in the state's colour, which fades back in as it changes.
+            // Its state's mark: the spinner while it is in progress, the pulsing dot while it waits
+            // for the user, a dot in its state's ink else; it fades back in as its state changes.
+            let rank = words::task_rail_rank(&task.state, task.stuck_days);
+            let icon = match rank {
+                0 => Some(self.mark(format!("task:{id}"), AgentState::NeedsYou, cx)),
+                2 => Some(self.mark(format!("task:{id}"), AgentState::Running, cx)),
+                _ => None,
+            };
             let mark = changing(
                 ElementId::Name(format!("bot-task-{id}-mark").into()),
                 state.clone(),
-                move |_| {
-                    div()
+                move |_| match icon.clone() {
+                    Some(icon) => div().mt(px(3.)).flex_none().child(icon).into_any_element(),
+                    None => div()
                         .mt(px(6.))
                         .size(px(7.))
                         .flex_none()
                         .rounded_full()
                         .bg(colour)
-                        .into_any_element()
+                        .into_any_element(),
                 },
             );
             let line = div()
@@ -887,7 +1109,6 @@ impl Render for TaskList {
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap(space::SM)
                                 .mono(12.)
                                 .text_color(p.faint)
                                 .child(changing(
@@ -896,8 +1117,13 @@ impl Render for TaskList {
                                     move |refs| {
                                         div()
                                             .id(task_refs_id(id))
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(space::XS)
+                                            .mr(space::SM * refs_shown)
                                             .aria_label(refs.clone())
-                                            .child(refs)
+                                            .children(ref_links)
                                             .test_support()
                                             .into_any_element()
                                     },
@@ -953,11 +1179,22 @@ impl Render for TaskList {
                 .children(sessions)
                 .children(watches)
                 .test_support();
-            let content = div().flex().flex_col().child(line).child(presence(
-                ElementId::Name(format!("bot-task-{id}-sessions").into()),
-                unfolded,
-                body,
-            ));
+            let ring = self.rings.get(&id).map_or(0.0, |at| {
+                ring_at(now.saturating_duration_since(*at).as_secs_f32() / RING.as_secs_f32())
+            });
+            let content = div()
+                .id(ElementId::Name(format!("bot-task-{id}-ring").into()))
+                .flex()
+                .flex_col()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(p.acc.opacity(0.7 * ring))
+                .child(line)
+                .child(presence(
+                    ElementId::Name(format!("bot-task-{id}-sessions").into()),
+                    unfolded,
+                    body,
+                ));
             items.push(
                 Item::new(
                     ElementId::Name(format!("bot-task-{id}-item").into()),
@@ -1151,7 +1388,9 @@ pub fn card(
                 .into_any_element()
         },
     );
-    div()
+    // A click on the card shows its task in the rail, unfolded and ringing.
+    let reveals = shell.clone();
+    let card = div()
         .id(card_id(id))
         .w_full()
         .flex()
@@ -1160,9 +1399,14 @@ pub fn card(
         .py(space::MD)
         .rounded(px(10.))
         .border_1()
-        .border_color(p.line)
         .bg(p.card)
+        .cursor_pointer()
         .aria_label(SharedString::from(format!("Task {}", task.title)))
+        .on_click(move |_, window, cx| {
+            reveals
+                .update(cx, |shell, cx| shell.reveal_bot_task(id, window, cx))
+                .ok();
+        })
         .child(
             div()
                 .flex()
@@ -1266,8 +1510,26 @@ pub fn card(
         .child(fact("reason", "Dropped:", task.reason.clone()))
         .child(handoff_said)
         .child(handoff_text)
-        .test_support()
-        .into_any_element()
+        .child(
+            div()
+                .id(card_rail_id(id))
+                .pt(space::XS)
+                .flex()
+                .justify_end()
+                .items_center()
+                .gap(space::XS)
+                .mono(11.5)
+                .text_color(p.faint)
+                .aria_label(words::TASK_IN_THE_RAIL)
+                .child(words::TASK_IN_THE_RAIL)
+                .child(
+                    icon(Icon::Lucide("arrow-right"))
+                        .size(px(11.))
+                        .text_color(p.faint),
+                )
+                .test_support(),
+        );
+    hoverable(card, move |d, t| d.border_color(mix(p.line, p.line2, t))).into_any_element()
 }
 
 /// A ticket, a pull request or a watch of the task, its row on the card: a ticket and a pull

@@ -446,7 +446,6 @@ pub struct Shell {
     bot_settings: Entity<crate::bots::BotSettings>,
     bot_notebook: Entity<crate::bots::BotNotebook>,
     bot_memory: Entity<crate::bots::BotMemory>,
-    /// A bot's task history, from its page's "⋯".
     /// Each bot's state, as its page reads it, and its picture once read.
     bot_statuses: HashMap<String, Entity<Status>>,
     bot_pictures: HashMap<String, Arc<gpui_kit::Image>>,
@@ -4154,7 +4153,6 @@ impl Shell {
         if self.read.is_none() {
             return Folds {
                 by_machine: self.by_machine,
-                rails: self.rails.clone(),
                 ..last.clone()
             };
         }
@@ -4187,7 +4185,7 @@ impl Shell {
             },
             by_machine: self.by_machine,
             starts: self.starts.clone(),
-            rails: self.rails.clone(),
+            rails: last.rails.clone(),
             machines: match by_machine {
                 true => self
                     .sections
@@ -5721,6 +5719,8 @@ impl Shell {
                     }
                 }
             },
+            // A bot's rail is kept under a key of its own: the window keeps its choice either way.
+            Outcome::WindowKept { key, .. } if crate::kept::rail_bot(&key).is_some() => {}
             Outcome::WindowKept { value, result, .. } => self.kept_written(value, result, cx),
             Outcome::ArrangementKept {
                 change,
@@ -11173,18 +11173,45 @@ impl Shell {
             .update(cx, |dialog, cx| dialog.show(&bot.id, &bot.name, tab, cx));
     }
 
-    /// Whether the rail of the bot `id`'s page is open, as the user left it (#2124).
-    pub fn bot_rail_open(&self, id: &str) -> bool {
-        self.rails.get(id).copied().unwrap_or(true)
+    /// A task's card was clicked on its bot's page: the rail shows the task, unfolded, ringing.
+    pub fn reveal_bot_task(&mut self, task: u64, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.main.read(cx).session_page().cloned() {
+            page.update(cx, |page, cx| page.reveal_task(task, cx));
+        }
+    }
+
+    /// A watch of a bot's task was clicked: what it follows opens in its project's lists.
+    pub fn open_watched(
+        &mut self,
+        project: &str,
+        kind: &str,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_project(project, window, cx);
+        self.open_item_of(project, kind, key, window, cx);
+    }
+
+    /// Whether the rail of the bot `id`'s page is open, as the user left it (#2124); `None` until
+    /// the window read what the daemon keeps, so that a rail left closed is never drawn open.
+    pub fn bot_rail_open(&self, id: &str) -> Option<bool> {
+        self.kept_read
+            .then(|| self.rails.get(id).copied().unwrap_or(true))
     }
 
     /// Opens or closes the rail of the bot `id`'s page: the daemon keeps it for the bot.
     pub fn set_bot_rail(&mut self, id: &str, open: bool, cx: &mut Context<Self>) {
-        if self.bot_rail_open(id) == open {
+        if self.rails.get(id).copied().unwrap_or(true) == open {
             return;
         }
         self.rails.insert(id.to_owned(), open);
-        self.sidebar_changed(cx);
+        // Its own key: another window's choice for another bot, or its sidebar, stays.
+        self.perform_here(Command::WindowSet {
+            key: crate::kept::rail_key(id),
+            value: serde_json::json!(open),
+        });
+        cx.notify();
     }
 
     /// How many routines the bot `id` owns, as its menus say.

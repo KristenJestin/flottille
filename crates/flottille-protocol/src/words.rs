@@ -237,6 +237,8 @@ pub fn task_state_said(state: &str) -> &'static str {
 /// has no session yet.
 pub const NO_OPEN_TASK: &str = "No open task.";
 pub const TASK_NO_SESSION: &str = "No session yet.";
+/// What a task's card says of where the task is, a click away (#2124).
+pub const TASK_IN_THE_RAIL: &str = "in the rail";
 /// What the Agents section of a bot's rail says while none of its agents runs.
 pub const NO_AGENT: &str = "No agent running.";
 
@@ -282,20 +284,26 @@ pub fn rail_counts(tasks: usize, agents: usize) -> String {
 pub fn worked_said(ms: u64, woken: Option<&str>) -> String {
     let secs = ms / 1000;
     let took = match secs {
-        0..60 => format!("{secs} s"),
+        0 => "a moment".to_owned(),
+        1..60 => format!("{secs} s"),
         60..3600 => format!("{} min", (secs + 30) / 60),
         _ => format!("{} h", (secs + 1800) / 3600),
     };
-    let why = woken.map(|line| match line.strip_prefix("woken · ") {
+    match woken {
+        Some(why) => format!("Worked {took} · {why}"),
+        None => format!("Worked {took}"),
+    }
+}
+
+/// The line that says what woke a bot (`woken · «Login» failed`) as a stretch of its work says
+/// it: `woken by «Login», which failed`; a task that does not move and a routine as they are.
+pub fn wake_said(line: &str) -> String {
+    match line.strip_prefix("woken · ") {
         Some(rest) => match rest.split_once("» ") {
             Some((name, what)) => format!("woken by {name}», which {what}"),
             None => format!("woken by {rest}"),
         },
         None => line.to_owned(),
-    });
-    match why {
-        Some(why) => format!("Worked {took} · {why}"),
-        None => format!("Worked {took}"),
     }
 }
 
@@ -486,14 +494,19 @@ mod task_words {
     #[test]
     fn a_stretch_of_work_says_how_long_and_what_woke_it() {
         assert_eq!(
-            worked_said(120_000, Some("woken · «Read the export» failed")),
+            worked_said(
+                120_000,
+                Some(&wake_said("woken · «Read the export» failed"))
+            ),
             "Worked 2 min · woken by «Read the export», which failed"
         );
         assert_eq!(
-            worked_said(90_000, Some("«Ship» has not moved for 3 days")),
+            worked_said(90_000, Some(&wake_said("«Ship» has not moved for 3 days"))),
             "Worked 2 min · «Ship» has not moved for 3 days"
         );
         assert_eq!(worked_said(12_000, None), "Worked 12 s");
+        // Under a second, never `0 s`.
+        assert_eq!(worked_said(400, None), "Worked a moment");
         assert_eq!(worked_said(2 * 3_600_000, None), "Worked 2 h");
     }
 }

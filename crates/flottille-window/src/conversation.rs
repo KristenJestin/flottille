@@ -1352,6 +1352,12 @@ impl Conversation {
         })
     }
 
+    /// Whether the block `at` is a message the bot told the user (`agent.told`).
+    pub fn is_told(&self, at: usize) -> bool {
+        matches!(self.blocks.get(at), Some(Block::Text { .. }))
+            && self.seqs.get(at).is_some_and(|seq| self.told.contains(seq))
+    }
+
     /// Whether the block `at` stays in sight between the groups ([`in_sight`]): on a bot's page a
     /// report does too, as its prototype draws it.
     pub fn in_sight(&self, at: usize) -> bool {

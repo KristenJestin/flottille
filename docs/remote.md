@@ -2042,9 +2042,9 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
 - **Notifications**: a bot's question is a `question` notice naming the bot's id as its session,
   by its kind and ids only, as the gate's requests are; a tap opens the bot's page.
 - **Motion**: a bot's row comes and goes with `animateItem`, its state's words and its mark
-  cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the task list unfolds with
-  its first task and folds away with its last, a task's line unfolds and fades in, folds away when
-  done or dropped, its title and state cross-fade, its chevron turns and its sessions unfold
+  cross-fade (`HOVER`), an offline bot's ink and avatar fade (`PANEL`); the rail's sheet rises and
+  falls, its sections unfold and fold under their headings, a task's line unfolds and fades in,
+  folds away when done or dropped, its mark turns to the spinner while it is in progress, its title and state cross-fade, its chevron turns and its sessions unfold
   (`PANEL`, `ENTER`); a session attached to a task unfolds and fades in under its line and on its
   card, and folds away when it leaves; a card's changed lines cross-fade, its skeleton fades into
   its words and its proof or reason unfolds; a picture fades in over the avatar's colour; another
@@ -2055,8 +2055,8 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   expression is a still and a change jumps. The ⋯ fades and grows in from its corner and goes the
   same way (`PANEL`), its entries' fill and ink fade as they are pressed (`HOVER`), its switch moves
   (`PANEL`); its sheets rise and fall (`PANEL`), their read words cross-fade in over the loading
-  line (`HOVER`), a removed memory entry folds away, a refusal unfolds; a task's `stuck for` line
-  unfolds and folds away, its count cross-fading. The task words are
+  line (`HOVER`), a removed memory entry folds away, a refusal unfolds; a task's `Stuck 4 days`
+  cross-fades with its count. The task words are
   `flottille_protocol::words`, the window's own.
 
 ## Notifications

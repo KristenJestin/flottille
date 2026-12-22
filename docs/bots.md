@@ -357,7 +357,7 @@ said was running counts from that session's last known turn, as an ended one doe
   concrete next step, or drop it with its reason`. It must act: carry it on, or drop it with its
   reason.
 - **If it still does not move**, the bot is woken again at each period (`… for 6 days`), and the
-  task's line says `stuck for 6 days`: the days it had not moved at the last wake
+  task's line in the rail says `Stuck 6 days`: the days it had not moved at the last wake
   (`stuck_days`, `bot.tasks`), told to the window with the wake. Any movement starts the count
   again and clears the words.
 - **A task waiting for you** waits on the bot's `ask`, which the reminders of what is unanswered
@@ -748,10 +748,13 @@ what waits for it waits there; it comes back by itself with its machine.
   unfolds and folds away at once.
 - **Its work in one line** (#2124), with Show its work off: between two of its messages, a stretch
   of its work is one quiet line, `Worked 2 min · woken by «Fix the login», which failed ›` (how
-  long since what woke it, to the message that follows; what woke it), and a
+  long since what woke it, to what it told next, else to its last row of work, never the user's
+  message that comes later; `Worked a moment` under a second; what woke it: one of its agents or
+  a session it leads, a watch's event, its timer, another session's message, a routine, a task
+  that does not move), and a
   click unfolds that stretch alone in place, its chevron turning, and folds it again. A line
-  stands where something woke it (a wake, a routine, a report): its work answering the user's own
-  message, cards between, has none. With Show its work on, the lines fold away and
+  stands where something woke it: its work answering the user's own message, cards between, has
+  none. With Show its work on, the lines fold away and
   every stretch is there.
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
@@ -789,20 +792,28 @@ what waits for it waits there; it comes back by itself with its machine.
   look, the same drawer in a narrower window, a sheet on the phone; no other kind of panel. Its
   header's toggle (`Hide the rail`, `Show the rail`) closes and opens it, its column easing to
   nothing and back, what it holds sliding and fading with it, and while it is closed the toggle
-  says what it holds (`2 tasks · 1 agent`, the words unfolding beside it); the choice is kept for
-  the bot by the window's state (`window.set`, `sidebar.rails`), open by default. In a narrower
-  window the toggle opens the drawer. Two sections, **everything folded at first**, each heading
+  says what it holds (`2 tasks · 1 agent`, the words unfolding beside it, as they do in a narrower
+  window while its drawer is closed); the choice is kept for the bot by the window's state, under a
+  key of its own (`window.set`, `rail:<bot>`) that no other window's write erases, open by default;
+  until the window read it, the column is not drawn. In a narrower window the toggle opens the
+  drawer. Two sections, **everything folded at first**, each heading
   saying its count (the maintainer: so that it does not take a mile):
   - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
     progress, what is to do (the oldest first among equals): its line says its state's mark, its
     title, its tickets and pull requests and its state (`Waiting for you`, `Stuck 3 days`, `In
-    progress`, `To do`), a chevron; a click unfolds under it its sessions (each a link to its page,
-    its whole title wrapped, its state and its pull request; `No session yet.` when none) and what
-    it watches. A task done or dropped leaves the rail, folding away: its card in the conversation
-    is its history. `No open task.` when none.
-  - **Agents**: its agents as a session's are listed (#2125): each by the short name the bot gave
-    it, its model, its state and its progress; one that ends leaves the list, folding away. `No
-    agent running.` while none runs.
+    progress`, `To do`; the spinner while it is in progress, the pulsing dot while it waits for the
+    user), a chevron; its tickets and pull requests are links when their page is known. A click
+    unfolds under it its sessions, each a row that opens its page on two lines as the prototype
+    draws it (its short title, then `{project} · {model} · {state} · on {machine} · {pull request}`,
+    both wrapping whole, its mark on the right; `No session yet.` when none) and what it watches,
+    each a row that opens what it follows in its project's lists. A task done or dropped leaves
+    the rail, folding away: its card in the conversation is its history, and a click on that card
+    shows the task in the rail (the rail opens, Tasks unfold, the task unfolds and its line rings),
+    which the card says, `in the rail →`. `No open task.` when none.
+  - **Agents**: its own agents (#2125), those it started on another machine included, never a
+    session it leads nor what is under one: each by the short name the bot gave it, wrapped whole,
+    its model, its state and its progress; one that ends leaves the list, folding away. `No agent
+    running.` while none runs. The same list gives the count and the toggle's words.
 
   A task's line unfolds and fades in, its title, its tickets and its state cross-fade, its sessions
   fold and unfold under it, its order slides, a task done folds away.

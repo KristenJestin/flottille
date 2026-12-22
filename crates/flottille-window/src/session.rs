@@ -4332,12 +4332,18 @@ impl Render for SessionPage {
             .test_support();
         // A bot's rail opens and closes as a column, remembered for the bot, and is the drawer of
         // a narrower window (#2124).
-        let rail_open = self.bot_rail_open(cx);
-        let rail_shown = fade("bot-rail-open", rail_open, PANEL, window, cx);
+        // Until the window read what the daemon keeps, the column is not drawn: its first value
+        // is then the one kept, with nothing that closes before the user's eyes.
+        let rail_known = self.bot_rail_open(cx);
+        let rail_open = rail_known.unwrap_or(false);
+        let rail_shown = match rail_known {
+            Some(open) => fade("bot-rail-open", open, PANEL, window, cx),
+            None => 0.,
+        };
         let rail_toggle = self
             .bot
             .as_ref()
-            .map(|head| self.rail_toggle(&head.bot.id, rail_open, rail_shown, cx));
+            .map(|head| self.rail_toggle(&head.bot.id, rail_open, rail_shown, window, cx));
         // A bot's page says its name and its avatar, its rail's toggle, Settings and its ⋯:
         // nothing more.
         let listening = self.bot.is_some() && self.bot_listening(cx);
@@ -4582,8 +4588,8 @@ impl Render for SessionPage {
                     .child(self.ask_dock.clone())
                     .test_support(),
             )
-            // A bot's page has no rail: the requests it holds for the user wait here, the same
-            // cards with Deny and Allow, above its composer.
+            // A bot's rail holds its tasks and its agents (#2124): the requests it holds for the
+            // user wait here, the same cards with Deny and Allow, above its composer.
             .when(self.bot.is_some(), |d| {
                 d.child(
                     div()
@@ -4656,17 +4662,25 @@ impl Render for SessionPage {
 }
 
 impl SessionPage {
-    /// Whether the bot's rail is open, as the user left it for the bot; a session's is.
-    fn bot_rail_open(&self, cx: &App) -> bool {
+    /// Whether the bot's rail is open, as the user left it for the bot (a session's is); `None`
+    /// until the window read what the daemon keeps.
+    fn bot_rail_open(&self, cx: &App) -> Option<bool> {
         match (&self.bot, self.shell.upgrade()) {
             (Some(head), Some(shell)) => shell.read(cx).bot_rail_open(&head.bot.id),
-            _ => true,
+            _ => Some(true),
         }
     }
 
     /// The toggle of a bot's rail in its header: it closes and opens the column, or opens the
     /// drawer of a narrower window; while the column is closed, what it holds is said beside it.
-    fn rail_toggle(&self, bot: &str, open: bool, shown: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn rail_toggle(
+        &self,
+        bot: &str,
+        open: bool,
+        shown: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = palette(cx);
         let wide = self.layout == Layout::Wide;
         // A drawer opens over the page: its toggle only opens it.
@@ -4687,7 +4701,12 @@ impl SessionPage {
             self.rail.read(cx).bot_agents().len(),
         ));
         // The counts unfold sideways and fade in as the column closes.
-        let closed = if wide { 1. - shown } else { 0. };
+        // In a narrower window, while its drawer is closed.
+        let drawer_open = self.drawer.read(cx).is_open();
+        let closed = match wide {
+            true => 1. - shown,
+            false => fade("bot-rail-drawer-closed", !drawer_open, PANEL, window, cx),
+        };
         div()
             .flex()
             .items_center()
@@ -4716,6 +4735,25 @@ impl SessionPage {
             .into_any_element()
     }
 
+    /// A task's card was clicked: the rail opens (the column, or the drawer of a narrower
+    /// window), its Tasks unfold, and the task unfolds and rings there.
+    pub fn reveal_task(&mut self, task: u64, cx: &mut Context<Self>) {
+        let Some(bot) = self.bot.as_ref().map(|head| head.bot.id.clone()) else {
+            return;
+        };
+        if self.layout == Layout::Wide {
+            if let Some(shell) = self.shell.upgrade() {
+                shell.update(cx, |shell, cx| shell.set_bot_rail(&bot, true, cx));
+            }
+        } else {
+            self.drawer.update(cx, |drawer, cx| drawer.open(cx));
+        }
+        self.rail.update(cx, |rail, cx| rail.open_tasks(cx));
+        self.bot_tasks
+            .update(cx, |tasks, cx| tasks.reveal(task, cx));
+        cx.notify();
+    }
+
     /// The bot's rail toggled from its header: the column closes or opens, kept for the bot; a
     /// narrower window's drawer opens.
     fn toggle_rail(&mut self, bot: &str, cx: &mut Context<Self>) {
@@ -4724,7 +4762,7 @@ impl SessionPage {
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
             return;
         }
-        let open = !self.bot_rail_open(cx);
+        let open = !self.bot_rail_open(cx).unwrap_or(true);
         if let Some(shell) = self.shell.upgrade() {
             shell.update(cx, |shell, cx| shell.set_bot_rail(bot, open, cx));
         }
@@ -6845,21 +6883,35 @@ impl ConversationView {
     }
 
     /// The last time the bot was woken in a stretch: its row, and what woke it in words
-    /// (`woken · «Login» failed`).
+    /// (`woken by «Login», which failed`, `woken by comment on #12 by maya`): what it leads or
+    /// started, a watch of its, its timer, a routine, a task that does not move, another
+    /// session's message.
     fn woken_in(&self, stretch: &std::ops::Range<usize>) -> Option<(usize, String)> {
+        let quoted = |name: &str| match name.starts_with('«') {
+            true => name.to_owned(),
+            false => format!("«{name}»"),
+        };
         self.rows_of(stretch)
             .rev()
             .find_map(|at| match self.model.blocks().get(at)? {
                 Block::Notice { kind, text } if kind == WAKE_KIND || kind == ROUTINE_KIND => {
-                    Some((at, text.lines().next().unwrap_or_default().to_owned()))
+                    Some((
+                        at,
+                        flottille_protocol::words::wake_said(
+                            text.lines().next().unwrap_or_default(),
+                        ),
+                    ))
                 }
-                Block::Report { from, .. } => Some((
+                Block::Notice { kind, text } if kind == WOKEN_BY_KIND => Some((
                     at,
-                    match from.starts_with('«') {
-                        true => format!("woken · {from} reported"),
-                        false => format!("woken · «{from}» reported"),
-                    },
+                    format!("woken by {}", text.lines().next().unwrap_or_default()),
                 )),
+                Block::Report { from, .. } => {
+                    Some((at, format!("woken by {}, which reported", quoted(from))))
+                }
+                Block::Relayed {
+                    peer, sent: false, ..
+                } => Some((at, format!("woken by a message from {}", quoted(peer)))),
                 _ => None,
             })
     }
@@ -6886,8 +6938,11 @@ impl ConversationView {
         let (first, last) = (*rows.start(), *rows.end());
         let woken = self.woken_in(stretch);
         let from = woken.as_ref().map_or(first, |(at, _)| *at);
+        // Up to what it told next, else its last row of work: never the user's message that
+        // comes hours later.
         let ended = self
             .first_row(stretch.end)
+            .filter(|at| self.model.is_told(*at))
             .or(Some(last))
             .and_then(|at| self.model.at(at));
         let took = match (self.model.at(from), ended) {
@@ -10477,7 +10532,7 @@ impl Row {
             None => format!("Request #{number}"),
         };
         let page = self.page.clone();
-        // A bot's page has no rail: its cards stand above its composer.
+        // A bot's rail holds its tasks and agents: its requests' cards stand above its composer.
         let points = match page.upgrade().is_some_and(|page| page.read(cx).is_bot()) {
             true => "below ↓",
             false => "in the rail →",
@@ -11801,6 +11856,14 @@ impl SessionRail {
         cx.notify();
     }
 
+    /// Unfolds a bot's Tasks, as a click on its heading does.
+    pub fn open_tasks(&mut self, cx: &mut Context<Self>) {
+        if !self.tasks_open {
+            self.tasks_open = true;
+            cx.notify();
+        }
+    }
+
     /// Unfolds a bot's Tasks and Agents, as a click on each heading does.
     pub fn unfold_bot_sections(&mut self, cx: &mut Context<Self>) {
         self.tasks_open = true;
@@ -11813,13 +11876,34 @@ impl SessionRail {
         self.bot.is_some()
     }
 
-    /// The bot's agents its rail lists: its children that run, not the bot itself, and not the
-    /// sessions it leads, which are its tasks'.
-    pub fn bot_agents(&self) -> Vec<&RailAgent> {
-        self.agents
+    /// The bot's agents its rail lists, by their rows' keys: its own children that run, here and
+    /// on other machines; not the bot itself, not the sessions it leads (its tasks') nor what is
+    /// under one. The one list that gives the count, the toggle's words and the rows.
+    pub fn bot_agents(&self) -> Vec<String> {
+        let Some(root) = self
+            .agents
             .iter()
-            .filter(|a| a.depth > 0 && !a.lasting && !a.ended && !self.leaving.contains_key(&a.id))
-            .collect()
+            .find(|a| a.depth == 0)
+            .map(|a| a.id.clone())
+        else {
+            return Vec::new();
+        };
+        let here = self
+            .agents
+            .iter()
+            .filter(|a| self.is_bot_agent(&root, a))
+            .filter(|a| !a.ended && !self.leaving.contains_key(&a.id))
+            .map(|a| a.id.clone());
+        let elsewhere = self
+            .remote_children()
+            .filter(|found| found.caller == root)
+            .map(|found| found.key.clone());
+        here.chain(elsewhere).collect()
+    }
+
+    /// Whether `agent` is one of the bot `root`'s own agents: its child, no session it leads.
+    fn is_bot_agent(&self, root: &str, agent: &RailAgent) -> bool {
+        agent.parent.as_deref() == Some(root) && !agent.lasting
     }
 
     fn set_agents(&mut self, agents: Vec<RailAgent>, cx: &mut Context<Self>) {
@@ -12590,11 +12674,42 @@ impl Render for SessionRail {
                 has_gauge,
                 gauge,
             );
+            // A bot's agent says its name whole, wrapped on as many lines as it takes (#2124).
+            let name_element = match bot {
+                true => div()
+                    .id(ElementId::Name(top_id.into()))
+                    .medium()
+                    .text_size(px(13.))
+                    .aria_label(SharedString::from(name.clone()))
+                    .flex_1()
+                    .min_w_0()
+                    .child(SharedString::from(name))
+                    .test_support()
+                    .into_any_element(),
+                false => tipped_when_cut(
+                    div()
+                        .id(ElementId::Name(top_id.into()))
+                        .medium()
+                        .text_size(px(13.))
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .aria_label(SharedString::from(name.clone()))
+                        .flex_1()
+                        .min_w_0()
+                        .child(SharedString::from(name.clone())),
+                    SharedString::from(name),
+                    window,
+                    cx,
+                )
+                .into_any_element(),
+            };
             let row = div()
                 .id(ElementId::Name(format!("rail-row-{}", agent.id).into()))
                 .flex_1()
                 .min_w_0()
-                .h(px(RAIL_ROW))
+                .when(!bot, |d| d.h(px(RAIL_ROW)))
+                .when(bot, |d| d.min_h(px(RAIL_ROW)).py(space::XS))
                 .flex()
                 .items_center()
                 .gap(space::SM)
@@ -12612,9 +12727,9 @@ impl Render for SessionRail {
                         // clips its own words, and the icon's pulse is not clipped.
                         .child(
                             div()
-                                .h(px(FIRST_LINE))
+                                .when(!bot, |d| d.h(px(FIRST_LINE)).items_center())
+                                .when(bot, |d| d.min_h(px(FIRST_LINE)).items_start())
                                 .flex()
-                                .items_center()
                                 .child(
                                     mark_column(mark)
                                         .id(ElementId::Name(
@@ -12629,22 +12744,7 @@ impl Render for SessionRail {
                                         .flex()
                                         .items_center()
                                         .gap(space::XS)
-                                        .child(tipped_when_cut(
-                                            div()
-                                                .id(ElementId::Name(top_id.into()))
-                                                .medium()
-                                                .text_size(px(13.))
-                                                .text_ellipsis()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .aria_label(SharedString::from(name.clone()))
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(SharedString::from(name.clone())),
-                                            SharedString::from(name),
-                                            window,
-                                            cx,
-                                        ))
+                                        .child(name_element)
                                         .children(runs_chip)
                                         .child(
                                             div()
@@ -12809,18 +12909,32 @@ impl Render for SessionRail {
         }
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut opened: Vec<Open> = Vec::new();
-        // A bot's rail lists its agents: not its own row, nor the sessions it leads, its tasks'.
+        // A bot's rail lists its own agents, here and on other machines (`bot_agents`): not its
+        // own row, nor the sessions it leads, its tasks', nor what is under one. An agent that
+        // ends keeps its row while it folds away.
         let listed: Vec<RailRow> = match bot {
-            true => listed
-                .into_iter()
-                .filter(|row| match row {
-                    RailRow::Agent(id) | RailRow::Fold { holder: id, .. } => self
-                        .agents
-                        .iter()
-                        .find(|a| &a.id == id)
-                        .is_none_or(|a| a.depth > 0 && !a.lasting),
-                })
-                .collect(),
+            true => {
+                let root = self
+                    .agents
+                    .iter()
+                    .find(|a| a.depth == 0)
+                    .map(|a| a.id.clone());
+                listed
+                    .into_iter()
+                    .filter(|row| {
+                        let (RailRow::Agent(id) | RailRow::Fold { holder: id, .. }) = row;
+                        let Some(root) = &root else {
+                            return false;
+                        };
+                        match self.agents.iter().find(|a| &a.id == id) {
+                            Some(agent) => self.is_bot_agent(root, agent),
+                            None => in_tree
+                                .iter()
+                                .any(|found| &found.key == id && &found.caller == root),
+                        }
+                    })
+                    .collect()
+            }
             false => listed,
         };
         for row in listed {
