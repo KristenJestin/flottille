@@ -8,6 +8,7 @@
 //! comes back by itself.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -828,6 +829,7 @@ fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
         "forge" | "workspace" | "routine" | "sessions" | "session_read" | "session_send"
         | "agent_launch" | "fs_read" | "fs_list" | "search" => "project",
         "tickets" => "in_project",
+        _ if shows_a_path(tool, args) => "project",
         _ => return None,
     };
     args[key]
@@ -856,7 +858,7 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             return Some(NOT_A_BOT.to_owned());
         }
         // A session acts in its own project: another is a bot's to name.
-        return (in_a_project(tool) && project_named(tool, args).is_some()).then(|| {
+        return (in_a_project(tool, args) && project_named(tool, args).is_some()).then(|| {
             format!(
                 "refused: only a bot names another project to {tool}: yours is the one you work \
                  in; a session of the other project does its work there"
@@ -913,7 +915,7 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
         return Some(why);
     }
     // A `workspace` that names a machine is said what that does (`across::removal_aimed`).
-    if in_a_project(tool)
+    if in_a_project(tool, args)
         && args["machine"].is_null()
         && let Some(project) = project_named(tool, args)
         && let Err(failure) = projects::load_project(daemon, project)
@@ -941,8 +943,19 @@ const TAKE_A_PROJECT: [&str; 5] = ["forge", "tickets", "workspace", "routine", "
 
 /// Whether a bot's call of `tool` that names a project of its scope is played in that project's
 /// main checkout: here (`placed`), or on the machine that has it (`placed_there`).
-pub fn in_a_project(tool: &str) -> bool {
-    matches!(tool, "forge" | "workspace" | "tickets" | "routine") || READS.contains(&tool)
+pub fn in_a_project(tool: &str, args: &Value) -> bool {
+    matches!(tool, "forge" | "workspace" | "tickets" | "routine") || reads_a_path(tool, args)
+}
+
+/// Whether a call hands the user a file or a folder by its path (`web` `show_link`), which is
+/// judged and placed as the read of it (#2180).
+fn shows_a_path(tool: &str, args: &Value) -> bool {
+    tool == "web" && crate::show::is(args) && args["path"].is_string()
+}
+
+/// Whether a call takes a path of the project it names: a read, or a path shown.
+fn reads_a_path(tool: &str, args: &Value) -> bool {
+    READS.contains(&tool) || shows_a_path(tool, args)
 }
 
 /// Where a bot's call that names a project is played.
@@ -959,7 +972,7 @@ enum Where {
 /// are the bot's to tell apart: refused, naming them. `None` for any other call, for a project no machine has or
 /// whose file cannot be used, and for a caller of another machine, whose own sends its calls.
 fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<Where> {
-    if !in_a_project(tool) || !is_bot(daemon, caller) {
+    if !in_a_project(tool, args) || !is_bot(daemon, caller) {
         return None;
     }
     let project = project_named(tool, args)?;
@@ -1071,10 +1084,11 @@ pub fn placed(
     tool: &str,
     args: &Value,
 ) -> Option<(crate::mcp::Grant, Value)> {
-    if READS.contains(&tool) {
+    // A full path shown with no project is placed as its read when it is judged (`show`).
+    if READS.contains(&tool) || (shows_a_path(tool, args) && project_named(tool, args).is_some()) {
         return read_placed(daemon, grant, tool, args);
     }
-    if !in_a_project(tool) {
+    if !in_a_project(tool, args) || shows_a_path(tool, args) {
         return None;
     }
     let project = project_named(tool, args)?.to_owned();
@@ -1141,7 +1155,7 @@ fn read_placed(
                 (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
                     home.join(rest.trim_start_matches('/'))
                 }
-                _ => std::path::PathBuf::from(given),
+                _ => PathBuf::from(given),
             };
             if !named.is_absolute() {
                 return None;
@@ -1182,11 +1196,96 @@ fn read_placed(
     ))
 }
 
+/// Where a call that takes a path of a project (a read, a path shown) finds it, as its
+/// `agent.tool_served` says it (`read_in`): its folder and its user's home. `None` for any other
+/// call, and for one of an agent that is no bot, whose paths are all its own place's.
+pub fn read_in(
+    daemon: &Daemon,
+    grant: &crate::mcp::Grant,
+    tool: &str,
+    args: &Value,
+) -> Option<Value> {
+    (reads_a_path(tool, args) && acts_as_bot(daemon, &grant.agent))
+        .then(|| json!({"root": grant.place.root, "home": grant.place.home}))
+}
+
+/// How many of a bot's last calls say where the paths of its message were read.
+const READS_LOOKED_AT: usize = 200;
+
+/// A path's origin: a place a bot read in.
+pub struct ReadIn {
+    /// The machine it is on, its key as hex and its name, and the project there; `None` here.
+    pub there: Option<(String, String, String)>,
+    /// What it named: a file, or the folder it listed or searched.
+    path: PathBuf,
+    home: Option<PathBuf>,
+    /// The very file is named, not only a folder it is in.
+    pub exact: bool,
+}
+
+/// Where the bot `bot` read last, newest first: its calls that took a path of a project, here or on
+/// another machine, as their `agent.tool_served` says them (#2180).
+pub fn last_reads(daemon: &Daemon, bot: &str) -> Vec<ReadIn> {
+    daemon
+        .read(|store| store.last_agent_events(bot, "agent.tool_served", READS_LOOKED_AT))
+        .unwrap_or_default()
+        .iter()
+        .filter(|event| matches!(event.data["outcome"].as_str(), Some("ok" | "held")))
+        .filter_map(|event| {
+            let (said, args) = (&event.data["read_in"], &event.data["arguments"]);
+            let root = PathBuf::from(said["root"].as_str()?);
+            let tool = event.data["tool"].as_str()?;
+            let home = said["home"].as_str().map(PathBuf::from);
+            let base = root.join(args["repository"].as_str().unwrap_or_default());
+            let named = args["path"].as_str().unwrap_or_default();
+            let path = from_home(&base, named, home.as_deref());
+            let there = match said["key"].as_str() {
+                Some(key) => Some((
+                    key.to_owned(),
+                    said["machine"].as_str()?.to_owned(),
+                    args["project"].as_str()?.trim().to_owned(),
+                )),
+                None => None,
+            };
+            Some(ReadIn {
+                there,
+                path: crate::place::lexical(&path),
+                home,
+                exact: !matches!(tool, "fs_list" | "search"),
+            })
+        })
+        .collect()
+}
+
+/// `path` as `base` finds it, a `~` being `home`.
+fn from_home(base: &std::path::Path, path: &str, home: Option<&std::path::Path>) -> PathBuf {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => base.join(path),
+    }
+}
+
+/// The read of `reads` that says where the full path `named` of a message is: the last that named
+/// that very file, else the last that listed or searched a folder it is in.
+pub fn read_of<'a>(reads: &'a [ReadIn], named: &str) -> Option<&'a ReadIn> {
+    let at = |read: &ReadIn| {
+        crate::place::lexical(&from_home("/".as_ref(), named, read.home.as_deref()))
+    };
+    reads
+        .iter()
+        .find(|read| read.exact && at(read) == read.path)
+        .or_else(|| {
+            reads
+                .iter()
+                .find(|read| !read.exact && at(read).starts_with(&read.path))
+        })
+}
+
 /// A bot's call as `placed` had it, its project named again: what a request held for the user
 /// keeps, so that it is played in that project once allowed (`approvals`). Any other call as it is.
 pub fn unplaced(daemon: &Daemon, grant: &crate::mcp::Grant, tool: &str, args: &Value) -> Value {
     let mut args = args.clone();
-    if in_a_project(tool)
+    if in_a_project(tool, &args)
         && !grant.place.project.is_empty()
         && project_named(tool, &args).is_none()
         && acts_as_bot(daemon, &grant.agent)
@@ -1974,7 +2073,7 @@ fn beyond(creator: &Creator, args: &Value) -> Option<String> {
 /// created with none. Any other call as it is.
 pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value) -> Value {
     // A read naming no project, empty or null, is a read of the agent's own place.
-    if READS.contains(&tool)
+    if reads_a_path(tool, &args)
         && let Some(given) = args.as_object_mut()
         && given
             .get("project")

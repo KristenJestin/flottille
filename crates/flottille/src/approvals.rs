@@ -739,18 +739,23 @@ async fn performed(
     }
     // A connection's result may carry images: the answer is a message of the agent's, which
     // carries them as any message does.
-    let (outcome, pictures) = mcp::with_pictures(mcp::performed(
+    let pinned = gate::pinned(request.digest.as_deref());
+    let performing = mcp::with_pictures(mcp::performed(
         daemon,
         &grant,
         tool,
         arguments.clone(),
         number,
         class,
-        &gate::pinned(request.digest.as_deref()),
+        &pinned,
         &first,
         discarding,
-    ))
-    .await;
+    ));
+    let (outcome, pictures) = match crate::across::is_stand_in(&agent.id) {
+        // What it showed is read back by its caller's machine, from the call's record.
+        true => mcp::with_said(performing).await.0,
+        false => performing.await,
+    };
     // The user allowed the first message of a pair: the leave is the pair's from now on.
     if matches!(outcome, Outcome::Done(_))
         && matches!(tool, "session_send" | "session_read")

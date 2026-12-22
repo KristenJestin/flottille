@@ -397,12 +397,13 @@ fun SessionPage(
                 onToast("Not opened: ${link.refused}")
                 return@file
             }
+            val of = link.machine.ifEmpty { key.machine }
             if (link.program) {
-                onToast("Not opened: ${link.src} is a program of ${key.machine}, which a tap never runs")
+                onToast("Not opened: ${link.src} is a program of $of, which a tap never runs")
                 return@file
             }
             if (link.folder) {
-                onToast("Not opened: ${link.src} is a folder of ${key.machine}, and only a file is copied here")
+                onToast("Not opened: ${link.src} is a folder of $of, and only a file is copied here")
                 return@file
             }
             val slot = "file:${link.shown}"

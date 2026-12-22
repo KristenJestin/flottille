@@ -4817,6 +4817,7 @@ async fn a_path_written_in_a_message_is_a_link_of_its_entry() {
             folder: false,
             program: false,
             refused: String::new(),
+            machine: String::new(),
         }]
     );
     place.served.stop().await;
@@ -4834,7 +4835,7 @@ async fn a_file_an_agent_showed_is_a_card_that_opens_its_copy() {
     let folder = runner.emit(
         "agent.link_shown",
         json!({"agent": "a1", "kind": "folder", "target": "/w/out", "title": null,
-            "host": null, "shown": "out", "dev": 1, "ino": 3}),
+            "host": null, "machine": "nas", "shown": "out", "dev": 1, "ino": 3}),
     );
     runner.show(a1("auto", "idle"), None);
     runner.answer(
@@ -4865,11 +4866,14 @@ async fn a_file_an_agent_showed_is_a_card_that_opens_its_copy() {
             folder: false,
             program: false,
             refused: String::new(),
+            machine: String::new(),
         }]
     );
     assert_eq!(cards[1].text, "out");
     assert_eq!(cards[1].files[0].shown, folder);
     assert!(cards[1].files[0].folder);
+    // One of a project of another machine says which.
+    assert_eq!(cards[1].files[0].machine, "nas");
     place.served.stop().await;
 }
 
@@ -4919,6 +4923,7 @@ async fn a_markdown_link_the_daemon_refused_is_a_link_that_says_why() {
                 folder: false,
                 program: false,
                 refused: "/w/brief.md is outside what this agent may show".to_owned(),
+                machine: String::new(),
             },
             flottille_mobile::FileLink {
                 src: "/w/tool".to_owned(),
@@ -4927,6 +4932,7 @@ async fn a_markdown_link_the_daemon_refused_is_a_link_that_says_why() {
                 folder: false,
                 program: true,
                 refused: String::new(),
+                machine: String::new(),
             }
         ]
     );

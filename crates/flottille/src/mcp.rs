@@ -788,6 +788,7 @@ const SERVED: [Definition; 42] = [
                 "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Never Authorization, Cookie nor Proxy-Authorization."},
                 "auth": {"type": "string", "enum": ["basic", "bearer"], "description": "When entry's guess is wrong."},
                 "path": {"type": "string"},
+                "project": {"type": "string", "description": "show_link, a bot's: the project of its scope path is in."},
                 "title": {"type": "string", "description": "show_link: a few words."}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -1667,7 +1668,7 @@ pub fn bot_tool(definition: &Definition) -> Tool {
         None => tool_of(definition, true),
     };
     // The project it names may be another one of the same name on another machine.
-    if crate::bots::in_a_project(definition.name) {
+    if definition.name == "web" || crate::bots::in_a_project(definition.name, &Value::Null) {
         let mut schema = Value::Object((*tool.input_schema).clone());
         if let Some(fields) = schema
             .pointer_mut("/properties")
@@ -3338,6 +3339,18 @@ tokio::task_local! {
     static PICTURES: Mutex<Vec<String>>;
 }
 
+/// Runs `call`, a call of an agent of another machine, and gives what it says of itself beyond its
+/// text (`call_said`) with its own result.
+pub async fn with_said<T>(call: impl Future<Output = T>) -> (T, serde_json::Map<String, Value>) {
+    CALL_SAID
+        .scope(Mutex::default(), async {
+            let result = call.await;
+            let said = CALL_SAID.with(|said| said.lock().unwrap().clone());
+            (result, said)
+        })
+        .await
+}
+
 /// Runs `call`, a call whose result may carry pictures, and gives them with its own result: names
 /// of files in the agent's folder of images.
 pub async fn with_pictures<T>(call: impl Future<Output = T>) -> (T, Vec<String>) {
@@ -3521,6 +3534,13 @@ async fn played_through(
         None => (None, args),
     };
     let grant = placed.as_ref().unwrap_or(grant);
+    // Where a bot reads a path: one its message writes is found there (`show::paths`). That of
+    // another machine is said by its answer.
+    if holder.is_none()
+        && let Some(read_in) = crate::bots::read_in(daemon, grant, tool, &args)
+    {
+        call_said("read_in", read_in);
+    }
     // A line that only prints part of a file is the read it is, served and recorded as such, once
     // nothing refuses the call as the run it was sent as.
     let read = if replaced || removed.is_some() || !matches!(asking, Ok(None)) {

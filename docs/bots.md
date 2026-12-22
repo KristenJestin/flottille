@@ -158,7 +158,9 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   to the machine that lists it and is played there as it is here, in that project's main
   checkout, judged by that machine's gate in the bot's scope and mode; its answer comes back as a
   local one (its pictures too, and a long result kept here for `run_status`), and a call held
-  there is a card of the user's as any, played once allowed. A name
+  there is a card of the user's as any, played once allowed. A file it shows (`web` `show_link`)
+  or whose path it writes after reading it there is that machine's too (#2180, `docs/tools.md`,
+  "Showing a link", "A path in the message"). A name
   alone is the bot's own machine's project when it has one. When it has none and several others
   do, they are one project when their repositories have the same remotes (`docs/remote.md`, "The
   same project"); otherwise the call is refused, naming the machines, until the bot says which

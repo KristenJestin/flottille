@@ -70,6 +70,14 @@ pub fn is_picture(target: &str) -> bool {
     picture_type(target).is_some()
 }
 
+/// What a picture read is kept by: its path, on its machine.
+fn picture_key(link: &ShownLink) -> String {
+    match &link.machine {
+        Some(machine) => format!("{machine}:{}", link.target),
+        None => link.target.clone(),
+    }
+}
+
 /// Whether the target is a file of the place: an address gets no thumbnail.
 fn is_file(target: &str) -> bool {
     !(target.starts_with("http://") || target.starts_with("https://"))
@@ -103,15 +111,17 @@ impl LinksCard {
     pub fn show<T: 'static>(&mut self, links: &[ShownLink], cx: &mut Context<T>, of: Of<T>) {
         // A file of another machine is that machine's: a path of the same name here is none of
         // its picture, so that machine is asked for it (`crate::shown_files`).
-        let elsewhere = crate::machines::shown_machine(cx).is_some();
+        // One a bot showed may be on another than its session's, which serves it all the same.
+        let session_there = crate::machines::shown_machine(cx).is_some();
         let connect = crate::shown_files::connect(cx);
         for link in links {
             let Some(mime) = picture_type(&link.target) else {
                 continue;
             };
-            if !is_file(&link.target) || self.pictures.contains_key(&link.target) {
+            if !is_file(&link.target) || self.pictures.contains_key(&picture_key(link)) {
                 continue;
             }
+            let elsewhere = session_there || link.machine.is_some();
             let reading = match (elsewhere, &connect) {
                 (false, _) => {
                     let path = PathBuf::from(&link.target);
@@ -125,14 +135,14 @@ impl LinksCard {
                 }
                 (true, None) => continue,
             };
-            self.pictures.insert(link.target.clone(), Picture::Reading);
-            let target = link.target.clone();
+            let key = picture_key(link);
+            self.pictures.insert(key.clone(), Picture::Reading);
             cx.spawn(async move |this, cx| {
                 let picture = reading.await;
                 this.update(cx, |this, cx| {
                     of(this)
                         .pictures
-                        .insert(target, picture.map_or(Picture::Plain, Picture::Ready));
+                        .insert(key, picture.map_or(Picture::Plain, Picture::Ready));
                     cx.notify();
                 })
                 .ok();
@@ -177,7 +187,11 @@ impl LinksCard {
                 let link = row.value;
                 // A file of the machine shown is said with its machine; a picture or a video of it
                 // gets a thumbnail that machine sends.
-                let elsewhere = machine.as_ref().filter(|_| is_file(&link.target));
+                let elsewhere = link
+                    .machine
+                    .as_ref()
+                    .or(machine.as_ref())
+                    .filter(|_| is_file(&link.target));
                 let video = crate::shown_files::is_video(&link.target);
                 let media = picture_type(&link.target).is_some() || video;
                 let sent = elsewhere.filter(|_| media);
@@ -195,8 +209,11 @@ impl LinksCard {
                     ),
                     _ => format!("Link shared by the agent: {}, {}", link.name(), link.whence),
                 };
-                let reading = matches!(self.pictures.get(&link.target), Some(Picture::Reading));
-                let picture = match self.pictures.get(&link.target) {
+                let reading = matches!(
+                    self.pictures.get(&picture_key(link)),
+                    Some(Picture::Reading)
+                );
+                let picture = match self.pictures.get(&picture_key(link)) {
                     Some(Picture::Ready(image)) => Some(image.clone()),
                     _ => None,
                 };

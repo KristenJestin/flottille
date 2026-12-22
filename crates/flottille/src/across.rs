@@ -1962,6 +1962,9 @@ pub(crate) async fn serve_call(
         // What a call's answer left here for its caller, and the watches of a bot's task that
         // ended on its machine.
         Ok(daemon) if call.tool == KEPT => kept_here(&daemon, &from, &call),
+        Ok(daemon) if call.tool == FILE => file_here(&daemon, &from, &call).await,
+        // Read again whenever it is asked: nothing of it is lost with its answer.
+        Ok(daemon) if call.tool == PATHS => session_call(&daemon, &remote, &from, *call).await,
         Ok(daemon) if call.tool == STATE => states_here(&daemon, &from, &call),
         Ok(daemon) if call.tool == TASK_ENDED => task_ended_there(&daemon, &from, &call),
         Ok(daemon) => {
@@ -3645,8 +3648,13 @@ async fn session_call(
         ),
         None => (call.id.clone(), None),
     };
-    let (played, pictures) =
-        crate::mcp::with_pictures(crate::mcp::played_for(daemon, &grant, tool, args, &key)).await;
+    if tool == PATHS {
+        return paths_here(daemon, &grant, &args).await;
+    }
+    let ((played, pictures), said) = crate::mcp::with_said(crate::mcp::with_pictures(
+        crate::mcp::played_for(daemon, &grant, tool, args, &key),
+    ))
+    .await;
     eprintln!(
         "flottille daemon: {tool} of agent {} of {name} on {}: {}",
         call.caller, call.agent, played.word
@@ -3666,6 +3674,14 @@ async fn session_call(
     }
     if !pictures.is_empty() {
         answer["pictures"] = json!(pictures);
+    }
+    // Where it read, for the paths its caller's message writes, and what it showed, which its
+    // machine says to the user.
+    if let Some(read_in) = said.get("read_in") {
+        answer["read_in"] = read_in.clone();
+    }
+    if let Some(seq) = said.get("shown").and_then(Value::as_u64) {
+        answer["shown"] = shown_here(daemon, &agent.id, seq);
     }
     Ok(answer)
 }
@@ -4270,6 +4286,14 @@ async fn taken(
                 .map(|()| ((), None))
         });
     }
+    // Where a read of its bot was, with the machine it was on (`bots::last_reads`).
+    if answer["read_in"].is_object() {
+        crate::mcp::call_said(
+            "read_in",
+            json!({"root": answer["read_in"]["root"], "home": answer["read_in"]["home"],
+                "key": aim.machine, "machine": aim.name}),
+        );
+    }
     let left_out = brought(daemon, aim.machine, aim.name, caller, answer).await;
     with_lines(answered(sent, aim, place), &left_out)
 }
@@ -4316,7 +4340,15 @@ fn kept_here(daemon: &Daemon, from: &PublicKey, call: &Call) -> Result<Value, Re
         let result = daemon
             .read(|store| store.result_of_request(number, &caller))
             .map_err(failed)?;
-        return Ok(json!({"pictures": pictures, "result": result}));
+        // What the call showed once it was allowed, by the call's own record.
+        let shown = daemon
+            .read(|store| store.last_agent_events(&caller, "agent.tool_served", 200))
+            .map_err(failed)?
+            .iter()
+            .filter(|event| event.data["request"] == number)
+            .find_map(|event| event.data["shown"].as_u64())
+            .map(|seq| shown_here(daemon, &caller, seq));
+        return Ok(json!({"pictures": pictures, "result": result, "shown": shown}));
     }
     let bytes = if let Some(name) = args["picture"].as_str() {
         if name.contains('/') || name.starts_with('.') {
@@ -4352,10 +4384,6 @@ async fn kept_there(
     caller: &str,
     args: &Value,
 ) -> Result<Value, LinkError> {
-    let (remote, link) = crate::link::remote_of(daemon)
-        .map_err(|failure| failure.message)
-        .and_then(|remote| remote.link_to(name).map(|(link, _)| (remote, link)))
-        .map_err(LinkError::Closed)?;
     let call = Call {
         id: format!(
             "kept-{}",
@@ -4366,6 +4394,15 @@ async fn kept_there(
         arguments: args.to_string(),
         ..Call::default()
     };
+    asked_there(daemon, name, call).await
+}
+
+/// What the machine named `name` answers `call`, a question of this daemon's, within `KEPT_WAIT`.
+async fn asked_there(daemon: &Daemon, name: &str, call: Call) -> Result<Value, LinkError> {
+    let (remote, link) = crate::link::remote_of(daemon)
+        .map_err(|failure| failure.message)
+        .and_then(|remote| remote.link_to(name).map(|(link, _)| (remote, link)))
+        .map_err(LinkError::Closed)?;
     let message = Message::Machine(MachineMessage::Call(Box::new(call)));
     match tokio::time::timeout(KEPT_WAIT, remote.send(&link, &message)).await {
         Ok(answer) => answer,
@@ -4411,7 +4448,8 @@ async fn read_there(
 
 /// What an answer of `name` left there for `caller`, brought here as if its call had been played
 /// here: the whole text of the `result` it was cut from, under the same id, which `run_status`
-/// reads, and its `pictures`, given to the call in progress. The lines that say what could not be.
+/// reads, its `pictures`, given to the call in progress, and what it showed the user. The lines
+/// that say what could not be.
 async fn brought(
     daemon: &Arc<Daemon>,
     machine: &str,
@@ -4420,6 +4458,7 @@ async fn brought(
     answer: &Value,
 ) -> Vec<String> {
     let mut left_out = Vec::new();
+    show_from(daemon, machine, name, caller, &answer["shown"]);
     let pictures: Vec<String> =
         serde_json::from_value(answer["pictures"].clone()).unwrap_or_default();
     if let Some(id) = answer["result"].as_str()
@@ -4481,6 +4520,202 @@ async fn brought(
         );
     }
     left_out
+}
+
+// What a bot showed or wrote the path of, a file of a project of another machine (#2180).
+
+/// The tool a machine reads with a chunk of a file one of its agents showed on another, named by
+/// the event kept there (`show::SHOWN_ELSEWHERE`), never by a path. No agent's tool, its daemon's.
+const FILE: &str = "shown-file";
+
+/// The tool a machine asks with what the paths of a bot's message lead to in a project of another,
+/// where the bot read them. No agent's tool, its daemon's.
+const PATHS: &str = "written-paths";
+
+/// The fields of an event of a file or a folder shown that another machine is told: where it is
+/// there and what it is.
+const SHOWN_FIELDS: [&str; 8] = [
+    "kind", "target", "shown", "title", "dev", "ino", "size", "program",
+];
+
+/// What `stand_in` showed here by its event `seq`, as its machine is answered it.
+fn shown_here(daemon: &Daemon, stand_in: &str, seq: u64) -> Value {
+    let event = daemon
+        .read(|store| store.agent_events(stand_in, seq.saturating_sub(1), 1))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|event| event.seq == seq);
+    event.map_or(Value::Null, |event| {
+        let mut data = event.data;
+        data["seq"] = seq.into();
+        data
+    })
+}
+
+/// What the machine `(key, name)` says of a file or a folder of its own, `shown`, as the event of
+/// this machine's agent says it: its fields, the machine, and what names it there. `None` when it
+/// says none.
+fn shown_there((key, name): (&str, &str), shown: &Value) -> Option<Value> {
+    let seq = shown["seq"].as_u64()?;
+    if !matches!(shown["kind"].as_str(), Some("file" | "folder")) || !shown["target"].is_string() {
+        return None;
+    }
+    let mut data = json!({"machine": name, "there": {"key": key, "shown": seq}});
+    for field in SHOWN_FIELDS {
+        if let Some(value) = shown.get(field) {
+            data[field] = value.clone();
+        }
+    }
+    Some(data)
+}
+
+/// Says to the user what `caller`'s call showed on the machine `name`, `shown`, as `show_link` says
+/// a file of this one.
+fn show_from(daemon: &Daemon, machine: &str, name: &str, caller: &str, shown: &Value) {
+    let Some(mut data) = shown_there((machine, name), shown) else {
+        return;
+    };
+    data["agent"] = caller.into();
+    data["host"] = Value::Null;
+    if let (Some(title), Ok(Some(agent))) = (data["title"].as_str(), agent_here(daemon, caller)) {
+        data["title"] = masked_for(daemon, &agent, title, false).into();
+    }
+    if let Err(error) = daemon.write(|store| {
+        let event = store.append_agent_event(caller, crate::show::LINK_SHOWN, data, false)?;
+        Ok(((), event))
+    }) {
+        eprintln!("flottille daemon: agent {caller}: what it showed on {name}: {error}");
+    }
+}
+
+/// `agent.file` of a file `agent` showed that is on another machine, `there` naming it as its event
+/// does: the chunk that machine serves, by the code that serves its own (`show::serve_file`).
+pub(crate) async fn file_there(
+    daemon: &Daemon,
+    agent: &str,
+    there: &Value,
+    asked: &flottille_core::protocol::AgentFile,
+) -> Result<Value, crate::projects::Failure> {
+    let refused = |why: String| crate::projects::Failure::refused(why);
+    let name = crate::link::remote_of(daemon)?
+        .name_of(
+            &key_of(there["key"].as_str().unwrap_or_default())
+                .ok_or_else(|| refused("the machine of this file is named by no key".to_owned()))?,
+        )
+        .ok_or_else(|| {
+            refused("the machine of this file is no longer one of the user's".to_owned())
+        })?;
+    let call = Call {
+        id: format!(
+            "file-{}",
+            flottille_core::agent::new_id().unwrap_or_default()
+        ),
+        caller: agent.to_owned(),
+        tool: FILE.to_owned(),
+        arguments: json!({"shown": there["shown"], "offset": asked.offset,
+            "length": asked.length})
+        .to_string(),
+        ..Call::default()
+    };
+    match asked_there(daemon, &name, call).await {
+        Ok(answer) if answer["later"].is_string() => {
+            Err(refused(format!("busy: {name} cannot serve it now")))
+        }
+        Ok(answer) => Ok(answer),
+        // As that machine says it.
+        Err(LinkError::Declined { reason, .. }) => Err(refused(reason)),
+        Err(error) => Err(refused(error.to_string())),
+    }
+}
+
+/// A chunk of a file `call`'s caller showed here ([`FILE`]).
+async fn file_here(daemon: &Arc<Daemon>, from: &PublicKey, call: &Call) -> Result<Value, Refused> {
+    if !agent_word(&call.caller) {
+        return Err("a caller is named by a short word".to_owned().into());
+    }
+    let mut args: Value = serde_json::from_str(&call.arguments)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| "the call's arguments are not a JSON object".to_owned())?;
+    args["agent"] = format!("{}@{}", call.caller, hex(from.as_bytes())).into();
+    let asked = serde_json::from_value(args)
+        .map_err(|error| format!("a file is named by the event that showed it: {error}"))?;
+    crate::show::serve_file(daemon, asked)
+        .await
+        .map_err(|failure| failure.message.into())
+}
+
+/// What the paths `named` of a message of the bot `agent` lead to in `project` of the machine
+/// `(key, name)`, where it read them, in their order: the data of the event that says each, or why
+/// it opens nothing.
+pub(crate) async fn paths_there(
+    daemon: &Daemon,
+    agent: &str,
+    (key, name, project): &(String, String, String),
+    named: &[&str],
+) -> Result<Vec<Result<Value, String>>, String> {
+    let caller = daemon
+        .read(|store| store.agent(agent))
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("there is no agent {agent}"))?;
+    // Its name now, if it was renamed since.
+    let name = key_of(key)
+        .and_then(|key| crate::link::remote_of(daemon).ok()?.name_of(&key))
+        .unwrap_or_else(|| name.clone());
+    let call = call_of(
+        daemon,
+        &caller,
+        carried(daemon, &caller),
+        format!(
+            "paths-{}",
+            flottille_core::agent::new_id().unwrap_or_default()
+        ),
+        ("", agent),
+        PATHS,
+        &json!({"project": project, "paths": named}),
+    );
+    let answer = asked_there(daemon, &name, call)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(why) = answer["later"].as_str().or(answer["text"].as_str()) {
+        return Err(why.to_owned());
+    }
+    Ok(answer["paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|said| {
+            shown_there((key, &name), said).ok_or_else(|| {
+                said["refused"]
+                    .as_str()
+                    .unwrap_or("it leads to no file")
+                    .to_owned()
+            })
+        })
+        .collect())
+}
+
+/// What the paths a bot of another machine wrote lead to in the project it names ([`PATHS`]), the
+/// bot stood in for by `grant`: in its scope, as its read there is.
+async fn paths_here(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    args: &Value,
+) -> Result<Value, Refused> {
+    let named: Vec<String> = serde_json::from_value(args["paths"].clone())
+        .map_err(|_| "the paths of a message are a list".to_owned())?;
+    let read = json!({"project": args["project"], "path": "."});
+    if let Some(why) = crate::bots::refusal(daemon, &grant.agent, "fs_read", &read) {
+        return Err(why.into());
+    }
+    let (placed, _) = crate::bots::placed(daemon, grant, "fs_read", &read)
+        .ok_or_else(|| "a path of a message is in a project".to_owned())?;
+    let daemon = daemon.clone();
+    let paths =
+        crate::timings::spawn_blocking(move || crate::show::paths_for(&daemon, &placed, &named))
+            .await
+            .map_err(|_| Refused::Now("the paths could not be read".to_owned()))?;
+    Ok(json!({"paths": paths}))
 }
 
 /// Whether a call of `agent` to the machine of key `machine` has no answer yet, and none waits for

@@ -41,6 +41,8 @@ pub fn is_video(target: &str) -> bool {
 /// How the window reaches the machine shown, and where the copies it opens are written.
 pub struct ShownFiles {
     connect: Connect,
+    /// How it reaches this machine, whichever is shown.
+    here: Connect,
     shell: WeakEntity<Shell>,
     /// A folder of this window's own, readable by the user alone, removed with the window; none
     /// when no private folder could be made: nothing is then copied.
@@ -65,6 +67,7 @@ impl ShownFiles {
         }
         let folder = private_folder(runtime.as_deref(), &temp, std::process::id(), stamp).ok();
         ShownFiles {
+            here: connect.clone(),
             connect,
             shell,
             folder,
@@ -240,14 +243,15 @@ fn rest(begun: Begun, link: &ShownLink) -> Result<(), String> {
 
 /// Open (a picture) or Play (a video) of a file of another machine: a copy is written on this
 /// machine, the system's handler is given it once its first chunk is in, and the rest follows.
-/// A link opened again is given the copy it has, never written over or fetched again.
-pub fn open(link: &ShownLink, cx: &mut App) {
-    open_then(link, cx, |_| {});
-}
-
-/// [`open`], then `opened` once the handler was given the copy, or the copy failed: what waits
-/// for it stops waiting.
-pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) + 'static) {
+/// A link opened again is given the copy it has, never written over or fetched again. The machine
+/// of its session is asked for it: this one (`here`), or the one shown. `opened` runs once the
+/// handler was given the copy, or the copy failed: what waits for it stops waiting.
+pub fn open_then(
+    link: &ShownLink,
+    here: bool,
+    cx: &mut App,
+    opened: impl FnOnce(&mut App) + 'static,
+) {
     let Some(files) = cx.try_global::<ShownFiles>() else {
         opened(cx);
         return;
@@ -262,11 +266,11 @@ pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) +
         opened(cx);
         return;
     };
-    let (connect, shell, copies) = (
-        files.connect.clone(),
-        files.shell.clone(),
-        files.copies.clone(),
-    );
+    let connect = match here {
+        true => &files.here,
+        false => &files.connect,
+    };
+    let (connect, shell, copies) = (connect.clone(), files.shell.clone(), files.copies.clone());
     let name = Path::new(&link.target)
         .file_name()
         .and_then(|name| name.to_str())

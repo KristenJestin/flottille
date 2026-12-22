@@ -8066,12 +8066,15 @@ impl Shell {
                     folder: only.folder,
                     program: only.program,
                     fragment: None,
+                    machine: only.machine.clone(),
                 };
                 let there = machine.clone();
                 let opens = move |window: &mut Window, cx: &mut App| {
                     crate::tunnels::open_link_then(&link, there.clone(), window, cx, |_| {})
                 };
-                match machine.clone().filter(|_| !is_address(&target)) {
+                // A file may be on another machine than the session that shows it.
+                let of = only.machine.clone().or_else(|| machine.clone());
+                match of.filter(|_| !is_address(&target)) {
                     // A picture or a video of another machine: that machine sends a copy.
                     Some(machine) if sent => {
                         let kind = if video { "video" } else { "picture" };
