@@ -136,7 +136,7 @@ fn instructions(opened: &Value) -> String {
         .to_owned()
 }
 
-fn pilot(user: &User) -> Mcp {
+pub(crate) fn pilot(user: &User) -> Mcp {
     session_of(user, |prompt| {
         prompt.contains("You are the pilot of a review")
     })
@@ -153,7 +153,7 @@ fn start(user: &User, session: &str) -> Value {
 }
 
 /// Review's own switch `key` (`auto_on_pull_request`, `agents_start`), in Settings or in `app`.
-fn switch(user: &User, project: Option<&str>, key: &str, on: bool) {
+pub(crate) fn switch(user: &User, project: Option<&str>, key: &str, on: bool) {
     let mut params = json!({"name": "review", "settings": {key: on}});
     if let Some(project) = project {
         params["project"] = json!(project);
@@ -161,7 +161,7 @@ fn switch(user: &User, project: Option<&str>, key: &str, on: bool) {
     user.call("extension.set", params).unwrap();
 }
 
-fn reviews(user: &User, session: &str) -> Vec<Value> {
+pub(crate) fn reviews(user: &User, session: &str) -> Vec<Value> {
     user.call("review.list", json!({"session": session}))
         .unwrap()["reviews"]
         .as_array()
@@ -225,7 +225,7 @@ fn prompts(user: &User) -> Vec<String> {
 }
 
 /// The first prompt holding every one of `parts`, once one was sent.
-fn prompted(user: &User, parts: &[&str]) -> String {
+pub(crate) fn prompted(user: &User, parts: &[&str]) -> String {
     let mut found = None;
     eventually(&format!("a prompt with {parts:?}"), || {
         found = prompts(user)
@@ -242,12 +242,12 @@ fn tools(mcp: &Mcp) -> Vec<String> {
 }
 
 /// A finding as the pilot reports it.
-fn finding(severity: &str, confidence: &str, text: &str) -> Value {
+pub(crate) fn finding(severity: &str, confidence: &str, text: &str) -> Value {
     json!({"severity": severity, "confidence": confidence, "file": "login.rs", "lines": "1",
         "concerns": "code", "text": text, "case": "call login() twice"})
 }
 
-fn report(pilot: &Mcp, findings: Value) -> Answer {
+pub(crate) fn report(pilot: &Mcp, findings: Value) -> Answer {
     pilot.call(
         "review",
         json!({"action": "report", "summary": "Read the login.", "findings": findings}),
@@ -1933,7 +1933,7 @@ fn the_passes_of_a_child_s_review_count_in_the_children_cap() {
 
 /// A user whose forge is the fake `gh`, and whose git reaches `git@github.com:acme/app.git`
 /// through the fake `ssh`, which serves the bare repository `remotes/app.git`.
-fn forge_user() -> User {
+pub(crate) fn forge_user() -> User {
     let user = User::with_fake_agent().with_fake_gh().with_fake_ssh(&[]);
     user.fake_script(script());
     user
@@ -1941,7 +1941,7 @@ fn forge_user() -> User {
 
 /// What a pull request of the project holds: the commits it adds to `main`, oldest first, and
 /// the commit it branched from.
-struct Pulled {
+pub(crate) struct Pulled {
     commits: Vec<String>,
     merge_base: String,
     /// The commit `main` got after the pull request branched.
@@ -1951,7 +1951,7 @@ struct Pulled {
 /// A project `app` on GitHub's `acme/app`, whose pull request #7 holds three commits (`one.rs`,
 /// `two.rs`, `three.rs`) over `main`, which moved on since (`later.rs`). The remote has the pull
 /// request's head as `refs/pull/7/head`, as GitHub has it.
-fn pulled(user: &User) -> Pulled {
+pub(crate) fn pulled(user: &User) -> Pulled {
     project(user);
     let app = user.path("work/app");
     let head = |user: &User| {
@@ -2152,6 +2152,48 @@ fn the_place_of_a_pull_request_review_is_removed_when_it_ends() {
         !user
             .git_output(&app, &["worktree", "list"])
             .contains("reviews")
+    );
+}
+
+#[test]
+fn a_place_left_whose_git_leads_to_no_project_is_removed_without_git() {
+    let user = forge_user();
+    pulled(&user);
+    // A repository that is no project's, which holds a worktree of its own.
+    let other = user.path("elsewhere/other");
+    user.git_init(&other);
+    user.git(
+        &other,
+        &["commit", "--quiet", "--allow-empty", "-m", "start"],
+    );
+    let left = places(&user).join("left-behind");
+    std::fs::create_dir_all(places(&user)).unwrap();
+    user.git(
+        &other,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            left.to_str().unwrap(),
+        ],
+    );
+    let daemon = user.status()["pid"].as_u64().unwrap();
+
+    // SAFETY: kill has no memory precondition.
+    unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::path::Path::new(&format!("/proc/{daemon}")).exists() {
+        assert!(Instant::now() < deadline, "the daemon did not die");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    user.status();
+
+    eventually("the place removed", || !left.exists());
+    assert!(
+        user.git_output(&other, &["worktree", "list"])
+            .contains("left-behind"),
+        "git ran in a repository that is no project's"
     );
 }
 

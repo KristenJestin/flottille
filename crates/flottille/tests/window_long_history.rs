@@ -131,28 +131,21 @@ fn a_message_past_what_a_link_carries_is_read_cut(cx: &mut gpui_kit::TestAppCont
     );
 }
 
-/// Holds for the user, from the session `id` of `machine`, `count` requests whose tool's input
-/// weighs `bytes`, as long commands make it.
-fn held(machine: &Machine, id: &str, count: usize, bytes: usize) {
+/// Holds for the user, from the session `id` of `machine`, `count` requests that each say
+/// a text of `chars` characters: a listed request gives it whole up to 8,000, its call far less.
+fn held(machine: &Machine, id: &str, count: usize, chars: usize) {
     let store =
         rusqlite::Connection::open(machine.user.path("state/flottille/flottille.db")).unwrap();
     store.busy_timeout(Duration::from_secs(5)).unwrap();
     for n in 0..count {
-        let command = format!("echo {}", "x".repeat(bytes));
-        let arguments = json!({"command": command});
-        // What its card says is the call whole, as the request is listed.
-        let shown = json!(command);
+        let call = json!({"command": "echo hello"}).to_string();
+        let says = json!(["x".repeat(chars)]).to_string();
         store
             .execute(
-                "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
-                 sensitive, identity, held_by, forwards, state, created_at) VALUES (?1, ?2, 'run', \
-                 ?3, ?4, '[]', 0, ?2, 'user', '[]', 'pending', 1790000000000)",
-                rusqlite::params![
-                    id,
-                    format!("held-{n}"),
-                    arguments.to_string(),
-                    shown.to_string()
-                ],
+                "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, says, \
+                 reasons, sensitive, identity, held_by, forwards, state, created_at) VALUES (?1, \
+                 ?2, 'run', ?3, ?3, ?4, '[]', 0, ?2, 'user', '[]', 'pending', 1790000000000)",
+                rusqlite::params![id, format!("held-{n}"), call, says],
             )
             .unwrap();
     }
@@ -173,8 +166,17 @@ fn projects_and_bots_stay_shown_when_the_requests_are_past_what_a_link_carries(
         .as_str()
         .unwrap()
         .to_owned();
-    // Requests that weigh more, together, than one frame of the link, each cut (#2217).
-    held(&server, &id, 200, 400_000);
+    // Requests that weigh more, together, than one frame of the link, as they are listed: a bound
+    // of what a listed request gives that makes them fit fails here, not in silence (#2265).
+    held(&server, &id, 200, 8_000);
+    let listed = server.user.call("approval.list", json!({})).unwrap();
+    assert_eq!(listed["waiting"], 200);
+    let bytes = 200 * listed["requests"][0].to_string().len();
+    assert!(
+        bytes > flottille_link::FRAME_LIMIT,
+        "the 200 requests weigh {bytes} bytes as listed: they fit in a frame"
+    );
+    assert_eq!(listed["more"], true, "what does not fit is left out");
     let (shell, cx) = window(&pc, cx);
     open_reports(&shell, cx);
 

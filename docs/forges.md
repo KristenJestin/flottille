@@ -860,7 +860,7 @@ older than them is still edited, and so is one whose state cannot be read, the f
 saying) and the refusal says the pull request is `merged`, `closed` (GitHub), `declined` or
 `superseded` (Bitbucket), that nothing was written, and what to do (comment on it, or open a new
 pull request). Bitbucket would answer `Can only update an open pull request`. The refusal comes
-once the user allowed the call, like `close`'s.
+once the user allowed the call, like `close`'s, but for an `edit` of the base, refused before.
 
 `forge {action, …}` (`docs/tools.md`, "The forge"): `list` the pull requests of the place's
 repositories by state and branch, each with its author and, merged, when and by whom (what the forge
@@ -878,19 +878,30 @@ project whose repository declares a forge, in `main` as in a workspace. Until #1
 
 A workspace's pull request goes into the base its repository started from (`docs/workspaces.md`,
 "The base of each branch"), and `merge` takes only the open pull request of the workspace's own
-branch into that base: an agent never merges into a branch it chose. A stacked workspace, started
-from another ticket's branch, would be stuck once that branch is merged and deleted, so the base
-moves, and only when the forge says so:
+branch into that base: an agent takes it to a branch out of the project's base rule only through
+the gate, below. A stacked workspace, started from another ticket's branch, would be stuck once
+that branch is merged and deleted, so the base moves, and only with what the forge says:
 
 - **A `forge edit` of `base` that succeeded** on the workspace's own pull request (from the
   repository itself, of the branch the workspace's worktree is on): the base of that repository
-  becomes the new one, **only when the repository's base rule allows a merge into it**: the new
-  base is one of the rule's branches, or where the workspace's own stacked base went (the base of
-  its merged pull request, once that base is gone from the forge and the forge has the new one).
-  Any other base the forge took (`edit` of a base is judged as the gate judges it, and in Full or
-  a lenient Auto no one approves it) is the forge's: the workspace's base stays, the answer says
-  the merge into it will be refused and why, and `merge` refuses as before. A pull request that is
-  not the workspace's own, a refused edit and a failed one leave it too.
+  becomes the new one. When the new base is one of the branches of the repository's base rule, or
+  where the workspace's own stacked base went (below), the `edit` is judged as any other. **Out of
+  the rule, the user is asked, once**: the call is base (a card in Ask and Auto, never the judge's;
+  Full, where what is held passes, lets it through), and its first reason says both bases (`it
+  moves the base of . in the workspace login from chore/2-start to release, which is not in the
+  repository's base rule (main)`). The move is pinned with the request: the repository, the base
+  left and the one taken. A pull request that goes into the base asked for already (moved by hand
+  on the forge) has nothing written on the forge, only the workspace's base follows, on Data
+  Center too, where `bkt` moves no destination. A pull request that is not the workspace's own, a
+  refused edit and a failed one leave the base.
+- **A base changed on the forge** (by hand, by another tool), when the `merge` is asked. Before the
+  gate, the open pull request of the workspace's branch is read (one listing); when it is the
+  repository's only one and goes into another base than the workspace's, the move goes with the
+  merge the same way: a branch of the base rule is followed, any other makes the merge base, with
+  the same reason. Once let through, the pull request is read again: the base moves if it still
+  goes there, **even when the merge is then refused** (checks still running), so that it is not
+  asked twice, and the answer says it moved; a pull request moved again meanwhile is refused, and
+  the base stays.
 - **A base branch gone from the forge** (merged and deleted, most often). Before a `create` of
   any base, and before a `merge` of a base that is not one of the repository's base rule (a
   stacked one, started with `--base`), the forge is asked whether it still has the branch (`gh
@@ -906,15 +917,32 @@ moves, and only when the forge says so:
   is in the URL a dropped call prints; and a 404 may also be a repository the sign-in cannot see;
   on Data Center, a listing that was read and does not hold the branch) for the base, and a clear
   "found" for where it went, moves nothing. A `merge` then accepts the pull request into that
-  base, and only into it (GitHub retargets a pull request there itself when its base branch is
-  deleted); a pull request into any other branch is refused as before, and so is one into the
-  project's base while the branch is still there.
-- Nothing else: not a pull request retargeted on the forge by hand, not text an agent gives, not
-  a `forge create` with a `base`.
+  base with nothing asked (GitHub retargets a pull request there itself when its base branch is
+  deleted); into any other branch, it is a base changed on the forge.
+- Nothing else: not text an agent gives, not a `forge create` with a `base` by itself. The pull
+  request it opens goes into another base than the workspace's, so its next `merge` takes the
+  workspace's base there, as for a base changed on the forge.
+
+**A merge always says into which branch it goes**, on the card, to the judge and in the answer: `It
+merges #12 into main`, and when the workspace's base moves, both: `It merges #12 into main, which
+the base of the workspace login moves to, from chore/2-start`. The branch is pinned with the
+request, moved base or not: a merge that would go anywhere else once let through is refused, to be
+asked again.
+
+**What cannot succeed is refused before the user is asked**: a `merge` with no open pull request of
+the branch, or only a fork's, an `edit` onto a base the forge has not got, that `bkt` cannot write,
+or of a pull request that is not open, and either when the forge cannot be read. A `merge` into
+another base that none of the above lets through (an exception asked with it, several open pull
+requests of the branch) is refused so too, and the refusal names the way: `call forge edit with
+number 12 and base release from the workspace, then merge`. On Bitbucket, a pull request older than
+the newest 50 `bkt` lists is read by its number, on its own page: `edit` and `close` name it, and
+`merge` does with `number`. A `merge` that names a `number` takes that pull request alone, one of
+several of the branch included: one that is not an open pull request of the branch is refused.
 
 `create` takes an optional `base`, the branch the pull request goes into in place of the
 workspace's (`gh pr create --base`, `bkt pr create --target`), refused before anything is opened
-when the forge has no such branch, and it does not change the workspace's base. Without it, a
+when the forge has no such branch, and it does not change the workspace's base (a later `merge`
+does, above). Without it, a
 workspace whose base branch is gone from the forge opens the pull request into where that branch
 went, else into the project's base branch, as above, and says so in the answer.
 
@@ -1054,7 +1082,9 @@ names the runs the agent already follows there (`docs/tools.md`, "The forge").
   goes on until the run ends; the same wait is not said twice.
 - **A run that cannot be read** (the forge down, `bkt` without a context, the run gone) is said
   once, `It cannot be read now: <why>`, and the following goes on: nothing more is said of it
-  until it is read again.
+  until it is read again. A subscription to a pull request or a ticket says it the same way, once
+  its source failed for 30 minutes, its repository or its tracker is no longer declared, or
+  the item was removed. Meanwhile neither is a wait (`docs/bots.md`, "What it waits for").
 - **A run the agent did not start** (by hand on the forge, by a push outside the pull request's
   checks, by a schedule) is followed with **`follow_run {repository?, run}`**, the same following
   as `run` makes, its answer ending the same way. The run is read once, in the repository named,

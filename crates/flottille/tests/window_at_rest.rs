@@ -2465,11 +2465,9 @@ fn the_window_draws_no_frame_at_rest_on_a_question_card_folded_to_its_answers(
     .unwrap();
     until(&shell, cx, "the card folds to its answers", |cx| {
         cx.update(|window, _| {
-            (0..12).any(|at| {
-                window
-                    .try_find(format!("row-{at}-answered-2-answer"))
-                    .is_some()
-            })
+            window
+                .try_find(format!("ask-{seq}-answered-2-answer"))
+                .is_some()
         })
     });
     settle(&shell, cx);

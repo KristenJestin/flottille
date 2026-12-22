@@ -4,7 +4,8 @@
 //! plain end of a turn. A hub served in the test on 127.0.0.1 and two daemons, each with its own
 //! temporary HOME and XDG folders and fake agents.
 
-use crate::remote_deliveries::script;
+use crate::remote_asks::offline;
+use crate::remote_deliveries::{off, script};
 use crate::remote_launch::{
     Machine, TestHub, a_while, allowing, done, eventually, id_in, launched, pc_and_server,
     pc_and_server_with, prompted, runner_user, server_user, sign_in, titled,
@@ -131,8 +132,19 @@ fn a_led_session_s_report_reaches_its_bot_on_another_machine_with_its_text() {
 }
 
 #[test]
-fn a_bot_launches_an_agent_of_its_own_on_another_machine_read_only_there_as_here() {
+fn a_bot_launches_an_agent_of_its_own_on_another_machine_with_a_child_s_tools_there_as_here() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Read the export code and say where the CSV is written.", "times": 1, "do": [
+                {"mcp": {"tool": "ask", "arguments": {"question": "Which export?"}}},
+                {"say": "Waiting."}]},
+            {"when": "The one of the invoices.", "times": 1, "do": [
+                {"mcp": {"tool": "report", "arguments": {"text": "In src/invoices.rs."}}},
+                {"say": "Done."}]}
+        ]),
+    );
     pc.wait_for_offer("server", 12);
     let (_bot, mcp) = bot(&pc);
 
@@ -150,19 +162,20 @@ fn a_bot_launches_an_agent_of_its_own_on_another_machine_read_only_there_as_here
         &server,
         "Read the export code and say where the CSV is written.",
     );
-    // Read only there, with no question to ask, as on the bot's own machine.
+    // A session's child there, with its tools: its question reaches the bot, which answers it.
     let id = child["id"].as_str().unwrap();
     let store = Store::open_read_only(&server.user.path("state/flottille/flottille.db")).unwrap();
-    assert!(store.read_only(id).unwrap(), "{child}");
     let tools = store.agent(id).unwrap().unwrap().tools;
-    assert!(
-        !tools.iter().any(|tool| tool.ends_with("__ask")),
-        "{tools:?}"
+    for tool in ["__run", "__fs_write", "__ask", "__report"] {
+        assert!(tools.iter().any(|has| has.ends_with(tool)), "{tools:?}");
+    }
+    prompted(&pc, "Which export?");
+    let sent = mcp.call(
+        "agent_send",
+        json!({"agent_id": id, "message": "The one of the invoices."}),
     );
-    assert!(
-        tools.iter().any(|tool| tool.ends_with("__report")),
-        "{tools:?}"
-    );
+    assert!(!sent.error, "{}", sent.text);
+    prompted(&pc, "In src/invoices.rs.");
 }
 
 /// The session `session` of `server`: its workspace there works on the issue #5 of GitHub
@@ -1174,7 +1187,10 @@ fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_o
     );
     let next = id_in(done(&answer));
     prompted(&server, "Take the export up.");
-    a_while();
+    // The session there waits for what this machine watches for it (#2231).
+    eventually("what it waits for in its row", || {
+        row(&mcp, &next).contains("waiting for pull request #12")
+    });
     forge_says(
         &pc,
         pull_on(
@@ -1191,4 +1207,231 @@ fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_o
     assert!(news[0].contains("pull request #12"), "{news:?}");
     assert!(!news[0].contains("About your task"), "{news:?}");
     assert!(subscription_news(&pc, &bot).is_empty());
+}
+
+/// The bot of `pc`, whose clock the test moves, and its agent on the server, whose question
+/// waits; once answered, that agent works on and says nothing: the bot's id, its MCP session and
+/// the agent's id there.
+fn agent_asking_there() -> (TestHub, Machine, Machine, String, Mcp, String) {
+    let (hub, pc, server) = pc_and_server_with(
+        "runner",
+        runner_user().with_env("FLOTTILLE_TEST_CLOCK", "1"),
+        server_user(allowing()),
+        Some(""),
+    );
+    script(
+        &server,
+        json!([
+            {"when": "Read the export code.", "times": 1, "do": [
+                {"mcp": {"tool": "ask", "arguments": {"question": "Which export?"}}},
+                {"say": "Waiting."}]},
+            {"when": "The CSV one.", "times": 1, "do": [{"hold": "release"}]}
+        ]),
+    );
+    script(
+        &pc,
+        json!([{"when": "FULL", "times": 1, "do": [
+            {"say": "A long piece of work."},
+            {"usage": {"used": 150_000, "size": 200_000}}]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (id, mcp) = bot(&pc);
+    let answer = launched(
+        &mcp,
+        json!({"kind": "child", "machine": "server", "title": "Read the export",
+            "brief": "Read the export code."}),
+    );
+    let agent = id_in(done(&answer));
+    prompted(&pc, "Which export?");
+    eventually("the bot at rest", || pc.agent(&id)["state"] == "idle");
+    (hub, pc, server, id, mcp, agent)
+}
+
+const REMINDED: &str = "[flottille:children-status]";
+
+fn prompt_of(machine: &Machine, text: &str) -> String {
+    prompted(machine, text);
+    machine
+        .prompts()
+        .into_iter()
+        .find(|prompt| prompt.contains(text))
+        .unwrap()
+}
+
+#[test]
+fn a_bot_is_reminded_of_its_agent_of_another_machine_whose_question_waits() {
+    let (_hub, pc, _server, _, _mcp, agent) = agent_asking_there();
+
+    advance(&[&pc], 21 * 60 * 1000);
+
+    let told = prompt_of(&pc, REMINDED);
+    assert!(told.contains(&agent), "{told}");
+    assert!(told.contains("on server: "), "{told}");
+    assert!(told.contains("its question to you"), "{told}");
+}
+
+#[test]
+fn an_agent_of_another_machine_that_was_answered_is_not_said_to_wait() {
+    let (_hub, pc, server, id, mcp, agent) = agent_asking_there();
+    let sent = mcp.call(
+        "agent_send",
+        json!({"agent_id": agent, "message": "The CSV one."}),
+    );
+    assert!(!sent.error, "{}", sent.text);
+    prompted(&server, "The CSV one.");
+    eventually("the bot at rest", || pc.agent(&id)["state"] == "idle");
+
+    advance(&[&pc], 21 * 60 * 1000);
+
+    let told = prompt_of(&pc, REMINDED);
+    assert!(told.contains(&agent), "{told}");
+    assert!(!told.contains("its question to you"), "{told}");
+}
+
+#[test]
+fn an_agent_of_a_machine_that_is_off_wakes_nobody_and_a_compaction_says_it_is_off() {
+    let (_hub, pc, server, id, _mcp, agent) = agent_asking_there();
+    off(&server);
+    offline(&pc, "server");
+
+    for _ in 0..3 {
+        advance(&[&pc], 161 * 60 * 1000);
+        a_while();
+    }
+    let reminded = pc.prompts().iter().any(|p| p.contains(REMINDED));
+    assert!(!reminded, "{:#?}", pc.prompts());
+
+    pc.user
+        .call("bot.send", json!({"bot": id, "message": "FULL"}))
+        .unwrap();
+    let told = prompt_of(&pc, "Your agents that run");
+    assert!(told.contains(&agent), "{told}");
+    assert!(told.contains("on server, which is off"), "{told}");
+}
+
+// A session that waits for something is not idle, wherever it runs (#2231).
+
+#[test]
+fn a_session_on_another_machine_that_follows_a_pull_request_is_not_idle() {
+    let pc_user = runner_user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    sign_in(&pc_user);
+    let server = server_user(allowing())
+        .with_fake_gh()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let (_hub, pc, server) = pc_and_server_with("runner", pc_user, server, Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]},
+            {"when": "Cover the logout.", "do": [{"say": "I wait for the checks."}]}
+        ]),
+    );
+    let opened = server.user.received_requests("session/new").len();
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        turns_there(&server, &session) == 1
+    });
+    waiting_on_checks(&server, &session, opened);
+    another_turn(&pc, &server, &session);
+
+    advance(&[&pc, &server], 11 * 60 * 1000);
+    a_while();
+    advance(&[&pc, &server], 11 * 60 * 1000);
+    a_while();
+
+    let reminded = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries_of(&session, "reminder", 8)
+        .unwrap();
+    assert!(reminded.is_empty(), "{reminded:?}");
+    assert!(wakes(&pc, &bot).is_empty(), "{:?}", wakes(&pc, &bot));
+    eventually("what it waits for in its row here", || {
+        row(&mcp, &session).contains("waiting for #12: checks")
+    });
+}
+
+/// The line of `session` in what the bot's `sessions` lists, empty while it is not listed.
+fn row(mcp: &Mcp, session: &str) -> String {
+    mcp.call("sessions", json!({}))
+        .text
+        .lines()
+        .find(|line| line.contains(session))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn a_session_waits_for_its_agent_on_another_machine_while_it_goes_on_and_no_longer() {
+    let (_hub, pc, server) = clocked();
+    script(
+        &pc,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child", "machine": "server",
+                "title": "Its tests", "brief": "Run the export tests."}}},
+            {"say": "My agent runs the tests."}]}]),
+    );
+    script(
+        &server,
+        json!([{"when": "Run the export tests.", "times": 1, "do": [{"hold": "release"}]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (_, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Finish the export");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "project": "app", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&server, "Run the export tests.");
+    eventually("the session at rest, its agent at work there", || {
+        row(&mcp, &session).contains("waiting for its agents: Its tests")
+    });
+
+    // Its agent ends its turns with no report: it sits idle there, and is no wait.
+    crate::remote_deliveries::release(&server);
+
+    eventually("the session waits for nothing", || {
+        pc.agent(&session)["state"] == "idle" && !row(&mcp, &session).contains("waiting for")
+    });
+}
+
+#[test]
+fn an_agent_on_a_machine_that_left_is_not_waited_for() {
+    let (_hub, pc, server) = clocked();
+    script(
+        &pc,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child", "machine": "server",
+                "title": "Its tests", "brief": "Run the export tests."}}},
+            {"say": "My agent runs the tests."}]}]),
+    );
+    script(
+        &server,
+        json!([{"when": "Run the export tests.", "times": 1, "do": [{"hold": "release"}]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (_, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Finish the export");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "project": "app", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&server, "Run the export tests.");
+    eventually("the session waits for its agent there", || {
+        row(&mcp, &session).contains("waiting for its agents: Its tests")
+    });
+
+    let removed = pc.user.run(&["remote", "remove", "server"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+
+    eventually("nothing waited for there", || {
+        !row(&mcp, &session).contains("waiting for")
+    });
 }

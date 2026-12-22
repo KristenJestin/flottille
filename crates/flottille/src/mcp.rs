@@ -286,6 +286,7 @@ const SERVED: [Definition; 42] = [
                 "params": {"type": "object", "description": "By name, within the bounds tasks lists."},
                 "line": {"type": "string", "description": "One command line, split on spaces, quotes kept whole."},
                 "repository": {"type": "string", "description": "As fs_read's: a program takes a folder inside one as an argument."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope, run in as in its main checkout; its own folder when left out. machine: that project's."},
                 "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
                 "notify": {"type": "string", "enum": ["ready"]},
                 "why": {"type": "string", "description": "One sentence."},
@@ -312,6 +313,7 @@ const SERVED: [Definition; 42] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "run": {"type": "string"},
+                "project": {"type": "string", "description": "A bot's: the project it ran in, for a run of another machine. machine: that project's."},
                 "action": {"type": "string", "enum": ["output", "stop", "notify"]},
                 "when": {"type": "string", "enum": ["ready"]},
                 "tail": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -363,7 +365,7 @@ const SERVED: [Definition; 42] = [
                 "workspace": {"type": "string", "description": "Yours when left out; in main, name it."},
                 "project": {"type": "string", "description": "A bot's: another project of its scope, acted on as in its main checkout."},
                 "repository": {"type": "string", "description": "A repository of the project, by its path (\".\" is the project folder itself), never a folder inside one; all of the place's when left out (list, show); the only one is taken without being named."},
-                "number": {"type": "integer", "minimum": 1, "description": "show, comment, reply, resolve, review, edit, subscribe, unsubscribe: a pull request. subscribe and unsubscribe take it with repository, without workspace, for one that is not your workspace's branch's."},
+                "number": {"type": "integer", "minimum": 1, "description": "show, comment, reply, resolve, review, edit, subscribe, unsubscribe: a pull request. subscribe and unsubscribe take it with repository, without workspace, for one that is not your workspace's branch's. merge finds your branch's by itself; name it only when Bitbucket's newest 50 do not hold it."},
                 "state": {"type": "string", "enum": ["open", "closed", "merged", "all"]},
                 "branch": {"type": "string", "description": "list: its source branch. pipelines, runs, run: the branch to read or run on; left out, your workspace's, in main the project folder's, which a run says; with a pull request of your own in main, name its branch."},
                 "author": {"type": "string", "description": "list: whose pull requests, as the forge names them."},
@@ -383,7 +385,7 @@ const SERVED: [Definition; 42] = [
                 "reviewers_remove": {"type": "array", "items": {"type": "string"}, "description": "edit: reviewers to take off."},
                 "labels_add": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to put on (GitHub only)."},
                 "labels_remove": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to take off (GitHub only)."},
-                "base": {"type": "string", "description": "create: the branch it goes into, in place of the workspace's base (left out and that one gone from the remote: where its merge went, else the project's base, and the result says so). edit: the branch it goes into; the workspace's base follows when it is the workspace's own pull request. It must exist on the remote."},
+                "base": {"type": "string", "description": "create: the branch it goes into, in place of the workspace's base (left out and that one gone from the remote: where its merge went, else the project's base, and the result says so). edit: the branch it goes into; the workspace's base follows when it is the workspace's own pull request (out of the project's base rule, the user is asked). It must exist on the remote."},
                 "comment": {"type": "string", "description": "close, reopen: posted on the pull request first."},
                 "verdict": {"type": "string", "enum": crate::forge::REVIEW_VERDICTS, "description": "review: comment, approve or request_changes; the last two wait for the user in every mode."},
                 "comments": {"type": "array", "description": "review: comments on lines of the diff.", "items": {"type": "object", "properties": {
@@ -763,6 +765,7 @@ const SERVED: [Definition; 42] = [
                 "description": {"type": "string", "description": "propose: what the entry is for, as agents read it."},
                 "for": {"type": "string", "description": "ask, propose: its one use: connection:<name> (a login)."},
                 "project": {"type": "string", "enum": ["this", "every"], "description": "ask: whose it is, this project's when left out; an entry a connection's server is given is every project's. propose: whose it becomes."},
+                "in_project": {"type": "string", "description": "A bot's: the project of its scope that this project, and the entries it sees, are. machine: that project's."},
                 "connection": {"type": "string", "description": "ask: the connection it is for, declared or that your request asks to add: the entry is every project's, at the connection's address."},
                 "group": {"type": "string", "description": "list: only this group's entries; ask: the group to list the new entry under; propose: its group (empty: none)."}
             }, "required": ["action"], "additionalProperties": false})
@@ -863,7 +866,8 @@ const SERVED: [Definition; 42] = [
         description: "How your children are doing. Without agent_id, a line per child: what it \
             does now (thinking, which command runs and for how long, waiting for approval #n, \
             waiting on the provider), the time since its last sign of activity and its context \
-            use; detail full adds their last messages. With agent_id, that child in full. \
+            use; detail full adds their last messages. Then a line per session you lead, which \
+            session_read reads. With agent_id, that child in full. \
             conversation: a page of its conversation, oldest first, ending with the after of the \
             next; read the lines that matter rather than whole transcripts. {\"agent_id\": \
             \"a1b2\", \"action\": \"conversation\"}.",
@@ -927,7 +931,8 @@ const SERVED: [Definition; 42] = [
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "text": {"type": "string"}
+                "text": {"type": "string"},
+                "waits_for": {"type": "string", "description": "Only in a session a bot leads, done but for the bot's own act: that act, one line (merge #12)."}
             }, "required": ["text"], "additionalProperties": false})
         },
     },
@@ -1028,9 +1033,7 @@ const SERVED: [Definition; 42] = [
                 "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
                 "model": {"type": "string", "description": "Of the provider it runs on; its default when left out."},
                 "effort": {"type": "string"},
-                "look": {"type": "object", "properties": {
-                    "face": {"type": "object"}, "colour": {"type": "string"}, "icon": {"type": "string"}
-                }, "description": format!(
+                "look": {"type": "object", "description": format!(
                     "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {} or \"#rrggbb\"; \"mouth\": true for a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
                     flottille_core::bot::FACE_HEADS.join(", "),
                     flottille_core::bot::FACE_COLOURS.join(", ")
@@ -1341,7 +1344,7 @@ pub const BOT_LAUNCH: Definition = Definition {
     description: "kind (required): led, a session of the user's that you pilot, which asks you its \
         questions and wakes you when it reports, asks, ends or fails, or goes idle without \
         reporting, never at each end of its turns; child, an agent of yours for a short read, \
-        which reads only and whose report comes to you as a message. task (required for led): the \
+        which reads and reports to you. task (required for led): the \
         id of the task it serves. title: its short name, one line. Answered at once; never poll. The brief is all \
         it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
         \"workspace\": \"login\"} machine: one of project machines. project: a project of your \
@@ -1397,10 +1400,10 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     reminded once, then wakes you. It never ends with you. task (required for led): the id of \
     your task it serves (bot_task add makes one), which it is attached to; a launch without one \
     is refused. child: an agent of yours for a short read (a lookup, a summary, many files): a \
-    title, its short name, one line (\"Read the open pull requests\"), and a brief; it reads only \
-    (every write is refused), in main of project, on your helpers' model unless you name model \
-    and effort, counted in the project's children cap; its report comes to you as a message, and \
-    it ends with it; anything long or that writes is a session. A session is judged in your \
+    title, its short name, one line (\"Read the open pull requests\"), and a brief; it reads and \
+    reports, judged in your mode, in main of project, on your helpers' model unless you name model \
+    and effort, counted in the project's children cap; its question comes to you (answer with \
+    agent_send) as its report does, and it ends with its report; anything long or that writes is a session. A session is judged in your \
     mode, in workspace (main is the project \
     folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
     never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
@@ -1599,7 +1602,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 6] = [
+const BOT_ON_DEMAND: [(&str, &str); 8] = [
     (
         "run",
         "Runs one line, without a shell: shell syntax is refused. {\"line\": \"git -C <folder> \
@@ -1620,15 +1623,28 @@ const BOT_ON_DEMAND: [(&str, &str); 6] = [
          applied or none.",
     ),
     (
-        "bot_create",
-        "Creates a bot of the user's, which does not report to you. Its scope (\"all\" or \
-         projects) and mode are at most yours. machine: as project machines names it. {\"name\": \"Iris\", \"instructions\": \"Keeps the docs.\", \
-         \"look\": {\"face\": {\"head\": \"dome\", \"colour\": \"teal\"}}}.",
+        "vault",
+        "The secrets the user keeps for agents, never shown to you: a tool that needs one takes \
+         the entry's name. list gives the entries; ask offers the user the form of one the vault \
+         lacks; propose, propose_remove and propose_merge show them your change of one (a browser \
+         login's URL is its sign-on page's, never an application's). {\"action\": \"ask\", \
+         \"in_project\": \"app\", \"name\": \"staging-login\", \"why\": \"to sign in to staging\"}.",
     ),
     (
         "history",
         "Searches the exact text of your whole conversation, kept when your context is compacted. \
          {\"action\": \"search\", \"words\": \"csv export\"}.",
+    ),
+    (
+        "agent_send",
+        "Writes to an agent of yours (kind child), to answer its question.",
+    ),
+    (
+        "bot_create",
+        "Creates a bot of the user's, which does not report to you. Its scope (\"all\" or \
+         projects) and mode are at most yours, and yours when left out. machine: as project \
+         machines names it. {\"name\": \"Iris\", \"instructions\": \"Keeps the docs.\", \
+         \"look\": {\"face\": {\"head\": \"dome\", \"colour\": \"teal\"}}}.",
     ),
 ];
 
@@ -1710,10 +1726,12 @@ pub fn bot_tool(definition: &Definition) -> Tool {
                 }
                 _ => "With project: its machine.",
             };
-            fields.insert(
-                "machine".into(),
-                json!({"type": "string", "description": said}),
-            );
+            // Said in the guide of those a bot calls now and then.
+            let field = match definition.name {
+                "run" | "run_status" | "vault" => json!({"type": "string"}),
+                _ => json!({"type": "string", "description": said}),
+            };
+            fields.insert("machine".into(), field);
         }
         if let Value::Object(schema) = schema {
             tool.input_schema = Arc::new(schema);
@@ -2559,10 +2577,6 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
     if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
         crate::bots::bot_tools(daemon, provider, &bot, &mut tools);
     }
-    // A bot's agent has a worker's tools less its questions: no one answers them.
-    if crate::bots::is_bot_child(daemon, agent) {
-        crate::bots::child_tools(provider, &mut tools);
-    }
     // A routine's session keeps the tool of its result, which its role alone does not give.
     if crate::routines::is_run(daemon, &agent.id) {
         tools.push(format!("{}{}", provider.tool_prefix, crate::routines::TOOL));
@@ -3269,6 +3283,21 @@ async fn call(
         .find_map(|provider| provider.tool_of(name))
         .unwrap_or(name);
     let (tool, args) = current(tool, args);
+    let watch = daemon.watch.clone();
+    let served = crate::watchdog::Served::tool(definition(&tool).map(|known| known.name));
+    watch
+        .serving(served, called(daemon, grant, tool, args, key, cancelled))
+        .await
+}
+
+async fn called(
+    daemon: &Arc<Daemon>,
+    grant: Arc<Grant>,
+    tool: String,
+    args: Value,
+    key: Option<String>,
+    cancelled: CancellationToken,
+) -> Answer {
     let Some(key) = key else {
         if daemon
             .mcp
@@ -3701,15 +3730,20 @@ async fn played_through(
     } else if grant.tools.contains(&tool) {
         // A removal's answer to discard covers the state the user was shown: read before its
         // card, so that anything written since tells.
-        let mut digest = match removes_a_workspace(tool, &args) {
-            true => crate::actions::removal_digest(daemon, grant, &args).await,
-            false => None,
-        };
-        // A write of the project shows what it changes; one that cannot be done is refused
-        // before the user is asked anything.
-        match crate::actions::prepared(daemon, grant, tool, &args).await {
+        let read = crate::workspaces::looked_once(async {
+            let digest = match removes_a_workspace(tool, &args) {
+                true => crate::actions::removal_digest(daemon, grant, &args).await,
+                false => None,
+            };
+            // A write of the project shows what it changes; one that cannot be done is refused
+            // before the user is asked anything.
+            let prepared = crate::actions::prepared(daemon, grant, tool, &args).await;
+            (digest, prepared)
+        });
+        let (mut digest, prepared) = read.await;
+        match prepared {
             Err(refused) => refused,
-            Ok(says) => {
+            Ok(mut says) => {
                 let (decided, first) = judged_off(daemon, grant, tool, &args).await;
                 // An exception's request covers what Flottille read when it was asked.
                 let decided = match &asking {
@@ -3723,8 +3757,19 @@ async fn played_through(
                     _ => decided,
                 };
                 verdict = Some(decided.word());
-                match decided {
-                    gate::Verdict::Allow => match stale(daemon, grant, tool) {
+                // What a pull request's merge or move acts on is read before anyone is asked.
+                let (refused, decided) = match decided {
+                    gate::Verdict::Ask(mut ask) if tool == "forge" => {
+                        let place = &grant.place;
+                        let read =
+                            crate::forge::read_before(daemon, place, &args, &mut ask, &mut says);
+                        (Box::pin(read).await.err(), gate::Verdict::Ask(ask))
+                    }
+                    decided => (None, decided),
+                };
+                match (refused, decided) {
+                    (Some(refused), _) => refused,
+                    (None, gate::Verdict::Allow) => match stale(daemon, grant, tool) {
                         Some(refused) => refused,
                         None => {
                             perform(
@@ -3742,8 +3787,8 @@ async fn played_through(
                             .await
                         }
                     },
-                    gate::Verdict::Deny(why) => Outcome::Refused(why),
-                    gate::Verdict::Ask(mut ask) => {
+                    (None, gate::Verdict::Deny(why)) => Outcome::Refused(why),
+                    (None, gate::Verdict::Ask(mut ask)) => {
                         if removes_a_workspace(tool, &args) && crate::actions::removal_loses(&says)
                         {
                             losing(&mut ask);
@@ -5106,6 +5151,19 @@ async fn perform_watched(
     outcome
 }
 
+/// The answer of a run as its agent reads it: a bot of another machine follows it here.
+fn read_there(daemon: &Daemon, grant: &Grant, outcome: Outcome) -> Outcome {
+    match outcome {
+        Outcome::Done(text) => Outcome::Done(crate::across::run_said(
+            daemon,
+            &grant.agent,
+            &grant.place.project,
+            text,
+        )),
+        other => other,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn performed_once(
     daemon: &Arc<Daemon>,
@@ -5126,7 +5184,7 @@ async fn performed_once(
         // An accepted request's `first` is the words the user read (`approvals`).
         "connections" => crate::extensions::family_call(daemon, args, first, &grant.place).await,
         "run" => {
-            runs::run(
+            let outcome = runs::run(
                 daemon,
                 &grant.agent,
                 &grant.place,
@@ -5135,10 +5193,14 @@ async fn performed_once(
                 first,
                 cancelled,
             )
-            .await
+            .await;
+            read_there(daemon, grant, outcome)
         }
-        "run_status" => runs::run_status(daemon, &grant.agent, args).await,
-        "forge" => crate::forge::forge(daemon, &grant.agent, &grant.place, args).await,
+        "run_status" => {
+            let outcome = runs::run_status(daemon, &grant.agent, args).await;
+            read_there(daemon, grant, outcome)
+        }
+        "forge" => crate::forge::forge(daemon, &grant.agent, &grant.place, args, pinned).await,
         "tickets" => crate::tickets::tickets(daemon, &grant.agent, &grant.place, args).await,
         "wake" => crate::subscriptions::wake(daemon, &grant.agent, args),
         crate::bots::SESSIONS => crate::bots::sessions(daemon, grant, args),
@@ -5983,6 +6045,8 @@ mod tests {
 
     #[test]
     fn a_bot_lists_short_what_it_uses_at_the_margin_and_a_session_whole() {
+        let names: HashSet<&str> = BOT_ON_DEMAND.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names.len(), BOT_ON_DEMAND.len(), "a tool is there twice");
         for (name, short) in BOT_ON_DEMAND {
             let definition = definition(name).unwrap();
             let bot = bot_tool(definition);

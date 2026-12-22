@@ -19,8 +19,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a client waits for a daemon that migrates its store, at most (`docs/cli.md`): past it,
 /// the mark is no longer trusted, and the wait ends as any other.
-const UPDATE_WAIT: Duration = Duration::from_secs(5 * 60);
-const POLL: Duration = Duration::from_millis(25);
+pub(crate) const UPDATE_WAIT: Duration = Duration::from_secs(5 * 60);
+pub(crate) const POLL: Duration = Duration::from_millis(25);
 /// How long `daemon stop` waits for the daemon to answer, then to stop, before it ends it.
 const STOP_WAIT: Duration = Duration::from_secs(30);
 
@@ -192,6 +192,16 @@ impl Client {
         answered(self.connection.watch(params)?)
     }
 
+    /// This client, which watches already, as a watch resumed with `params` ([`Resuming`]).
+    pub fn resuming(self, paths: &Paths, params: WatchParams) -> Resuming<'_> {
+        Resuming {
+            paths,
+            client: self,
+            resumed: params.after,
+            params,
+        }
+    }
+
     /// Sends a request without waiting for its answer: its id.
     pub fn send(&mut self, method: &str, params: Value) -> Result<String> {
         Ok(self.connection.send(method, params)?)
@@ -223,6 +233,37 @@ impl Client {
     fn say_passed(&mut self, said: &mut impl std::io::Write) {
         for passed in self.connection.passed() {
             let _ = writeln!(said, "flottille: {passed}");
+        }
+    }
+}
+
+/// A watch that goes on after its last event when the daemon let it go while it read nothing
+/// (a terminal held, a pager not scrolled). It ends with the daemon, which it never starts.
+pub struct Resuming<'a> {
+    paths: &'a Paths,
+    client: Client,
+    params: WatchParams,
+    /// The event it was last resumed after: a watch that gave nothing since is not resumed again.
+    resumed: Option<u64>,
+}
+
+impl Resuming<'_> {
+    /// The next event, `None` once the watch ended.
+    pub fn next_event(&mut self) -> Result<Option<Event>> {
+        loop {
+            if let Some(event) = self.client.next_event()? {
+                self.params.after = Some(event.seq);
+                return Ok(Some(event));
+            }
+            if self.params.after == self.resumed {
+                return Ok(None);
+            }
+            let Some(client) = Client::connect(self.paths)? else {
+                return Ok(None);
+            };
+            self.client = client;
+            self.client.watch(self.params.clone())?;
+            self.resumed = self.params.after;
         }
     }
 }

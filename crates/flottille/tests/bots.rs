@@ -433,7 +433,6 @@ fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
     let root = tool_names(&store(&user).agent(&session).unwrap().unwrap().tools);
     let bots = tool_names(&store(&user).agent(&id).unwrap().unwrap().tools);
     let left_out = [
-        "agent_send",
         "agent_status",
         "approval_answer",
         "session_title",

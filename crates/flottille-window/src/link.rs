@@ -1197,6 +1197,8 @@ pub(crate) fn matters(event: &Event) -> bool {
         Some("run") => true,
         // A browser of a session's agents that opened or closed: the globe on its row.
         Some("connection") => name == "connection.browser" && event.data["listed"] == true,
+        // An answer taken back: its question waits for the user again.
+        Some("delivery") => name == "delivery.withdrawn",
         Some("agent") => matches!(
             name,
             "agent.created"

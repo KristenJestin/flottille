@@ -17,7 +17,7 @@ use std::time::Duration;
 use flottille_core::agent::Agent;
 use flottille_core::approval::{self, Request};
 use flottille_core::secrets::Secrets;
-use flottille_core::store::{AskedCall, Launch, LaunchFilter, Outgoing, now_ms};
+use flottille_core::store::{AskedCall, Heard, Launch, LaunchFilter, Outgoing, now_ms};
 use flottille_link::{Call, Deliver, LinkError, MachineMessage, Message, PublicKey, Received};
 use serde_json::{Value, json};
 
@@ -344,6 +344,61 @@ pub(crate) fn remote_led(daemon: &Daemon, agent: &Agent) -> bool {
 pub(crate) fn led_by_bot(daemon: &Daemon, agent: &Agent) -> bool {
     launch_here(daemon, &agent.id)
         .is_some_and(|launch| launch.kind == "led" && !launch.asked["asked"]["bot"].is_null())
+}
+
+/// Whether `agent` is an agent of a bot of another machine: its launch, stored, said its caller is
+/// one, which holds after a restart too.
+pub(crate) fn child_of_bot(daemon: &Daemon, agent: &Agent) -> bool {
+    launch_here(daemon, &agent.id)
+        .is_some_and(|launch| launch.kind == "child" && !launch.asked["asked"]["bot"].is_null())
+}
+
+/// The children this machine's agents started on other machines and that have not ended, those of
+/// a machine that is off or no longer the user's left out: nothing can be done of them now.
+pub(crate) fn children_linked(daemon: &Daemon) -> Vec<(Launch, Option<Heard>)> {
+    let mut children = daemon
+        .read(|store| store.children_elsewhere())
+        .unwrap_or_default();
+    children.retain(|(launch, _)| linked_now(daemon, &launch.machine));
+    children
+}
+
+/// One line of each child of `caller` among `children` (`Store::children_elsewhere`): what its
+/// machine last said of it, and when, and whether that machine is off.
+pub(crate) fn children_there(
+    daemon: &Daemon,
+    caller: &str,
+    children: &[(Launch, Option<Heard>)],
+) -> Vec<String> {
+    let now = now_ms();
+    children
+        .iter()
+        .filter(|(launch, _)| launch.caller == caller)
+        .map(|(launch, heard)| {
+            let (said, at, news) = match heard {
+                // A question asked since the caller last wrote to it.
+                Some((kind, at))
+                    if kind == "child-question"
+                        && launch.asked["answered"].as_u64().is_none_or(|to| *at > to) =>
+                {
+                    ("last heard", *at, ", its question to you")
+                }
+                Some((_, at)) => ("last heard", *at, ""),
+                None => ("started", launch.at, ""),
+            };
+            let off = match linked_now(daemon, &launch.machine) {
+                true => "",
+                false => ", which is off",
+            };
+            format!(
+                "\"{}\" (agent {}), on {}{off}: {said} {} ago{news}",
+                launch.asked["title"].as_str().unwrap_or_default(),
+                launch.agent.as_deref().unwrap_or_default(),
+                machine_name(daemon, launch),
+                crate::tree::ago(now.saturating_sub(at))
+            )
+        })
+        .collect()
 }
 
 /// Whether the pilot of another machine of `agent`, a session it leads here, still follows it: not
@@ -2830,6 +2885,15 @@ pub(crate) fn led_elsewhere_by(daemon: &Daemon, pilot: &str) -> Vec<(Launch, Str
         .collect()
 }
 
+/// The children `caller` of this machine started on other machines that have not ended, the
+/// oldest first, each with the name of its machine.
+pub(crate) fn children_elsewhere_of(daemon: &Daemon, caller: &str) -> Vec<(Launch, String)> {
+    started_elsewhere_by(daemon, caller)
+        .into_iter()
+        .filter(|(launch, _)| launch.kind == "child")
+        .collect()
+}
+
 /// The sessions `caller` of this machine leads and the children it started on other machines,
 /// started and not ended, the oldest first, each with the name of its machine. Only launches
 /// this machine made: nothing another machine names.
@@ -2847,6 +2911,68 @@ fn started_elsewhere_by(daemon: &Daemon, caller: &str) -> Vec<(Launch, String)> 
         .map(|launch| {
             let name = machine_name(daemon, &launch);
             (launch, name)
+        })
+        .collect()
+}
+
+/// How long an agent started on another machine counts as starting there while no ghost of it came.
+const STARTING_MS: u64 = 10 * 60 * 1000;
+
+/// Whether the machine of key `machine` is still one of the user's runners: one that left, or that
+/// may only view, runs and watches nothing for this one, and nothing of it is waited for. One that
+/// is off is one still.
+pub(crate) fn runs_still(daemon: &Daemon, machine: &str) -> bool {
+    crate::link::remote_of(daemon)
+        .ok()
+        .zip(key_of(machine))
+        .is_some_and(|(remote, key)| remote.role_of(&key) == Some(flottille_link::Role::Runner))
+}
+
+/// Whether the machine of key `machine` takes a watch held here for its session `session`
+/// (`bot_tasks::OF_A_SESSION`): one that says `goes_on_until` of its sessions does. 0.7.1 would
+/// give it to the session as a message, so that a machine that did not say it yet is not told.
+pub(crate) fn takes_session_watches(daemon: &Daemon, machine: &str, session: &str) -> bool {
+    daemon
+        .read(|store| store.ghost_line(machine, session))
+        .ok()
+        .flatten()
+        .is_some_and(|line| line.get("goes_on_until").is_some())
+}
+
+/// The agents `caller` of this machine started on other machines, its children and the sessions it
+/// leads and still hears of, that go on (`going_on`): their titles, and until when. Their
+/// machine says it (`goes_on_until`), kept here with their ghost; one with no ghost yet starts, for
+/// a time. None of a machine that left.
+pub(crate) fn going_elsewhere(daemon: &Daemon, caller: &str) -> Vec<(String, u64)> {
+    let heard = |launch: &Launch| {
+        launch.kind == "child"
+            || crate::subscriptions::following(daemon, caller, launch.agent.as_deref())
+                .iter()
+                .any(|following| following.seen["paused"] != true)
+    };
+    let now = now_ms();
+    started_elsewhere_by(daemon, caller)
+        .into_iter()
+        .filter(|(launch, _)| heard(launch) && runs_still(daemon, &launch.machine))
+        .filter_map(|(launch, name)| {
+            let line = daemon
+                .read(|store| {
+                    store.ghost_line(&launch.machine, launch.agent.as_deref().unwrap_or_default())
+                })
+                .ok()
+                .flatten();
+            let until = match line {
+                None => launch.at + STARTING_MS,
+                Some(line) if matches!(line["state"].as_str(), Some("starting" | "working")) => {
+                    flottille_core::subscription::NO_DEADLINE
+                }
+                Some(line) => line["goes_on_until"].as_u64()?,
+            };
+            let title = launch.asked["asked"]["title"]
+                .as_str()
+                .or(launch.asked["title"].as_str())
+                .map_or(format!("an agent on {name}"), str::to_owned);
+            (until > now).then_some((title, until))
         })
         .collect()
 }
@@ -3300,6 +3426,8 @@ pub(crate) async fn call(
             if link.is_ok() {
                 ANSWERS.lock().unwrap().insert(id.clone(), None);
             }
+            // Before it is sent: what the child asks once it read this is a question of its own.
+            let sent_at = now_ms();
             let kept = keep(
                 daemon,
                 &launch.machine,
@@ -3326,7 +3454,12 @@ pub(crate) async fn call(
             {
                 return Some(call_answered(Ok(answer.clone()), &name, &agent, place));
             }
-            if !child {
+            if child {
+                let _ = daemon.write(|store| {
+                    store.answered_launch(&launch.machine, &launch.launch, sent_at)?;
+                    Ok(((), None))
+                });
+            } else {
                 crate::subscriptions::exchanged(daemon, &caller.id, &agent);
             }
             // What that machine says after the sentence, which names the agent as this one does.
@@ -3468,13 +3601,16 @@ pub(crate) fn sessions_elsewhere(daemon: &Daemon, project: Option<&str>) -> Vec<
 /// What keeps the machine of `away` from being reached now, in the words of its state
 /// (`offline since 22:14`, `needs an update`); `None` while it is linked.
 pub(crate) fn unreachable(daemon: &Daemon, away: &Away) -> Option<String> {
+    unreachable_named(daemon, &away.name)
+}
+
+/// [`unreachable`], of the machine named `machine`.
+pub(crate) fn unreachable_named(daemon: &Daemon, machine: &str) -> Option<String> {
     let why = crate::link::remote_of(daemon)
         .ok()?
-        .link_to(&away.name)
+        .link_to(machine)
         .err()?;
-    let why = why
-        .strip_prefix(&format!("{} is ", away.name))
-        .unwrap_or(&why);
+    let why = why.strip_prefix(&format!("{machine} is ")).unwrap_or(&why);
     Some(why.split(": ").next().unwrap_or(why).to_owned())
 }
 
@@ -5310,7 +5446,11 @@ pub(crate) fn tell_watch(
         .read(|store| store.subscriptions())
         .unwrap_or_default()
         .iter()
-        .any(|kept| kept.id == watch.id);
+        .any(|kept| {
+            // One that can no longer be read is no wait for its session.
+            kept.id == watch.id
+                && (task != crate::bot_tasks::OF_A_SESSION || !crate::subscriptions::unread(kept))
+        });
     let body = json!({"id": watch.id, "task": task, "source": watch.source,
         "named": crate::subscriptions::named(watch), "open": open});
     deliveries::deliver(
@@ -5680,7 +5820,42 @@ pub(crate) async fn forward_in_project(
     if let Some(args) = args.as_object_mut() {
         args.remove("machine");
     }
+    // A review runs on its bot's provider: that machine knows none of it.
+    if tool == REVIEW
+        && let Ok(Some(caller)) = daemon.read(|store| store.agent(&grant.agent))
+    {
+        args["provider"] = json!(caller.provider);
+    }
     older_project(forward_to(daemon, grant, tool, &args, aim).await, name)
+}
+
+/// What `agent` is told of a run of its in the project `project` of this machine, `text`: a bot of
+/// another machine reads it here, so each `run_status` it is told names both.
+pub(crate) fn run_said(daemon: &Daemon, agent: &str, project: &str, text: String) -> String {
+    match own_name(daemon) {
+        Some(own) if is_stand_in(agent) && !project.is_empty() => run_there(&text, project, &own),
+        _ => text,
+    }
+}
+
+/// What is said of a run on the machine `name`, in its project `project`, each `run_status` it
+/// says how to call naming both; a cut result, kept on its bot's machine, is read there.
+fn run_there(text: &str, project: &str, name: &str) -> String {
+    const CALL: &str = "run_status {\"run\": \"";
+    let mut said = String::new();
+    for (at, part) in text.split(CALL).enumerate() {
+        match (at, part.starts_with("res_")) {
+            (0, _) => {}
+            (_, true) => said.push_str(CALL),
+            (_, false) => said.push_str(&format!(
+                "run_status {{\"project\": {}, \"machine\": {}, \"run\": \"",
+                json!(project),
+                json!(name)
+            )),
+        }
+        said.push_str(part);
+    }
+    said
 }
 
 /// What `outcome`, the answer of `name` to a call in a project of its own, says to the bot: a
@@ -5689,6 +5864,7 @@ fn older_project(outcome: Outcome, name: &str) -> Outcome {
     match outcome {
         Outcome::Refused(text) | Outcome::Failed(text)
             if text.contains("unknown field `project`")
+                || text.contains("unknown field `provider`")
                 || text.contains("unknown field `launch`")
                 || text.contains("unknown field `in_project`")
                 // 0.7.1 starts no agent of a bot's, and sends it to a tool that is gone.

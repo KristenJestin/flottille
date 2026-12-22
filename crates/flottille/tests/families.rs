@@ -4999,6 +4999,11 @@ fn workspace_remove_on_a_workspace_with_an_unpushed_commit_names_it_and_is_refus
 /// workspace `login`, writes an uncommitted file in it: work that appears while a removal is
 /// under way. Everything else is the real `git`.
 fn with_work_appearing_before_the_look(user: User, look: u32) -> User {
+    with_made_before_the_look(user, look, "echo late > late.txt")
+}
+
+/// The same, `made` (shell, in the workspace) in place of that file.
+fn with_made_before_the_look(user: User, look: u32, made: &str) -> User {
     let real = std::env::var("PATH")
         .unwrap()
         .split(':')
@@ -5013,7 +5018,7 @@ fn with_work_appearing_before_the_look(user: User, look: u32) -> User {
     std::fs::write(
         &program,
         format!(
-            "#!/bin/sh\ncase \"$*\" in *'-C {folder} '*' status '*)\n  n=$(cat '{counter}' 2>/dev/null || echo 0)\n  n=$((n + 1))\n  echo $n > '{counter}'\n  [ \"$n\" = {look} ] && echo late > '{folder}/late.txt'\n  ;;\nesac\nexec '{real}' \"$@\"\n",
+            "#!/bin/sh\ncase \"$*\" in *'-C {folder} '*' status '*)\n  n=$(cat '{counter}' 2>/dev/null || echo 0)\n  n=$((n + 1))\n  echo $n > '{counter}'\n  [ \"$n\" = {look} ] && (cd '{folder}' && {made})\n  ;;\nesac\nexec '{real}' \"$@\"\n",
             folder = folder.display(),
             counter = counter.display(),
             real = real.display(),
@@ -5062,6 +5067,37 @@ fn work_appearing_after_the_user_s_answer_is_checked_is_not_discarded_by_the_rem
     assert!(workspace_exists(&user, "login"));
     assert!(folder.join("late.txt").exists());
     assert!(folder.join("login.ts").exists());
+}
+
+#[test]
+fn a_repository_made_while_a_removal_is_under_way_is_not_discarded_by_it() {
+    // Made once the answer was checked, as by a command the removal is about to stop, then once the
+    // removal itself read what would be lost: ignored, no `git status` says it.
+    for look in [5, 6] {
+        let made = "unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE; git init --quiet cache/kit";
+        let user = with_made_before_the_look(user(), look, made);
+        on_github(&user);
+        let folder = workspace_folder(&user);
+        let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        let common = user.git_output(&folder, &common);
+        let info = Path::new(common.trim()).join("info");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(info.join("exclude"), "cache/\n").unwrap();
+        std::fs::write(folder.join("login.ts"), "login\n").unwrap();
+        let (_, mcp) = root_in(&user, None);
+        let number = held(&mcp.call("workspace", json!({"action": "remove", "name": "login"})));
+        assert!(!folder.join("cache/kit").exists(), "{look}: made too early");
+
+        assert!(user.discard(number).status.success());
+
+        let id = format!("approval-{number}");
+        eventually("the answer", || {
+            store(&user).delivery(&id).unwrap().is_some()
+        });
+        let answer = store(&user).delivery(&id).unwrap().unwrap().body;
+        assert!(answer.contains("was not executed"), "{look}: {answer}");
+        assert!(folder.join("cache/kit/.git").exists(), "{look}: it went");
+    }
 }
 
 #[test]

@@ -70,7 +70,16 @@ installed from them.
 
 Runs the daemon in the foreground, as a user service would. Any other command starts one in the
 background by itself, its output in `$XDG_STATE_HOME/flottille/daemon.log`. A second daemon finds
-the lock taken and refuses to start.
+the lock taken and, once the first answers on its socket, says which one runs and ends with exit
+code 0: the unit of a service started meanwhile does not fail with `Restart=on-failure` or no
+`Restart=`, while `Restart=always` starts it again each time. A lock held with no daemon that
+answers (one that starts or stops, an update replacing the binary) is waited for, 5 minutes at
+most (`FLOTTILLE_START_WAIT_MS`): the daemon then runs, or fails saying so.
+
+```
+$ flottille daemon
+A Flottille daemon is already running (pid 2638022): this one is not needed.
+```
 
 ### `flottille daemon stop`
 
@@ -111,7 +120,8 @@ GitHub: 61 calls this hour (54 free), 940 in a day
 
 Prints the daemon's events (`docs/events.md`), one JSON object per line, until it is interrupted.
 `--after <n>` prints the stored events numbered after `n` first: a client that lost its connection
-resumes with the number of the last event it saw. `--forge <project> <workspace>` watches that
+resumes with the number of the last event it saw. A watch whose output is held (a pager, a paused
+terminal) loses its connection after 20 s, and goes on after the last event it printed. `--forge <project> <workspace>` watches that
 workspace too: while it runs, the daemon reads its pull requests again about once a minute, and
 `workspace.forge` says when they changed ([`forges.md`](forges.md)). With `--machine`, a link
 that drops or a machine that goes off does not end it: it says so once, and resumes after the

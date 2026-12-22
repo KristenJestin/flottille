@@ -4737,10 +4737,11 @@ impl Shell {
             Outcome::QuestionAnswered {
                 session,
                 seq,
+                delivery,
                 refused,
             } => {
                 if refused.is_none() {
-                    crate::question_card::answers_sent(&session, seq, cx);
+                    crate::question_card::answers_sent(&session, seq, delivery, cx);
                 }
                 page.update(cx, |page, cx| {
                     page.question_answered(seq, refused, window, cx)
@@ -5279,11 +5280,12 @@ impl Shell {
             Outcome::QuestionAnswered {
                 session,
                 seq,
+                delivery,
                 refused,
             } => {
                 // Kept by the window, not the page: a page opened again knows it was sent.
                 if refused.is_none() {
-                    crate::question_card::answers_sent(&session, seq, cx);
+                    crate::question_card::answers_sent(&session, seq, delivery, cx);
                 }
                 // The page of the session, or the one that shows the agent it launched that asked.
                 if let Some(page) = self.session_page.clone().filter(|page| {

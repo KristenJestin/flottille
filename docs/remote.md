@@ -1501,7 +1501,11 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   such a call: it refuses the call, and the bot is told that machine needs updating. A routine
   such a call makes is owned by the bot's stand-in, whose wake goes to the bot; a watch it makes
   for a task of the bot is told to the bot's machine as it opens and ends (`watch-told`), which
-  ends it with the task (`task-ended`, a kept call).
+  ends it with the task (`task-ended`, a kept call). One held for a session of another machine (a
+  task's, handed to its next session) is told to that machine the same way, for the task `0`, which
+  no task is: the session waits for it there (`docs/bots.md`, "What it waits for", #2231). It
+  is told only once that machine's ghost of the session says `goes_on_until`: 0.7.1 would hand it
+  to the session as a message.
 - **A launch in a project of another machine** (#2185): a bot's `agent_launch` that names one goes
   the same way, as a `call`, not as the `launch` of "Starting a session on another machine": no code
   travels, the project is there. The bot's machine completes it with what it alone knows (the
@@ -3253,8 +3257,10 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   of another machine to a tool of the tree is (a send, a stop, an approval's answer, their
   refusals and "cannot answer now"), both halves of a secret a cut of that machine split masked
   too.
-- `agent_status` without `agent_id` lists the children of this machine only; a child on another
-  machine is read by its id.
+- `agent_status` without `agent_id` lists the caller's children and the sessions it leads on every
+  machine: one on another machine with that machine's name, what keeps it from being reached
+  (`offline since 22:14`) and, for a session, its title, state and last exchange as that machine
+  last listed them. A child there, which no list holds, is read whole by its id.
 - A delivery is stored there under `<launch>-<its id>`: sent again, it is stored once.
 - At most 100 messages wait for one machine: one more `agent_send` or `session_send` is refused at
   once (`refused: 100 messages wait for server already`), and one more delivery is not kept, with

@@ -11,7 +11,7 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used};
+use crate::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used, WAITS_FOR_ITS_LEAD};
 use crate::approval::{
     Decision, Delivery, Exception, Forward, Judgement, Kind, Leave, Request, RequestState, Scope,
     Seen,
@@ -1947,6 +1947,17 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- it closed opens again.
     ALTER TABLE deliveries ADD COLUMN seen TEXT DEFAULT '[]';
     UPDATE deliveries SET seen = NULL WHERE kind = 'user';
+"#,
+    ),
+    (
+        "bot_agents_unmarked",
+        r#"
+    -- A bot's agent is judged as any other (#2223): one that runs as Flottille is updated loses the
+    -- mark of a read-only routine's run it was made with, launched by a bot of this machine or, as
+    -- its launch says, of another.
+    UPDATE agents SET read_only = 0 WHERE parent IN (SELECT id FROM bots) OR id IN (
+        SELECT agent FROM launches WHERE way = 'in' AND kind = 'child' AND agent IS NOT NULL
+        AND json_extract(asked, '$.asked.bot') IS NOT NULL);
 "#,
     ),
 ];
@@ -5402,17 +5413,30 @@ impl Store {
     /// and not ended, unless it ended on a report and the agent that started it lives. In one
     /// read: every launch ever made is never read.
     pub fn launches_shown(&self) -> Result<Vec<(Launch, Option<Heard>)>> {
-        let mut statement = self.connection.prepare_cached(
+        self.launches_heard(
+            "l.kind != 'handed' AND (l.state != 'ended' OR (h.kind = 'child-report' \
+             AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = l.caller \
+             AND a.state IN ('ended', 'failed'))))",
+        )
+    }
+
+    /// The children this machine's agents started on others that have not ended, oldest first,
+    /// each heard of as [`Store::launches_shown`] says: no delivery is read for any other launch.
+    pub fn children_elsewhere(&self) -> Result<Vec<(Launch, Option<Heard>)>> {
+        self.launches_heard("l.kind = 'child' AND l.state != 'ended'")
+    }
+
+    /// The launches `out` that started an agent there, not refused, that `which` keeps.
+    fn launches_heard(&self, which: &str) -> Result<Vec<(Launch, Option<Heard>)>> {
+        let mut statement = self.connection.prepare_cached(&format!(
             "SELECT l.way, l.machine, l.launch, l.caller, l.kind, l.project, l.state, l.request, \
              l.agent, l.workspace, l.workspace_id, l.asked, l.at, h.kind, h.created_at \
              FROM launches l LEFT JOIN deliveries h ON h.rowid = (SELECT d.rowid FROM deliveries d \
              WHERE d.agent = l.caller AND substr(d.id, 1, length(l.launch) + 1) = l.launch || '-' \
              ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1) \
              WHERE l.way = 'out' AND l.agent IS NOT NULL AND l.state != 'refused' \
-             AND l.kind != 'handed' AND (l.state != 'ended' OR (h.kind = 'child-report' \
-             AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = l.caller \
-             AND a.state IN ('ended', 'failed')))) ORDER BY l.at, l.launch",
-        )?;
+             AND {which} ORDER BY l.at, l.launch",
+        ))?;
         let rows = statement.query_map([], |row| {
             Ok((
                 Launch {
@@ -5441,6 +5465,17 @@ impl Store {
             Ok((launch, heard))
         })
         .collect()
+    }
+
+    /// The caller of the launch `launch` on `machine` wrote to its child there at `at`: a question
+    /// it had asked by then waits no more.
+    pub fn answered_launch(&mut self, machine: &str, launch: &str, at: u64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET asked = json_set(asked, '$.answered', ?3) \
+             WHERE way = 'out' AND machine = ?1 AND launch = ?2",
+            params![machine, launch, at as i64],
+        )?;
+        Ok(())
     }
 
     /// The led session of the launch `launch` (`way`, with the machine of key `machine`) was
@@ -7064,7 +7099,9 @@ impl Store {
     /// A new session of the agent replaces the one it had, with its `agent.replaced` event: its
     /// epoch grows, its ACP session is forgotten (the next process opens a new one), and it
     /// starts again. `counted` says the replacement counts against its limit. Its open questions
-    /// close, unless `keeps_questions` (a bot's compaction): the new session waits on them.
+    /// close, unless `keeps_questions` (a bot's compaction): the new session waits on them. Its
+    /// count of quiet turns starts again, unless it said it waits for its lead's own act
+    /// ([`WAITS_FOR_ITS_LEAD`]).
     pub fn replace_agent(
         &mut self,
         id: &str,
@@ -7076,10 +7113,11 @@ impl Store {
         let now = now_ms();
         let changed = transaction.execute(
             "UPDATE agents SET epoch = epoch + 1, native_id = NULL, state = 'starting', \
-             state_reason = ?2, reported_at = NULL, quiet_turns = 0, \
+             state_reason = ?2, reported_at = NULL, \
+             quiet_turns = CASE WHEN quiet_turns = ?5 THEN ?5 ELSE 0 END, \
              waiting_on_answer = CASE WHEN ?4 THEN waiting_on_answer ELSE 0 END, \
              updated_at = ?3 WHERE id = ?1 AND state NOT IN ('ended', 'failed')",
-            params![id, reason, now, keeps_questions],
+            params![id, reason, now, keeps_questions, WAITS_FOR_ITS_LEAD],
         )?;
         let event = if changed == 0 {
             None
@@ -7380,6 +7418,20 @@ impl Store {
                 "UPDATE notifications SET resolved = 1, read_at = coalesce(read_at, ?2) \
                  WHERE source = ?1 AND resolved = 0 RETURNING id",
                 params![source, now],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The notification of `source` waits for its answer again, read as it was: its number when it
+    /// was resolved.
+    pub fn reopen_notification(&self, source: &str) -> Result<Option<u64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "UPDATE notifications SET resolved = 0 WHERE source = ?1 AND resolved = 1 \
+                 RETURNING id",
+                [source],
                 |row| row.get(0),
             )
             .optional()?)
@@ -13607,6 +13659,39 @@ mod tests {
             state: state.into(),
             ..a_launch_in()
         }
+    }
+
+    #[test]
+    fn the_children_elsewhere_are_those_neither_ended_nor_refused_nor_sessions() {
+        let mut store = Store::open_in_memory().unwrap();
+        for (launch, kind, state) in [
+            ("running", "child", "started"),
+            ("over", "child", "ended"),
+            ("denied", "child", "refused"),
+            ("session", "led", "started"),
+        ] {
+            store
+                .record_launch(&Launch {
+                    launch: launch.into(),
+                    kind: kind.into(),
+                    agent: Some(format!("agent-{launch}")),
+                    ..a_launch_out(state)
+                })
+                .unwrap();
+        }
+
+        let names = |store: &Store| -> Vec<(String, Value)> {
+            store
+                .children_elsewhere()
+                .unwrap()
+                .into_iter()
+                .map(|(launch, _)| (launch.launch, launch.asked["answered"].clone()))
+                .collect()
+        };
+        assert_eq!(names(&store), [("running".to_owned(), Value::Null)]);
+        let machine = a_launch_out("started").machine;
+        store.answered_launch(&machine, "running", 42).unwrap();
+        assert_eq!(names(&store), [("running".to_owned(), json!(42))]);
     }
 
     fn state_out(store: &Store) -> String {

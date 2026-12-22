@@ -26,9 +26,9 @@ const SCRIPTS: [(&str, &str); 3] = [
     ("say.sh", "#!/bin/sh\necho said-in-the-output\n"),
 ];
 
-/// The line said of a task running now in the workspace `x`.
-const RUNS_IN_X: &str =
-    "It runs now in workspace x: what it changes may change under you until it ends.";
+/// The line said to an agent of the workspace `w` of a task running now in the workspace `x`.
+const RUNS_IN_X: &str = "It runs now in workspace x too, apart from any run of yours in \
+    workspace w: what it changes there may change under you until it ends.";
 
 /// A project `app` over a throwaway repository holding the scripts, and its workspaces `w`, `x`.
 fn project(user: &User) {

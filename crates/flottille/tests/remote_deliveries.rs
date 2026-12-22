@@ -232,9 +232,20 @@ fn agent_status_of_an_offline_child_is_refused_saying_since_when() {
     // Reached while its machine is on.
     let status = mcp.call("agent_status", json!({"agent_id": child}));
     assert!(done(&status).contains(&child), "{}", status.text);
+    // Without an id it is one of the children, on whichever machine it runs.
+    let all = mcp.call("agent_status", json!({}));
+    let line = format!("(agent {child}), on the machine server");
+    assert!(done(&all).starts_with("- \""), "{}", all.text);
+    assert!(all.text.contains(&line), "{}", all.text);
 
     off(&server);
     eventually("server offline", || pc.seen("server")["state"] != "online");
+    let all = mcp.call("agent_status", json!({}));
+    assert!(
+        done(&all).contains(&format!("{line}, offline since ")),
+        "{}",
+        all.text
+    );
     let answer = mcp.call("agent_status", json!({"agent_id": child}));
 
     let text = refused(&answer);
