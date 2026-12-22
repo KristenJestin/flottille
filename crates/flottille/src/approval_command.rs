@@ -110,24 +110,13 @@ fn request_of(client: &mut Client, number: u64) -> Result<Value> {
         .unwrap_or_default())
 }
 
-/// What goes for good, then the commits that stay on their branch.
+/// What goes for good, then what stays on this machine, set in from the request's line.
 fn losses_text(losses: &[String]) -> String {
-    let (kept, lost): (Vec<&String>, Vec<&String>) = losses
-        .iter()
-        .partition(|line| flottille_protocol::words::is_kept(line));
-    let mut text = String::new();
-    for (heading, lines) in [
-        ("Lost for good", lost),
-        ("Kept on this machine alone", kept),
-    ] {
-        if !lines.is_empty() {
-            text.push_str(&format!("    {heading}:\n"));
-        }
-        for line in lines {
-            text.push_str(&format!("      {line}\n"));
-        }
-    }
-    text
+    let groups = flottille_protocol::words::loss_groups(losses);
+    flottille_protocol::words::losses_text(&groups)
+        .lines()
+        .map(|line| format!("    {line}\n"))
+        .collect()
 }
 
 /// What the removal `request` asks holds that is saved nowhere else, a line each; empty for any other.

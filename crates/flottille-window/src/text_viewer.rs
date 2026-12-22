@@ -5,6 +5,7 @@
 //! room where it is drawn. A chip's click calls [`TextViewer::show`].
 
 use gpui_design_system::{Button, Type, palette, space};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, px,
@@ -21,6 +22,8 @@ const MAX_BYTES: usize = 256 * 1024;
 pub struct TextViewer {
     name: String,
     text: String,
+    /// Its window is as tall as the text, up to the page's.
+    fits: bool,
     /// How many times what is drawn at first is drawn now.
     parts: usize,
     lines: Vec<SharedString>,
@@ -37,6 +40,7 @@ impl TextViewer {
         Self {
             name: String::new(),
             text: String::new(),
+            fits: false,
             parts: 1,
             lines: Vec::new(),
             total: 0,
@@ -48,10 +52,17 @@ impl TextViewer {
 
     /// Opens `text`. What it showed last stays in it while it fades out.
     pub fn show(&mut self, name: &str, text: &str, cx: &mut Context<Self>) {
+        self.fits = false;
         self.parts = 1;
         self.read(name, text);
         self.open = true;
         cx.notify();
+    }
+
+    /// [`TextViewer::show`], in a window as tall as `text`.
+    pub fn show_fitting(&mut self, name: &str, text: &str, cx: &mut Context<Self>) {
+        self.show(name, text, cx);
+        self.fits = true;
     }
 
     /// Draws as much again of a text longer than what is drawn.
@@ -145,7 +156,7 @@ impl Default for TextViewer {
 }
 
 impl Render for TextViewer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let viewer = cx.entity().downgrade();
         let sentence = self.sentence();
@@ -162,7 +173,10 @@ impl Render for TextViewer {
             cx,
         )
         .sentence(sentence)
-        .large()
+        .map(|modal| match self.fits {
+            true => modal.fitting(),
+            false => modal.large(),
+        })
         .takes_focus()
         .on_close(move |_, cx| {
             viewer.update(cx, |viewer, cx| viewer.close(cx)).ok();
@@ -173,8 +187,13 @@ impl Render for TextViewer {
         modal.child(
             div()
                 .id("pasted-text-body")
-                .flex_1()
-                .min_h_0()
+                .map(|d| match self.fits {
+                    // What the window leaves under the header, less the modal's own margins.
+                    true => d
+                        .min_w(px(560.))
+                        .max_h(window.viewport_size().height - px(200.)),
+                    false => d.flex_1().min_h_0(),
+                })
                 .overflow_y_scroll()
                 .py(space::SM)
                 .px(space::MD)

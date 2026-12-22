@@ -53,11 +53,172 @@ pub fn losses_in(says: &[String]) -> Option<(usize, std::ops::Range<usize>)> {
     Some((at, at + 1..end.map_or(says.len(), |end| at + end)))
 }
 
-/// Whether a line of [`losses`] is of commits that stay, on their local branch: nothing of them is
-/// lost with the workspace.
-pub fn is_kept(line: &str) -> bool {
-    let named = line.split_once(": ").map_or(line, |(named, _)| named);
-    named.contains(" has commits on ") && named.contains(", kept on its branch ")
+/// What goes with a removal, and what it leaves on this machine: the two headings of its list.
+pub const LOST: &str = "Lost for good";
+pub const KEPT: &str = "Kept on this machine";
+
+/// The lines of [`losses`] said by cause, short: under a heading, those of one cause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LossGroup {
+    /// [`LOST`] or [`KEPT`].
+    pub heading: &'static str,
+    /// `Not committed`, `In no repository`; empty for what says its own.
+    pub cause: &'static str,
+    pub lines: Vec<Loss>,
+}
+
+/// One thing of a [`LossGroup`]: `api/target-x/ · 14,264 files`, and its commits, by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loss {
+    pub said: String,
+    pub commits: String,
+}
+
+/// `lines` of [`losses`] by cause: files, then repositories and commits that go; then the commits
+/// that stay on their branch.
+pub fn loss_groups(lines: &[String]) -> Vec<LossGroup> {
+    let mut groups = [
+        (LOST, "Not committed"),
+        (LOST, "In no repository"),
+        (LOST, ""),
+        (KEPT, ""),
+    ]
+    .map(|(heading, cause)| LossGroup {
+        heading,
+        cause,
+        lines: Vec::new(),
+    });
+    // Where a list was cut its last line says how many more there are, which is said apart.
+    for line in lines.iter().filter(|line| !line.starts_with("‹+")) {
+        let (at, said, commits) = loss(line);
+        groups[at].lines.push(Loss {
+            said,
+            commits: commits.to_owned(),
+        });
+    }
+    groups
+        .into_iter()
+        .filter(|group| !group.lines.is_empty())
+        .collect()
+}
+
+/// The group a line of [`losses`] is of, how it is said there, and the commits it names. One of
+/// words this does not know is said as it is, among what is lost.
+fn loss(line: &str) -> (usize, String, &str) {
+    let files = |named: &str| match named.rsplit_once(": ") {
+        Some((path, files)) => format!("{path} · {files}"),
+        None => named.to_owned(),
+    };
+    for (at, ends) in [
+        (0, " holds work that is not committed"),
+        (0, " hold work that is not committed"),
+        (1, " is in no repository"),
+        (1, " are in no repository"),
+        (0, " would be lost"),
+    ] {
+        if let Some(named) = line.strip_suffix(ends) {
+            return (at, files(named), "");
+        }
+    }
+    let (named, commits) = line.split_once(": ").unwrap_or((line, ""));
+    let count = commits_of(commits);
+    if let Some((path, _)) = named.split_once(" is a repository of its own, which goes whole") {
+        let alone = match commits.is_empty() {
+            true => String::new(),
+            false => format!(", {count} nowhere else"),
+        };
+        return (
+            2,
+            format!("{path} · a repository of its own{alone}"),
+            commits,
+        );
+    }
+    if let Some((path, rest)) = named.split_once(" has commits on ") {
+        let path = if path == "." { "the project" } else { path };
+        if let Some((_, branch)) = rest.split_once(", kept on its branch ") {
+            return (
+                3,
+                format!("{path} · {count} on its branch {branch}"),
+                commits,
+            );
+        }
+        if rest.contains(", on no branch") {
+            return (2, format!("{path} · {count} on no branch"), commits);
+        }
+    }
+    (2, line.to_owned(), "")
+}
+
+/// `2 commits`: those `named` says, `<hash> <subject>, …`, and the more it counts.
+fn commits_of(named: &str) -> String {
+    let mut count = 0;
+    for piece in named.split(", ") {
+        let first = piece.split(' ').next().unwrap_or_default();
+        if first.len() >= 7 && first.chars().all(|c| c.is_ascii_hexdigit()) {
+            count += 1;
+        } else if let Some(more) = piece
+            .strip_prefix("and ")
+            .and_then(|rest| rest.strip_suffix(" more"))
+        {
+            count += more.replace(',', "").parse::<u64>().unwrap_or(0);
+        }
+    }
+    match count {
+        1 => "1 commit".to_owned(),
+        count => format!("{} commits", thousands(count)),
+    }
+}
+
+/// The first lines of `groups` a card shows, [`LINES_SHOWN`] or little more, and how many it leaves
+/// out: files are what is left out first, each group that has some keeping one line at least.
+pub fn first_losses(groups: &[LossGroup]) -> (Vec<LossGroup>, usize) {
+    let mut shown = groups.to_vec();
+    let total = |groups: &[LossGroup]| groups.iter().map(|g| g.lines.len()).sum::<usize>();
+    let all = total(&shown);
+    for group in &mut shown {
+        let over = all.saturating_sub(LINES_SHOWN);
+        let others = all - group.lines.len();
+        let room = match group.cause.is_empty() {
+            true => LINES_SHOWN,
+            false => LINES_SHOWN.saturating_sub(others.min(LINES_SHOWN)).max(3),
+        };
+        if over > 0 {
+            group.lines.truncate(room);
+        }
+    }
+    let left = all - total(&shown);
+    (shown, left)
+}
+
+/// `groups` as text, each commit named: what Show all and the command line say.
+pub fn losses_text(groups: &[LossGroup]) -> String {
+    let mut text = String::new();
+    let mut heading = "";
+    for group in groups {
+        if group.heading != heading {
+            heading = group.heading;
+            text.push_str(&format!("{heading}\n"));
+        }
+        if !group.cause.is_empty() {
+            text.push_str(&format!("  {}\n", group.cause));
+        }
+        for line in &group.lines {
+            text.push_str(&format!("    {}\n", line.said));
+            if !line.commits.is_empty() {
+                text.push_str(&format!("      {}\n", line.commits));
+            }
+        }
+    }
+    text
+}
+
+/// The one control that gives the rest of a request: `Show 3 more`; none when nothing is missing.
+pub fn show_more(cut: &serde_json::Value, hidden: usize) -> Option<String> {
+    let lines = cut["items"].as_u64().unwrap_or(0) + hidden as u64;
+    match lines {
+        0 => missing(cut, 0).map(|missing| format!("Show {missing}")),
+        lines => Some(format!("Show {} more", thousands(lines))),
+    }
 }
 
 /// What a card does not show of a request: what its `cut` says, and the `hidden` lines the card
@@ -707,5 +868,47 @@ mod task_words {
             A comment by maya: News of the ticket ABC-9, see there
 ";
         assert_eq!(woken_by(body), "a comment on #12 by maya");
+    }
+}
+
+#[cfg(test)]
+mod loss_tests {
+    use super::*;
+
+    fn lines() -> Vec<String> {
+        [
+            "api has commits on no remote, kept on its branch app/login: 4e1f2a9 one, two, 9b03c1d x",
+            "web has commits on no remote, on no branch (detached at 77aa012): 77aa012 alone",
+            "api/tools/kit/ is a repository of its own, which goes whole, with its commits on no \
+             remote: 77aa012 start the kit",
+            "api/src/login.rs holds work that is not committed",
+            "api/target-x/: 14,264 files hold work that is not committed",
+            "notes.txt is in no repository",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    #[test]
+    fn what_a_removal_loses_is_said_by_cause_and_short() {
+        assert_eq!(
+            losses_text(&loss_groups(&lines())),
+            "Lost for good\n  Not committed\n    api/src/login.rs\n    api/target-x/ · 14,264 \
+             files\n  In no repository\n    notes.txt\n    web · 1 commit on no branch\n      \
+             77aa012 alone\n    api/tools/kit/ · a repository of its own, 1 commit nowhere \
+             else\n      77aa012 start the kit\nKept on this machine\n    api · 2 commits on its \
+             branch app/login\n      4e1f2a9 one, two, 9b03c1d x\n"
+        );
+    }
+
+    #[test]
+    fn a_card_leaves_files_out_first_and_never_a_heading_alone() {
+        let mut lines = lines();
+        lines.extend((0..20).map(|n| format!("f{n} holds work that is not committed")));
+        let (shown, left) = first_losses(&loss_groups(&lines));
+        let counts: Vec<usize> = shown.iter().map(|group| group.lines.len()).collect();
+        assert_eq!((counts, left), (vec![4, 1, 2, 1], 18));
+        let (whole, left) = first_losses(&loss_groups(&lines[..6]));
+        assert_eq!((whole, left), (loss_groups(&lines[..6]), 0));
     }
 }

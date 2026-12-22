@@ -62,6 +62,7 @@ import org.flottille.app.ui.Type
 import org.flottille.core.Argument
 import org.flottille.core.Ask
 import org.flottille.core.AskQuestion
+import org.flottille.core.Loss
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.Reply
@@ -105,7 +106,7 @@ fun RequestCard(
         // The daemon's sentence first, then the call it is about, laid out.
         request.says.forEach { Label(it) }
         // The first lines of what a removal would lose; its confirmation has them all.
-        Losses(request, LINES_SHOWN)
+        if (request.loses) Losses(request.losses, Modifier.testTag("request-losses:${request.number}"))
         Call(request)
         if (request.missing.isNotEmpty()) Missing(request, whole = whole)
         // What the window says, as the core gives it: the judge, every reason and who forwarded
@@ -136,18 +137,18 @@ fun RequestCard(
     }
 }
 
-/** The lines of what a removal would lose that its card shows: the window's own number. */
-private const val LINES_SHOWN = 8
-
-/** What a removal would lose, [most] lines of it: what goes for good, then what stays on its branch. */
+/** What a removal would lose and what it leaves there, by cause: small quiet headings, the first in red. */
 @Composable
-private fun Losses(request: Request, most: Int, modifier: Modifier = Modifier) {
+private fun Losses(losses: List<Loss>, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
-    val lost = request.losses.take(most)
-    val kept = request.kept.take(most - lost.size)
-    Column(modifier.fillMaxWidth().testTag("request-losses:${request.number}")) {
-        if (lost.isNotEmpty()) Label("Lost for good:\n" + lost.joinToString("\n"), style = Type.Label, color = palette.fail)
-        if (kept.isNotEmpty()) Label("Kept on this machine alone:\n" + kept.joinToString("\n"), style = Type.Label, color = palette.mute)
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        losses.forEachIndexed { at, loss ->
+            if (at == 0 || losses[at - 1].heading != loss.heading) {
+                Label(loss.heading, style = Type.Small, color = if (at == 0 && loss.heading == "Lost for good") palette.fail else palette.faint)
+            }
+            if (loss.cause.isNotEmpty()) Label(loss.cause, style = Type.Small, color = palette.faint)
+            loss.lines.forEach { Label(it, style = Type.Label) }
+        }
     }
 }
 
@@ -155,7 +156,7 @@ private fun Losses(request: Request, most: Int, modifier: Modifier = Modifier) {
  * The confirmation of a removal that would lose something, over the page: [asked] is its card as it
  * was when Remove… was tapped, [now] the same request as it is now (null once it waits no more, which
  * closes it). Reworded meanwhile, it stays, and answers nothing until its new words are shown; one
- * its machine cut is answered once Show all was opened.
+ * its machine cut is answered once the rest was opened.
  */
 @Composable
 fun RemovalConfirm(
@@ -173,11 +174,8 @@ fun RemovalConfirm(
     var read by remember(request.number, request.words) { mutableStateOf(false) }
     Confirm(
         visible = asked != null && now != null,
-        title = request.says.firstOrNull()?.substringBefore(':')?.let { "$it?" } ?: "Remove the workspace?",
-        body = when {
-            request.losses.isNotEmpty() -> "What is listed as lost goes with its folder, for good."
-            else -> "Its folder goes; its commits stay on their branch, saved there alone."
-        },
+        title = "${request.says.firstOrNull() ?: "Remove the workspace"}?",
+        body = "",
         confirm = "Remove and discard",
         onConfirm = {
             onAsk(null)
@@ -187,13 +185,13 @@ fun RemovalConfirm(
         enabled = !reworded && (!request.cut || read),
     ) {
         Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
-            Losses(request, Int.MAX_VALUE, Modifier.testTag("removal-losses"))
-            if (request.cut) Missing(request, onRead = { read = true }) { whole(request) }
+            Losses(request.allLosses, Modifier.testTag("removal-losses"))
+            if (request.cut) Missing(request, all = "Show all", onRead = { read = true }) { whole(request) }
         }
         Message(
             when {
                 reworded -> "The request says something else now: read it before you answer."
-                request.cut && !read -> "Not all of it is here: open the rest with Show all first."
+                request.cut && !read -> "Not all of it is here: open the rest first."
                 else -> null
             },
             tag = "removal-held",
@@ -219,25 +217,22 @@ suspend fun Phone.answerRequest(request: Request, allow: Boolean) =
 /** The characters of a request read whole that are drawn at once: Show more draws as many again. */
 private const val WHOLE_CHARS = 20_000
 
-/** What is missing from a card, said plainly, with Show all: the request whole unfolds under it. */
+/** What is missing from a card and what gives it, one control (`Show 3 more`): the request whole unfolds. */
 @Composable
-private fun Missing(request: Request, onRead: () -> Unit = {}, whole: suspend () -> String) {
-    val palette = LocalPalette.current
+private fun Missing(request: Request, all: String = request.missing, onRead: () -> Unit = {}, whole: suspend () -> String) {
     val scope = rememberCoroutineScope()
     var text by remember(request.number, request.words) { mutableStateOf("") }
     var shown by remember(request.number, request.words) { mutableIntStateOf(WHOLE_CHARS) }
     var reading by remember(request.number, request.words) { mutableStateOf(false) }
     var why by remember(request.number, request.words) { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().animateContentSize(Motion.spec(Motion.PANEL)), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
-        if (text.isEmpty()) {
-            Label("${request.missing}, not shown here", style = Type.Label, color = palette.wait, modifier = Modifier.testTag("request-cut:${request.number}"))
-        } else {
+        if (text.isNotEmpty()) {
             Label(text.take(shown), modifier = Modifier.testTag("request-whole:${request.number}"))
         }
         Message(why, tag = "request-cut-why:${request.number}")
         if (text.isEmpty() || shown < text.length) {
             FButton(
-                if (text.isEmpty()) "Show all" else "Show more",
+                if (text.isEmpty()) all else "Show more",
                 {
                     if (text.isNotEmpty()) {
                         shown += WHOLE_CHARS

@@ -46,6 +46,7 @@ import org.flottille.core.AskQuestion
 import org.flottille.core.Child
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.Loss
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
@@ -554,11 +555,11 @@ class SessionPageTest {
 
     @Test
     fun a_request_that_is_cut_says_so_and_show_all_gives_it_whole() {
-        val phone = phone(requests = listOf(request(4).copy(missing = "14,185 more lines")))
+        val phone = phone(requests = listOf(request(4).copy(missing = "Show 14,185 more")))
         phone.whole = "Remove the workspace login\nthe last line"
         start(phone)
         open()
-        assertHas("request:4", "14,185 more lines, not shown here")
+        assertHas("request:4", "Show 14,185 more")
 
         rule.onNodeWithTag("request-all:4").performClick()
         rule.waitForIdle()
@@ -570,32 +571,35 @@ class SessionPageTest {
     @Test
     fun a_removal_that_would_lose_something_is_confirmed_on_the_words_shown() {
         val card = request(4, tool = "workspace", kind = "action").copy(
-            says = listOf("Remove the workspace login: its folder"),
-            losses = (1..10).map { "folder-$it/: 2 files hold work that is not committed" },
-            kept = listOf(". has commits on no remote, kept on its branch login: 1a2b the work"),
-            missing = "3 more lines",
+            says = listOf("Remove the workspace login"),
+            losses = listOf(Loss("Lost for good", "Not committed", listOf("folder-1/ · 2 files"))),
+            allLosses = listOf(
+                Loss("Lost for good", "Not committed", (1..10).map { "folder-$it/ · 2 files" }),
+                Loss("Kept on this machine", "", listOf("api · 1 commit on its branch login")),
+            ),
+            missing = "Show 10 more",
             words = "0ld0",
         )
         val phone = phone(requests = listOf(card))
         start(phone)
         open()
-        assertHas("request:4", "Lost for good:")
+        assertHas("request:4", "Lost for good")
         rule.onNodeWithTag("allow:4").assertDoesNotExist()
 
         rule.onNodeWithTag("remove:4").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Remove the workspace login?").assertIsDisplayed()
         assertHas("removal-losses", "folder-10/")
-        assertHas("removal-losses", "Kept on this machine alone:")
+        assertHas("removal-losses", "Kept on this machine")
 
         // Reworded while it is open: it answers nothing until the new words are shown.
-        phone.state.value = phone.state.value.copy(requests = listOf(card.copy(losses = listOf("late.txt holds work"), words = "4e44")))
+        phone.state.value = phone.state.value.copy(requests = listOf(card.copy(allLosses = listOf(Loss("Lost for good", "Not committed", listOf("late.txt"))), words = "4e44")))
         rule.waitForIdle()
         rule.onNodeWithTag("confirm").assertIsNotEnabled()
         assertEquals(emptyList<Triple<String, Long, String>>(), phone.discarded)
         rule.onNodeWithTag("removal-again").performClick()
         rule.waitForIdle()
-        assertHas("removal-losses", "late.txt holds work")
+        assertHas("removal-losses", "late.txt")
         rule.onNodeWithTag("confirm").performClick()
         rule.waitForIdle()
 

@@ -241,44 +241,58 @@ pub struct Waiting {
     renders: usize,
 }
 
-/// What a removal would lose, `lines` of it: what goes for good, then the commits that stay on
-/// their branch, which only this machine has.
-pub(crate) fn losses_block(id: ElementId, lines: &[String], p: Palette) -> AnyElement {
-    let (kept, lost): (Vec<&String>, Vec<&String>) = lines
-        .iter()
-        .partition(|line| flottille_protocol::words::is_kept(line));
-    let groups: Vec<(&str, gpui_kit::Hsla, Vec<&String>)> = [
-        ("Lost for good:", p.fail, lost),
-        ("Kept on this machine alone:", p.mute, kept),
-    ]
-    .into_iter()
-    .filter(|(_, _, lines)| !lines.is_empty())
-    .collect();
-    let said: Vec<String> = groups
-        .iter()
-        .flat_map(|(heading, _, lines)| {
-            std::iter::once((*heading).to_owned()).chain(lines.iter().map(|line| (*line).clone()))
-        })
-        .collect();
+/// What a removal would lose and what it leaves on this machine, by cause: a small quiet heading
+/// each, the first in red, over lines in the ordinary ink.
+pub(crate) fn losses_block(
+    id: ElementId,
+    groups: &[flottille_protocol::words::LossGroup],
+    p: Palette,
+) -> AnyElement {
+    let text = flottille_protocol::words::losses_text(groups);
+    let mut heading = "";
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for group in groups {
+        if group.heading != heading {
+            let first = heading.is_empty();
+            heading = group.heading;
+            let ink = match heading == flottille_protocol::words::LOST {
+                true => p.fail,
+                false => p.faint,
+            };
+            rows.push(
+                div()
+                    .when(!first, |d| d.pt(space::SM))
+                    .text_size(px(11.))
+                    .medium()
+                    .text_color(ink)
+                    .child(heading)
+                    .into_any_element(),
+            );
+        }
+        if !group.cause.is_empty() {
+            rows.push(
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.faint)
+                    .child(group.cause)
+                    .into_any_element(),
+            );
+        }
+        rows.extend(group.lines.iter().map(|line| {
+            div()
+                .text_color(p.text)
+                .child(SharedString::from(line.said.clone()))
+                .into_any_element()
+        }));
+    }
     div()
         .id(id)
         .min_w_0()
         .flex()
         .flex_col()
         .text_size(px(12.))
-        .reads(said.join("\n"))
-        .children(groups.into_iter().map(|(heading, ink, lines)| {
-            div()
-                .flex()
-                .flex_col()
-                .text_color(ink)
-                .child(heading)
-                .children(
-                    lines
-                        .into_iter()
-                        .map(|line| div().child(SharedString::from(line.clone()))),
-                )
-        }))
+        .reads(text)
+        .children(rows)
         .test_support()
         .into_any_element()
 }
@@ -682,6 +696,8 @@ impl Waiting {
         // The call; an action, which changes the project, says it in words instead.
         let (line, from_says) = match (card.kind.as_str(), &card.call) {
             ("call", Some(call)) => (Some(call.clone()), false),
+            // The title of a workspace's removal says what it does: the rest is in the details.
+            _ if card.removes_a_workspace() => (None, false),
             _ => (card.says.first().cloned(), true),
         };
         let one_line = |d: gpui_kit::Stateful<gpui_kit::Div>| {
@@ -726,6 +742,19 @@ impl Waiting {
             .gap(space::SM)
             .text_size(px(12.))
             .text_color(p.mute)
+            .children(
+                card.call
+                    .clone()
+                    .filter(|_| card.removes_a_workspace())
+                    .map(|call| {
+                        div()
+                            .id(id("approval-call"))
+                            .mono(11.5)
+                            .reads(call.clone())
+                            .child(SharedString::from(call))
+                            .test_support()
+                    }),
+            )
             .children(
                 card.says
                     .iter()
@@ -853,36 +882,21 @@ impl Waiting {
                     // What a removal would lose is read before it is allowed, never in the details:
                     // its first lines here, all of them in its confirmation.
                     .children((!card.losses().is_empty()).then(|| {
-                        let lines = card.losses();
-                        let shown = lines.len().min(flottille_protocol::words::LINES_SHOWN);
-                        losses_block(id("approval-losses"), &lines[..shown], p)
+                        let groups = flottille_protocol::words::loss_groups(card.losses());
+                        let (shown, _) = flottille_protocol::words::first_losses(&groups);
+                        losses_block(id("approval-losses"), &shown, p)
                     }))
+                    // What is missing and what gives it are one control: `Show 3 more`.
                     .children(card.missing.clone().map(|missing| {
-                        let said = SharedString::from(format!("{missing}, not shown here"));
                         let key = key.clone();
                         div()
                             .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(
-                                div()
-                                    .id(id("approval-cut"))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(12.))
-                                    .text_color(p.fail)
-                                    .reads(said.clone())
-                                    .child(said)
-                                    .test_support(),
-                            )
-                            .child(
-                                Button::quiet(id("show-all"), "Show all").on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        let key = key.clone();
-                                        this.page.update(cx, |page, _| page.show_request(key)).ok();
-                                    },
-                                )),
-                            )
+                            .child(Button::quiet(id("show-all"), missing).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let key = key.clone();
+                                    this.page.update(cx, |page, _| page.show_request(key)).ok();
+                                },
+                            )))
                     }))
                     .child(
                         div()

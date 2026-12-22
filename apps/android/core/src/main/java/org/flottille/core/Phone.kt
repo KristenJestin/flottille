@@ -253,23 +253,26 @@ data class Request(
     val sessionMachine: String = machine,
     /** The call laid out, one entry per argument of the tool, as text: never the call's JSON. */
     val arguments: List<Argument> = emptyList(),
-    /** What its machine left out of it, in words; empty when it is whole. */
+    /** The control that gives what the card leaves out, which says how much; empty when it is whole. */
     val missing: String = "",
     /** The words its card says, by the name its machine gives them: an answer is to these. */
     val words: String = "",
-    /** A workspace's removal: what goes with it for good, a line each, which [says] leaves out. */
-    val losses: List<String> = emptyList(),
-    /** Its commits that stay on their branch, saved on that machine alone. */
-    val kept: List<String> = emptyList(),
+    /** A workspace's removal: what it would lose and what it leaves there, by cause, the first lines its card shows. */
+    val losses: List<Loss> = emptyList(),
+    /** All of it, for the confirmation. */
+    val allLosses: List<Loss> = losses,
     /** Its machine left something out of it: the lines above are not all. */
     val cut: Boolean = false,
 ) {
     /** A removal that holds work saved nowhere else: allowed from its confirmation alone. */
-    val loses: Boolean get() = losses.isNotEmpty() || kept.isNotEmpty()
+    val loses: Boolean get() = losses.isNotEmpty()
 
     /** A proposal to write a connection: what it would write is read on a computer, as in the window. */
     val proposesAConnection: Boolean get() = tool == "connections" && kind == "action"
 }
+
+/** What a removal loses or leaves of one [cause] (empty for what says its own), under its [heading]. */
+data class Loss(val heading: String, val cause: String, val lines: List<String>)
 
 /** One argument of a call, laid out: its [name] and its [value] as text, line breaks kept. */
 data class Argument(val name: String, val value: String)

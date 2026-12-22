@@ -458,7 +458,8 @@ pub struct RequestView {
     /// The call laid out, one entry per argument of the tool, as text: what the card shows beside
     /// the daemon's sentence, never the call's JSON.
     pub arguments: Vec<ArgumentView>,
-    /// What its machine left out of it, in words (`14,185 more lines`); empty when it is whole.
+    /// The control that gives what the card leaves out, which says how much (`Show 3 more`); empty
+    /// when it is whole.
     /// [`crate::Core::whole_request`] reads it whole.
     #[uniffi(default = "")]
     pub missing: String,
@@ -466,17 +467,37 @@ pub struct RequestView {
     /// from a machine of before.
     #[uniffi(default = "")]
     pub words: String,
-    /// A workspace's removal: what goes with it for good, a line each, which `says` leaves out.
-    /// With `kept`, it makes the request one that is confirmed on its own
-    /// ([`crate::Core::allow_discarding`]), a plain Allow being refused.
+    /// A workspace's removal: what it would lose and what it leaves on that machine, by cause, the
+    /// first lines the card shows; `says` leaves it out. It makes the request one that is
+    /// confirmed on its own ([`crate::Core::allow_discarding`]), a plain Allow being refused.
     #[uniffi(default = [])]
-    pub losses: Vec<String>,
-    /// Its commits that stay on their branch, saved on that machine alone.
+    pub losses: Vec<LossView>,
+    /// All of it, for the confirmation.
     #[uniffi(default = [])]
-    pub kept: Vec<String>,
+    pub all_losses: Vec<LossView>,
     /// Its machine left something out of it: the lines above are not all.
     #[uniffi(default = false)]
     pub cut: bool,
+}
+
+/// What a removal loses or leaves of one cause: its heading, the cause (empty for what says its
+/// own), and a line each.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LossView {
+    pub heading: String,
+    pub cause: String,
+    pub lines: Vec<String>,
+}
+
+fn loss_views(groups: &[words::LossGroup]) -> Vec<LossView> {
+    groups
+        .iter()
+        .map(|group| LossView {
+            heading: group.heading.to_owned(),
+            cause: group.cause.to_owned(),
+            lines: group.lines.iter().map(|line| line.said.clone()).collect(),
+        })
+        .collect()
 }
 
 /// One argument of a held call, laid out: its name and its value as text, line breaks kept.
@@ -643,6 +664,8 @@ struct Held {
     tool: String,
     kind: String,
     call: String,
+    /// What is asked, in a few words, as the window titles its card.
+    asked: String,
     arguments: Vec<ArgumentView>,
     base: bool,
     says: Vec<String>,
@@ -1532,6 +1555,7 @@ impl View {
                 at,
                 agent: text(&request["agent"]),
                 call: call_line(&tool, &request["call"]),
+                asked: flottille_core::notification::asked(&tool, &request["call"]),
                 arguments: arguments_of(&tool, &request["call"]),
                 tool,
                 kind: match request["kind"].as_str() {
@@ -1640,16 +1664,14 @@ impl View {
             true => words::losses(&held.says),
             false => &[],
         };
-        let (kept, losses): (Vec<String>, Vec<String>) =
-            lines.iter().cloned().partition(|line| words::is_kept(line));
+        let groups = words::loss_groups(lines);
+        let (first, hidden) = words::first_losses(&groups);
         let says = match words::losses_in(&held.says).filter(|_| !lines.is_empty()) {
-            Some((heading, lines)) => {
-                let after = &held.says[lines.end..];
-                held.says[..heading].iter().chain(after).cloned().collect()
-            }
+            Some((_, lines)) => std::iter::once(held.asked.clone())
+                .chain(held.says[lines.end..].iter().cloned())
+                .collect(),
             None => held.says.clone(),
         };
-        let hidden = lines.len().saturating_sub(words::LINES_SHOWN);
         // A stand-in's id is no session: its card opens nothing, its answers are on the card.
         let unresolved = held.agent.contains('@') && caller == held.agent;
         RequestView {
@@ -1688,10 +1710,10 @@ impl View {
             },
             session_machine: lives_on,
             arguments: held.arguments.clone(),
-            missing: words::missing(&held.cut, hidden).unwrap_or_default(),
+            missing: words::show_more(&held.cut, hidden).unwrap_or_default(),
             words: held.words.clone(),
-            losses,
-            kept,
+            losses: loss_views(&first),
+            all_losses: loss_views(&groups),
             cut: !held.cut.is_null(),
         }
     }
@@ -3002,14 +3024,20 @@ mod tests {
             "server",
             &serde_json::json!({"agents": []}),
             &serde_json::json!({"requests": [
-                removal(4, serde_json::json!(["Remove login", words::LOSES, "a.txt"])),
+                removal(4, serde_json::json!(["Remove login", words::LOSES,
+                    "a.txt holds work that is not committed"])),
                 removal(5, serde_json::json!(["Remove docs", "Nothing would be lost"])),
             ]}),
         );
         let state = view.state();
-        assert_eq!(state.requests[0].says, ["Remove login"]);
-        assert_eq!(state.requests[0].losses, ["a.txt"]);
-        assert!(state.requests[0].kept.is_empty() && state.requests[0].missing.is_empty());
+        assert_eq!(state.requests[0].says, ["Remove its own workspace"]);
+        let lost = LossView {
+            heading: words::LOST.into(),
+            cause: "Not committed".into(),
+            lines: vec!["a.txt".into()],
+        };
+        assert_eq!(state.requests[0].losses, [lost]);
+        assert!(state.requests[0].missing.is_empty());
         assert_eq!(
             state.requests[1].says,
             ["Remove docs", "Nothing would be lost"]
@@ -3037,7 +3065,7 @@ mod tests {
         assert_eq!(state.projects[0].sessions.len(), 1);
         assert_eq!(state.requests.len(), 1);
         assert_eq!(state.requests[0].says[1], "‹+14185 more›");
-        assert_eq!(state.requests[0].missing, "14,185 more lines");
+        assert_eq!(state.requests[0].missing, "Show 14,185 more");
         assert!(state.requests[0].cut && state.requests[0].losses.is_empty());
     }
 

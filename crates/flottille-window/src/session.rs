@@ -253,7 +253,7 @@ pub const SENDING: &str = "Sending…";
 
 /// Why the confirmation of a removal is not answered yet.
 const REMOVAL_REWORDED: &str = "The request says something else now: read it before you answer.";
-const REMOVAL_UNREAD: &str = "Not all of it is here: open the rest with Show all first.";
+const REMOVAL_UNREAD: &str = "Not all of it is here: open the rest first.";
 /// What a page says while its follow cannot start again though Flottille answers (#2143).
 pub const BEHIND: &str = "This conversation may be behind, trying again";
 /// What a message the daemon refused says before its reason.
@@ -714,6 +714,7 @@ pub struct SessionPage {
     seeking: std::cell::Cell<bool>,
     /// The confirmation of a removal that would lose something, kept while it fades out.
     removal: Option<Removal>,
+    removal_scroll: gpui_kit::ScrollHandle,
     /// The words of each request the user opened whole, by Show all.
     read_whole: HashMap<RequestKey, String>,
     /// A reload of the root's tools was asked and not answered yet.
@@ -975,6 +976,7 @@ impl SessionPage {
             unread: BTreeMap::new(),
             seeking: std::cell::Cell::new(false),
             removal: None,
+            removal_scroll: gpui_kit::ScrollHandle::new(),
             read_whole: HashMap::new(),
             reloading: false,
             arrived: false,
@@ -3817,17 +3819,16 @@ impl SessionPage {
         let p = palette(cx);
         let held = self.removal_held(&removal);
         let card = removal.card;
-        let lost = card
-            .losses()
-            .iter()
-            .any(|line| !flottille_protocol::words::is_kept(line));
-        // The first sentence of the card names the workspace.
         let named = card
-            .says
-            .first()
-            .and_then(|said| said.split_once(':'))
-            .map_or("Remove the workspace", |(named, _)| named)
-            .to_owned();
+            .asked
+            .clone()
+            .unwrap_or_else(|| "Remove the workspace".to_owned());
+        let groups = flottille_protocol::words::loss_groups(card.losses());
+        // What its machine cut is all that is not here; the commits are named in the whole.
+        let cut = self.request(&removal.key).map(|request| &request.cut);
+        let more = cut
+            .and_then(|cut| flottille_protocol::words::show_more(cut, 0))
+            .unwrap_or_else(|| "Show all".to_owned());
         let (confirm, cancel, whole, again) = (
             cx.entity().downgrade(),
             cx.entity().downgrade(),
@@ -3838,28 +3839,26 @@ impl SessionPage {
         let shown = key.clone();
         Some(
             crate::dialogs::confirm("request-removal", format!("{named}?"), removal.open, cx)
-                .sentence(match lost {
-                    true => "What is listed as lost goes with its folder, for good.",
-                    false => "Its folder goes; its commits stay on their branch, kept on this machine alone.",
-                })
                 .action(flottille_protocol::words::DISCARD)
                 .refused(held.map(SharedString::from))
                 .child(
-                    div()
-                        .id("request-removal-losses")
-                        .max_h(px(260.))
-                        .overflow_y_scroll()
-                        .child(crate::waiting::losses_block(
-                            ElementId::Name("request-removal-lines".into()),
-                            card.losses(),
-                            p,
-                        )),
+                    gpui_design_system::ScrollArea::new(
+                        "request-removal-losses",
+                        &self.removal_scroll,
+                        px(320.),
+                    )
+                    .fading(p.card)
+                    .child(crate::waiting::losses_block(
+                        ElementId::Name("request-removal-lines".into()),
+                        &groups,
+                        p,
+                    )),
                 )
                 .child(
                     div()
                         .flex()
                         .gap(space::SM)
-                        .child(Button::quiet("request-removal-all", "Show all").on_click(
+                        .child(Button::quiet("request-removal-all", more).on_click(
                             move |_, _, cx| {
                                 let key = key.clone();
                                 whole.update(cx, |page, _| page.show_request(key)).ok();
@@ -3906,7 +3905,7 @@ impl SessionPage {
                 }
                 let name = format!("Request #{}", key.number);
                 self.text_viewer
-                    .update(cx, |viewer, cx| viewer.show(&name, &text, cx));
+                    .update(cx, |viewer, cx| viewer.show_fitting(&name, &text, cx));
             }
             Err(why) => {
                 let waiting = self.waiting(cx);
@@ -4662,12 +4661,15 @@ impl SessionPage {
             needs: request.and_then(|r| r.needs.clone()),
             shares_about: request.and_then(|r| r.shares_about.clone()),
             missing: request.and_then(|r| {
-                let lines = match r.tool == "workspace" {
-                    true => flottille_protocol::words::losses(&r.says).len(),
+                let hidden = match r.tool == "workspace" {
+                    true => {
+                        let lines = flottille_protocol::words::losses(&r.says);
+                        let groups = flottille_protocol::words::loss_groups(lines);
+                        flottille_protocol::words::first_losses(&groups).1
+                    }
                     false => 0,
                 };
-                let hidden = lines.saturating_sub(flottille_protocol::words::LINES_SHOWN);
-                flottille_protocol::words::missing(&r.cut, hidden)
+                flottille_protocol::words::show_more(&r.cut, hidden)
             }),
             cut: request.is_some_and(|r| !r.cut.is_null()),
             words: request.and_then(|r| r.words.clone()),
@@ -8131,7 +8133,7 @@ pub struct ApprovalCard {
     pub needs: Option<crate::waiting::Needs>,
     /// The fields of About you an agent proposes for all machines: Allow signs them first.
     pub shares_about: Option<Vec<(String, String)>>,
-    /// What is left out of it, in words: the card says it, with Show all.
+    /// The control that gives what is left out of it, which says how much: `Show 3 more`.
     pub missing: Option<String>,
     /// Its machine left something out of it: only Show all gives the rest.
     pub cut: bool,
@@ -8148,6 +8150,15 @@ impl ApprovalCard {
     /// dialog that shows what it would write.
     pub fn proposes_a_connection(&self) -> bool {
         self.tool == "connections" && self.kind == "action"
+    }
+
+    /// A workspace's removal: its title says it whole.
+    pub fn removes_a_workspace(&self) -> bool {
+        self.tool == "workspace"
+            && self
+                .asked
+                .as_deref()
+                .is_some_and(|asked| asked.starts_with("Remove "))
     }
 
     /// What the removal it asks holds that is saved nowhere else, a line each: it is then allowed

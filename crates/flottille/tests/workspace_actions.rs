@@ -666,7 +666,7 @@ fn nothing_is_removed_when_work_would_be_lost_unless_discarded() {
     let listed = user.run(&["approvals"]);
     let listed = String::from_utf8_lossy(&listed.stdout);
     assert!(
-        listed.contains("      notes.txt holds work that is not committed\n")
+        listed.contains("        notes.txt\n")
             && listed.contains(&format!("`flottille approve {number} --discard --read ")),
         "{listed}"
     );
@@ -680,7 +680,7 @@ fn nothing_is_removed_when_work_would_be_lost_unless_discarded() {
     assert!(!unread.status.success());
     let said = String::from_utf8_lossy(&unread.stdout);
     assert!(
-        said.contains("Lost for good:\n      notes.txt holds work"),
+        said.contains("Lost for good\n      Not committed\n        notes.txt\n"),
         "{said}"
     );
     let said = String::from_utf8_lossy(&unread.stderr);

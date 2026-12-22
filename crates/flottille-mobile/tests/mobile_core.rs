@@ -2379,7 +2379,7 @@ async fn a_card_reworded_is_read_again_and_an_answer_names_the_words_it_showed()
         .runner
         .emit("approval.requested", card("a.txt", "0ld0"));
     let shown = until(&phone, "the card", |view| view.requests.len() == 1).await;
-    assert_eq!(shown.requests[0].losses, ["a.txt"]);
+    assert_eq!(shown.requests[0].losses[0].lines, ["a.txt"]);
 
     place.runner.answer(
         "approval.list",
@@ -2392,7 +2392,7 @@ async fn a_card_reworded_is_read_again_and_an_answer_names_the_words_it_showed()
         view.requests.iter().any(|r| r.words == "4e44")
     })
     .await;
-    assert_eq!(now.requests[0].losses, ["notes/: 3 files"]);
+    assert_eq!(now.requests[0].losses[0].lines, ["notes/: 3 files"]);
 
     // A tap on the card as it was drawn before names what it said: the machine refuses it.
     place

@@ -354,6 +354,10 @@ pub fn asked(tool: &str, call: &Value) -> String {
         ("workspace", _, _) => {
             let name = field("name").unwrap_or_else(|| "its own workspace".into());
             match field("action").as_deref() {
+                Some("remove") => match field("name") {
+                    Some(name) => format!("Remove the workspace {name}"),
+                    None => "Remove its own workspace".into(),
+                },
                 Some("create") => format!("Create the workspace {name}"),
                 Some("prepare") => format!("Resume the preparation of {name}"),
                 Some("link_ticket") => format!("Link {name} to a ticket"),

@@ -297,7 +297,7 @@ fun Confirm(
                 verticalArrangement = Arrangement.spacedBy(Space.Md),
             ) {
                 Label(title, style = Type.Title)
-                Label(body, color = palette.mute)
+                if (body.isNotEmpty()) Label(body, color = palette.mute)
                 content()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Sm, Alignment.End)) {
                     FButton("Cancel", onCancel, kind = ButtonKind.Ghost)

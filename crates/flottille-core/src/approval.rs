@@ -233,7 +233,23 @@ impl Request {
     /// The request whole, as text: what it does, its call one argument after the other, why it
     /// was held, what the judge and the agents that forwarded it said (`approval.show`).
     pub fn whole(&self) -> String {
-        let mut text: String = self.says.iter().map(|said| format!("{said}\n")).collect();
+        // What a removal would lose is said as its card says it, whole.
+        let lost = match self.tool == "workspace" {
+            true => flottille_protocol::words::losses_in(&self.says),
+            false => None,
+        };
+        let mut text = match lost {
+            Some((heading, lines)) => {
+                let around = self.says[..heading].iter().chain(&self.says[lines.end..]);
+                let around: String = around.map(|said| format!("{said}\n")).collect();
+                let groups = flottille_protocol::words::loss_groups(&self.says[lines]);
+                format!(
+                    "{}\n{around}",
+                    flottille_protocol::words::losses_text(&groups)
+                )
+            }
+            None => self.says.iter().map(|said| format!("{said}\n")).collect(),
+        };
         if !text.is_empty() {
             text.push('\n');
         }

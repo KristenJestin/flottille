@@ -843,8 +843,8 @@ fn show_all_gives_a_request_whole_and_the_allow_of_a_removal_says_what_it_does(
     let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
 
     until(&shell, cx, "the card says it is cut", |cx| {
-        page_label(cx, "approval-cut-1")
-            .is_some_and(|said| said.ends_with(" more characters, not shown here"))
+        page_label(cx, "show-all-1")
+            .is_some_and(|said| said.starts_with("Show ") && said.ends_with(" more characters"))
     });
     click(&shell, cx, "show-all-1");
     until(&shell, cx, "the request, whole", |cx| {
@@ -863,18 +863,22 @@ fn show_all_gives_a_request_whole_and_the_allow_of_a_removal_says_what_it_does(
     // What the removal would lose is on its card, its first lines, and no Allow is.
     let lost = page_label(cx, "approval-losses-2").unwrap();
     assert!(
-        lost.starts_with("Lost for good:\ntarget-x/: 14,264 files"),
+        lost.starts_with("Lost for good\n  Not committed\n    target-x/ · 14,264 files"),
         "{lost}"
     );
     assert!(
         !lost.contains("folder-11/"),
         "the first lines alone: {lost}"
     );
-    assert_eq!(
-        page_label(cx, "approval-cut-2").as_deref(),
-        Some("6 more lines, not shown here")
-    );
+    assert_eq!(page_label(cx, "show-all-2").as_deref(), Some("Show 6 more"));
     assert!(present(cx, "allow-1") && !present(cx, "allow-2"));
+
+    // Its title says what it does, and the raw call is in the details.
+    assert_eq!(
+        page_label(cx, "approval-title-2").as_deref(),
+        Some("Remove the workspace spare")
+    );
+    assert!(!present(cx, "approval-says-2-0"));
 
     // Its confirmation says them all, the commits kept apart from what is lost.
     // Its button is below the part of the section in sight: pressed as the card's own.
@@ -885,8 +889,8 @@ fn show_all_gives_a_request_whole_and_the_allow_of_a_removal_says_what_it_does(
     settle(&shell, cx);
     let lines = page_label(cx, "request-removal-lines").unwrap();
     assert!(
-        lines.contains("folder-11/: 2 files")
-            && lines.contains("Kept on this machine alone:\n. has commits on no remote"),
+        lines.contains("folder-11/ · 2 files")
+            && lines.contains("Kept on this machine\n    the project · 1 commit on its branch"),
         "{lines}"
     );
 
