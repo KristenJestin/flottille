@@ -1870,6 +1870,17 @@ pub(super) async fn merged_into(forge: &Forge, branch: &str) -> Result<Option<St
         .map(|pull| pull.base))
 }
 
+/// The base of each open pull request of `branch`, from the repository itself.
+pub(super) async fn open_into(forge: &Forge, branch: &str) -> Result<Vec<String>, String> {
+    let context = Contexts::default().of(forge).await?;
+    Ok(pulls(forge, &context, "OPEN")
+        .await?
+        .into_iter()
+        .filter(|pull| pull.own && pull.branch == branch)
+        .map(|pull| pull.base)
+        .collect())
+}
+
 /// `forge` `create`, `merge` and `checks` for a Bitbucket repository, once the gate let it
 /// through and the remote was found where the workspace was created: the same actions and the
 /// same checks as for GitHub, through `bkt`.
@@ -1976,6 +1987,7 @@ pub(super) async fn write(
             // The branch's name is also that of a branch in any fork of the repository.
             let ours = |pull: &&&Listed| pull.own && pull.base == base;
             let Some(pull) = on_branch.iter().find(ours) else {
+                let mut way = String::new();
                 let why = match on_branch.first() {
                     None => format!("{branch} has no open pull request in {slug}: open it first"),
                     Some(pull) if !pull.own => format!(
@@ -1983,15 +1995,18 @@ pub(super) async fn write(
                          fork, not from the workspace's repository",
                         pull.id
                     ),
-                    Some(pull) => format!(
-                        "the open pull request #{} of {branch} in {slug} goes into {}, not \
-                         {base}, the workspace's base",
-                        pull.id, pull.base
-                    ),
+                    Some(pull) => {
+                        way = super::stacked::way(pull.id, &pull.base);
+                        format!(
+                            "the open pull request #{} of {branch} in {slug} goes into {}, not \
+                             {base}, the workspace's base",
+                            pull.id, pull.base
+                        )
+                    }
                 };
                 return Outcome::Refused(format!(
                     "refused: {why}: only the pull request of the workspace's own branch into \
-                     its base is merged"
+                     its base is merged{way}"
                 ));
             };
             let number = pull.id.to_string();
@@ -2199,6 +2214,7 @@ pub(super) async fn seen(forge: &Forge, number: u64) -> Result<Option<Seen>, Str
         Some(pull) => Ok(Some(Seen {
             state: pull.state,
             branch: pull.branch,
+            base: pull.base,
             own: pull.own,
         })),
         None if cut => Err(format!(

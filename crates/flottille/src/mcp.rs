@@ -380,7 +380,7 @@ const SERVED: [Definition; 42] = [
                 "reviewers_remove": {"type": "array", "items": {"type": "string"}, "description": "edit: reviewers to take off."},
                 "labels_add": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to put on (GitHub only)."},
                 "labels_remove": {"type": "array", "items": {"type": "string"}, "description": "edit: labels to take off (GitHub only)."},
-                "base": {"type": "string", "description": "create: the branch it goes into, in place of the workspace's base (left out and that one gone from the remote: where its merge went, else the project's base, and the result says so). edit: the branch it goes into; the workspace's base follows when it is the workspace's own pull request. It must exist on the remote."},
+                "base": {"type": "string", "description": "create: the branch it goes into, in place of the workspace's base (left out and that one gone from the remote: where its merge went, else the project's base, and the result says so). edit: the branch it goes into; the workspace's base follows when it is the workspace's own pull request (out of the project's base rule, the user is asked). It must exist on the remote."},
                 "comment": {"type": "string", "description": "close, reopen: posted on the pull request first."},
                 "verdict": {"type": "string", "enum": crate::forge::REVIEW_VERDICTS, "description": "review: comment, approve or request_changes; the last two wait for the user in every mode."},
                 "comments": {"type": "array", "description": "review: comments on lines of the diff.", "items": {"type": "object", "properties": {
@@ -3719,6 +3719,11 @@ async fn played_through(
                         {
                             losing(&mut ask);
                         }
+                        // The base of the workspace a pull request takes with it.
+                        if tool == "forge" {
+                            Box::pin(crate::forge::rebased(daemon, &grant.place, &args, &mut ask))
+                                .await;
+                        }
                         if logging {
                             let class = match ask.class {
                                 gate::Class::Base => "base",
@@ -5109,7 +5114,7 @@ async fn performed_once(
             .await
         }
         "run_status" => runs::run_status(daemon, &grant.agent, args).await,
-        "forge" => crate::forge::forge(daemon, &grant.agent, &grant.place, args).await,
+        "forge" => crate::forge::forge(daemon, &grant.agent, &grant.place, args, pinned).await,
         "tickets" => crate::tickets::tickets(daemon, &grant.agent, &grant.place, args).await,
         "wake" => crate::subscriptions::wake(daemon, &grant.agent, args),
         crate::bots::SESSIONS => crate::bots::sessions(daemon, grant, args),

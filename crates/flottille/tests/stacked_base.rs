@@ -697,77 +697,277 @@ fn a_stacked_workspace_follows_its_parent_once_merged() {
     assert_eq!(base_of(&user), "release");
 }
 
+/// A user in Auto, whose judge allows everything, and the workspace `login` on the forge `on`.
+fn judged_on(on: On) -> User {
+    let user = User::with_fake_agent().with_allowing_judge();
+    match on {
+        On::GitHub => {
+            let user = user.with_fake_gh();
+            on_github(&user);
+            user
+        }
+        On::Cloud | On::DataCenter => {
+            let user = user.with_fake_bkt();
+            on_bitbucket(&user);
+            user
+        }
+    }
+}
+
+/// The forge says the pull request #12 of the workspace goes into `base`, open and passing; it has
+/// `main`, `release` and the workspace's stacked base.
+fn goes_into(user: &User, on: On, base: &str) {
+    let branches = ["main", "release", STACKED];
+    match on {
+        On::GitHub => user.gh_script(github(base, &branches, json!({}))),
+        On::Cloud | On::DataCenter => user.bkt_script(cloud(base, vec![], &branches)),
+    }
+}
+
+/// How many times the forge was asked to merge, and to move a pull request onto another base.
+fn merges_and_moves(user: &User, on: On) -> (usize, usize) {
+    match on {
+        On::GitHub => (
+            gh_starting(user, "pr merge").len(),
+            gh_starting(user, "pr edit").len(),
+        ),
+        On::Cloud | On::DataCenter => (
+            bkt_starting(user, "pr merge").len(),
+            bkt_starting(user, "api /repositories/acme/app/pullrequests/12")
+                .iter()
+                .filter(|call| call.contains("--method PUT"))
+                .count(),
+        ),
+    }
+}
+
+/// The only request that waits for the user, once `answer` said the call is held.
+fn waiting(user: &User, answer: &Answer) -> Value {
+    assert!(
+        answer.text.starts_with("Waiting for the user's approval"),
+        "{}",
+        answer.text
+    );
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    let [request] = requests.as_array().unwrap().as_slice() else {
+        panic!("not one request: {requests}");
+    };
+    request.clone()
+}
+
+/// Whether the card is the user's to answer and says the base left and the one taken.
+fn asks_for_both_bases(request: &Value) {
+    assert_eq!(request["class"], "base", "{request}");
+    let said = format!(
+        "it moves the base of . in the workspace login from {STACKED} to release, which is not in \
+         the repository's base rule (main)"
+    );
+    assert_eq!(request["reasons"][0], said.as_str(), "{request}");
+}
+
 #[test]
-fn a_pull_request_into_another_base_is_still_refused() {
+fn edit_base_out_of_the_rule_asks_then_merges() {
+    for on in [On::GitHub, On::Cloud] {
+        let user = judged_on(on);
+        goes_into(&user, on, STACKED);
+        let (id, mcp) = agent(&user);
+        let edit = json!({"action": "edit", "repository": ".", "number": 12, "base": "release"});
+
+        // The judge allows everything: this one is the user's all the same.
+        let answer = mcp.call("forge", edit);
+        asks_for_both_bases(&waiting(&user, &answer));
+        assert_eq!(merges_and_moves(&user, on), (0, 0), "{on:?}");
+        assert_eq!(base_of(&user), STACKED, "{on:?}");
+
+        let moved = allowed(&user, answer);
+        assert!(!moved.error, "{on:?}: {}", moved.text);
+        assert_eq!(merges_and_moves(&user, on), (0, 1), "{on:?}");
+        assert_eq!(base_of(&user), "release", "{on:?}: {}", moved.text);
+        assert!(
+            told(&user, &id).contains(&format!("moved from {STACKED} to release")),
+            "{on:?}: {}",
+            told(&user, &id)
+        );
+
+        // Asked once: the merge is a merge into the workspace's base.
+        goes_into(&user, on, "release");
+        let merged = mcp.call("forge", json!({"action": "merge", "repository": "."}));
+        assert!(!merged.error, "{on:?}: {}", merged.text);
+        assert!(
+            merged.text.contains("into release"),
+            "{on:?}: {}",
+            merged.text
+        );
+        assert_eq!(merges_and_moves(&user, on), (1, 1), "{on:?}");
+    }
+}
+
+#[test]
+fn a_base_changed_on_the_forge_is_followed() {
+    let merge = json!({"action": "merge", "repository": "."});
+    for on in [On::GitHub, On::Cloud] {
+        // Onto a branch of the base rule: followed, the user asked nothing.
+        let user = judged_on(on);
+        goes_into(&user, on, "main");
+        let (id, mcp) = agent(&user);
+        let merged = mcp.call("forge", merge.clone());
+        assert!(!merged.error, "{on:?}: {}", merged.text);
+        assert!(
+            merged
+                .text
+                .contains(&format!("moved from {STACKED} to main")),
+            "{on:?}: {}",
+            merged.text
+        );
+        assert_eq!(merges_and_moves(&user, on), (1, 0), "{on:?}");
+        assert_eq!(base_of(&user), "main", "{on:?}");
+        assert!(
+            told(&user, &id).contains(&format!("moved from {STACKED} to main")),
+            "{on:?}"
+        );
+
+        // Out of it: the user is asked, with the merge.
+        let user = judged_on(on);
+        goes_into(&user, on, "release");
+        let (_, mcp) = agent(&user);
+        let answer = mcp.call("forge", merge.clone());
+        asks_for_both_bases(&waiting(&user, &answer));
+        assert_eq!(merges_and_moves(&user, on), (0, 0), "{on:?}");
+        assert_eq!(base_of(&user), STACKED, "{on:?}");
+        let merged = allowed(&user, answer);
+        assert!(!merged.error, "{on:?}: {}", merged.text);
+        assert_eq!(merges_and_moves(&user, on), (1, 0), "{on:?}");
+        assert_eq!(base_of(&user), "release", "{on:?}");
+    }
+}
+
+#[test]
+fn a_base_the_user_allowed_is_not_asked_again_when_the_merge_is_refused() {
+    let user = judged_on(On::GitHub);
+    let mut running = github("release", &["main", "release", STACKED], json!({}));
+    running["pulls"]["acme/app"]["app/login"]["statusCheckRollup"] =
+        json!([{"__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS"}]);
+    user.gh_script(running);
+    let (_, mcp) = agent(&user);
+    let merge = json!({"action": "merge", "repository": "."});
+    let refused = write(&user, &mcp, merge.clone());
+    assert!(refused.error, "{}", refused.text);
+    assert!(refused.text.contains("still running"), "{}", refused.text);
+    assert_eq!(base_of(&user), "release");
+
+    goes_into(&user, On::GitHub, "release");
+    let merged = mcp.call("forge", merge);
+    assert!(!merged.error, "{}", merged.text);
+    assert_eq!(merges_and_moves(&user, On::GitHub), (1, 0));
+}
+
+#[test]
+fn forge_edit_takes_the_base_a_pull_request_was_moved_onto_by_hand() {
+    for on in [On::GitHub, On::Cloud] {
+        let user = judged_on(on);
+        goes_into(&user, on, "release");
+        let (_, mcp) = agent(&user);
+        let followed = write(
+            &user,
+            &mcp,
+            json!({"action": "edit", "repository": ".", "number": 12, "base": "release"}),
+        );
+        assert!(!followed.error, "{on:?}: {}", followed.text);
+        assert!(
+            followed.text.contains("goes into release already"),
+            "{on:?}: {}",
+            followed.text
+        );
+        assert_eq!(merges_and_moves(&user, on), (0, 0), "{on:?}");
+        assert_eq!(base_of(&user), "release", "{on:?}");
+    }
+
+    // Data Center, where `bkt` moves no destination: a base changed by hand is taken all the same.
+    let user = forge_with(On::DataCenter, &["main", "release", STACKED], "main");
+    let repository = json!({"slug": "app", "project": {"key": "APP"}});
+    let mut script = data_center(&["main", "release", STACKED], "main");
+    script["pulls"]["APP/app"] = json!([{"id": 12, "title": "Login", "state": "OPEN",
+        "fromRef": {"displayId": "app/login", "latestCommit": "abcdef1", "repository": repository},
+        "toRef": {"displayId": "release", "repository": repository},
+        "links": {"self": [{"href":
+            "https://bitbucket.example.com/projects/APP/repos/app/pull-requests/12"}]}}]);
+    user.bkt_script(script);
+    let (_, mcp) = agent(&user);
+    let followed = write(
+        &user,
+        &mcp,
+        json!({"action": "edit", "repository": ".", "number": 12, "base": "release"}),
+    );
+    assert!(!followed.error, "{}", followed.text);
+    assert_eq!(base_of(&user), "release", "{}", followed.text);
+}
+
+#[test]
+fn in_full_a_base_out_of_the_rule_is_followed_and_nothing_is_asked() {
+    let user = User::with_fake_agent().with_fake_gh();
+    on_github(&user);
+    goes_into(&user, On::GitHub, "release");
+    let (id, mcp) = agent(&user);
+    assert!(user.run(&["agent", "mode", &id, "full"]).status.success());
+    let merged = mcp.call("forge", json!({"action": "merge", "repository": "."}));
+    assert!(!merged.error, "{}", merged.text);
+    assert_eq!(
+        merges_and_moves(&user, On::GitHub),
+        (1, 0),
+        "{}",
+        merged.text
+    );
+    assert_eq!(base_of(&user), "release");
+}
+
+#[test]
+fn a_pull_request_into_another_base_is_refused_without_the_user() {
     let user = User::with_fake_agent().with_fake_gh();
     on_github(&user);
     let (_, mcp) = agent(&user);
     let merge = json!({"action": "merge", "repository": "."});
-    let refused = |answer: &Answer, into: &str, not: &str| {
-        assert!(answer.error, "{}", answer.text);
-        assert!(
-            answer
-                .text
-                .contains(&format!("into {into}, not {not}, the workspace's base")),
-            "{}",
-            answer.text
-        );
-    };
 
-    // Nobody retargeted it, and the parent is still there.
-    user.gh_script(github("release", &["main", "release", STACKED], json!({})));
-    refused(&write(&user, &mcp, merge.clone()), "release", STACKED);
-    // Into the project's base, with the parent still there: the text of a remote is no proof.
-    user.gh_script(github("main", &["main", STACKED], merged_parent("main")));
-    refused(&write(&user, &mcp, merge.clone()), "main", STACKED);
-    // The parent is gone, merged into main, and the pull request goes somewhere else.
+    // The user says no.
+    goes_into(&user, On::GitHub, "release");
+    let asked = mcp.call("forge", merge.clone());
+    let number = waiting(&user, &asked)["number"].clone();
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+    assert_eq!(base_of(&user), STACKED);
+
+    // The parent is gone, merged into main, and the pull request goes somewhere else: asked too.
     user.gh_script(github(
         "release",
         &["main", "release"],
         merged_parent("main"),
     ));
-    refused(&write(&user, &mcp, merge.clone()), "release", "main");
-    // The parent is gone with no merged pull request: only the project's base is where it went.
-    user.gh_script(github("release", &["main", "release"], json!({})));
-    refused(&write(&user, &mcp, merge), "release", "main");
+    let asked = mcp.call("forge", merge.clone());
+    asks_for_both_bases(&waiting(&user, &asked));
 
-    assert!(gh_starting(&user, "pr merge").is_empty());
-    assert_eq!(base_of(&user), STACKED);
-}
-
-#[test]
-fn a_retarget_outside_the_base_rule_leaves_the_base_and_the_merge_is_refused() {
-    // The rule is `main`: a pull request moved onto `release` is moved on the forge, which the
-    // gate may not have judged, but the workspace's base stays and its merge is refused.
-    let user = User::with_fake_agent().with_fake_gh();
-    on_github(&user);
-    user.gh_script(github(STACKED, &["main", "release", STACKED], json!({})));
-    let (_, mcp) = agent(&user);
-
-    let moved = write(
-        &user,
-        &mcp,
-        json!({"action": "edit", "repository": ".", "number": 12, "base": "release"}),
-    );
-    assert!(!moved.error, "{}", moved.text);
+    // Moved again before the user answered: what they allowed is not what would be merged.
+    user.gh_script(github(
+        "develop",
+        &["main", "release", "develop", STACKED],
+        json!({}),
+    ));
+    let refused = allowed(&user, asked);
+    assert!(refused.error, "{}", refused.text);
     assert!(
-        moved.text.contains("release") && moved.text.contains("refused"),
-        "{}",
-        moved.text
-    );
-    assert_eq!(base_of(&user), STACKED);
-
-    user.gh_script(github("release", &["main", "release", STACKED], json!({})));
-    let merged = write(&user, &mcp, json!({"action": "merge", "repository": "."}));
-    assert!(merged.error, "{}", merged.text);
-    assert!(
-        merged.text.contains(&format!(
-            "into release, not {STACKED}, the workspace's base"
+        refused.text.contains(&format!(
+            "into develop, not {STACKED}, the workspace's base"
         )),
         "{}",
-        merged.text
+        refused.text
     );
-    assert!(gh_starting(&user, "pr merge").is_empty());
+    // The refusal names the way.
+    assert!(
+        refused
+            .text
+            .contains("call forge edit with number 12 and base develop"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(merges_and_moves(&user, On::GitHub), (0, 0));
     assert_eq!(base_of(&user), STACKED);
 }
 
@@ -777,11 +977,10 @@ fn a_forge_that_answers_not_found_for_everything_leaves_the_base() {
     // nothing is gone, and nothing is guessed.
     let user = User::with_fake_agent().with_fake_gh();
     on_github(&user);
-    user.gh_script(github("main", &[], json!({})));
+    user.gh_script(github(STACKED, &[], json!({})));
     let (_, mcp) = agent(&user);
     let merged = write(&user, &mcp, json!({"action": "merge", "repository": "."}));
-    assert!(merged.error, "{}", merged.text);
-    assert!(gh_starting(&user, "pr merge").is_empty());
+    assert!(!merged.text.contains("moved from"), "{}", merged.text);
     assert_eq!(base_of(&user), STACKED);
 }
 
@@ -838,7 +1037,8 @@ fn a_base_changed_meanwhile_is_not_overwritten_by_a_retarget() {
     );
     let retarget = approved(&user, &held);
     eventually("the retarget asking where the base went", || {
-        !gh_starting(&user, "pr list -R github.com/acme/app --head chore/2-start").is_empty()
+        // Once before the gate, once for the write.
+        gh_starting(&user, "pr list -R github.com/acme/app --head chore/2-start").len() > 1
     });
 
     user.gh_script(github("main", &["main", "release"], merged_parent("main")));
@@ -867,7 +1067,7 @@ fn a_network_error_on_a_branch_named_with_404_is_not_a_gone_branch() {
         "{ kind = \"github\", repository = \"acme/app\" }",
         stacked,
     );
-    let mut script = github("main", &["main"], json!({}));
+    let mut script = github(stacked, &["main"], json!({}));
     script["branch_fail"] = json!({"acme/app": {stacked: format!(
         "Get \"https://api.github.com/repos/acme/app/branches/{stacked}\": dial tcp: i/o timeout"
     )}});
