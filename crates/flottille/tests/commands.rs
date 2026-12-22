@@ -89,7 +89,10 @@ fn command(user: &User, name: &str) {
 /// A call the gate holds, allowed by the user: the answer the agent is handed for it, an error
 /// when it was not done.
 fn allowed(user: &User, answer: Answer) -> Answer {
-    assert!(!answer.error, "{}", answer.text);
+    // Refused before the user is asked.
+    if answer.error {
+        return answer;
+    }
     let number: u64 = answer
         .text
         .strip_prefix("Waiting for the user's approval, request #")
@@ -877,12 +880,13 @@ fn pr_merge_squash_merges_only_the_workspace_s_own_pull_request_into_its_base() 
     let answer = write(&user, &mcp, merge.clone());
     assert!(answer.error, "{}", answer.text);
     assert!(answer.text.contains("from a fork"), "{}", answer.text);
-    // One into another base.
+    // One into another base: not before the user allowed it (`stacked_base`).
     user.gh_script(pull(false, "release"));
-    let answer = write(&user, &mcp, merge.clone());
-    assert!(answer.error, "{}", answer.text);
+    let answer = mcp.call("forge", merge.clone());
     assert!(
-        answer.text.contains("into release, not main"),
+        answer
+            .text
+            .starts_with("Waiting for the user's approval, request #"),
         "{}",
         answer.text
     );
@@ -1651,12 +1655,13 @@ fn bitbucket_pr_merge_squash_merges_only_the_workspace_s_own_pull_request_into_i
     let answer = write(&user, &mcp, merge.clone());
     assert!(answer.error, "{}", answer.text);
     assert!(answer.text.contains("from a fork"), "{}", answer.text);
-    // One into another base.
+    // One into another base: not before the user allowed it (`stacked_base`).
     pulls(json!([cloud_pull(12, "acme/app", "acme/app", "release")]));
-    let answer = write(&user, &mcp, merge.clone());
-    assert!(answer.error, "{}", answer.text);
+    let answer = mcp.call("forge", merge.clone());
     assert!(
-        answer.text.contains("into release, not main"),
+        answer
+            .text
+            .starts_with("Waiting for the user's approval, request #"),
         "{}",
         answer.text
     );
