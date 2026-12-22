@@ -505,6 +505,328 @@ fn an_idle_turn_is_reminded_once_after_ten_minutes_and_a_second_wakes_the_bot() 
     assert_eq!(wakes(&user, &bot).len(), 1);
 }
 
+// A session that waits for something is not idle (#2231): no reminder, no wake, and its row for
+// the bot says what it waits for.
+
+/// The line of `session` in what the bot's `sessions` lists.
+fn row(mcp: &Mcp, session: &str) -> String {
+    let listed = mcp.call("sessions", json!({}));
+    assert!(!listed.error, "{}", listed.text);
+    listed
+        .text
+        .lines()
+        .find(|line| line.contains(session))
+        .unwrap_or_else(|| panic!("no {session} in {}", listed.text))
+        .to_owned()
+}
+
+fn eleven_minutes(user: &User) {
+    user.call("test.advance", json!({"ms": 11 * 60 * 1000}))
+        .unwrap();
+    settle();
+}
+
+/// The session `session` ended its turns waiting for `what`: after a while, and after one more
+/// plain turn of it on the user's message, it was neither reminded nor said idle, and its row
+/// says what it waits for.
+fn waits_and_is_not_idle(user: &User, bot: &str, mcp: &Mcp, session: &str, what: &str) {
+    let woken = wakes(user, bot).len();
+    eleven_minutes(user);
+    let before = turns(user, session);
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("its turn on the user's message", || {
+        turns(user, session) > before
+    });
+    eleven_minutes(user);
+    eleven_minutes(user);
+
+    let reminded = delivered(user, session, "reminder");
+    assert!(reminded.is_empty(), "{reminded:?}");
+    assert_eq!(wakes(user, bot).len(), woken, "{:?}", wakes(user, bot));
+    let row = row(mcp, session);
+    assert!(row.contains(&format!("waiting for {what}")), "{row}");
+}
+
+/// The project `app` on GitHub `acme/app`, its pull request #12 with a check running and its run
+/// 78 going.
+fn on_github(user: &User) {
+    project(user, "app");
+    let folder = user.path("work/app");
+    let bare = user.path("remotes/app.git");
+    user.git(
+        &user.path(""),
+        &["init", "--quiet", "--bare", bare.to_str().unwrap()],
+    );
+    user.git(
+        &folder,
+        &["remote", "add", "origin", bare.to_str().unwrap()],
+    );
+    user.git(&folder, &["push", "--quiet", "origin", "--all"]);
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [{"path": ".",
+            "forge": {"kind": "github", "repository": "acme/app"}}]}),
+    )
+    .unwrap();
+    user.gh_script(json!({
+        "pulls": {"acme/app": {"app/login": {
+            "number": 12, "title": "Fix the login", "state": "OPEN", "isDraft": false,
+            "headRefName": "app/login", "baseRefName": "main",
+            "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+            "url": "https://github.com/acme/app/pull/12",
+            "statusCheckRollup": [{"__typename": "CheckRun", "name": "test",
+                "status": "IN_PROGRESS", "conclusion": "",
+                "detailsUrl": "https://github.com/acme/app/actions/runs/900/job/456"}],
+            "comments": [], "reviews": [], "updatedAt": "2999-01-01T00:00:00Z"
+        }}},
+        "runs": {"acme/app": [{"databaseId": 78, "number": 3, "workflowName": "E2E",
+            "displayTitle": "E2E", "status": "in_progress", "conclusion": "",
+            "headBranch": "app/login", "event": "workflow_dispatch",
+            "headSha": "0123456789abcdef0123456789abcdef01234567",
+            "createdAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:00:00Z",
+            "startedAt": "2026-11-01T11:00:00Z",
+            "url": "https://github.com/acme/app/actions/runs/78"}]},
+        "run_views": {"acme/app": {"78": {"databaseId": 78, "number": 3, "workflowName": "E2E",
+            "displayTitle": "E2E", "status": "in_progress", "conclusion": "",
+            "headBranch": "app/login", "event": "workflow_dispatch",
+            "headSha": "0123456789abcdef0123456789abcdef01234567",
+            "createdAt": "2026-11-01T11:00:00Z", "updatedAt": "2026-11-01T11:00:00Z",
+            "startedAt": "2026-11-01T11:00:00Z", "jobs": [],
+            "url": "https://github.com/acme/app/actions/runs/78"}}}
+    }));
+}
+
+/// A session of the bot Ada on GitHub's project, its first turn ended, which called `forge` with
+/// `call`: the user, the bot's id and MCP session, and the session's id.
+fn following(call: Value) -> (User, String, Mcp, String) {
+    let user = User::with_fake_agent()
+        .with_fake_gh()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1");
+    on_github(&user);
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, there) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    let answer = there.call("forge", call);
+    assert!(!answer.error, "{}", answer.text);
+    (user, bot, mcp, session)
+}
+
+#[test]
+fn a_session_that_follows_a_pull_request_is_not_idle() {
+    let (user, bot, mcp, session) =
+        following(json!({"action": "subscribe", "number": 12, "events": ["checks"]}));
+
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "#12: checks");
+}
+
+#[test]
+fn a_session_that_follows_a_run_is_not_idle() {
+    let (user, bot, mcp, session) = following(json!({"action": "follow_run", "run": 78}));
+
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "run 78");
+}
+
+#[test]
+fn a_session_whose_followed_pull_request_the_user_let_go_is_reminded() {
+    let (user, _, _, session) =
+        following(json!({"action": "subscribe", "number": 12, "events": ["checks"]}));
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("its second turn", || turns(&user, &session) == 2);
+    eleven_minutes(&user);
+    assert!(delivered(&user, &session, "reminder").is_empty());
+    let open = user.call("subscription.list", json!({})).unwrap()["subscriptions"].clone();
+    let followed = open
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|open| open["agent"] == session.as_str())
+        .unwrap()["id"]
+        .clone();
+
+    user.call("subscription.cancel", json!({"subscription": followed}))
+        .unwrap();
+    eleven_minutes(&user);
+
+    eventually("the reminder", || {
+        delivered(&user, &session, "reminder").len() == 1
+    });
+}
+
+#[test]
+fn a_session_that_asked_to_be_woken_is_not_idle() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            {"mcp": {"tool": "wake", "arguments": {"minutes": 120, "why": "the nightly build"}}},
+            {"say": "I wait for the build."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "its wake in");
+}
+
+#[test]
+fn a_session_with_a_question_open_is_not_idle() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [asks("Cover the logout too?"), {"say": "I asked."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("the question's wake", || wakes(&user, &bot).len() == 1);
+
+    eleven_minutes(&user);
+    eleven_minutes(&user);
+
+    assert!(delivered(&user, &session, "reminder").is_empty());
+    assert_eq!(wakes(&user, &bot).len(), 1);
+    let row = row(&mcp, &session);
+    assert!(row.contains("waiting for its bot's answer"), "{row}");
+}
+
+#[test]
+fn a_session_with_a_held_request_is_not_idle() {
+    let user = user();
+    project(&user, "app");
+    let outside = user.path("elsewhere/notes.md");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, "kept elsewhere\n").unwrap();
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, there) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    user.call("agent.mode", json!({"agent": session, "mode": "ask"}))
+        .unwrap();
+    let read = there.call("fs_read", json!({"path": outside}));
+    assert!(read.text.starts_with("Waiting for"), "{}", read.text);
+
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "approval #");
+}
+
+#[test]
+fn a_session_whose_agents_still_work_is_not_idle() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child",
+                "title": "Its tests", "brief": "Run the login tests now."}}},
+            {"say": "My agent runs the tests."}]},
+        // Its command runs, so that it is not taken for stuck as the clock moves.
+        {"when": "Run the login tests now", "times": 1, "do": [
+            {"mcp": {"tool": "run", "arguments": {"line": "sleep 300", "timeout": 1}}},
+            {"hold": "release"}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "its agents: Its tests");
+}
+
+#[test]
+fn a_session_whose_command_still_runs_is_not_idle() {
+    let user = user();
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, there) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    let run = there.call("run", json!({"line": "sleep 300", "timeout": 1}));
+    assert!(run.text.contains("it keeps going"), "{}", run.text);
+
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "its command `sleep 300`");
+}
+
+/// A report of a session done but for its bot's own act.
+fn reports_waiting(text: &str, act: &str) -> Value {
+    json!({"mcp": {"tool": "report", "arguments": {"text": text, "waits_for": act}}})
+}
+
+#[test]
+fn a_session_done_that_waits_for_its_bot_s_own_act_says_it_once() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            reports_waiting("Pull request #12 is green.", "merge #12"), {"say": "Reported."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("the report's wake", || wakes(&user, &bot).len() == 1);
+    let woken = wakes(&user, &bot).remove(0);
+    assert!(
+        woken.contains("It is done and waits for you: merge #12."),
+        "{woken}"
+    );
+
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "its bot: merge #12");
+
+    // The bot did it and says so: the session waits for nothing more, and is told idle as any.
+    let before = turns(&user, &session);
+    let sent = mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Merged."}),
+    );
+    assert!(!sent.error, "{}", sent.text);
+    eventually("its turn on the bot's message", || {
+        turns(&user, &session) == before + 1
+    });
+    assert!(!row(&mcp, &session).contains("waiting for"));
+    eleven_minutes(&user);
+    eventually("the reminder", || {
+        delivered(&user, &session, "reminder").len() == 1
+    });
+}
+
+#[test]
+fn a_report_that_waits_for_a_bot_is_refused_where_no_bot_leads() {
+    let user = user();
+    project(&user, "app");
+    let opened = user.received_requests("session/new").len();
+    user.call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    let refused = mcp.call("report", json!({"text": "Done.", "waits_for": "merge #12"}));
+
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused.text.contains("a session a bot leads"),
+        "{}",
+        refused.text
+    );
+}
+
+#[test]
+fn a_session_that_waits_for_nothing_is_still_told_once() {
+    let user = user();
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    assert!(!row(&mcp, &session).contains("waiting for"));
+
+    eleven_minutes(&user);
+    eventually("the bot woken", || !wakes(&user, &bot).is_empty());
+    eleven_minutes(&user);
+    eleven_minutes(&user);
+
+    assert_eq!(delivered(&user, &session, "reminder").len(), 1);
+    let woken = wakes(&user, &bot);
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert!(
+        woken[0].contains("went idle without reporting"),
+        "{}",
+        woken[0]
+    );
+}
+
 #[test]
 fn the_bot_removed_its_session_stays_at_rest_unchanged() {
     let user = user();

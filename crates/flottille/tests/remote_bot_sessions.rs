@@ -1192,3 +1192,47 @@ fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_o
     assert!(!news[0].contains("About your task"), "{news:?}");
     assert!(subscription_news(&pc, &bot).is_empty());
 }
+
+// A session that waits for something is not idle, wherever it runs (#2231).
+
+#[test]
+fn a_session_on_another_machine_that_follows_a_pull_request_is_not_idle() {
+    let pc_user = runner_user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    sign_in(&pc_user);
+    let server = server_user(allowing())
+        .with_fake_gh()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let (_hub, pc, server) = pc_and_server_with("runner", pc_user, server, Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]},
+            {"when": "Cover the logout.", "do": [{"say": "I wait for the checks."}]}
+        ]),
+    );
+    let opened = server.user.received_requests("session/new").len();
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        turns_there(&server, &session) == 1
+    });
+    waiting_on_checks(&server, &session, opened);
+    another_turn(&pc, &server, &session);
+
+    advance(&[&pc, &server], 11 * 60 * 1000);
+    a_while();
+    advance(&[&pc, &server], 11 * 60 * 1000);
+    a_while();
+
+    let reminded = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries_of(&session, "reminder", 8)
+        .unwrap();
+    assert!(reminded.is_empty(), "{reminded:?}");
+    assert!(wakes(&pc, &bot).is_empty(), "{:?}", wakes(&pc, &bot));
+    eventually("what it waits for in its row here", || {
+        mcp.call("sessions", json!({}))
+            .text
+            .lines()
+            .any(|line| line.contains(&session) && line.contains("waiting for #12: checks"))
+    });
+}
