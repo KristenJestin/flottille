@@ -214,6 +214,8 @@ fn page_named(name: &str) -> Option<(Selection, Option<usize>)> {
     let (kind, rest) = name.split_once(':').unwrap_or((name, ""));
     Some(match kind {
         "session" => (Selection::Session(rest.to_owned()), None),
+        // A bot's page, which a window started again by an update opens again (#2143).
+        "bot" => (Selection::Bot(rest.to_owned()), None),
         "project" => (Selection::Project(rest.to_owned()), None),
         "settings" => (Selection::Settings, rest.parse().ok()),
         "project-settings" => (Selection::ProjectSettings(rest.to_owned()), None),
@@ -255,6 +257,11 @@ struct BotMarks {
 pub struct Shell {
     /// How many times it was rendered: a scenario counts what a face that lives costs.
     renders: usize,
+    /// Where the window writes its log (`window_log.rs`): its links say their connections there.
+    log: crate::window_log::Log,
+    /// What the bell link of each other machine heard there, the number of its last event: a
+    /// page of that machine whose follow stays behind it starts again (#2143).
+    heard_there: HashMap<String, Arc<Seen>>,
     /// What the window tells the daemon of itself: focused or not, and the session it shows.
     presence: crate::presence::Presence,
     seen: Arc<Seen>,
@@ -974,10 +981,16 @@ impl Shell {
         // Every connection the window dials says it is this window's (`timings::dialling`).
         let connect = crate::timings::dialling(connect, crate::timings::window(cx));
         // Its links write what happens to their connections to the window's log (#2143).
-        let logged = link::Updates::from(sender.clone()).logging(crate::window_log::of(cx));
+        let log = crate::window_log::of(cx);
+        let logged = link::Updates::from(sender.clone()).logging(log.clone());
         // The machines are this machine's to say, and so is the link: the window's list is this
         // machine's, whichever machine a page shows.
-        let remote = crate::machines::Remote::spawn(connect.clone(), device, sender.clone());
+        let remote = crate::machines::Remote::spawn_logged(
+            connect.clone(),
+            device,
+            sender.clone(),
+            crate::window_log::of(cx),
+        );
         let local = connect.clone();
         let seen = link::spawn_into(local.clone(), logged.clone());
         let follow = Follow {
@@ -1237,6 +1250,8 @@ impl Shell {
             details_of: None,
             details_asked: 0,
             follow,
+            log,
+            heard_there: HashMap::new(),
             session_page: None,
             _chose: None,
             replies: HashMap::new(),
@@ -1654,8 +1669,11 @@ impl Shell {
                 dials.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 aimed()
             });
-            let (updates, end) = link::Updates::from(self.sender.clone()).of(&name).ending();
-            link::spawn_bell_into(connect.clone(), updates);
+            let (updates, end) = link::Updates::from(self.sender.clone())
+                .logging(self.log.clone())
+                .of(&name)
+                .ending();
+            link::spawn_bell_into(connect.clone(), updates, self.heard_of(&name));
             self.bells.insert(
                 name,
                 Bell {
@@ -2365,8 +2383,10 @@ impl Shell {
 
     /// The connections to `machine` (`None`: this one): its actions, signed with the device key,
     /// and how a page follows a session there.
-    fn connections_to(&self, machine: Option<&str>) -> (Actions, Follow) {
-        let updates = self.follow.updates.clone();
+    fn connections_to(&mut self, machine: Option<&str>) -> (Actions, Follow) {
+        // The shell's own, never those of the machine in front (`swap_pages`), which say what
+        // they bring is of that machine.
+        let updates = link::Updates::from(self.sender.clone()).logging(self.log.clone());
         match (machine, self.key.clone()) {
             (Some(name), Some(key)) => {
                 let aim = crate::machines::Aim::default();
@@ -2385,8 +2405,8 @@ impl Shell {
                         local: self.local.clone(),
                         machine: name.to_owned(),
                     }),
-                    // The window's own link hears this machine, not that one.
-                    heard: None,
+                    // What its bell link heard there.
+                    heard: Some(self.heard_of(name)),
                 };
                 (actions, follow)
             }
@@ -2396,7 +2416,7 @@ impl Shell {
                     updates: updates.clone(),
                     opener: self.follow.opener.clone(),
                     ghost: None,
-                    heard: self.follow.heard.clone(),
+                    heard: Some(self.seen.clone()),
                 };
                 let mut actions = Actions::spawn(self.local.clone(), updates);
                 if let Some(sign) = self.sign.clone() {
@@ -2405,6 +2425,21 @@ impl Shell {
                 (actions, follow)
             }
         }
+    }
+
+    /// For a scenario of the window: `update` comes as one of its links' would, taken at the next
+    /// poll.
+    #[cfg(feature = "test-support")]
+    pub fn send_update(&self, update: Update) {
+        let _ = self.sender.unbounded_send(update);
+    }
+
+    /// What the window heard of `machine` (its bell link's last event), made the first time.
+    fn heard_of(&mut self, machine: &str) -> Arc<Seen> {
+        self.heard_there
+            .entry(machine.to_owned())
+            .or_default()
+            .clone()
     }
 
     /// Shows in `page`, its launcher's page, a launch of `machine` (`None`: this one) that is
@@ -2424,7 +2459,7 @@ impl Shell {
 
     /// The actions and the way to read `machine` (`None`: this one), made once: what a page reads
     /// and asks of a launch of that machine goes by them.
-    pub(crate) fn reach_of(&mut self, machine: Option<String>) -> (Actions, Follow) {
+    pub fn reach_of(&mut self, machine: Option<String>) -> (Actions, Follow) {
         if let Some(reach) = self.reaches.get(&machine) {
             return reach.clone();
         }
@@ -4700,8 +4735,14 @@ impl Shell {
                     .chain(self.kept_pages.values())
                     .find(|page| page.read(cx).takes(token))
                     .cloned();
-                if let Some(page) = page {
-                    page.update(cx, |page, cx| page.apply(token, update, cx));
+                match page {
+                    Some(page) => page.update(cx, |page, cx| page.apply(token, update, cx)),
+                    // Late words of a link whose page is gone are expected; a page that still
+                    // shows its conversation and gets nothing is not: the log tells them apart.
+                    None => self.log.info(format!(
+                        "an update no page takes was dropped: {} (link {token})",
+                        update.kind()
+                    )),
                 }
             }
         }

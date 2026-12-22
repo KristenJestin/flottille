@@ -1770,6 +1770,11 @@ impl SessionPage {
         self.resume_error.as_deref()
     }
 
+    /// What the page says of its follow that cannot start again, when it says it (#2143).
+    pub fn behind(&self) -> Option<&str> {
+        self.behind.as_deref()
+    }
+
     /// Reloads the root's tools: its process restarts on its conversation, once the turn that
     /// runs ended. Nothing happens for a session that ended, nor while one is asked.
     pub fn reload_tools(&mut self, cx: &mut Context<Self>) {
@@ -2052,6 +2057,8 @@ impl SessionPage {
     fn relink(&mut self) {
         self.link = None;
         self.read = false;
+        // What the link before said of its follow goes with it (#2143).
+        self.behind = None;
         self.link = Some(session_link::spawn(
             self.follow.connect.clone(),
             self.follow.updates.clone(),
@@ -2612,7 +2619,10 @@ impl SessionPage {
             follow.updates.clone(),
             launch.agent.clone(),
             follow.ghost.clone(),
+            follow.heard.clone(),
         );
+        // What the link before said of its own follow is no longer what is shown.
+        self.behind = None;
         let key = launch.key.clone();
         self.aside = Some(Aside {
             launch,
@@ -2694,7 +2704,9 @@ impl SessionPage {
             aside.follow.updates.clone(),
             aside.launch.agent.clone(),
             aside.follow.ghost.clone(),
+            aside.follow.heard.clone(),
         );
+        self.behind = None;
     }
 
     /// Opens the place in the user's editor, with the system's default handler.
@@ -3211,6 +3223,7 @@ impl SessionPage {
                     follow.updates.clone(),
                     remote.agent.clone(),
                     follow.ghost.clone(),
+                    follow.heard.clone(),
                 );
                 let watch = Watch {
                     connect: follow.connect.clone(),

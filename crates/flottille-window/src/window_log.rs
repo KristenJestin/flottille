@@ -82,6 +82,12 @@ impl Log {
         self.write(Level::Debug, line.as_ref());
     }
 
+    /// A panic of the window, as its hook says it: the thread, where, and the message, masked as
+    /// every line is. The window's standard error goes nowhere once a desktop started it.
+    pub fn panicked(&self, thread: &str, at: &str, message: &str) {
+        self.info(format!("panic in thread {thread} at {at}: {message}"));
+    }
+
     /// Whether a line of `level` is written: what is costly to say is not even made.
     pub fn says(&self, level: Level) -> bool {
         self.0
@@ -130,6 +136,26 @@ impl Written {
         }
         file.as_mut().expect("opened above").write_all(line)
     }
+}
+
+/// Every panic of the process written to `log` too, before what the hook before did.
+pub fn hook_panics(log: Log) {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let at = info
+            .location()
+            .map(|at| format!("{}:{}", at.file(), at.line()))
+            .unwrap_or_else(|| "an unknown place".into());
+        let message = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied())
+            .unwrap_or("no message");
+        log.panicked(thread.name().unwrap_or("unnamed"), &at, message);
+        before(info);
+    }));
 }
 
 /// The log of this app's window.
@@ -198,6 +224,26 @@ mod tests {
             .unwrap()
             .len();
         assert!(now < LIMIT && before <= LIMIT, "{now} {before}");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_panic_is_written_with_its_thread_and_place_masked() {
+        let folder = folder("panic");
+        let log = Log::open(&folder, Level::Info);
+        log.panicked(
+            "flottille-session",
+            "crates/flottille-window/src/session_link.rs:12",
+            "bad token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        );
+        let written = std::fs::read_to_string(folder.join("window.log")).unwrap();
+        assert!(
+            written.contains(
+                " info panic in thread flottille-session at \
+                 crates/flottille-window/src/session_link.rs:12: bad token [masked]"
+            ),
+            "{written}"
+        );
         std::fs::remove_dir_all(folder).unwrap();
     }
 

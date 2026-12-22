@@ -291,6 +291,11 @@ impl Updates {
         &self.log
     }
 
+    /// The machine they are said of; `None`, this one's.
+    pub fn machine(&self) -> Option<&str> {
+        self.machine.as_deref()
+    }
+
     /// The same updates, taken until the [`End`] given with them is dropped.
     pub fn ending(&self) -> (Updates, End) {
         let ended = Arc::new(Ending::default());
@@ -444,6 +449,8 @@ const PING: Duration = Duration::from_secs(15);
 
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LAST_RETRY: Duration = Duration::from_secs(5);
+/// A connection that lasted this long held: the next one is tried at once again.
+const HELD: Duration = Duration::from_secs(10);
 /// How often the link tries again while the daemon migrates its store: it listens soon after.
 const UPDATING_RETRY: Duration = Duration::from_millis(250);
 /// Events that come together are taken in one go before what they change is read again: once
@@ -546,11 +553,17 @@ fn run(connect: Connect, updates: Updates, seen: Arc<Seen>) {
             Ok(_) if seen.aimed.load(Ordering::SeqCst) != aimed => continue,
             Ok(stream) => {
                 let made = seen.connections.fetch_add(1, Ordering::Relaxed) + 1;
-                retry = FIRST_RETRY;
                 updates
                     .log()
                     .info(format!("{} connection {made}: made", name_of(&updates)));
-                match follow(stream, &connect, &updates, &seen, &shell, &reads) {
+                let began = Instant::now();
+                let followed = follow(stream, &connect, &updates, &seen, &shell, &reads);
+                // The wait is short again only after a watch that held: one that breaks at
+                // once (an answer it cannot read) is not made again ten times a second (#2143).
+                if began.elapsed() >= HELD {
+                    retry = FIRST_RETRY;
+                }
+                match followed {
                     Ok(()) => {
                         updates.log().info(format!("{}: ended", name_of(&updates)));
                         return;
@@ -609,6 +622,7 @@ fn follow(
     updates.hold(&stream);
     let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
     conn.asking = Some(seen.asking.clone());
+    conn.log = updates.log().clone();
     let last = seen.last_seq.load(Ordering::Relaxed);
     let after = (seen.connections.load(Ordering::Relaxed) > 1 || last > 0).then_some(last);
     // A window: the daemon reads the items at the window's rhythm while it is open.
@@ -1400,20 +1414,29 @@ fn needing_the_user(
 /// over only once the machine was read: a connection that this machine's daemon makes and the
 /// other refuses at once is no reason to ask again at once. The events resume after the last one
 /// seen, so that nothing made while it was cut is lost. Ends with its updates.
-pub fn spawn_bell_into(connect: Connect, updates: Updates) {
+pub fn spawn_bell_into(connect: Connect, updates: Updates, heard: Arc<Seen>) {
     std::thread::Builder::new()
         .name("flottille-bell".into())
         .spawn(move || {
             let mut retry = FIRST_RETRY;
             let mut last = None;
             let reads = ProviderReads::default();
+            let name = name_of(&updates);
             while !updates.is_closed() {
-                if let Ok(stream) = connect()
-                    && let Ok(()) =
-                        follow_bell(stream, &connect, &updates, &reads, &mut retry, &mut last)
-                {
-                    return;
-                }
+                let why = match connect() {
+                    Ok(stream) => {
+                        match follow_bell(
+                            stream, &connect, &updates, &reads, &mut retry, &mut last, &heard,
+                        ) {
+                            Ok(()) => return,
+                            Err(why) => why,
+                        }
+                    }
+                    Err(error) => error.to_string(),
+                };
+                updates
+                    .log()
+                    .info(format!("{name} (its bell): lost: {why}"));
                 std::thread::sleep(retry);
                 retry = (retry * 2).min(LAST_RETRY);
             }
@@ -1428,14 +1451,19 @@ fn follow_bell(
     reads: &ProviderReads,
     retry: &mut Duration,
     last: &mut Option<u64>,
+    seen: &Seen,
 ) -> Result<()> {
     updates.hold(&stream);
     let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
+    conn.log = updates.log().clone();
     // The first connection starts after the events there are; a later one, after the last it saw.
     let started = conn.request("events.watch", json!({"after": *last}))?;
     if last.is_none() {
         *last = Some(started["after"].as_u64().unwrap_or(0));
     }
+    // What a page of the machine is behind of, when its own link stops (#2143).
+    let hear = |seq: u64| seen.last_seq.fetch_max(seq, Ordering::Relaxed);
+    hear(last.unwrap_or(0));
     // Only a provider's own events: a session's start says no change of the providers here.
     let providers_of = |event: &Event| event.name.starts_with("provider.");
     let about = |event: &Event| event.name.starts_with("notifications.");
@@ -1449,6 +1477,7 @@ fn follow_bell(
             Some(event) => {
                 heard = Instant::now();
                 *last = Some(event.seq);
+                hear(event.seq);
                 if about(&event) {
                     stale.get_or_insert_with(Instant::now);
                 }
@@ -1488,6 +1517,7 @@ fn follow_bell(
                 // Events that came while it read are queued: they make it stale again.
                 while let Some(event) = conn.queued() {
                     *last = Some(event.seq);
+                    hear(event.seq);
                     if about(&event) {
                         stale.get_or_insert_with(Instant::now);
                     }
@@ -1597,6 +1627,10 @@ pub(crate) struct Conn {
     pub(crate) bound: Option<Duration>,
     /// Where each request is said, at the log's `debug`.
     pub(crate) log: crate::window_log::Log,
+    /// What its lines of the log are about (`page <agent>: `), empty for the window's own link.
+    pub(crate) about: String,
+    /// When it was last answered (or its request failed).
+    pub(crate) answered_at: Option<Instant>,
 }
 
 impl Conn {
@@ -1608,6 +1642,8 @@ impl Conn {
             timings: crate::timings::dialled(),
             bound: None,
             log: crate::window_log::Log::default(),
+            about: String::new(),
+            answered_at: None,
         })
     }
 
@@ -1707,8 +1743,10 @@ impl Conn {
                 Ok(Err(error)) => format!("refused: {}", error.message),
                 Err(error) => format!("not answered: {error}"),
             };
-            self.log.debug(format!("{method}: {said}"));
+            self.log.debug(format!("{}{method}: {said}", self.about));
         }
+        self.say_passed();
+        self.answered_at = Some(Instant::now());
         match answer {
             Ok(answer) => Ok(answer),
             Err(flottille_client::Error::TimedOut) => Err(format!(
@@ -1722,7 +1760,21 @@ impl Conn {
     /// The next event, waiting at most `wait` (`None`: as long as it takes); `None` when none
     /// came in time.
     pub(crate) fn next_event(&mut self, wait: Option<Duration>) -> Result<Option<Event>> {
-        self.link.next_event(wait).map_err(said)
+        let next = self.link.next_event(wait).map_err(said);
+        self.say_passed();
+        next
+    }
+
+    /// Whether an event kept while a request waited is still to be taken.
+    pub(crate) fn has_queued(&self) -> bool {
+        self.link.has_queued()
+    }
+
+    /// The events the connection passed, each a line of the log.
+    fn say_passed(&mut self) {
+        for passed in self.link.passed() {
+            self.log.info(format!("{}{passed}", self.about));
+        }
     }
 
     /// The next event that came while a request waited for its answer, without reading.

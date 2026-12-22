@@ -196,6 +196,7 @@ pub fn run(
                 .ok()
                 .map(|paths| look::Memory::in_folder(&paths.state));
             window_log::set(build.log.clone(), cx);
+            window_log::hook_panics(build.log.clone());
             build.log.info(format!("window {} started", build.full));
             start(
                 gpui_design_system::omarchy::Environment::from_system(),

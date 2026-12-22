@@ -2010,6 +2010,61 @@ fn a_child_launched_here_from_another_machine_is_in_its_launcher_s_panel_here(
     assert!(present(cx, flottille_window::session::STOP_SHOWN.into()));
 }
 
+#[gpui_kit::test]
+fn a_launch_of_this_machine_is_reached_as_this_machine_s_from_another_machine_s_page(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server) = pc_and_server_on_one_repository();
+    let (pilot, _mcp) = root(&pc, "full");
+    let (shell, cx) = window(&server, cx);
+    let pilot_row = elsewhere_id("pc", &pilot);
+    until(&shell, cx, "the pilot's row on server", |cx| {
+        present(cx, session_id(&pilot_row))
+    });
+    cx.update(|window, cx| window.click(session_id(&pilot_row), cx));
+    until(&shell, cx, "pc's page in front", |cx| {
+        shell.read_with(cx, |s, _| s.machine_shown()).as_deref() == Some("pc")
+    });
+
+    // What a launch of this machine answers, from pc's page, is said of this machine: the page
+    // that shows it takes it (#2143).
+    let here = shell.update_in(cx, |s, _, _| {
+        s.reach_of(None).1.updates.machine().map(str::to_owned)
+    });
+    assert_eq!(here, None);
+    let there = shell.update_in(cx, |s, _, _| {
+        s.reach_of(Some("pc".into()))
+            .1
+            .updates
+            .machine()
+            .map(str::to_owned)
+    });
+    assert_eq!(there.as_deref(), Some("pc"));
+}
+
+#[gpui_kit::test]
+fn a_page_of_another_machine_hears_what_its_bell_hears_there(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, _mcp) = root(&pc, "full");
+    let (shell, cx) = window(&server, cx);
+    until(&shell, cx, "the pilot's row on server", |cx| {
+        present(cx, session_id(&elsewhere_id("pc", &pilot)))
+    });
+
+    // A page of pc follows pc with what the window hears of pc: its follow is checked against
+    // it, as a page of this machine is against the window's own link (#2143).
+    let heard = shell
+        .update_in(cx, |s, _, _| s.reach_of(Some("pc".into())).1.heard)
+        .expect("what the window hears of pc");
+    let before = heard.last_seq.load(std::sync::atomic::Ordering::Relaxed);
+    pc.user
+        .call("agent.mode", json!({"agent": pilot, "mode": "ask"}))
+        .unwrap();
+    until(&shell, cx, "pc's event heard", |_| {
+        heard.last_seq.load(std::sync::atomic::Ordering::Relaxed) > before
+    });
+}
+
 /// The notification `machine` keeps of a request held for its session `agent`: its number there,
 /// once it is kept.
 fn request_noted(machine: &Machine, agent: &str) -> u64 {

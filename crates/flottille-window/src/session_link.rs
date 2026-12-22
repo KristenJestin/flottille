@@ -601,6 +601,37 @@ pub enum SessionUpdate {
     BrowserLive(crate::live_view::LiveNews),
 }
 
+impl SessionUpdate {
+    /// What it is, in a word of the log, never what it holds: `live agent.told #12`.
+    pub fn kind(&self) -> String {
+        match self {
+            SessionUpdate::Ghost(_) => "ghost".into(),
+            SessionUpdate::Tree(_) => "tree".into(),
+            SessionUpdate::History { events, .. } => format!("history of {} events", events.len()),
+            SessionUpdate::HistoryFailed(_) => "history failed".into(),
+            SessionUpdate::Behind(_) => "behind".into(),
+            SessionUpdate::Earlier { .. } => "earlier".into(),
+            SessionUpdate::EarlierFailed(_) => "earlier failed".into(),
+            SessionUpdate::Live(event) => format!("live {} #{}", event.name, event.seq),
+            SessionUpdate::Requests(_) => "requests".into(),
+            SessionUpdate::VaultAsks(_) => "vault asks".into(),
+            SessionUpdate::Decided { .. } => "decided".into(),
+            SessionUpdate::Place(_) => "place".into(),
+            SessionUpdate::PlaceForge(_) => "place's forge".into(),
+            SessionUpdate::PlaceTicket(_) => "place's ticket".into(),
+            SessionUpdate::Commands(_) => "commands".into(),
+            SessionUpdate::CommandOutput(_) => "command output".into(),
+            SessionUpdate::Subscriptions(_) => "subscriptions".into(),
+            SessionUpdate::Leaves(_) => "leaves".into(),
+            SessionUpdate::Exceptions(_) => "exceptions".into(),
+            SessionUpdate::OptionsRefused(_) => "options refused".into(),
+            SessionUpdate::Browsers(_) => "browsers".into(),
+            SessionUpdate::BotTasks(_) => "bot tasks".into(),
+            SessionUpdate::BrowserLive(_) => "browser live view".into(),
+        }
+    }
+}
+
 /// Where the session works.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Where {
@@ -751,9 +782,6 @@ const LAST_RETRY: Duration = Duration::from_secs(5);
 /// How often the commands of the session, and the output of the one watched, are read while a
 /// command runs or an output is open: a command's output is no event.
 const COMMANDS_EVERY: Duration = Duration::from_secs(1);
-/// A connection that lasted this long was healthy: the next one is tried at once again. One that
-/// breaks sooner (a request that keeps failing) waits longer each time.
-const HEALTHY: Duration = Duration::from_secs(10);
 /// How long a page's link may stay behind the events the window heard of its machine, without
 /// one more coming to it, before it takes its connection as one whose events stopped and makes
 /// it again, resuming after its last event (#2143).
@@ -784,6 +812,27 @@ thread_local! {
 #[cfg(feature = "test-support")]
 pub fn page_limits_on_this_thread(stale: Duration, answer: Duration) {
     LIMITS_HERE.with(|here| here.set(Some((stale, answer))));
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static PANIC_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For a scenario of the window: the next page's link made on this thread panics as its first
+/// follow starts, once.
+#[cfg(feature = "test-support")]
+pub fn panic_next_follow_on_this_thread() {
+    PANIC_HERE.with(|here| here.set(true));
+}
+
+/// Whether the link made now panics at its first follow (a scenario's, [`panic_next_follow_on_this_thread`]).
+fn panics() -> Arc<AtomicBool> {
+    #[cfg(feature = "test-support")]
+    if PANIC_HERE.with(|here| here.replace(false)) {
+        return Arc::new(AtomicBool::new(true));
+    }
+    Arc::new(AtomicBool::new(false))
 }
 
 /// Whether the event is a request of a session a following follows, or of an agent below it,
@@ -862,6 +911,7 @@ pub fn spawn(
         heard,
         stale_after,
         answer_within,
+        panics: panics(),
         connect: connect.clone(),
         updates: updates.clone(),
         token: TOKENS.fetch_add(1, Ordering::Relaxed),
@@ -888,14 +938,16 @@ pub fn spawn_conversation(
     updates: impl Into<Updates>,
     agent: String,
     ghost: Option<Ghosted>,
+    heard: Option<Arc<crate::link::Seen>>,
 ) -> SessionLink {
     let updates = updates.into();
     let (stale_after, answer_within) = limits();
     let link = Link {
         log: updates.log().clone(),
-        heard: None,
+        heard,
         stale_after,
         answer_within,
+        panics: panics(),
         connect: connect.clone(),
         updates: updates.clone(),
         token: TOKENS.fetch_add(1, Ordering::Relaxed),
@@ -927,14 +979,16 @@ pub fn spawn_requests(
     updates: impl Into<Updates>,
     agent: String,
     ghost: Option<Ghosted>,
+    heard: Option<Arc<crate::link::Seen>>,
 ) -> SessionLink {
     let updates = updates.into();
     let (stale_after, answer_within) = limits();
     let link = Link {
         log: updates.log().clone(),
-        heard: None,
+        heard,
         stale_after,
         answer_within,
+        panics: panics(),
         connect: connect.clone(),
         updates: updates.clone(),
         token: TOKENS.fetch_add(1, Ordering::Relaxed),
@@ -989,6 +1043,9 @@ struct Link {
     stale_after: Duration,
     /// How long it waits for an answer before it makes its connection again.
     answer_within: Duration,
+    /// Its first follow panics: a scenario's, for the catch of a failed follow.
+    #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
+    panics: Arc<AtomicBool>,
     connect: Connect,
     updates: Updates,
     token: u64,
@@ -1019,6 +1076,9 @@ struct Resume {
     known: Known,
     /// The page was told its conversation may be behind ([`SessionUpdate::Behind`]).
     behind: bool,
+    /// The connection followed so far caught up: it read what it reads at its start and
+    /// follows the events.
+    caught_up: bool,
 }
 
 /// What the place's slow parts last said: a place read again shows them while it asks again.
@@ -1093,8 +1153,8 @@ impl Link {
             self.read_ghost(ghost, &mut resume);
         }
         while !self.stopped() {
-            let began = Instant::now();
             let mut taken = false;
+            resume.caught_up = false;
             let broke = match (self.connect)().and_then(|s| Ok((s.try_clone()?, s))) {
                 Ok((clone, stream)) => {
                     taken = true;
@@ -1135,10 +1195,11 @@ impl Link {
                 resume.last.unwrap_or(0)
             ));
             // Flottille out of reach is said once for every page, by the top bar: a page says only
-            // that its own follow cannot start again while Flottille answers.
-            broken = match (taken, began.elapsed() < HEALTHY) {
-                (true, true) => broken + 1,
-                (true, false) => 1,
+            // that its own follow cannot start again while Flottille answers. A follow counts as
+            // started again only once it caught up, however long it took to fail.
+            broken = match (taken, resume.caught_up) {
+                (true, false) => broken + 1,
+                (true, true) => 1,
                 (false, _) => 0,
             };
             if resume.read && broken >= 2 && !resume.behind {
@@ -1148,7 +1209,8 @@ impl Link {
             if !resume.read {
                 self.send(SessionUpdate::HistoryFailed(broke));
             }
-            if began.elapsed() >= HEALTHY {
+            // The wait is short again only after a follow that caught up.
+            if resume.caught_up {
                 retry = FIRST_RETRY;
             }
             std::thread::sleep(retry);
@@ -1161,6 +1223,11 @@ impl Link {
         let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
         conn.bound = Some(self.answer_within);
         conn.log = self.log.clone();
+        conn.about = format!("{}: ", self.said());
+        #[cfg(feature = "test-support")]
+        if self.panics.swap(false, Ordering::SeqCst) {
+            panic!("a scenario's panic");
+        }
         let started = conn.request("events.watch", json!({"after": resume.last}))?;
         self.log.info(match resume.last {
             Some(last) => format!("{}: events resumed after event {last}", self.said()),
@@ -1223,7 +1290,7 @@ impl Link {
             if self.stopped() {
                 return Ok(());
             }
-            self.not_behind(resume, &mut behind)?;
+            self.not_behind(&conn, resume, &mut behind)?;
             // While a command runs the link wakes each second, events or not: what a program
             // writes is no event. Otherwise it wakes as often to see a panel opened.
             let running = rows.iter().any(CommandRow::running);
@@ -1398,6 +1465,7 @@ impl Link {
 
     /// The page that was told it may be behind is told it follows again.
     fn following_again(&self, resume: &mut Resume) {
+        resume.caught_up = true;
         if resume.behind && self.send(SessionUpdate::Behind(None)) {
             resume.behind = false;
             self.log.info(format!("{}: following again", self.said()));
@@ -1409,12 +1477,18 @@ impl Link {
     /// events, and is made again (#2143). `behind` holds since when, and at which event.
     fn not_behind(
         &self,
+        conn: &Conn,
         resume: &Resume,
         behind: &mut Option<(u64, Instant)>,
     ) -> Result<(), String> {
         let Some(heard) = &self.heard else {
             return Ok(());
         };
+        // Events kept while it read are to be taken first: they are its next ones.
+        if conn.has_queued() {
+            *behind = None;
+            return Ok(());
+        }
         let heard = heard.last_seq.load(Ordering::Relaxed);
         let last = resume.last.unwrap_or(0);
         if heard <= last {
@@ -1422,7 +1496,13 @@ impl Link {
             return Ok(());
         }
         match *behind {
-            Some((at, since)) if at == last => match since.elapsed() >= self.stale_after {
+            // Counted from its last answer too: a long read is no time without events.
+            Some((at, since)) if at == last => match conn
+                .answered_at
+                .map_or(since, |answered| answered.max(since))
+                .elapsed()
+                >= self.stale_after
+            {
                 true => Err(format!(
                     "its events stopped coming: the window heard event {heard}, the page's \
                      last is event {last}"
@@ -1459,7 +1539,7 @@ impl Link {
             if self.stopped() {
                 return Ok(());
             }
-            self.not_behind(resume, &mut behind)?;
+            self.not_behind(conn, resume, &mut behind)?;
             let since = match (stale, runs.as_ref().and_then(|runs| runs.stale)) {
                 (Some(tree), Some(runs)) => Some(tree.min(runs)),
                 (tree, runs) => tree.or(runs),

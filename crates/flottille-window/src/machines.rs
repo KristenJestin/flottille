@@ -670,6 +670,8 @@ pub struct Remote {
     updates: UnboundedSender<Update>,
     /// Whether another machine is in front: this machine's sessions are then its list's.
     elsewhere: Arc<AtomicBool>,
+    /// Where its watch says why it broke (#2143).
+    log: crate::window_log::Log,
 }
 
 impl Remote {
@@ -679,11 +681,22 @@ impl Remote {
         device: Option<Device>,
         updates: UnboundedSender<Update>,
     ) -> Remote {
+        Remote::spawn_logged(local, device, updates, crate::window_log::Log::default())
+    }
+
+    /// [`Remote::spawn`], its watch saying in `log` why it broke.
+    pub fn spawn_logged(
+        local: Connect,
+        device: Option<Device>,
+        updates: UnboundedSender<Update>,
+        log: crate::window_log::Log,
+    ) -> Remote {
         let remote = Remote {
             local,
             device,
             updates,
             elsewhere: Arc::default(),
+            log,
         };
         let watching = remote.clone();
         std::thread::Builder::new()
@@ -728,9 +741,10 @@ impl Remote {
 
     fn watch(&self) {
         while !self.updates.is_closed() {
+            // Flottille out of reach is said by the main link; the machines are read again once
+            // it answers. The log says why this watch broke.
             if let Err(why) = self.follow() {
-                // Said by the main link; the machines are read again once it answers.
-                let _ = why;
+                self.log.info(format!("the machines' link: lost: {why}"));
             }
             std::thread::sleep(RETRY);
         }

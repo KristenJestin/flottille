@@ -4,9 +4,9 @@
 //! told; while it cannot though Flottille answers, it says so once. The window's log says each
 //! connection, and which subscription resumed from which event.
 //!
-//! The page's connections go through a proxy of the test, which tells them by their watch (the
-//! window's own link watches as a window, `client: "window"`; a page's link does not) and cuts,
-//! silences or mutes them alone.
+//! The page's connections go through a proxy of the test, which tells them by what they ask (a
+//! page's link watches the events, not as a window, and reads its session's tree) and cuts,
+//! silences, slows or mutes them alone.
 
 use crate::common;
 
@@ -97,6 +97,8 @@ struct Page {
     silent: AtomicBool,
     /// Its answers are dropped, its events pass: the daemon never answers what it asks.
     unanswered: AtomicBool,
+    /// Each answer comes two seconds late, the events after it with it.
+    slow: AtomicBool,
     /// The two ends, to cut it.
     ends: Mutex<Vec<UnixStream>>,
 }
@@ -105,8 +107,10 @@ struct Page {
 #[derive(Clone, Default)]
 struct Proxy {
     pages: Arc<Mutex<Vec<Arc<Page>>>>,
-    /// A page's new connection is closed once its watch is asked: it cannot follow again.
+    /// A page's new connection is closed once it is told: it cannot follow again.
     refuse: Arc<AtomicBool>,
+    /// A page's new connection is never answered once it is told: it never catches up.
+    unanswer_new: Arc<AtomicBool>,
 }
 
 impl Proxy {
@@ -127,26 +131,39 @@ impl Proxy {
             .unwrap()
             .extend([daemon.try_clone()?, ours.try_clone()?]);
         let paging = Arc::new(AtomicBool::new(false));
-        // The window's requests: a watch that is not a window's is a page's.
+        // The window's requests: a watch that is not a window's, then its session's tree read,
+        // is a page's (signed for another machine or not).
         {
             let (mut to_daemon, from_window) = (daemon.try_clone()?, ours.try_clone()?);
-            let (pages, refuse, page, paging) = (
+            let (pages, refuse, unanswer, page, paging) = (
                 self.pages.clone(),
                 self.refuse.clone(),
+                self.unanswer_new.clone(),
                 page.clone(),
                 paging.clone(),
             );
             std::thread::spawn(move || {
+                let mut watching = false;
                 for line in BufReader::new(from_window).lines() {
                     let Ok(line) = line else { break };
                     let request: Value = serde_json::from_str(&line).unwrap_or_default();
-                    if request["method"] == "events.watch"
-                        && request["params"]["client"].is_null()
+                    let asked = match &request["signed"] {
+                        Value::Null => &request,
+                        signed => signed,
+                    };
+                    if asked["method"] == "events.watch" && asked["params"]["client"].is_null() {
+                        watching = true;
+                    }
+                    if watching
+                        && asked["method"] == "agent.tree"
                         && !paging.swap(true, Ordering::SeqCst)
                     {
                         if refuse.load(Ordering::SeqCst) {
                             cut(&page);
                             break;
+                        }
+                        if unanswer.load(Ordering::SeqCst) {
+                            page.unanswered.store(true, Ordering::SeqCst);
                         }
                         pages.lock().unwrap().push(page.clone());
                     }
@@ -169,6 +186,9 @@ impl Proxy {
                         || (!event && page.unanswered.load(Ordering::SeqCst))
                     {
                         continue;
+                    }
+                    if !event && page.slow.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_secs(2));
                     }
                 }
                 if writeln!(to_window, "{line}").is_err() {
@@ -200,6 +220,12 @@ impl Proxy {
             page.unanswered.store(true, Ordering::SeqCst);
         }
     }
+
+    fn slow_pages(&self) {
+        for page in self.open() {
+            page.slow.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 fn cut(page: &Page) {
@@ -213,17 +239,36 @@ fn window<'a>(
     proxy: &Proxy,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    window_with(user, proxy, ANSWER, None, cx)
+}
+
+/// [`window`], an answer not coming after `answer`, opened again on `page` as a window started
+/// again by an update is.
+fn window_with<'a>(
+    user: &User,
+    proxy: &Proxy,
+    answer: Duration,
+    page: Option<String>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let env = gpui_design_system::omarchy::Environment {
         os_release: user.path("os-release"),
         state_home: user.path("state"),
     };
-    flottille_window::session_link::page_limits_on_this_thread(STALE, ANSWER);
+    flottille_window::session_link::page_limits_on_this_thread(STALE, answer);
     cx.update(|cx| {
         flottille_window::init_with(env, cx);
         flottille_window::window_log::set(Log::open(&user.path("logs"), Level::Info), cx);
     });
     let connect = proxy.connect(user);
-    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        let mut shell = Shell::new_polled(connect, window, cx);
+        if let Some(page) = &page {
+            shell.reopen(page);
+            shell.after_update(cx);
+        }
+        shell
+    });
     cx.simulate_resize(size(px(1280.), px(1600.)));
     (shell, cx)
 }
@@ -242,7 +287,17 @@ fn until(
     what: &str,
     check: impl Fn(&mut VisualTestContext) -> bool,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    until_within(shell, cx, Duration::from_secs(30), what, check)
+}
+
+fn until_within(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    within: Duration,
+    what: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + within;
     loop {
         step(shell, cx);
         if check(cx) {
@@ -452,4 +507,148 @@ fn a_message_sent_from_a_bot_page_stops_saying_sending_once_taken_and_shows_the_
         !present(cx, &sending)
     });
     assert_ne!(label(cx, &sending).as_deref(), Some(SENDING));
+}
+
+#[gpui_kit::test]
+fn a_page_whose_answers_never_come_on_any_connection_says_it_may_be_behind(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    greeted(&user);
+    let proxy = Proxy::default();
+    // An answer waited for longer than a connection that held lasts: each try fails slowly.
+    let (shell, cx) = window_with(&user, &proxy, Duration::from_secs(11), None, cx);
+    let page = bot_page(&shell, &proxy, cx);
+
+    proxy.unanswer_new.store(true, Ordering::SeqCst);
+    proxy.cut_pages();
+    until_within(
+        &shell,
+        cx,
+        Duration::from_secs(60),
+        "the page says it may be behind",
+        |cx| page.read_with(cx, |page, _| page.behind().is_some()),
+    );
+}
+
+#[gpui_kit::test]
+fn the_line_that_says_a_page_may_be_behind_goes_with_its_link(cx: &mut TestAppContext) {
+    let user = user();
+    greeted(&user);
+    let proxy = Proxy::default();
+    let (shell, cx) = window(&user, &proxy, cx);
+    let page = bot_page(&shell, &proxy, cx);
+    proxy.refuse.store(true, Ordering::SeqCst);
+    proxy.cut_pages();
+    until(&shell, cx, "the page says it may be behind", |cx| {
+        page.read_with(cx, |page, _| page.behind().is_some())
+    });
+
+    // Read again: the link it spoke of is gone, and so is what it said.
+    page.update(cx, |page, cx| page.read_again(cx));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.behind().map(str::to_owned)),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn a_page_that_waits_on_a_slow_answer_while_events_come_does_not_take_them_as_stopped(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let id = greeted(&user);
+    let proxy = Proxy::default();
+    let (shell, cx) = window(&user, &proxy, cx);
+    let page = bot_page(&shell, &proxy, cx);
+
+    proxy.slow_pages();
+    user.call("bot.send", json!({"bot": id, "message": "again"}))
+        .unwrap();
+    eventually("its answer", || told(&user, &id) == 2);
+    until(&shell, cx, "its answer in the window", |cx| {
+        says(&page, cx, AGAIN)
+    });
+    let waited = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < waited {
+        step(&shell, cx);
+    }
+    let log = log_of(&user);
+    assert!(!log.contains("its events stopped coming"), "{log}");
+}
+
+#[gpui_kit::test]
+fn a_page_whose_follow_panics_starts_it_again_and_shows_the_conversation(cx: &mut TestAppContext) {
+    let user = user();
+    greeted(&user);
+    let proxy = Proxy::default();
+    flottille_window::session_link::panic_next_follow_on_this_thread();
+    let (shell, cx) = window(&user, &proxy, cx);
+
+    bot_page(&shell, &proxy, cx);
+    let log = log_of(&user);
+    assert!(
+        log.contains("its follow failed: a scenario's panic"),
+        "{log}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_window_started_again_by_an_update_on_a_bot_s_page_follows_that_bot(cx: &mut TestAppContext) {
+    let user = user();
+    greeted(&user);
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Bea", "look": {"colour": "#2a9d8f"}, "mode": "full"}),
+        )
+        .unwrap();
+    let bea = made["bot"]["id"].as_str().unwrap().to_owned();
+    let proxy = Proxy::default();
+    let (shell, cx) = window_with(&user, &proxy, ANSWER, Some(format!("bot:{bea}")), cx);
+
+    until(&shell, cx, "Bea's page", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .session_page()
+                .is_some_and(|page| page.read(cx).id() == bea)
+        })
+    });
+    let page = shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap();
+    user.call("bot.send", json!({"bot": bea, "message": "again"}))
+        .unwrap();
+    until(&shell, cx, "Bea's answer in the window", |cx| {
+        says(&page, cx, AGAIN)
+    });
+}
+
+#[gpui_kit::test]
+fn an_update_no_page_takes_is_a_line_of_the_log(cx: &mut TestAppContext) {
+    let user = user();
+    let id = greeted(&user);
+    let proxy = Proxy::default();
+    let (shell, cx) = window(&user, &proxy, cx);
+    bot_page(&shell, &proxy, cx);
+
+    // A link whose page is gone, its words late.
+    let token = flottille_window::session_link::new_token();
+    shell.read_with(cx, |s, _| {
+        s.send_update(flottille_window::link::Update::Session {
+            token,
+            update: flottille_window::session_link::SessionUpdate::Behind(None),
+        })
+    });
+    for _ in 0..5 {
+        step(&shell, cx);
+    }
+    let log = log_of(&user);
+    assert!(
+        log.contains(&format!(
+            "an update no page takes was dropped: behind (link {token})"
+        )),
+        "{log} {id}"
+    );
 }
