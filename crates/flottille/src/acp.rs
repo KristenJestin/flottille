@@ -939,8 +939,8 @@ fn answer_permission(
 }
 
 /// What a session's agent says of its provider's account, not of the session: the windows of its
-/// usage limits.
-pub const PROVIDER_LIMITS: &str = "provider.limits";
+/// usage limits. A name inside the daemon: no event nor method has it.
+pub const PROVIDER_LIMITS: &str = "account_limits";
 
 /// The event of an ACP session update, without its `agent` and `replay`; `None` for an update
 /// Flottille does not keep.
