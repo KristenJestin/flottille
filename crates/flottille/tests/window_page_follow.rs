@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 use common::User;
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
+use flottille_window::model::BotStatus;
 use flottille_window::session::{BEHIND, SENDING, SessionPage};
+use flottille_window::shell::Selection;
 use flottille_window::window_log::{Level, Log};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -651,4 +653,137 @@ fn an_update_no_page_takes_is_a_line_of_the_log(cx: &mut TestAppContext) {
         )),
         "{log} {id}"
     );
+}
+
+/// `user`, with the project `app`: its settings are a modal too.
+fn user_with_project() -> User {
+    let user = user();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    user
+}
+
+/// How a modal is closed.
+#[derive(Clone, Copy)]
+enum Close {
+    Escape,
+    Button,
+}
+
+/// Opens `modal` over the page shown, then closes it `how`, as the user does.
+fn open_and_close(shell: &Entity<Shell>, modal: Selection, how: Close, cx: &mut VisualTestContext) {
+    let dialog = match &modal {
+        Selection::Settings => "settings-dialog",
+        _ => "project-settings-dialog",
+    };
+    shell.update_in(cx, |s, window, cx| s.open(modal, window, cx));
+    until(shell, cx, "the modal open", |cx| present(cx, dialog));
+    for _ in 0..20 {
+        step(shell, cx);
+    }
+    match how {
+        Close::Escape => cx.update(|window, cx| window.press("escape", cx)),
+        Close::Button => cx.update(|window, cx| window.click(format!("{dialog}-close"), cx)),
+    }
+    until(shell, cx, "the modal closed", |cx| !present(cx, dialog));
+}
+
+/// A bot's page under `modal`, opened then closed `how`: a message the user sends there gets
+/// its answer, its "Sending…" goes, and the header follows the bot (#2143).
+fn a_bot_page_follows_after(modal: Selection, how: Close, cx: &mut TestAppContext) {
+    let user = user_with_project();
+    let id = greeted(&user);
+    let proxy = Proxy::default();
+    let (shell, cx) = window(&user, &proxy, cx);
+    let page = bot_page(&shell, &proxy, cx);
+
+    open_and_close(&shell, modal, how, cx);
+    let shown = shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap();
+    assert_eq!(shown, page, "the same page, drawn again");
+
+    send(&shell, &id, "again", cx);
+    let reply = shell
+        .read_with(cx, |shell, _| shell.reply_of(&id).cloned())
+        .unwrap();
+    let key = reply.read_with(cx, |reply, _| reply.pending()[0].key);
+    until(&shell, cx, "its answer in the window", |cx| {
+        says(&page, cx, AGAIN)
+    });
+    let sending = format!("pending-{key}-sending");
+    until(&shell, cx, "no line saying it is being sent", |cx| {
+        !present(cx, &sending)
+    });
+    until(&shell, cx, "the header says the bot is idle", |cx| {
+        page.read_with(cx, |page, _| page.bot_status() == Some(&BotStatus::Idle))
+    });
+    let log = log_of(&user);
+    assert!(
+        !log.contains("an update no page takes was dropped"),
+        "{log}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_bot_page_under_settings_closed_by_escape_follows_its_bot(cx: &mut TestAppContext) {
+    a_bot_page_follows_after(Selection::Settings, Close::Escape, cx);
+}
+
+#[gpui_kit::test]
+fn a_bot_page_under_settings_closed_by_its_button_follows_its_bot(cx: &mut TestAppContext) {
+    a_bot_page_follows_after(Selection::Settings, Close::Button, cx);
+}
+
+#[gpui_kit::test]
+fn a_bot_page_under_a_project_s_settings_closed_by_escape_follows_its_bot(cx: &mut TestAppContext) {
+    a_bot_page_follows_after(Selection::ProjectSettings("app".into()), Close::Escape, cx);
+}
+
+#[gpui_kit::test]
+fn a_bot_page_under_a_project_s_settings_closed_by_its_button_follows_its_bot(
+    cx: &mut TestAppContext,
+) {
+    a_bot_page_follows_after(Selection::ProjectSettings("app".into()), Close::Button, cx);
+}
+
+#[gpui_kit::test]
+fn a_session_page_under_settings_says_a_refused_answer(cx: &mut TestAppContext) {
+    let user = user_with_project();
+    let started = user
+        .call("agent.run", json!({"project": "app", "message": "note"}))
+        .unwrap();
+    let id = started["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("its first turn", || idle(&user, &id));
+    let proxy = Proxy::default();
+    let (shell, cx) = window(&user, &proxy, cx);
+    until(&shell, cx, "the session is known", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().session(&id).is_some())
+    });
+    shell.update_in(cx, |s, window, cx| {
+        s.open(Selection::Session(id.clone()), window, cx)
+    });
+    let page = shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap();
+    until(&shell, cx, "what it noted", |cx| says(&page, cx, NOTED));
+
+    open_and_close(&shell, Selection::Settings, Close::Escape, cx);
+    // What the daemon answers to something asked of the session reaches its page.
+    shell.read_with(cx, |s, _| {
+        s.send_update(flottille_window::link::Update::Done(
+            flottille_window::actions::Outcome::Resumed {
+                session: id.clone(),
+                refused: Some("the session cannot start again now".into()),
+            },
+        ))
+    });
+    until(&shell, cx, "the refusal said on the page", |cx| {
+        page.read_with(cx, |page, _| page.resume_error().is_some())
+    });
 }

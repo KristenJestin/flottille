@@ -1788,6 +1788,11 @@ impl SessionPage {
         self.resume_error.as_deref()
     }
 
+    /// What the header of a bot's page says it does; `None` on a session's page.
+    pub fn bot_status(&self) -> Option<&crate::model::BotStatus> {
+        self.bot.as_ref().map(|head| &head.status)
+    }
+
     /// What the page says of its follow that cannot start again, when it says it (#2143).
     pub fn behind(&self) -> Option<&str> {
         self.behind.as_deref()

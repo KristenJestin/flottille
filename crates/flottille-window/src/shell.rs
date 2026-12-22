@@ -1505,6 +1505,8 @@ impl Shell {
             }
             self.copies.remove(&machine);
             let rang = self.bells.remove(&machine).is_some();
+            // What the window heard there goes with the machine (#2143).
+            self.heard_there.remove(&machine);
             if self.ended_there.remove(&machine).is_some() || rang {
                 self.ring(cx);
             }
@@ -2438,6 +2440,27 @@ impl Shell {
         }
     }
 
+    /// The session's page drawn in the main area is the one the shell holds: one it does not
+    /// would never get its updates nor its answers (#2143). A defect: a debug build stops on it,
+    /// a release takes the page back and says it in the log.
+    fn hold_shown_page(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.main.read(cx).session_page().cloned() else {
+            return;
+        };
+        if self.session_page.as_ref() == Some(&shown) {
+            return;
+        }
+        debug_assert!(
+            false,
+            "a session's page is drawn that the shell does not hold (#2143)"
+        );
+        self.log.info(format!(
+            "a page drawn and not held was taken back: {}",
+            shown.read(cx).id()
+        ));
+        self.session_page = Some(shown);
+    }
+
     /// For a scenario of the window: `update` comes as one of its links' would, taken at the next
     /// poll.
     #[cfg(feature = "test-support")]
@@ -3231,6 +3254,7 @@ impl Shell {
                     main.set_spec_page(spec);
                     main.show(page, forms, session, settings, cx)
                 });
+                self.hold_shown_page(cx);
             }
         }
     }
@@ -3442,7 +3466,11 @@ impl Shell {
             status,
         } = page
         else {
-            self.session_page = None;
+            // A modal over the page (Settings, a project's settings) leaves the page under it as
+            // it is, held here: its updates and answers are still its own (#2143).
+            if !matches!(page, Page::Settings | Page::ProjectSettings { .. }) {
+                self.session_page = None;
+            }
             return None;
         };
         // A session of another machine is known here by its row: its id there is its page's.
@@ -4741,6 +4769,14 @@ impl Shell {
                     .chain(self.kept_pages.values())
                     .find(|page| page.read(cx).takes(token))
                     .cloned();
+                // The page drawn takes its own, held or not: a page drawn is never deaf.
+                let page = page.or_else(|| {
+                    let shown = self.main.read(cx).session_page().cloned()?;
+                    shown.read(cx).takes(token).then(|| {
+                        self.hold_shown_page(cx);
+                        shown
+                    })
+                });
                 match page {
                     Some(page) => page.update(cx, |page, cx| page.apply(token, update, cx)),
                     // Late words of a link whose page is gone are expected; a page that still
@@ -7579,6 +7615,7 @@ impl Shell {
                         main.set_spec_page(spec);
                         main.show(page, forms, session, settings, cx)
                     });
+                    self.hold_shown_page(cx);
                 }
                 self.say_reading(cx);
                 self.refresh_project(cx);
@@ -8672,6 +8709,7 @@ impl Shell {
         let tab = self.settings.read(cx).tab();
         self.selected_on = Some((self.front.clone(), tab));
         self.main.update(cx, |main, cx| main.close_modal(cx));
+        self.hold_shown_page(cx);
         self.highlight(cx);
         self.say_reading(cx);
         self.refresh_project(cx);
@@ -8942,6 +8980,7 @@ impl Shell {
             main.set_spec_page(spec);
             main.show(page, forms, session, project_settings, cx)
         });
+        self.hold_shown_page(cx);
         self.say_reading(cx);
         self.refresh_project(cx);
     }
