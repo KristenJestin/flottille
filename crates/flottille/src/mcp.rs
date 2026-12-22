@@ -1384,7 +1384,8 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
     \"workspace\": \"login\"}; {\"kind\": \"led\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
     \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
-    machines, judged there, in a copy of your place. project: a project of your scope, judged in \
+    machines, judged there, in a copy of your place; in a project only another machine has, the \
+    launch goes there by itself, in that project. project: a project of your scope, judged in \
     your mode, required unless your scope has only one; one out of it is refused. new_workspace: name its branch by \
     the repository's convention; steps chooses its setup steps, as workspace create does. \
     provider and effort are yours when left out, model is your settings' session model, and \

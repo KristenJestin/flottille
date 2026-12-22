@@ -2688,9 +2688,17 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
     if root && !is_root(daemon, grant) {
         return Err(Outcome::Refused(CHILD_ROOTS.into()));
     }
+    // Only the daemon of a bot of another machine names its launch (`across::Named`).
+    if !args["launch"].is_null() && !crate::across::is_stand_in(&grant.agent) {
+        return Err(Outcome::Invalid(
+            "refused: the arguments do not fit agent_launch: unknown field `launch`; see its \
+             input schema"
+                .into(),
+        ));
+    }
     // A bot's launch on another machine names the project whose checkout is copied there, and
     // its own agent the project of its scope it reads in: a bot has no project of its own.
-    let bot = crate::bots::is_bot(daemon, &grant.agent);
+    let bot = crate::bots::acts_as_bot(daemon, &grant.agent);
     let mut checked = args.clone();
     if bot
         && (!args["machine"].is_null() || !root)
@@ -2809,6 +2817,9 @@ async fn launch_elsewhere_says(
         }
         _ => "for the user, handed over, theirs",
     };
+    // A bot of another machine is stood in for here: named by its id there, and its machine.
+    let asker =
+        crate::across::stand_in_name(&caller).unwrap_or_else(|| format!("agent {}", caller.id));
     let mut says = Vec::new();
     let place = match (args["new_workspace"].as_str(), args["workspace"].as_str()) {
         (Some(name), None) => {
@@ -2857,15 +2868,14 @@ async fn launch_elsewhere_says(
         0,
         format!(
             "{}'s session {} asks to start a session in {}: \"{title}\", {whose}, in {place}, a \
-             lead there with that project's own tools, settings and vault entries (asked by agent \
-             {})",
+             lead there with that project's own tools, settings and vault entries (asked by \
+             {asker})",
             grant.place.project,
             match &caller.title {
                 Some(title) => format!("\"{title}\""),
-                None => format!("agent {}", caller.id),
+                None => asker.clone(),
             },
             project.name,
-            caller.id
         ),
     );
     says.push(format!(
