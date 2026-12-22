@@ -129,7 +129,14 @@ pub fn run(paths: &Paths) -> Result<()> {
     }
     ensure_private_dir(&paths.runtime)?;
     ensure_private_dir(&paths.state)?;
-    let _lock = take_lock(paths)?;
+    let Some(_lock) = wait_for_lock(paths)? else {
+        // What was asked for is there: a service that starts it is no failed unit.
+        println!(
+            "A Flottille daemon is already running (pid {}): this one is not needed.",
+            crate::client::locked_by(paths)
+        );
+        return Ok(());
+    };
     // A start whose program was read from the file an update has since replaced (a client
     // started it while a restart applied the build) would serve the old version from a file
     // that is gone: it starts again from the file at its path, which is the new one (#1782).
@@ -298,9 +305,45 @@ fn start_again(paths: &Paths, binary: &std::path::Path) -> Box<dyn std::error::E
     why.into()
 }
 
+/// The daemon's lock, or `None` when the daemon that holds it serves. A held lock alone is no such
+/// daemon: one that starts or stops holds it, and so does an update while it replaces the binary
+/// (`keep_from_starting`). It is waited for, as long as a store's migration may take.
+fn wait_for_lock(paths: &Paths) -> Result<Option<File>> {
+    let wait = std::env::var("FLOTTILLE_START_WAIT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(crate::client::UPDATE_WAIT, std::time::Duration::from_millis);
+    let deadline = Instant::now() + wait;
+    let mut said = false;
+    loop {
+        if let Some(lock) = take_lock(paths)? {
+            return Ok(Some(lock));
+        }
+        if std::os::unix::net::UnixStream::connect(paths.socket()).is_ok() {
+            return Ok(None);
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "another process holds the lock {} and no daemon answered in {} s: not started",
+                paths.lock().display(),
+                wait.as_secs()
+            )
+            .into());
+        }
+        if !said {
+            said = true;
+            eprintln!(
+                "flottille daemon: waiting for the lock, held by a daemon that starts or stops, \
+                 or by an update"
+            );
+        }
+        std::thread::sleep(crate::client::POLL);
+    }
+}
+
 /// The lock is held for the daemon's whole life: the kernel lets go of it when the process ends,
-/// however it ends, so a daemon that died never blocks the next one.
-fn take_lock(paths: &Paths) -> Result<File> {
+/// however it ends, so a daemon that died never blocks the next one. `None` when one holds it.
+fn take_lock(paths: &Paths) -> Result<Option<File>> {
     let mut lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -310,18 +353,13 @@ fn take_lock(paths: &Paths) -> Result<File> {
         .open(paths.lock())?;
     match lock.try_lock() {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            let pid = std::fs::read_to_string(paths.lock()).unwrap_or_default();
-            return Err(
-                format!("a Flottille daemon is already running (pid {})", pid.trim()).into(),
-            );
-        }
+        Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(error)) => return Err(error.into()),
     }
     lock.set_permissions(std::fs::Permissions::from_mode(RUNTIME_FILE))?;
     lock.set_len(0)?;
     writeln!(lock, "{}", std::process::id())?;
-    Ok(lock)
+    Ok(Some(lock))
 }
 
 /// The daemon's lock, held so that no daemon starts while it is: `None` when one holds it already,

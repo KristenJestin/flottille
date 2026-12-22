@@ -859,7 +859,8 @@ const SERVED: [Definition; 44] = [
         description: "How your children are doing. Without agent_id, a line per child: what it \
             does now (thinking, which command runs and for how long, waiting for approval #n, \
             waiting on the provider), the time since its last sign of activity and its context \
-            use; detail full adds their last messages. With agent_id, that child in full. \
+            use; detail full adds their last messages. Then a line per session you lead, which \
+            session_read reads. With agent_id, that child in full. \
             conversation: a page of its conversation, oldest first, ending with the after of the \
             next; read the lines that matter rather than whole transcripts. {\"agent_id\": \
             \"a1b2\", \"action\": \"conversation\"}.",

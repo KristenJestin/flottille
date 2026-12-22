@@ -6830,6 +6830,8 @@ mod tests {
     fn a_command_s_card_is_read_after_what_is_said_of_its_task_elsewhere() {
         for said in [
             "It runs now in workspace x: what it changes may change under you until it ends.",
+            "It runs now in workspace x too, apart from any run of yours in workspace w: what it \
+             changes there may change under you until it ends.",
             "It ran in main until 14:02: what it changed may have changed under you.",
         ] {
             let answer = format!(
@@ -6849,6 +6851,8 @@ mod tests {
     fn a_running_command_s_card_is_read_after_what_is_said_of_its_task_elsewhere() {
         for said in [
             "It runs now in workspace x: what it changes may change under you until it ends.",
+            "It runs now in workspace x too, apart from any run of yours in workspace w: what it \
+             changes there may change under you until it ends.",
             "It ran in main until 14:02: what it changed may have changed under you.",
         ] {
             let answer = format!(

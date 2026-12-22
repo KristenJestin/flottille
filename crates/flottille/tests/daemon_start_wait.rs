@@ -133,6 +133,70 @@ fn several_clients_starting_at_once_spawn_one_daemon() {
     assert!(!log.contains("already running"), "{log}");
 }
 
+fn second_daemon(user: &common::User, wait_ms: &str) -> Child {
+    user.command(&["daemon"])
+        .env("FLOTTILLE_START_WAIT_MS", wait_ms)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// A held lock is no daemon that serves: one that stops, or an update, holds it. The daemon
+/// started meanwhile waits for it, then runs.
+#[test]
+fn a_daemon_started_while_another_stops_runs_once_the_lock_is_free() {
+    let user = common::User::new();
+    let lock = hold_lock(&user);
+    let mut daemon = second_daemon(&user, "60000");
+
+    std::thread::sleep(Duration::from_secs(1));
+    let early = daemon.try_wait().unwrap();
+    drop(lock);
+
+    assert!(early.is_none(), "it ended while nothing served: {early:?}");
+    // Not asked before it listens: a client that finds the lock free starts a daemon of its own.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !runtime(&user).join("daemon.sock").exists() {
+        assert!(Instant::now() < deadline, "it never listened");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(user.status()["pid"], daemon.id());
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let output = ended_within(daemon, Duration::from_secs(10)).expect("it did not stop");
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn a_daemon_started_while_another_starts_ends_cleanly_once_that_one_listens() {
+    let user = common::User::new();
+    let _lock = hold_lock(&user);
+    let mut daemon = second_daemon(&user, "60000");
+    std::thread::sleep(Duration::from_secs(1));
+    let early = daemon.try_wait().unwrap();
+
+    listen(&user);
+
+    assert!(early.is_none(), "it ended while nothing served: {early:?}");
+    let output = ended_within(daemon, Duration::from_secs(10)).expect("it did not end");
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("already running"), "{said}");
+}
+
+#[test]
+fn a_daemon_that_waited_too_long_for_the_lock_fails_saying_so() {
+    let user = common::User::new();
+    let _lock = hold_lock(&user);
+    let daemon = second_daemon(&user, "500");
+
+    let output = ended_within(daemon, Duration::from_secs(10)).expect("it did not give up");
+
+    assert!(!output.status.success(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("holds the lock"), "{said}");
+}
+
 /// A client that waits for a daemon that migrates its store says so once, not at every poll.
 #[test]
 fn the_wait_is_said_once() {

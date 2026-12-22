@@ -269,6 +269,13 @@ fn a_sed_command_that_edits_is_handled_as_today() {
         "{}",
         piped.text
     );
+    // A `%` is none: no shell runs, and none here would act on it.
+    let format = mcp.call("run", json!({"line": "git log -1 --format=%H%n%B"}));
+    assert!(
+        !format.error && format.text.contains("exited with code 0"),
+        "{}",
+        format.text
+    );
     // A run with a task or its own options is not a bare line.
     let timed = mcp.call("run", json!({"line": "cat other.md", "timeout": 5}));
     assert!(
