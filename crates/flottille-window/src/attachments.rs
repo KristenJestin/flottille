@@ -944,10 +944,9 @@ impl Attachments {
             .iter()
             .filter_map(|(key, ..)| self.focuses.get(key).cloned())
             .collect();
-        let field = self
-            .field
-            .as_ref()
-            .map(|field| field.read(cx).input().focus_handle(cx));
+        // The field is read when the key is pressed only: read here, each letter typed would draw
+        // the composer again.
+        let field = self.field.clone();
         let mut live = 0;
         let thumbs: Vec<AnyElement> = listed
             .into_iter()
@@ -1042,8 +1041,8 @@ impl Attachments {
                     let next = stops
                         .get(at + 1)
                         .or_else(|| at.checked_sub(1).and_then(|before| stops.get(before)))
-                        .or(field.as_ref())
                         .cloned();
+                    let field = field.clone();
                     // A click opens it large; its border fades in on the hover.
                     hoverable(
                         thumb
@@ -1062,8 +1061,12 @@ impl Attachments {
                                     {
                                         cx.stop_propagation();
                                         detach(this, at, window, cx);
-                                        if let Some(next) = &next {
-                                            window.focus(next, cx);
+                                        let next = next.clone().or_else(|| {
+                                            let field = field.as_ref()?.read(cx);
+                                            Some(field.input().focus_handle(cx))
+                                        });
+                                        if let Some(next) = next {
+                                            window.focus(&next, cx);
                                         }
                                     }
                                 },

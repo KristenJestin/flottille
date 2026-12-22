@@ -280,3 +280,22 @@ fn the_keys_reach_open_and_remove_every_attachment(cx: &mut TestAppContext) {
         "Enter opens it large"
     );
 }
+
+#[gpui_kit::test]
+fn the_last_attachment_removed_by_the_keys_gives_the_focus_back_to_the_field(
+    cx: &mut TestAppContext,
+) {
+    let (user, lead) = user();
+    let (reply, cx) = composer(&user, &lead, cx);
+    attach(&reply, 2, cx);
+    settle(cx);
+    cx.update(|window, cx| window.click("reply-field", cx));
+    for key in ["shift-tab", "delete", "delete"] {
+        cx.update(|window, cx| window.press(key, cx));
+        settle(cx);
+    }
+    assert_eq!(attached(&reply, cx), 0);
+    cx.simulate_input("typed at once");
+    let text = reply.read_with(cx, |reply, cx| reply.field().read(cx).value().to_string());
+    assert!(text.contains("typed at once"), "{text:?}");
+}
