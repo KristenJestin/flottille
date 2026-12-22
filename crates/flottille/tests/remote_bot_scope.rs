@@ -147,6 +147,59 @@ fn a_session_of_another_machine_out_of_the_bots_scope_is_refused_before_anything
 }
 
 #[test]
+fn a_bot_s_message_to_a_session_the_user_opened_on_another_machine_says_once_who_it_is() {
+    let (_hub, pc, server, _night, docs) = machines();
+    let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
+
+    let first = mcp.call(
+        "session_send",
+        json!({"session": docs, "text": "Merge it once green."}),
+    );
+    let first = passed(&first).to_owned();
+    prompted(&server, "Merge it once green.");
+    let second = mcp.call(
+        "session_send",
+        json!({"session": docs, "text": "And tag it."}),
+    );
+    passed(&second);
+    prompted(&server, "And tag it.");
+
+    // As on one machine: by its name alone, told once who it is and how an answer reaches it.
+    assert!(
+        first.contains("read its answer with session_read"),
+        "{first}"
+    );
+    let written: Vec<String> = flottille_core::store::Store::open_read_only(
+        &server.user.path("state/flottille/flottille.db"),
+    )
+    .unwrap()
+    .last_deliveries_of(&docs, "session", 8)
+    .unwrap()
+    .into_iter()
+    .rev()
+    .map(|delivery| delivery.body)
+    .collect();
+    assert_eq!(written.len(), 2, "{written:?}");
+    assert!(
+        written[0].starts_with("Ada wrote to this session:"),
+        "{written:?}"
+    );
+    assert!(!written[0].contains(&ada), "{written:?}");
+    assert!(
+        written[0].contains("Ada is the user's bot: it manages work for them."),
+        "{written:?}"
+    );
+    assert!(
+        written[1].starts_with("Ada wrote to this session:"),
+        "{written:?}"
+    );
+    assert!(
+        !written[1].contains("is the user's bot"),
+        "told once: {written:?}"
+    );
+}
+
+#[test]
 fn a_bot_reaches_a_session_of_its_scope_on_another_machine_with_no_leave() {
     let (_hub, pc, server, night, docs) = machines();
     let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));

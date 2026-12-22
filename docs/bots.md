@@ -196,10 +196,19 @@ launch names a model or a provider.
 - **It is never given About you** (the user's name, how to refer to them, what every agent should
   know): the bot keeps it, being the one that talks to the user. The rules (How to work, the
   project's own rules and files) reach it as any session.
-- **The bot is named in it**: its first message, `"Ada" (agent 3d6a4748503a) started this session
-  for the user with this message:`, where its questions go (`this session is led by the bot Ada`),
-  and each of the bot's messages (`"Ada" (agent 3d6a4748503a) wrote to this session:`), which the
-  window shows `from Ada`. A bot of another machine is named as that machine lists it.
+- **The bot is named in it by its name alone**, as one names a colleague, never by an agent id:
+  its first message, `Ada started this session for the user with this message:`, where its
+  questions go (`this session is led by the bot Ada`), and each of the bot's messages (`Ada wrote
+  to this session:`), which the window shows `from Ada`. A session that does not work for the bot
+  (the user opened it, or another bot leads it) is told once, under the bot's first message to
+  it, who the bot is and how an answer reaches it: `Ada is the user's bot: it manages work for
+  them. It is not written to (session_send does not reach a bot) and this session does not wake
+  it: answer here, in your turn, where the user sees it and Ada reads it with session_read. What
+  only the user can decide still goes to the user.` (#2113). Told once: a session whose earlier
+  message from that name ends with that line, whole, is not told again ("Bot" and "Release Bot"
+  are each told; a bot renamed is told under its new name). The window, the phone, `session_read` and the judge
+  show the bot's words without it. A `session_send` to a bot's name is refused as a bot's, never
+  as "no session". A bot of another machine is named as that machine lists it, in the same words.
 - **Two bots on one session**: no lock. Each writes when it wants with `session_send`, the messages
   queue as any message does, each delivered under the line naming its sender, and `session_read`
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
@@ -244,8 +253,19 @@ ephemeral: work carried to its end, blocked a few days at most. What is meant to
 task, but a note, a memory or a routine.
 
 - **Kept in the store with the bot** (`bot_tasks`): its title, its state (`to do`, `in progress`,
-  `waiting for you`, `done`, `dropped`), the sessions attached, its pull request, its ticket, its
+  `waiting for you`, `done`, `dropped`), the sessions attached, its pull requests, its tickets, its
   proof (a link), its reason when dropped, its times. Removing the bot removes them.
+- **Few tasks, one per subject the user would name** (#2126): a task holds one or more tickets and
+  pull requests (`bot_task` `pull` and `ticket` add one, `remove` takes one off), and its watches.
+  **A ticket or a pull request is in one open task at most**: adding it to a second is refused,
+  naming the task that has it (`refused: ABC-12 is in "Admin dashboards": add to it`). The bot's
+  instructions say it: reuse the task of a subject before creating one.
+- **A bot's watch belongs to a task**: its `forge` or `tickets` `subscribe` names `task`, one of its
+  open tasks; without one it is refused (`refused: a watch of yours belongs to a task: name it, or
+  create one`), checked on the bot's machine before anything is read. A recurring watch with no
+  work behind it is a routine. **A task that ends** (done or dropped) **ends its watches**; the
+  task lists them (`watches`, `bot.tasks`), and its card shows its tickets, pull requests and
+  watches.
 - **The tool** `bot_task {action: add | update | attach | reopen, …}` (`docs/tools.md`, "The
   tree's tools"), answered at once: `done` is refused without its `proof`, `dropped` without its
   `reason`, another bot's task always. A task done or dropped changes only with `reopen`, which
@@ -400,8 +420,8 @@ those that name a project (only what holds for the user anywhere may go to the g
 of its notes is filed into a project's memory, and the memory writer judges a duplicate against its
 own memory alone. Its Memory page says what is pending: its notes waiting to be filed, why when a
 batch failed, and File now, which files every note waiting. It recalls from the projects of its
-scope, the global memory and its own; its notes count 20 a day; its digest is built when it is made
-and again at each new session, and holds durable facts only: the user's preferences, its own memory
+scope, the global memory and its own; its notes are not counted (#2123); its digest is
+built when it is made and again at each new session, and holds durable facts only: the user's preferences, its own memory
 whole, the decisions, lessons, conventions and answers of the projects of its scope, the global
 memory's, never the records of events (`docs/memory.md`, "A bot's memory"). Its page shows it folded
 and closed, under "What it remembers". Its notebook is not memory. Removing the bot removes its own
@@ -739,8 +759,10 @@ what waits for it waits there; it comes back by itself with its machine.
   page (its mark: a spinner while it works, a check once it ended, a dot while it waits for the
   user, a cross when it failed; its title, then `{project} · {model}`; on the right its pull
   request as a link that opens it in the default browser, else its ticket, and the pill
-  `COMPLETED`, `FAILED` or `NEEDS YOU`, else its state in words), its pull request as a link, its
-  proof or its reason; it updates in place; until the task is read, its state and its count are skeletons. A task's line unfolds
+  `COMPLETED`, `FAILED` or `NEEDS YOU`, else its state in words), a row for each of its tickets
+  (`Ticket ABC-12`), its pull requests (`Pull request #7`, a link when its page is known) and its
+  watches (`Watching ticket #5: commented`), each unfolding as it comes and folding away as it
+  leaves, its proof or its reason; it updates in place; until the task is read, its state and its count are skeletons. A task's line unfolds
   and fades in, its title and its state cross-fade, its sessions fold and unfold
   under it, a task that has not moved says `stuck for 6 days` under its title in the quiet ink
   (the words unfold, cross-fade as the count changes and fold away when it moves), a task done or dropped folds away; the list comes with its first task and leaves with

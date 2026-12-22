@@ -649,7 +649,8 @@ pub struct WriterState {
 
 impl Store {
     /// Keeps a note, in one transaction with its event (`memory.noted`), unless one of `keys`
-    /// (its agent, its session; a bot's day) took `cap` already: `None` then, and nothing kept.
+    /// (its agent, its session; none for a note that is not counted) took `cap` already: `None`
+    /// then, and nothing kept.
     pub fn add_memory_note(
         &mut self,
         note: &Note,
@@ -1323,7 +1324,7 @@ mod tests {
         let (_dir, mut store) = store();
         for (agent, session) in [("bot", "bot"), ("root", "root"), ("bot", "bot")] {
             let note = note_of(agent, session);
-            let keys = crate::memory::note_keys(&note, None);
+            let keys = crate::memory::note_keys(&note);
             store.add_memory_note(&note, 20, &keys).unwrap().unwrap();
         }
         store.batch_open_memory_notes(7).unwrap();
@@ -1345,7 +1346,7 @@ mod tests {
                 .add_memory_note(
                     &note_of(agent, session),
                     20,
-                    &crate::memory::note_keys(&note_of(agent, session), None),
+                    &crate::memory::note_keys(&note_of(agent, session)),
                 )
                 .unwrap()
                 .is_some()
