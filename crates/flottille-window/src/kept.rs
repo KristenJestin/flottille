@@ -274,6 +274,9 @@ pub struct Folds {
     /// Each bot's rail, by the bot's id: whether it is open (#2124). Read from keys of their own
     /// (`rail:<bot>`), which a window writes one at a time, never with the sidebar's.
     pub rails: HashMap<String, bool>,
+    /// Whether each section of each bot's rail is unfolded, by the bot's id and the section's name
+    /// (#2251). Read from keys of their own too (`rail-section:<bot>:<section>`).
+    pub sections: HashMap<(String, String), bool>,
 }
 
 /// The key of the window's state that keeps the rail of the bot `bot` (#2124): one per bot, so
@@ -285,6 +288,20 @@ pub fn rail_key(bot: &str) -> String {
 /// The bot whose rail `key` keeps, when it is such a key.
 pub fn rail_bot(key: &str) -> Option<&str> {
     key.strip_prefix("rail:").filter(|bot| !bot.is_empty())
+}
+
+/// The key of the window's state that keeps whether the section `section` of the rail of the bot
+/// `bot` is unfolded (#2251): one per bot and section, so that two windows never erase each
+/// other's.
+pub fn section_key(bot: &str, section: &str) -> String {
+    format!("rail-section:{bot}:{section}")
+}
+
+/// The bot and the section `key` keeps, when it is such a key.
+pub fn section_of(key: &str) -> Option<(&str, &str)> {
+    key.strip_prefix("rail-section:")?
+        .rsplit_once(':')
+        .filter(|(bot, section)| !bot.is_empty() && !section.is_empty())
 }
 
 /// What the state keeps a project of a machine's section under.
@@ -316,6 +333,15 @@ impl Folds {
                 .into_iter()
                 .flatten()
                 .filter_map(|(key, open)| Some((rail_bot(key)?.to_owned(), open.as_bool()?)))
+                .collect(),
+            sections: state
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, open)| {
+                    let (bot, section) = section_of(key)?;
+                    Some(((bot.to_owned(), section.to_owned()), open.as_bool()?))
+                })
                 .collect(),
             starts: state["sidebar"]["starts"]
                 .as_object()
@@ -366,5 +392,20 @@ mod tests {
         assert!(folds.to_json().get("rails").is_none());
         assert_eq!(rail_key("bot-1"), "rail:bot-1");
         assert_eq!(rail_bot("rail:bot-1"), Some("bot-1"));
+    }
+
+    #[test]
+    fn each_section_of_a_bot_s_rail_is_kept_under_a_key_of_its_own() {
+        let key = section_key("bot-1", "tasks");
+        let folds = Folds::of(&json!({"rail:bot-1": true, key.clone(): false}));
+        assert_eq!(folds.rails, HashMap::from([("bot-1".to_owned(), true)]));
+        assert_eq!(
+            folds.sections,
+            HashMap::from([(("bot-1".to_owned(), "tasks".to_owned()), false)])
+        );
+        // Neither key is read as the other: an older window ignores this one.
+        assert_eq!(rail_bot(&key), None);
+        assert_eq!(section_of("rail:bot-1"), None);
+        assert!(folds.to_json().get("sections").is_none());
     }
 }

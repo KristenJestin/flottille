@@ -351,15 +351,7 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
     user.call("test.advance", json!({"ms": 3 * 24 * 60 * 60 * 1000}))
         .unwrap();
     let (shell, cx) = window(&user, cx);
-    // Its rail's Tasks unfolded (#2124).
-    until(&shell, cx, "its rail's Tasks", |cx| {
-        cx.update(|window, _| {
-            window
-                .try_find(flottille_window::bot_tasks::TASKS_HEADING)
-                .is_some()
-        })
-    });
-    cx.update(|window, cx| window.click(flottille_window::bot_tasks::TASKS_HEADING, cx));
+    // Its rail's sections are unfolded (#2251).
     until(&shell, cx, "its tasks, the card and how long", |cx| {
         cx.update(|window, _| {
             window
