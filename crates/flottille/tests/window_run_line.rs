@@ -162,6 +162,28 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<Elemen
     settle(shell, cx);
 }
 
+/// Clicks the Run of the shell block `at`, and waits for what its machine says it would run.
+fn ask(shell: &Entity<Shell>, cx: &mut VisualTestContext, at: usize) {
+    let run = buttons(cx, "run-code")[at].clone();
+    click(shell, cx, run);
+    until(shell, cx, "what it would run", |cx| {
+        drawn(cx, "run-line-place")
+    });
+    settle(shell, cx);
+}
+
+/// The dialog on `line`, as a click on a block holding it would open it.
+fn ask_line(shell: &Entity<Shell>, cx: &mut VisualTestContext, line: &str) {
+    let page = page(shell, cx);
+    page.update_in(cx, |page, window, cx| {
+        page.ask_run_line(line.into(), window, cx)
+    });
+    until(shell, cx, "what it would run", |cx| {
+        drawn(cx, "run-line-place")
+    });
+    settle(shell, cx);
+}
+
 fn page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     shell
         .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
@@ -212,14 +234,21 @@ fn run_opens_the_dialog_with_the_command_and_where_it_runs(cx: &mut TestAppConte
     let user = user();
     let agent = session(&user);
     let (shell, cx) = open(&user, &agent, cx);
-    assert!(!drawn(cx, "run-line-command"));
+    assert!(!drawn(cx, "run-line-place"));
 
-    let run = buttons(cx, "run-code")[0].clone();
-    click(&shell, cx, run);
+    ask(&shell, cx, 0);
 
-    assert_eq!(label(cx, "run-line-command").as_deref(), Some(LINE));
-    let place = label(cx, "run-line-sentence").unwrap();
-    assert!(place.contains("the workspace w of app"), "{place}");
+    // The program and each argument apart, as they are given.
+    for (at, word) in ["echo", "opened", "proto.html"].into_iter().enumerate() {
+        let shown = label(cx, format!("run-line-word-{at}"));
+        assert_eq!(shown.as_deref(), Some(word));
+    }
+    assert!(!drawn(cx, "run-line-word-3"));
+    let place = label(cx, "run-line-place").unwrap();
+    assert!(place.starts_with("On "), "the machine is named: {place}");
+    assert!(place.contains("the workspace w of app (/"), "{place}");
+    assert!(place.contains("The agent sees its output"), "{place}");
+    assert!(!drawn(cx, "run-line-more"), "it is all in sight");
     assert!(runs(&user).is_empty(), "nothing runs before the answer");
 }
 
@@ -228,8 +257,7 @@ fn confirming_starts_a_run_of_the_agent_listed_as_the_user_s(cx: &mut TestAppCon
     let user = user();
     let agent = session(&user);
     let (shell, cx) = open(&user, &agent, cx);
-    let run = buttons(cx, "run-code")[0].clone();
-    click(&shell, cx, run);
+    ask(&shell, cx, 0);
 
     // Run has the focus: Enter is the answer, once the key is released.
     cx.simulate_keystrokes("enter");
@@ -256,7 +284,7 @@ fn confirming_starts_a_run_of_the_agent_listed_as_the_user_s(cx: &mut TestAppCon
         })
     });
     settle(&shell, cx);
-    assert!(!drawn(cx, "run-line-command"), "the dialog closed");
+    assert!(!drawn(cx, "run-line-place"), "the dialog closed");
 }
 
 #[gpui_kit::test]
@@ -264,16 +292,14 @@ fn escape_and_cancel_run_nothing(cx: &mut TestAppContext) {
     let user = user();
     let agent = session(&user);
     let (shell, cx) = open(&user, &agent, cx);
-    let run = buttons(cx, "run-code")[0].clone();
-
-    click(&shell, cx, run.clone());
+    ask(&shell, cx, 0);
     cx.simulate_keystrokes("escape");
     settle(&shell, cx);
-    assert!(!drawn(cx, "run-line-command"), "Escape closed it");
+    assert!(!drawn(cx, "run-line-place"), "Escape closed it");
 
-    click(&shell, cx, run);
+    ask(&shell, cx, 0);
     click(&shell, cx, "run-line-cancel");
-    assert!(!drawn(cx, "run-line-command"), "Cancel closed it");
+    assert!(!drawn(cx, "run-line-place"), "Cancel closed it");
     assert!(runs(&user).is_empty(), "nothing ran");
 }
 
@@ -283,17 +309,16 @@ fn a_command_that_needs_a_shell_says_why_and_does_not_run(cx: &mut TestAppContex
     let agent = session(&user);
     let (shell, cx) = open(&user, &agent, cx);
 
-    let run = buttons(cx, "run-code")[1].clone();
-    click(&shell, cx, run);
+    ask(&shell, cx, 1);
 
-    assert_eq!(label(cx, "run-line-command").as_deref(), Some("ls | wc -l"));
+    assert_eq!(label(cx, "run-line-text").as_deref(), Some("ls | wc -l"));
     let why = label(cx, "run-line-refused").unwrap();
     assert!(why.contains("without a shell"), "{why}");
     click(&shell, cx, "run-line-action");
-    assert!(drawn(cx, "run-line-command"), "its button does nothing");
+    assert!(drawn(cx, "run-line-text"), "its button does nothing");
     cx.simulate_keystrokes("escape");
     settle(&shell, cx);
-    assert!(!drawn(cx, "run-line-command"));
+    assert!(!drawn(cx, "run-line-text"));
     assert!(runs(&user).is_empty());
 }
 
@@ -324,10 +349,9 @@ fn a_command_of_a_bot_s_message_runs_in_the_home_and_opens_its_drawer(cx: &mut T
     });
     settle(&shell, cx);
 
-    let run = buttons(cx, "run-code")[0].clone();
-    click(&shell, cx, run);
-    let place = label(cx, "run-line-sentence").unwrap();
-    assert!(place.contains("your home folder"), "{place}");
+    ask(&shell, cx, 0);
+    let place = label(cx, "run-line-place").unwrap();
+    assert!(place.contains("your home folder (~)"), "{place}");
     click(&shell, cx, "run-line-action");
 
     let page = page(&shell, cx);
@@ -343,4 +367,58 @@ fn a_command_of_a_bot_s_message_runs_in_the_home_and_opens_its_drawer(cx: &mut T
         listed[0]["folder"],
         user.path("home").canonicalize().unwrap().to_str().unwrap()
     );
+}
+
+#[gpui_kit::test]
+fn the_dialog_shows_the_home_expanded_and_no_comment(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let (shell, cx) = open(&user, &agent, cx);
+
+    ask_line(&shell, cx, "ls ~/Projects/demo/proto.html # not src");
+
+    let whole = format!("{}/Projects/demo/proto.html", user.path("home").display());
+    assert_eq!(
+        label(cx, "run-line-word-1").as_deref(),
+        Some(whole.as_str())
+    );
+    assert!(!drawn(cx, "run-line-word-2"), "the comment is not run");
+    assert!(!drawn(cx, "run-line-refused"));
+}
+
+#[gpui_kit::test]
+fn a_character_that_does_not_show_and_a_masked_secret_are_said_in_the_dialog(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let agent = session(&user);
+    let (shell, cx) = open(&user, &agent, cx);
+    for (line, said) in [
+        ("echo a\u{202e}b", "does not show"),
+        ("echo [masked]", "a secret"),
+        ("sh -c 'ls | wc'", "gives a shell a command"),
+        ("flottille status", "Flottille's own"),
+    ] {
+        ask_line(&shell, cx, line);
+        let why = label(cx, "run-line-refused").unwrap_or_default();
+        assert!(why.contains(said), "{line:?}: {why}");
+        click(&shell, cx, "run-line-action");
+        assert!(drawn(cx, "run-line-refused"), "its button does nothing");
+        cx.simulate_keystrokes("escape");
+        settle(&shell, cx);
+    }
+    assert!(runs(&user).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_command_higher_than_the_dialog_says_there_is_more_below(cx: &mut TestAppContext) {
+    let user = user();
+    let agent = session(&user);
+    let (shell, cx) = open(&user, &agent, cx);
+    let line = format!("echo {}", vec!["argument"; 40].join(" "));
+
+    ask_line(&shell, cx, &line);
+
+    let more = label(cx, "run-line-more").unwrap_or_default();
+    assert!(more.contains("goes on below"), "{more}");
 }

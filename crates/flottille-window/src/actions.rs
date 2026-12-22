@@ -836,6 +836,14 @@ pub enum Command {
         run: String,
         act: RunAct,
     },
+    /// Reads what a command of the conversation of `agent` would run (`run.check`), for the
+    /// dialog's question `ask`.
+    CheckLine {
+        session: String,
+        agent: String,
+        line: String,
+        ask: u64,
+    },
     /// Runs a command of the conversation of `agent` for the user (`run.start`, #2140).
     RunLine {
         session: String,
@@ -1794,6 +1802,12 @@ pub enum Outcome {
     RunAnswered {
         session: String,
         answer: RunAnswer,
+    },
+    /// What a command of the conversation would run, or why its machine did not say.
+    LineChecked {
+        session: String,
+        ask: u64,
+        read: Result<crate::run_line::LineRead, String>,
     },
     /// A command of the conversation was started, as the run given, or not, with why.
     LineStarted {
@@ -4858,6 +4872,18 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             answer: ask_run(connect, act, &run, bounds.quick),
         },
+        Command::CheckLine {
+            session,
+            agent,
+            line,
+            ask,
+        } => {
+            let params = json!({"agent": agent, "line": line});
+            let read = ask_alone(connect, "run.check", params, bounds.quick)
+                .and_then(|answer| answer)
+                .map(|answer| crate::run_line::LineRead::of(&answer));
+            Outcome::LineChecked { session, ask, read }
+        }
         Command::RunLine {
             session,
             agent,

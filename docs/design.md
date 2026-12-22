@@ -2263,9 +2263,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   back through an approval is the same line with "allowed by you", never the daemon's raw text;
 - **Run on a shell block** (#2140): a fenced block of an agent's message whose language is a shell
   (`sh`, `bash`, `zsh`, `fish`, `ksh`, `shell`) has **Run** beside Copy, held until the reply ended
-  (a command still arriving may be cut). It opens the confirmation dialog: the command whole, in
-  monospace, scrolling, and where it runs, **Run** focused, Escape cancelling. A command with shell
-  syntax says why it cannot run there, its Run disabled. Confirmed, it is a run of the agent of the
+  (a command still arriving may be cut). It opens the confirmation dialog, which shows what will
+  run and not only the text: the program and each argument on a row of its own, as the machine it
+  runs on read them (`run.check`, a skeleton meanwhile), a leading `~/` expanded and a comment left
+  out; the machine and the folder, always; that the agent sees its output; and, when the command is
+  higher than the dialog, that it goes on below. **Run** is focused, Escape cancels. What cannot run
+  says why there, its Run disabled. Confirmed, it is a run of the agent of the
   conversation shown, on its machine, started by the user (`docs/tools.md`, "Tasks and runs"): its
   row unfolds in the Runs, or its drawer opens where the Runs are not in sight (a bot's page, a
   narrower window), and its end is a toast. The phone has Copy only: the command would show and act

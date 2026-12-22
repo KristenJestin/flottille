@@ -1,13 +1,16 @@
 //! **Run** on a shell block of an agent's message (#2140, `docs/design.md` §10): the dialog that
-//! asks before the command runs, with the command whole and where it runs, and what tells which
-//! blocks have the button. The command runs through the daemon's `run.start`, as a run of the
+//! asks before the command runs, with the program, each argument and where it runs, as the machine
+//! it runs on reads them (`run.check`), and what tells which blocks have the button. The command runs through the daemon's `run.start`, as a run of the
 //! conversation's agent.
 
-use gpui_design_system::{Button, Palette, Type as _, palette, space};
-use gpui_kit::{
-    AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, div, px,
+use gpui_design_system::{
+    Button, Palette, ScrollArea, Skeleton, Type as _, awaiting, palette, presence, space,
 };
+use gpui_kit::{
+    AnyElement, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    ScrollHandle, SharedString, Styled, TestSupportExt as _, div, px,
+};
+use serde_json::Value;
 
 use crate::actions::{Actions, Command};
 use crate::session::SessionPage;
@@ -35,47 +38,126 @@ pub fn has_shell_block(text: &str) -> bool {
     })
 }
 
-/// The command the dialog asks about; kept once it closed, drawn while the dialog fades.
-pub(crate) struct RunLine {
-    line: SharedString,
-    /// Where it runs, in a sentence.
-    place: SharedString,
-    /// Why it cannot run.
-    refused: Option<SharedString>,
-    pub(crate) open: bool,
-    /// The conversation it was clicked in: its agent, and the actions that reach its machine. Kept
-    /// from the click: the page may show another one before the user answers.
-    agent: String,
-    asks: Actions,
-    /// Run's focus: Enter runs, Escape reaches the dialog around it.
-    focus: FocusHandle,
+/// What a command would run, as the machine it runs on reads it (`run.check`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LineRead {
+    /// The program, then each argument as it is given; empty for one that is not read.
+    pub words: Vec<String>,
+    /// Its folder, from the home (`~/…`).
+    pub folder: String,
+    pub project: Option<String>,
+    pub workspace: Option<String>,
+    /// The machine's own name, when the user has several.
+    pub machine: Option<String>,
+    /// Why it does not run.
+    pub refused: Option<String>,
 }
 
-impl RunLine {
-    pub(crate) fn new(
-        line: String,
-        place: String,
-        refused: Option<String>,
-        (asks, agent): (Actions, String),
-        focus: FocusHandle,
-    ) -> Self {
-        Self {
-            line: line.into(),
-            place: place.into(),
-            refused: refused.map(Into::into),
-            open: true,
-            agent,
-            asks,
-            focus,
+impl LineRead {
+    pub fn of(value: &Value) -> LineRead {
+        let text = |key: &str| value[key].as_str().map(str::to_owned);
+        LineRead {
+            words: value["words"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|word| word.as_str().map(str::to_owned))
+                .collect(),
+            folder: text("folder").unwrap_or_default(),
+            project: text("project"),
+            workspace: text("workspace"),
+            machine: text("machine"),
+            refused: text("refused"),
         }
     }
 
-    /// Closes the dialog and runs the command, of the page of `session`; nothing once closed or
-    /// refused.
+    /// Where it runs, in a sentence; `machine` is what the page calls the machine asked.
+    fn place(&self, machine: Option<&str>) -> String {
+        let machine = (machine.or(self.machine.as_deref())).unwrap_or("this machine");
+        let folder = &self.folder;
+        let place = match (&self.project, &self.workspace) {
+            (None, _) => format!("in your home folder ({folder})"),
+            (Some(project), Some(workspace)) => {
+                format!("in the workspace {workspace} of {project} ({folder})")
+            }
+            (Some(project), None) => format!("in the folder of {project} ({folder})"),
+        };
+        format!("On {machine}, {place}. It runs as you. The agent sees its output.")
+    }
+}
+
+/// The command the dialog asks about; kept once it closed, drawn while the dialog fades.
+pub(crate) struct RunLine {
+    line: SharedString,
+    /// What its machine answered: nothing yet, what it would run, or why no answer came.
+    read: Option<LineRead>,
+    /// Which question the answer is waited for: one of a dialog closed since is not this one's.
+    ask: u64,
+    pub(crate) open: bool,
+    /// The conversation it was clicked in: its agent, its machine and the actions that reach it.
+    /// Kept from the click: the page may show another one before the user answers.
+    agent: String,
+    machine: Option<String>,
+    asks: Actions,
+    /// Run's focus: Enter runs, Escape reaches the dialog around it.
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+impl RunLine {
+    /// The dialog on `line`, which asks its machine at once what it would run.
+    pub(crate) fn ask(
+        (line, ask): (String, u64),
+        session: String,
+        (asks, agent, machine): (Actions, String, Option<String>),
+        focus: FocusHandle,
+    ) -> Self {
+        asks.send(Command::CheckLine {
+            session,
+            agent: agent.clone(),
+            line: line.clone(),
+            ask,
+        });
+        Self {
+            line: line.into(),
+            read: None,
+            ask,
+            open: true,
+            agent,
+            machine,
+            asks,
+            focus,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// The answer to the question `ask`: whether it was this dialog's.
+    pub(crate) fn answered(&mut self, ask: u64, read: Result<LineRead, String>) -> bool {
+        if ask != self.ask {
+            return false;
+        }
+        self.read = Some(read.unwrap_or_else(|why| LineRead {
+            refused: Some(why),
+            ..LineRead::default()
+        }));
+        true
+    }
+
+    fn runs(&self) -> bool {
+        self.open
+            && self
+                .read
+                .as_ref()
+                .is_some_and(|read| read.refused.is_none() && !read.words.is_empty())
+    }
+
+    /// Closes the dialog and runs the command, of the page of `session`; nothing once closed,
+    /// refused, or before what it runs is shown.
     pub(crate) fn run(&mut self, session: String) {
-        if !std::mem::take(&mut self.open) || self.refused.is_some() {
+        if !self.runs() {
             return;
         }
+        self.open = false;
         self.asks.send(Command::RunLine {
             session,
             agent: self.agent.clone(),
@@ -83,15 +165,15 @@ impl RunLine {
         });
     }
 
-    /// Why a command cannot run, known before it is asked: it has shell syntax. The daemon has the
-    /// last word.
-    pub(crate) fn refusal(line: &str) -> Option<String> {
-        flottille_core::command::split_line_of_user(line.trim()).err()
+    /// Whether lines of the command are below what the dialog shows of it.
+    fn more_below(&self) -> bool {
+        self.scroll.max_offset().y + self.scroll.offset().y > px(1.)
     }
 }
 
 /// The confirmation: the kit's modal, its one action Run, which has the focus. Drawn on every
-/// frame: it fades and rises as it opens, and the other way as it closes.
+/// frame: it fades and rises as it opens, and the other way as it closes. It shows what will run,
+/// the program and each argument apart, never only the text of the message.
 pub(crate) fn dialog(asked: Option<&RunLine>, cx: &mut Context<SessionPage>) -> AnyElement {
     let p = palette(cx);
     let open = asked.is_some_and(|asked| asked.open);
@@ -104,44 +186,144 @@ pub(crate) fn dialog(asked: Option<&RunLine>, cx: &mut Context<SessionPage>) -> 
         return modal.into_any_element();
     };
     let action = Button::primary("run-line-action", "Run")
-        .disabled(asked.refused.is_some())
+        .disabled(!asked.runs())
         .track_focus(&asked.focus)
         .on_click(cx.listener(|page, _, _, cx| page.confirm_run_line(cx)));
-    let modal = modal
-        .sentence(asked.place.clone())
-        .child(command(&asked.line, p))
-        .children(asked.refused.clone().map(|why| {
+    let skeleton = div()
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .child(Skeleton::new("run-line-reading").h(px(14.)))
+        .child(Skeleton::new("run-line-reading-2").w(px(240.)).h(px(14.)));
+    let read = asked.read.clone().unwrap_or_default();
+    let content = div()
+        .flex()
+        .flex_col()
+        .children((!read.folder.is_empty()).then(|| {
+            let place = SharedString::from(read.place(asked.machine.as_deref()));
+            div()
+                .id("run-line-place")
+                .aria_label(place.clone())
+                .pb(space::MD)
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .text_color(p.mute)
+                .child(place)
+                .test_support()
+        }))
+        .child(
+            ScrollArea::new("run-line-words", &asked.scroll, px(240.)).children(
+                match read.words.is_empty() {
+                    // Not read: the text of the message, which does not run.
+                    true => vec![
+                        div()
+                            .flex()
+                            .flex_none()
+                            .child(value("run-line-text".into(), &asked.line, &p))
+                            .into_any_element(),
+                    ],
+                    false => (read.words.iter().enumerate())
+                        .map(|(at, word)| word_row(at, word, &p))
+                        .collect(),
+                },
+            ),
+        )
+        .child(
+            presence(
+                "run-line-more-block",
+                asked.more_below(),
+                div()
+                    .id("run-line-more")
+                    .text_size(px(12.))
+                    .text_color(p.wait)
+                    .aria_label(MORE)
+                    .child(MORE)
+                    .test_support(),
+            )
+            .space(space::SM),
+        )
+        .children(read.refused.map(|why| {
+            let why = SharedString::from(why);
             div()
                 .id("run-line-refused")
                 .aria_label(why.clone())
+                .pt(space::MD)
                 .text_size(px(13.))
                 .line_height(px(20.))
                 .text_color(p.fail)
                 .child(why)
                 .test_support()
-        }))
-        .action(action);
-    // With nothing to run, the dialog itself takes the focus: a disabled button has none.
-    match asked.refused.is_some() {
-        true => modal.takes_focus().into_any_element(),
-        false => modal.into_any_element(),
-    }
+        }));
+    modal
+        .child(awaiting(
+            "run-line-read",
+            asked.read.is_none(),
+            skeleton,
+            content,
+        ))
+        .action(action)
+        .into_any_element()
 }
 
-/// The command whole, in monospace, wrapped, scrolling once it is long.
-fn command(line: &SharedString, p: Palette) -> impl IntoElement {
+/// What the dialog says while a part of the command is under what it shows.
+const MORE: &str = "The command goes on below: scroll to read it all.";
+
+/// The program (`at` 0) or an argument, on a row of its own.
+fn word_row(at: usize, word: &str, p: &Palette) -> AnyElement {
+    let label = match at {
+        0 => "Program".to_owned(),
+        at => format!("Argument {at}"),
+    };
     div()
-        .id("run-line-command")
-        .aria_label(line.clone())
-        .max_h(px(240.))
-        .overflow_y_scroll()
-        .p(space::MD)
-        .rounded(px(8.))
-        .bg(p.card2)
-        .mono(12.)
-        .text_color(p.text)
-        .child(line.clone())
-        .test_support()
+        .flex()
+        .flex_none()
+        .items_start()
+        .gap(space::SM)
+        .pb(space::XS)
+        .child(
+            div()
+                .flex_none()
+                .w(px(84.))
+                .pt(space::XS)
+                .text_size(px(12.))
+                .text_color(p.faint)
+                .child(SharedString::from(label)),
+        )
+        .child(value(
+            ElementId::Name(format!("run-line-word-{at}").into()),
+            &SharedString::from(word.to_owned()),
+            p,
+        ))
+        .into_any_element()
+}
+
+/// A text as it is, in monospace on a fill of its own, which shows where it starts and ends; it
+/// wraps.
+fn value(id: ElementId, text: &SharedString, p: &Palette) -> AnyElement {
+    let empty = text.is_empty();
+    let shown = match empty {
+        true => SharedString::from("(empty)"),
+        false => text.clone(),
+    };
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .id(id)
+                .aria_label(shown.clone())
+                .min_w_0()
+                .px(space::SM)
+                .py(space::XS)
+                .rounded(px(6.))
+                .bg(p.card2)
+                .mono(12.)
+                .text_color(if empty { p.faint } else { p.text })
+                .child(shown)
+                .test_support(),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -156,6 +338,37 @@ mod tests {
         for lang in ["", "rust", "console", "powershell", "shellcheck"] {
             assert!(!is_shell(lang), "{lang}");
         }
+    }
+
+    #[test]
+    fn the_machine_and_the_folder_are_always_named() {
+        let read = LineRead {
+            folder: "~/work/app".into(),
+            project: Some("app".into()),
+            ..LineRead::default()
+        };
+        assert!(
+            read.place(None)
+                .starts_with("On this machine, in the folder of app (~/work/app).")
+        );
+        let read = LineRead {
+            workspace: Some("w".into()),
+            machine: Some("server".into()),
+            ..read
+        };
+        assert!(
+            read.place(None)
+                .starts_with("On server, in the workspace w of app (~/work/app).")
+        );
+        assert!(read.place(None).ends_with("The agent sees its output."));
+        let home = LineRead {
+            folder: "~".into(),
+            ..LineRead::default()
+        };
+        assert!(
+            home.place(Some("server"))
+                .starts_with("On server, in your home folder (~).")
+        );
     }
 
     #[test]

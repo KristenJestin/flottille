@@ -412,7 +412,13 @@ fn a_command_of_a_message_runs_on_the_machine_of_its_session(cx: &mut TestAppCon
     page.update_in(cx, |page, window, cx| {
         page.ask_run_line("echo from the message".into(), window, cx)
     });
+    until(&shell, cx, "what it would run, read on server", |cx| {
+        drawn(cx, "run-line-place")
+    });
     settle(cx);
+    let place = label(cx, "run-line-place").unwrap();
+    assert!(place.starts_with("On server, in "), "{place}");
+    assert!(place.contains(" of app (/"), "{place}");
     cx.update(|window, cx| window.click("run-line-action", cx));
 
     let ran = || {
@@ -432,6 +438,15 @@ fn a_command_of_a_message_runs_on_the_machine_of_its_session(cx: &mut TestAppCon
         runs(&pc)
     );
     let id = run["run"].as_str().unwrap().to_owned();
+    // The agent there is woken by its end.
+    let told = format!("The user ran `echo from the message` (run {id})");
+    until(&shell, cx, "its agent on server is told", |_| {
+        let prompts = server.user.received_requests("session/prompt");
+        prompts.iter().any(|request| {
+            let text = request["params"]["prompt"][0]["text"].as_str();
+            text.is_some_and(|text| text.contains(&told))
+        })
+    });
     until(&shell, cx, "it is in the pilot's rail", |cx| {
         listed_ended(&page, cx).contains(&id)
     });

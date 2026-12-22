@@ -663,6 +663,8 @@ pub struct SessionPage {
     ending: bool,
     /// The command of a message the user asked to run, and its dialog (#2140).
     run_line: Option<crate::run_line::RunLine>,
+    /// How many commands were asked about: each dialog's question has its number.
+    lines_asked: u64,
     /// The runs started from it whose end is still to be said in a toast.
     lines_started: HashSet<String>,
     /// The led sessions that end with it, as the daemon read them when the confirmation opened.
@@ -923,6 +925,7 @@ impl SessionPage {
             needs_you,
             ending: false,
             run_line: None,
+            lines_asked: 0,
             lines_started: HashSet::new(),
             led: Vec::new(),
             end_error: None,
@@ -2469,54 +2472,41 @@ impl SessionPage {
         list.update(cx, |list, cx| list.failed(listed, cx));
     }
 
-    /// **Run** on a shell block of a message: asks first, with the command and where it runs.
+    /// **Run** on a shell block of a message: asks first, with what would run and where, which the
+    /// machine of the conversation shown says.
     pub fn ask_run_line(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
-        let ended = self
-            .tree
-            .iter()
-            .find(|agent| agent.id == self.shown)
-            .is_some_and(|agent| matches!(agent.state.as_str(), "ended" | "failed"));
-        let refused = match ended {
-            true => Some("This conversation has ended: no command runs in it.".to_owned()),
-            false => crate::run_line::RunLine::refusal(&line),
-        };
         let focus = cx.focus_handle();
-        if refused.is_none() {
-            let focus = focus.clone();
-            window.defer(cx, move |window, cx| window.focus(&focus, cx));
-        }
-        let place = self.line_place();
+        let focused = focus.clone();
+        window.defer(cx, move |window, cx| window.focus(&focused, cx));
+        self.lines_asked += 1;
+        let machine = match &self.aside {
+            Some(aside) => aside.machine.clone(),
+            None => self.machine.clone(),
+        };
         let (asks, agent) = self.shown_there();
-        let to = (asks.clone(), agent);
-        self.run_line = Some(crate::run_line::RunLine::new(
-            line, place, refused, to, focus,
+        let to = (asks.clone(), agent, machine);
+        self.run_line = Some(crate::run_line::RunLine::ask(
+            (line, self.lines_asked),
+            self.opened.id.clone(),
+            to,
+            focus,
         ));
         cx.notify();
     }
 
-    /// Where a command of the conversation shown runs, as its dialog says it.
-    fn line_place(&self) -> String {
-        const SEEN: &str = "as you. The agent sees how it ends.";
-        if let Some(aside) = &self.aside {
-            return format!("Runs where {} works, {SEEN}", aside.launch.title);
-        }
-        let agent = self.tree.iter().find(|agent| agent.id == self.shown);
-        let (project, place) = match agent {
-            Some(agent) if agent.parent.is_some() => (&agent.project, &agent.workspace),
-            _ => (&self.opened.project, &self.opened.place),
-        };
-        let machine = match &self.machine {
-            Some(machine) => format!(" on {machine}"),
-            None => String::new(),
-        };
-        match place {
-            _ if project.is_empty() || self.bot.is_some() => {
-                format!("Runs in your home folder{machine}, {SEEN}")
-            }
-            Some(workspace) => {
-                format!("Runs in the workspace {workspace} of {project}{machine}, {SEEN}")
-            }
-            None => format!("Runs in the folder of {project}{machine}, {SEEN}"),
+    /// What the machine asked says the command of the dialog would run.
+    pub(crate) fn line_checked(
+        &mut self,
+        ask: u64,
+        read: Result<crate::run_line::LineRead, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .run_line
+            .as_mut()
+            .is_some_and(|asked| asked.answered(ask, read))
+        {
+            cx.notify();
         }
     }
 
