@@ -2421,7 +2421,8 @@ mod tests {
         // on demand, and the gate's lists on a command or a write are in their guides: 11,500 and
         // 47,219, 72,719 in all. On 2026-12-22 the whole text was read again, and the tools a bot
         // can never use are no longer listed to it (#2173): 10,747 and 35,942, 60,689 in all. With
-        // `bots` and `bot_send` (#2238), its own shorter `session_send` and `agent_stop` made the
+        // `bots` and `bot_send` (#2238), its own shorter `session_send` and `agent_stop`, and `session_read`,
+        // `routine` and `bot_create` read on demand, made the
         // room. A change that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
         const BOUND: usize = 62_000;
