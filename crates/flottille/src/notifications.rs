@@ -93,7 +93,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
 }
 
 /// Whether the desktop shows Flottille's notifications, and what the daemon knows of the window
-/// (#1002).
+/// (#1002) and of those of the user's other machines (#2128).
 fn status(daemon: &Daemon) -> Value {
     let mut status = daemon.rings.desktop();
     let desktop = status.take();
@@ -101,7 +101,11 @@ fn status(daemon: &Daemon) -> Value {
         .presence
         .current()
         .map(|presence| json!({"focused": presence.focused, "session": presence.session}));
-    json!({"desktop": desktop, "window": window})
+    let elsewhere: Vec<Value> = crate::presence::in_front_elsewhere(daemon)
+        .into_iter()
+        .map(|(machine, session)| json!({"machine": machine, "session": session}))
+        .collect();
+    json!({"desktop": desktop, "window": window, "elsewhere": elsewhere})
 }
 
 fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
@@ -615,15 +619,10 @@ fn note(
             None => Vec::new(),
         },
         // What a bot tells the user is its message to them: the rest of its turns rings nothing.
-        // Told while its page is in front in a focused window, it is read as it arrives.
+        // Told while its page is in front in a focused window, on whichever machine, it is read as
+        // it arrives.
         crate::bot_tell::TOLD => {
-            let in_front = agent.is_some_and(|bot| {
-                daemon
-                    .presence
-                    .focused()
-                    .iter()
-                    .any(|window| window.session.as_deref() == Some(bot))
-            });
+            let in_front = agent.is_some_and(|bot| crate::presence::in_sight(daemon, bot));
             add_while(
                 daemon,
                 event,

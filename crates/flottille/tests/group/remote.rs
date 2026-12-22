@@ -57,6 +57,8 @@ mod remote_global_memory_trust;
 mod remote_hub;
 #[path = "../remote_hub_only.rs"]
 mod remote_hub_only;
+#[path = "../remote_in_front.rs"]
+mod remote_in_front;
 #[path = "../remote_keys.rs"]
 mod remote_keys;
 #[path = "../remote_launch.rs"]

@@ -3701,12 +3701,16 @@ false` until it is decided. Every change is told by the event `notifications.cha
 ### `notifications.status`
 
 No params. What the daemon says of the desktop and of the window (#1002):
-`{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session"} | null}`. `shows` is
+`{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session"} | null, "elsewhere":
+[{"machine", "session"}]}`. `shows` is
 `false` when the desktop shows none of Flottille's notifications (no session bus, or no notification
 server on it), and `why` says it (`no notification server answers on the session bus (…)`), which
 Settings words as "This desktop shows no notifications"; `sound` says why no sound is played (no
 sound server), `null` while there is one. `window` is the presence the daemon has: a focused
-window's, else any window's, `null` when no window is connected.
+window's, else any window's, `null` when no window is connected. `elsewhere` lists this machine's
+sessions and bots whose page is in front in a focused window of another of the user's machines, as
+that machine says over the link (#2128, `docs/remote.md`, `in_front`): they are in sight as those of
+a window here.
 
 ### `notifications.settings`
 
@@ -3769,14 +3773,14 @@ of this machine (`local`).
 ### `presence.set`
 
 `{"focused", "session"?}`. A window tells the daemon its presence: whether it is the window the
-user is in, and the session its page shows (its root agent's id; none for another page). Answers
-`{}`. The presence belongs to **the connection that tells it** and goes with it: a window that
-closes, or dies, is no longer there, and the daemon counts the user as away. The window says it again
-on any change, and every 30 seconds, so that a daemon that started again is told; a focus not said
-again for 75 seconds (a window that hangs) counts as away. Only a client of
-this machine (`local`). With a focused window the daemon sends no system notification: it says
-`notification.rang` (`docs/events.md`) and the window draws a toast; for the session the window
-shows, it rings nothing (`docs/design.md`, §11).
+user is in, and the session its page shows (its root agent's id, `<id>@<machine>` for one of another
+machine, which this daemon tells that machine; none for another page). Answers `{}`. The presence
+belongs to **the connection that tells it** and goes with it: a window that closes, or dies, is no
+longer there, and the daemon counts the user as away. The window says it again on any change, and
+every 30 seconds, so that a daemon that started again is told; a focus not said again for 75 seconds
+(a window that hangs) counts as away. Only a client of this machine (`local`). With a focused window
+the daemon sends no system notification: it says `notification.rang` (`docs/events.md`) and the
+window draws a toast; for the session the window shows, it rings nothing (`docs/design.md`, §11).
 
 ### The bot methods
 

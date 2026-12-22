@@ -5,18 +5,26 @@
 //! the daemon counts the user as away. The same presence the remote design uses
 //! (`docs/remote.md`, "Notifications"), seen from this machine.
 //!
+//! A window shows the sessions and the bots of every machine: one of another machine is told as its
+//! row, `<id>@<machine>`, and this daemon tells that machine over the link ([`follow`]), whose
+//! notifications then count it in sight as they count one of its own windows' ([`in_sight`]).
+//!
 //! The window says it again every 30 seconds: a focus it has not said again for [`STALE_MS`] is a
 //! window that hangs, and counts as away, so that what rings is not drawn by a window nobody
 //! sees.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Deserialize;
+use tokio::sync::watch;
 
 use flottille_core::store::now_ms;
+use flottille_link::{InFront, PublicKey};
 
 use crate::daemon::Daemon;
+use crate::link::Remote;
 
 /// How long a presence holds without being told again: two of the window's 30 seconds, and room.
 pub const STALE_MS: u64 = 75_000;
@@ -26,14 +34,19 @@ pub const STALE_MS: u64 = 75_000;
 #[serde(deny_unknown_fields)]
 pub struct Presence {
     pub focused: bool,
-    /// The session whose page is open (its root agent's id), if a session's page is.
+    /// The session whose page is open (its root agent's id), if a session's page is; one of
+    /// another machine is `<id>@<machine>`.
     #[serde(default)]
     pub session: Option<String>,
 }
 
 /// The windows connected, by the connection that tells each.
 #[derive(Default)]
-pub struct Presences(Mutex<Windows>);
+pub struct Presences {
+    windows: Mutex<Windows>,
+    /// Counts what the windows told: `follow` looks again.
+    told: watch::Sender<u64>,
+}
 
 #[derive(Default)]
 struct Windows {
@@ -46,7 +59,7 @@ impl Presences {
     /// The windows that are focused, and said so lately.
     pub fn focused(&self) -> Vec<Presence> {
         let now = now_ms();
-        let windows = self.0.lock().unwrap();
+        let windows = self.windows.lock().unwrap();
         windows
             .by_connection
             .values()
@@ -58,7 +71,7 @@ impl Presences {
     /// What the daemon knows of the window: a focused one's presence, else any one's, else
     /// nothing.
     pub fn current(&self) -> Option<Presence> {
-        let windows = self.0.lock().unwrap();
+        let windows = self.windows.lock().unwrap();
         windows
             .by_connection
             .values()
@@ -73,6 +86,79 @@ impl Presences {
             })
             .cloned()
     }
+
+    /// The sessions and the bots of the machine `machine` whose page is in front in a focused
+    /// window of this one, by their ids there.
+    fn in_front_of(&self, machine: &str) -> InFront {
+        InFront::of(self.focused().into_iter().filter_map(|window| {
+            let (id, of) = window.session.as_deref()?.split_once('@')?;
+            (of == machine).then(|| id.to_owned())
+        }))
+    }
+
+    /// Changes the windows, and says so.
+    fn change(&self, change: impl FnOnce(&mut Windows)) {
+        change(&mut self.windows.lock().unwrap());
+        self.told.send_modify(|told| *told += 1);
+    }
+}
+
+/// Whether the page of `session`, a session or a bot of this machine, is in front of the user: in
+/// a focused window of this machine or of any other of theirs.
+pub fn in_sight(daemon: &Daemon, session: &str) -> bool {
+    let here = daemon.presence.focused();
+    here.iter()
+        .any(|window| window.session.as_deref() == Some(session))
+        || in_front_elsewhere(daemon)
+            .iter()
+            .any(|(_, id)| id == session)
+}
+
+/// The sessions and the bots of this machine whose page is in front on another, each with that
+/// machine's name.
+pub fn in_front_elsewhere(daemon: &Daemon) -> Vec<(String, String)> {
+    match daemon.link() {
+        Some(Ok(remote)) => remote.in_front(),
+        _ => Vec::new(),
+    }
+}
+
+/// Keeps `tell` at what is in front here of the machine of key `peer`, until its link ends (nobody
+/// reads `tell`): looked at when a window says something, and when what it said is too old to
+/// count. Nothing is told before a page of that machine is in front.
+pub(crate) async fn follow(
+    remote: Arc<Remote>,
+    peer: PublicKey,
+    tell: watch::Sender<Option<InFront>>,
+) {
+    let Some(mut told) = remote
+        .daemon()
+        .map(|daemon| daemon.presence.told.subscribe())
+    else {
+        return;
+    };
+    loop {
+        let Some(daemon) = remote.daemon() else {
+            return;
+        };
+        let front = remote
+            .name_of(&peer)
+            .map(|name| daemon.presence.in_front_of(&name))
+            .unwrap_or_default();
+        drop(daemon);
+        tell.send_if_modified(|current| {
+            let changed = *current.as_ref().unwrap_or(&InFront::default()) != front;
+            if changed {
+                *current = Some(front);
+            }
+            changed
+        });
+        tokio::select! {
+            changed = told.changed() => if changed.is_err() { return },
+            _ = tokio::time::sleep(Duration::from_millis(STALE_MS)) => {}
+            _ = tell.closed() => return,
+        }
+    }
 }
 
 /// A connection's presence, held while it is open: dropped with the connection.
@@ -83,10 +169,12 @@ pub struct Hold {
 
 impl Hold {
     pub fn new(daemon: &Arc<Daemon>, presence: Presence) -> Hold {
-        let mut windows = daemon.presence.0.lock().unwrap();
-        windows.next += 1;
-        let number = windows.next;
-        windows.by_connection.insert(number, (presence, now_ms()));
+        let mut number = 0;
+        daemon.presence.change(|windows| {
+            windows.next += 1;
+            number = windows.next;
+            windows.by_connection.insert(number, (presence, now_ms()));
+        });
         Hold {
             daemon: daemon.clone(),
             number,
@@ -94,16 +182,18 @@ impl Hold {
     }
 
     pub fn set(&self, presence: Presence) {
-        let mut windows = self.daemon.presence.0.lock().unwrap();
-        windows
-            .by_connection
-            .insert(self.number, (presence, now_ms()));
+        self.daemon.presence.change(|windows| {
+            windows
+                .by_connection
+                .insert(self.number, (presence, now_ms()));
+        });
     }
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        let mut windows = self.daemon.presence.0.lock().unwrap();
-        windows.by_connection.remove(&self.number);
+        self.daemon.presence.change(|windows| {
+            windows.by_connection.remove(&self.number);
+        });
     }
 }

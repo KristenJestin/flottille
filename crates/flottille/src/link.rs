@@ -109,6 +109,9 @@ struct Seen {
     client: Option<Link>,
     /// What it offers, as it last said over its link: none once the link ended.
     offers: Option<Capabilities>,
+    /// This machine's sessions and bots whose page is in front there, as it last said over its
+    /// link: none once the link ended.
+    in_front: Vec<String>,
     dialling: bool,
     next_try: Instant,
     wait: Duration,
@@ -123,6 +126,7 @@ impl Seen {
             link: None,
             client: None,
             offers: None,
+            in_front: Vec::new(),
             dialling: false,
             next_try: Instant::now(),
             wait: ROUND,
@@ -735,6 +739,7 @@ impl Remote {
             }
             seen.set(PeerState::Online, None);
             seen.link = Some((generation, link.clone(), dialled));
+            seen.in_front.clear();
             seen.wait = ROUND;
         }
         self.relinked.notify_waiters();
@@ -802,6 +807,17 @@ impl Remote {
             Some((
                 name.to_owned(),
                 "the words of this machine's projects: a global entry is checked there alone",
+            )),
+        ));
+        let (tell, in_front) = tokio::sync::watch::channel(None);
+        tokio::spawn(crate::presence::follow(self.clone(), link.peer(), tell));
+        tokio::spawn(offer(
+            link.clone(),
+            in_front,
+            MachineMessage::InFront,
+            Some((
+                name.to_owned(),
+                "which of its pages are in front here: what they tell rings there",
             )),
         ));
         self.offer_now.notify_one();
@@ -2182,6 +2198,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            Message::Machine(MachineMessage::InFront(front)) => {
+                let (taking, key, front) = (remote.clone(), link.peer(), front.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_in_front(&key, generation, front)
+                })
+                .await
+                .unwrap_or_else(|_| Err("what is in front could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: what {name} has in front was not kept: {why}");
+                }
+                received.answer(answer);
+            }
             Message::Machine(MachineMessage::Words(list)) => {
                 let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
                 let answer = crate::timings::spawn_blocking(move || {
@@ -2323,6 +2351,7 @@ impl Remote {
         );
         seen.link = None;
         seen.offers = None;
+        seen.in_front.clear();
         if let Some(client) = seen.client.take() {
             client.close(&why);
         }
@@ -2534,6 +2563,47 @@ impl Remote {
         self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
         Ok(json!({}))
+    }
+
+    /// What the machine of `key` has in front of this one's, said over its link: kept while that
+    /// link lasts. A viewer marks nothing read here (`notifications.read` is no viewer's), so what
+    /// it has in front changes nothing. It checks the list: called on a blocking thread.
+    fn took_in_front(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        front: flottille_link::InFront,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        front.check()?;
+        if member.role != Role::Viewer
+            && let Some(seen) = self.seen.lock().unwrap().get_mut(key.as_bytes())
+            && seen
+                .link
+                .as_ref()
+                .is_some_and(|(at, _, _)| *at == generation)
+        {
+            seen.in_front = front.sessions;
+        }
+        Ok(json!({}))
+    }
+
+    /// This machine's sessions and bots whose page is in front on another, each with that
+    /// machine's name.
+    pub(crate) fn in_front(&self) -> Vec<(String, String)> {
+        let peers = self.peers().machines;
+        let seen = self.seen.lock().unwrap();
+        peers
+            .iter()
+            .filter_map(|peer| Some((peer, seen.get(peer.key.as_bytes())?)))
+            .flat_map(|(peer, seen)| {
+                let sessions = seen.in_front.iter();
+                sessions.map(move |session| (peer.name.clone(), session.clone()))
+            })
+            .collect()
     }
 
     /// The user's close of a session of this machine, kept by the machine of `from` while this one
