@@ -618,6 +618,11 @@ const NO_CHILD: &str = "refused: a bot is the parent of no session: agent_launch
     for the user, {\"kind\": \"led\"} that wakes you when it reports, asks, ends or fails; for a \
     short read of your own, use helper";
 
+/// What a bot's launch of a `handed` session is refused with, whatever its role or reason says
+/// (#2121): a session handed over reports and asks to no one the bot hears.
+const NO_HANDED: &str = "refused: a bot leads every session it launches; the user starts a \
+    session of their own from the window";
+
 /// The refusal of a call outside the scope.
 fn outside(scope: &Scope, project: &str) -> String {
     let said = scope.said();
@@ -682,6 +687,9 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     // A bot is the parent of no session: what it starts is a session for the user.
     if tool == "agent_launch" && !crate::tree::starts_session(args) && !args["kind"].is_null() {
         return Some(NO_CHILD.to_owned());
+    }
+    if tool == "agent_launch" && args["kind"] == "handed" {
+        return Some(NO_HANDED.to_owned());
     }
     // What a bot launches serves one of its tasks, which the session is attached to.
     if tool == "agent_launch"
