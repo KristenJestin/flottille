@@ -579,9 +579,6 @@ pub struct SessionPage {
     /// The launches of other machines it showed, by their rows' keys.
     launches: HashMap<String, (Option<String>, Launch)>,
     tree: Vec<TreeAgent>,
-    /// The lines of a bot's running helpers: each unfolds as its helper starts and folds away as
-    /// it reports.
-    helper_lines: Listing<String>,
     /// A bot's open tasks, the light list at the top of its page (`docs/bots.md`, "Its tasks").
     bot_tasks: Entity<crate::bot_tasks::TaskList>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
@@ -661,6 +658,12 @@ pub struct SessionPage {
     needs_you: bool,
     /// The confirmation of ending the session is open.
     ending: bool,
+    /// The command of a message the user asked to run, and its dialog (#2140).
+    run_line: Option<crate::run_line::RunLine>,
+    /// How many commands were asked about: each dialog's question has its number.
+    lines_asked: u64,
+    /// The runs started from it whose end is still to be said in a toast.
+    lines_started: HashSet<String>,
     /// The led sessions that end with it, as the daemon read them when the confirmation opened.
     led: Vec<LedEnd>,
     /// What the daemon said when it refused to end the session.
@@ -876,7 +879,6 @@ impl SessionPage {
             aside: None,
             launches: HashMap::new(),
             tree: Vec::new(),
-            helper_lines: Listing::default(),
             bot_tasks: cx.new(|_| crate::bot_tasks::TaskList::new(shell.clone())),
             providers: Providers::default(),
             unchecked: false,
@@ -918,6 +920,9 @@ impl SessionPage {
             text_viewer: cx.new(|_| TextViewer::new()),
             needs_you,
             ending: false,
+            run_line: None,
+            lines_asked: 0,
+            lines_started: HashSet::new(),
             led: Vec::new(),
             end_error: None,
             by_said: (SharedString::default(), "session-started-by"),
@@ -2487,6 +2492,133 @@ impl SessionPage {
         list.update(cx, |list, cx| list.failed(listed, cx));
     }
 
+    /// **Run** on a shell block of a message: asks first, with what would run and where, which the
+    /// machine of the conversation shown says.
+    pub fn ask_run_line(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = cx.focus_handle();
+        let focused = focus.clone();
+        window.defer(cx, move |window, cx| window.focus(&focused, cx));
+        self.lines_asked += 1;
+        let machine = match &self.aside {
+            Some(aside) => aside.machine.clone(),
+            None => self.machine.clone(),
+        };
+        // The answers of a launch of another machine name it, not the page (`Shell`).
+        let session = match &self.aside {
+            Some(aside) => aside.launch.agent.clone(),
+            None => self.opened.id.clone(),
+        };
+        let (asks, agent) = self.shown_there();
+        let to = (asks.clone(), agent, machine);
+        self.run_line = Some(crate::run_line::RunLine::ask(
+            (line, self.lines_asked),
+            session,
+            to,
+            focus,
+        ));
+        cx.notify();
+    }
+
+    /// What the machine asked says the command of the dialog would run.
+    pub(crate) fn line_checked(
+        &mut self,
+        ask: u64,
+        read: Result<crate::run_line::LineRead, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .run_line
+            .as_mut()
+            .is_some_and(|asked| asked.answered(ask, read))
+        {
+            cx.notify();
+        }
+    }
+
+    /// Escape, Cancel and the scrim: nothing runs.
+    pub(crate) fn cancel_run_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(asked) = &mut self.run_line {
+            asked.open = false;
+            cx.notify();
+        }
+    }
+
+    /// Runs the command asked about, on the machine of the conversation shown, as its agent's.
+    pub(crate) fn confirm_run_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(asked) = &mut self.run_line {
+            asked.run();
+            cx.notify();
+        }
+    }
+
+    /// What the daemon answered to a command of the conversation: its row unfolds in the Runs, or
+    /// its drawer opens where they are not in sight, and its end is a toast; or why it did not
+    /// start.
+    pub fn line_started(
+        &mut self,
+        ask: u64,
+        started: Result<String, crate::run_line::NotStarted>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::run_line::NotStarted;
+        match started {
+            Ok(run) => {
+                self.lines_started.insert(run.clone());
+                let in_sight = self.bot.is_none() && self.layout == Layout::Wide;
+                if !in_sight && self.aside.is_none() {
+                    self.open_command(&run, cx);
+                }
+                self.say_lines_ended(cx);
+            }
+            // It would run elsewhere, or something else: the dialog reads it again and asks again.
+            Err(NotStarted::Changed) => {
+                self.lines_asked += 1;
+                let again = self.lines_asked;
+                match self
+                    .run_line
+                    .as_mut()
+                    .and_then(|asked| asked.again(ask, again))
+                {
+                    Some(focus) => {
+                        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+                        cx.notify();
+                    }
+                    None => toast(
+                        Toast::failure("The command did not start")
+                            .detail(crate::run_line::CHANGED),
+                        cx,
+                    ),
+                }
+            }
+            Err(NotStarted::Refused(why)) => {
+                toast(Toast::failure("The command did not start").detail(why), cx)
+            }
+        }
+    }
+
+    /// The commands started from the page that ended since: a toast each, but for one the user
+    /// stopped.
+    fn say_lines_ended(&mut self, cx: &mut Context<Self>) {
+        if self.lines_started.is_empty() {
+            return;
+        }
+        let ended: Vec<runs::CommandRow> = (self.commands(cx).read(cx).rows().iter())
+            .filter(|row| !row.running() && self.lines_started.contains(&row.run))
+            .cloned()
+            .collect();
+        for row in ended {
+            self.lines_started.remove(&row.run);
+            let ending = row.ending();
+            let said = match ending {
+                Ending::Exited(0) => Toast::success("The command ended"),
+                Ending::Stopped(_) => continue,
+                _ => Toast::failure(format!("The command failed: {}", ending.said())),
+            };
+            toast(said.detail(row.line), cx);
+        }
+    }
+
     /// The new run of a restart replaces the open command, its row and its output staying drawn
     /// until its own arrive.
     fn follow_command(&mut self, run: &str, cx: &mut Context<Self>) {
@@ -2620,6 +2752,10 @@ impl SessionPage {
             cx.new(|cx| ConversationView::new(page, &shown, name, parent, project, cx));
         self.rail
             .update(cx, |rail, cx| rail.set_selected(shown.clone(), cx));
+        // Its runs name it by its id on its machine, not by its row's key: they stay listed while
+        // it is shown, as those of a session of this machine do.
+        self.commands(cx)
+            .update(cx, |list, cx| list.show_agent(&launch.agent, cx));
         let link = session_link::spawn_conversation(
             follow.connect.clone(),
             follow.updates.clone(),
@@ -3062,6 +3198,7 @@ impl SessionPage {
         });
         self.sync_command_cards(cx);
         self.sync_run_names(cx);
+        self.say_lines_ended(cx);
     }
 
     /// How the runs and their drawer say who started each, and under whom each agent is, as the
@@ -4381,39 +4518,6 @@ impl Render for SessionPage {
         let after_turn = (root && self.reloads_after_turn()).then_some(RELOADS_AFTER_TURN.into());
         let reloader = cx.entity().downgrade();
         let reloading = self.reloading;
-        // A bot's helpers: each says it reads in a quiet line over the composer, and folds away
-        // once it reported (`docs/bots.md`, "Its helpers").
-        let running: Vec<(String, String)> = match self.bot {
-            Some(_) => self
-                .tree
-                .iter()
-                .filter(|agent| !matches!(agent.state.as_str(), "ended" | "failed"))
-                .filter_map(|agent| Some((agent.id.clone(), agent.helper.clone()?)))
-                .collect(),
-            None => Vec::new(),
-        };
-        self.helper_lines
-            .sync(running, cx.background_executor().now(), cx.reduce_motion());
-        let helpers: Vec<AnyElement> = self
-            .helper_lines
-            .rows()
-            .map(|row| {
-                let said = SharedString::from(row.value.clone());
-                Item::new(
-                    SharedString::from(format!("bot-helper-{}", row.key)),
-                    row.placement,
-                    div()
-                        .id(SharedString::from(format!("bot-helper-{}-said", row.key)))
-                        .pb(space::SM)
-                        .text_size(px(12.5))
-                        .text_color(p.faint)
-                        .aria_label(said.clone())
-                        .child(said)
-                        .test_support(),
-                )
-                .into_any_element()
-            })
-            .collect();
         let dock = div()
             .flex_none()
             .w_full()
@@ -4471,7 +4575,6 @@ impl Render for SessionPage {
                         .into_any_element()
                 },
             ))
-            .children(helpers)
             // A bot whose machine is off: said over its composer while it is, folding away once
             // it is back.
             .child(presence_of(
@@ -4662,6 +4765,7 @@ impl Render for SessionPage {
             })
             .child(self.run_drawer.clone())
             .child(self.end_modal(cx))
+            .child(crate::run_line::dialog(self.run_line.as_ref(), cx))
             .child(self.viewer.clone())
             .child(self.text_viewer.clone())
     }
@@ -7732,6 +7836,7 @@ impl Row {
                 .pictures
                 .clone()
                 .filter(|_| self.pictured && piece.contains("!["));
+            let runs = self.pictured && crate::run_line::has_shell_block(piece);
             match self.markdown.get(at) {
                 Some(markdown) => {
                     let (state, grew) = markdown.update(cx, |markdown, cx| {
@@ -7745,6 +7850,10 @@ impl Row {
                         markdown.text = arriving.then(|| Arc::from(piece));
                         if !markdown.draws && crate::drawn_blocks::may_draw(piece) {
                             markdown.draws = true;
+                            cx.notify();
+                        }
+                        if markdown.runs != runs {
+                            markdown.runs = runs;
                             cx.notify();
                         }
                         // Once given, it keeps it: its configuration changes once at most.
@@ -7781,6 +7890,7 @@ impl Row {
                         bytes: piece.len(),
                         pictures,
                         paths,
+                        runs,
                         renders: 0,
                     }));
                 }
@@ -7848,7 +7958,7 @@ impl Row {
                         (at < images.len()).then(|| {
                             gpui_design_system::Token::new(
                                 format!("picture-{at}"),
-                                crate::tokens::picture_look(found.number, &found.name, None),
+                                crate::tokens::sent_picture_look(found.number, &found.name),
                             )
                         })
                     },
@@ -8265,6 +8375,7 @@ impl MarkdownText {
                     bytes: piece.len(),
                     pictures: None,
                     paths: None,
+                    runs: false,
                     renders: 0,
                 })
             })
@@ -8331,6 +8442,8 @@ pub struct MarkdownPiece {
     /// The paths of the conversation the daemon said, when its text writes one as a link: drawn
     /// by their plugin (`crate::inline_paths`).
     paths: Option<crate::inline_paths::Paths>,
+    /// It is a piece of an agent's reply with a shell block, which has Run beside Copy (#2140).
+    runs: bool,
     /// How many times it was drawn.
     renders: usize,
 }
@@ -8381,6 +8494,11 @@ impl Render for MarkdownPiece {
         let ink = if self.muted { p.mute } else { p.text };
         let highlighter = self.highlighter(ink, window, cx);
         let mut style = markdown_style(&p, self.muted);
+        if self.runs {
+            style = style.with_code_block(code_block_style(CODE_ACTIONS_ROOM + RUN_ROOM));
+        }
+        // A command still arriving may be cut: Run waits for the reply's end.
+        let run = (self.page.clone().filter(|_| self.runs)).map(|page| (page, self.arriving));
         if self.chips {
             style = style.with_inline_code(gpui_kit::HighlightStyle {
                 color: Some(p.acc),
@@ -8421,7 +8539,7 @@ impl Render for MarkdownPiece {
                 let view = view
                     .image_source(no_image)
                     .on_link_click(|url, _, _, cx| crate::tunnels::open_markdown_link(url, cx))
-                    .code_block_actions(move |block, _, _| code_actions(block, &p));
+                    .code_block_actions(move |block, _, _| code_actions(block, run.clone(), &p));
                 match self.pictures.clone() {
                     Some(pictures) => {
                         let machine = crate::machines::shown_machine(cx);
@@ -8449,12 +8567,7 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
         .with_link(p.acc)
         .with_selection(p.sel)
         .with_code_background(p.card2)
-        // The right edge is the room of the Copy button, which sits in the corner over the text.
-        .with_code_block(
-            gpui_kit::StyleRefinement::default()
-                .mono(12.)
-                .pr(CODE_ACTIONS_ROOM),
-        )
+        .with_code_block(code_block_style(CODE_ACTIONS_ROOM))
         .with_inline_code(gpui_kit::HighlightStyle {
             color: Some(p.text),
             background_color: Some(p.card2),
@@ -8468,13 +8581,30 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
 
 /// What the corner of a code block keeps free on the right: the Copy button, 28 px, and its margin.
 const CODE_ACTIONS_ROOM: Pixels = px(44.);
+/// What Run takes beside Copy: its 28 px and the gap between them.
+const RUN_ROOM: Pixels = px(36.);
+
+/// A code block's text: its right edge is the room of its buttons, which sit in the corner over it.
+fn code_block_style(room: Pixels) -> gpui_kit::StyleRefinement {
+    gpui_kit::StyleRefinement::default().mono(12.).pr(room)
+}
 
 /// The corner of a fenced code block: its language, which the view stops drawing once it is given
 /// actions, and Copy, which puts the block's text, as it is shown (masked already), on the
-/// clipboard and says it in a toast. The ids carry where the block starts in its piece.
-fn code_actions(block: &gpui_kit::base::text::CodeBlock, p: &Palette) -> impl IntoElement + use<> {
+/// clipboard and says it in a toast. A shell block of an agent's reply has Run before it (`run`:
+/// its page, and whether the reply still arrives), which asks first. The ids carry where the block
+/// starts in its piece.
+fn code_actions(
+    block: &gpui_kit::base::text::CodeBlock,
+    run: Option<(WeakEntity<SessionPage>, bool)>,
+    p: &Palette,
+) -> impl IntoElement + use<> {
     let at = block.span.map_or(0, |span| span.start);
     let code = block.code().to_string();
+    let run = run.filter(|_| {
+        let lang = block.lang();
+        lang.is_some_and(|lang| crate::run_line::is_shell(&lang))
+    });
     div()
         .flex()
         .items_center()
@@ -8487,6 +8617,19 @@ fn code_actions(block: &gpui_kit::base::text::CodeBlock, p: &Palette) -> impl In
                 .aria_label(lang.clone())
                 .child(lang)
                 .test_support()
+        }))
+        .children(run.map(|(page, arriving)| {
+            let line = code.trim().to_owned();
+            Button::icon(
+                ElementId::Name(format!("run-code-{at}").into()),
+                Icon::Play,
+                "Run",
+            )
+            .disabled(arriving)
+            .on_click(move |_, window, cx| {
+                page.update(cx, |page, cx| page.ask_run_line(line.clone(), window, cx))
+                    .ok();
+            })
         }))
         .child(
             Button::icon(
@@ -12075,7 +12218,7 @@ impl Render for SessionRail {
         // shown: nothing running in the tree stays hidden.
         let mut going: HashMap<String, usize> = HashMap::new();
         for run in self.commands.read(cx).rows() {
-            if run.running() && run.is_task() {
+            if run.running() && run.is_listed() {
                 *going.entry(run.agent.clone()).or_default() += 1;
             }
         }
@@ -15944,7 +16087,6 @@ mod tests {
             attention: None,
             workspace: None,
             project: String::new(),
-            helper: None,
         }
     }
 

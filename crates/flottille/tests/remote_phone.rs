@@ -576,12 +576,7 @@ fn a_bots_messages_reach_the_phone_as_one_notice_its_newest() {
 fn a_bots_message_read_in_front_never_reaches_the_phone() {
     let (_hub, server, phone) = server_and_phone();
     let bot = telling_bot(&server);
-    // The window shows the bot's page, focused, and was last touched long ago.
-    server
-        .user
-        .call("client.presence", json!({"focused": true, "input": true}))
-        .unwrap();
-    advance(&server, 3 * 60_000);
+    // The window shows the bot's page, focused, the user at it.
     let _window = crate::common::desktop::Window::open(&server.user, true, Some(&bot));
     server
         .user
@@ -589,6 +584,32 @@ fn a_bots_message_read_in_front_never_reaches_the_phone() {
         .unwrap();
     told_rows(&server, 10);
 
-    advance(&server, 30_000);
+    // The user leaves before the notices are due: what they read is not told.
+    advance(&server, 3 * 60_000);
     assert!(phone.told_nothing_more(0, QUIET), "{:?}", phone.told());
+}
+
+#[test]
+fn a_bots_message_on_a_page_the_user_left_reaches_the_phone() {
+    let (_hub, server, phone) = server_and_phone();
+    let bot = telling_bot(&server);
+    let mut window = crate::common::desktop::Window::open(&server.user, true, Some(&bot));
+    // Two minutes with no input: the page is focused still, nobody is there.
+    advance(&server, 2 * 60_000);
+    window.tell(true, Some(&bot));
+    server
+        .user
+        .call("bot.send", json!({"bot": bot, "message": "status"}))
+        .unwrap();
+    let rows = told_rows(&server, 10);
+    assert!(rows[9]["read_at"].is_null(), "{}", rows[9]);
+
+    advance(&server, 30_000);
+    let told = phone.wait_told(1);
+    assert_eq!(told[0].1, notice(NoticeKind::Report, &rows[9], &bot));
+
+    // Back at the page: it is read there, and leaves the phone.
+    crate::common::desktop::Window::input(&server.user);
+    let told = phone.wait_told(2);
+    assert_eq!(told[1].1, notice(NoticeKind::Dismissed, &rows[9], &bot));
 }
