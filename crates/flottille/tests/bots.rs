@@ -439,6 +439,12 @@ fn the_bots_tools_are_a_roots_but_those_it_has_no_use_of() {
         "session_title",
         "report",
         "wake",
+        // They act on the agent's own project, which a bot has not (#2173).
+        "tasks",
+        "setup",
+        "skills",
+        "commands",
+        "skill_read",
     ];
     // It ends a session of its scope and lists them; its `tell`, notebook, tasks, history
     // and the bots it creates no root has.

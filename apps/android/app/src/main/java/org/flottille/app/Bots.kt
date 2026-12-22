@@ -86,25 +86,18 @@ private fun lookColour(colour: String): Color? =
     colour.removePrefix("#").takeIf { it.length == 6 }?.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
 
 /**
- * What a bot's face says, as the window's (`docs/bots.md`, "Its face"): awake at rest, thinking
- * in a turn, asking while a question of its waits for the user, offline; loading while its state
- * is not read. Its compaction is not seen.
+ * What a bot's face shows: the expression its machine says (`expression` of a bot, `docs/bots.md`,
+ * "Its face"), the one answer of every client; loading for a name the phone does not know.
  */
-internal fun faceExpression(state: String, waiting: Boolean): Expression =
-    when {
-        state == "offline" -> Expression.Offline
-        waiting -> Expression.Asking
-        state == "working" -> Expression.Thinking
-        state == "at_rest" -> Expression.Awake
-        else -> Expression.Loading
-    }
+internal fun faceExpression(said: String): Expression =
+    Expression.entries.firstOrNull { it.name.lowercase() == said } ?: Expression.Loading
 
 /**
- * [faceExpression], while a message the user sent waits to be read: a bot at rest listens (the
- * expression it reads a message with) from the moment it is sent, as the window's (#2118).
+ * [faceExpression], while a message the user sent waits to be read: a bot awake listens with the
+ * expression of a turn, busy, from the moment it is sent, as the window's (#2118).
  */
-internal fun faceExpression(state: String, waiting: Boolean, listening: Boolean): Expression =
-    if (listening && state == "at_rest" && !waiting) Expression.Thinking else faceExpression(state, waiting)
+internal fun faceExpression(said: String, listening: Boolean): Expression =
+    if (listening && said == "awake") Expression.Busy else faceExpression(said)
 
 /**
  * A bot's avatar: its face when its look is one, else its picture or its colour. A face is still
@@ -119,7 +112,7 @@ internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modi
                 id = "bot-${if (alive) "page" else "row"}-face-${bot.machine}-${bot.bot}",
                 head = Head.of(bot.faceHead),
                 colour = faceShadeOf(bot.faceColour),
-                expression = faceExpression(bot.state, bot.waiting > 0, listening),
+                expression = faceExpression(bot.expression, listening),
                 modifier = Modifier.testTag("bot-face:${bot.bot}"),
                 size = FaceSize.of(size.value),
                 side = size,

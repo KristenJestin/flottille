@@ -125,12 +125,16 @@ program, its version and its login (the login file checked for presence, never r
 key set, named, never printed), and whether its agents can run, with why not. Exit code 1 when no
 provider is enabled or an enabled one cannot run; a provider that is not enabled is not a
 failure. A program of another version than the one this Flottille was checked against is a
-warning that names both, not a failure, except OpenCode's and Codex's, which cannot run unless the user
-allows it (`allow_unqualified_version`, `docs/agents.md`); so is a provider with no login file and no API key, which
+warning that names both, not a failure, except OpenCode's, which cannot run unless the user
+allows it (`allow_unqualified_version`, `docs/agents.md`). Codex is taken at any version: its start check
+(`docs/agents.md`, "The start check"), run here when it is not known or failed, says in a few seconds
+whether its agents can run, names the tool it offers beside Flottille's when they cannot (and the line
+of `providers.toml` that accepts it, `accept_tools` or `accept_addresses`), says those the user accepted, and lists, for
+information, its features that are on and that Flottille does not know. A warning too is a provider with no login file and no API key, which
 may be signed in where Flottille does not look (the macOS Keychain); so are the switches of its bare
 mode that Codex said it ignores, named (`docs/agents.md`, "Bare mode for Codex"). `--json` prints the report: `{"providers": [{"name",
 "title", "enabled", "ready", "why", "program": {"name", "present", "path", "version", "checked"},
-"login": {"present", "path", "api_key"}, "override"}], "warnings", "ready"}` (`provider.list`,
+"login": {"present", "path", "api_key"}, "override", "check": {"passed", "refused_tools", "accepted_tools", "refused_addresses", "accepted_addresses", "consent", "unknown_features"}}], "warnings", "ready"}` (`provider.list`,
 `docs/protocol.md`, gives the same with the models).
 
 A **Forges and trackers** part follows, for the programs the registered projects' forges and
@@ -831,7 +835,7 @@ Hid shop on this machine.
 
 Shows a project hidden on this machine again (`project.unhide`; it is `unhide` and not `show`,
 which already prints a project's configuration). In the window it is the Show of Settings,
-General, Hidden projects.
+General, Hidden.
 
 ```
 $ flottille project unhide shop
@@ -1649,6 +1653,32 @@ has its `appearance` and its face's `expression` too (`docs/protocol.md`, "The b
 ```
 $ flottille bot list
 3f9a1c2b7d04  Ada  at rest (default)
+```
+
+`--hidden` lists the bots this machine's window hides instead, one a line, its id then its name
+(`bot.hidden`; `--json` prints `{"hidden": [<id>]}`), or says `No bot is hidden on this machine.`
+
+### `flottille bot hide <bot>`
+
+Hides a bot on this machine, as `project hide` hides a project: its row leaves this machine's
+window. Nothing else changes: the bot runs where it runs, nothing is sent to its machine, another
+machine's window still shows it, and a question of its still rings and is in the notifications. It
+works on any bot of the list, this machine's own included; it is kept by its id. Hiding twice is
+hiding once. `--json` prints `bot.hide`'s answer, `{"hidden": [<id>]}`.
+
+```
+$ flottille bot hide Ada
+Hid Ada on this machine.
+```
+
+### `flottille bot unhide <bot>`
+
+Shows a bot hidden on this machine again (`bot.unhide`). In the window it is the Show of Settings,
+General, Hidden.
+
+```
+$ flottille bot unhide Ada
+Showing Ada again on this machine.
 ```
 
 ### `flottille bot show <bot>`

@@ -89,16 +89,18 @@ class BotFaceTest {
     }
 
     @Test
-    fun its_expression_follows_its_state_as_in_the_window() {
+    fun its_face_is_the_expression_its_machine_says() {
         val phone = start(listOf(ada))
         face("Awake")
         for ((bot, said) in listOf(
-            ada.copy(state = "working") to "Thinking",
-            ada.copy(state = "working", waiting = 1) to "Asking",
-            ada.copy(state = "at_rest", waiting = 1) to "Asking",
-            ada.copy(state = "offline", waiting = 1) to "Offline",
-            ada.copy(state = "unread") to "Loading",
-            ada.copy(state = "at_rest") to "Awake",
+            ada.copy(state = "working", expression = "busy") to "Busy",
+            ada.copy(state = "working", expression = "thinking") to "Thinking",
+            // At rest while a session it launched works: busy, as its machine says.
+            ada.copy(state = "at_rest", expression = "busy") to "Busy",
+            ada.copy(state = "working", waiting = 1, expression = "asking") to "Asking",
+            ada.copy(state = "offline", expression = "offline") to "Offline",
+            ada.copy(expression = "unknown") to "Loading",
+            ada.copy(state = "at_rest", expression = "awake") to "Awake",
         )) {
             phone.state.value = phone.state.value.copy(bots = listOf(bot))
             rule.waitForIdle()
@@ -109,7 +111,10 @@ class BotFaceTest {
         rule.onNodeWithTag("bot:server:b1").performClick()
         rule.waitForIdle()
         face("Awake", where = "top-bar")
-        phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working")))
+        phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working", expression = "busy")))
+        rule.waitForIdle()
+        face("Busy", where = "top-bar")
+        phone.state.value = phone.state.value.copy(bots = listOf(ada.copy(state = "working", expression = "thinking")))
         rule.waitForIdle()
         face("Thinking", where = "top-bar")
     }

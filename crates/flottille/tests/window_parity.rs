@@ -121,7 +121,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
     // ── Projects ─────────────────────────────────────────────────────────────────────────────
     ("project add", Window(&["project.add"])),
     ("project list", Window(&["project.list", "project.hidden"])),
-    // The row's menu (Hide on this machine) and Settings, General, Hidden projects (Show).
+    // The row's menu (Hide on this machine) and Settings, General, Hidden (Show).
     ("project hide", Window(&["project.hide"])),
     ("project unhide", Window(&["project.unhide"])),
     ("project show", Window(&["project.show"])),
@@ -201,7 +201,10 @@ pub const COMMANDS: &[(&str, Place)] = &[
     // ── What reaches you ─────────────────────────────────────────────────────────────────────
     // The bell and the sessions that need an answer say what `inbox` lists.
     // ── Bots: the sidebar's Bots section, New bot, a bot's page and its ⋯ settings ───────────
-    ("bot list", Window(&["bot.list"])),
+    ("bot list", Window(&["bot.list", "bot.hidden"])),
+    // The row's menu and the page's ⋯ (Hide on this machine), and Settings, General, Hidden (Show).
+    ("bot hide", Window(&["bot.hide"])),
+    ("bot unhide", Window(&["bot.unhide"])),
     ("bot show", Window(&["bot.show"])),
     ("bot create", Window(&["bot.create"])),
     ("bot send", Window(&["bot.send"])),
