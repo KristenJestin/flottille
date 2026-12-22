@@ -214,6 +214,8 @@ fn page_named(name: &str) -> Option<(Selection, Option<usize>)> {
     let (kind, rest) = name.split_once(':').unwrap_or((name, ""));
     Some(match kind {
         "session" => (Selection::Session(rest.to_owned()), None),
+        // A bot's page, which a window started again by an update opens again (#2143).
+        "bot" => (Selection::Bot(rest.to_owned()), None),
         "project" => (Selection::Project(rest.to_owned()), None),
         "settings" => (Selection::Settings, rest.parse().ok()),
         "project-settings" => (Selection::ProjectSettings(rest.to_owned()), None),
@@ -255,6 +257,11 @@ struct BotMarks {
 pub struct Shell {
     /// How many times it was rendered: a scenario counts what a face that lives costs.
     renders: usize,
+    /// Where the window writes its log (`window_log.rs`): its links say their connections there.
+    log: crate::window_log::Log,
+    /// What the bell link of each other machine heard there, the number of its last event: a
+    /// page of that machine whose follow stays behind it starts again (#2143).
+    heard_there: HashMap<String, Arc<Seen>>,
     /// What the window tells the daemon of itself: focused or not, and the session it shows.
     presence: crate::presence::Presence,
     seen: Arc<Seen>,
@@ -979,16 +986,25 @@ impl Shell {
         let (sender, updates) = unbounded();
         // Every connection the window dials says it is this window's (`timings::dialling`).
         let connect = crate::timings::dialling(connect, crate::timings::window(cx));
+        // Its links write what happens to their connections to the window's log (#2143).
+        let log = crate::window_log::of(cx);
+        let logged = link::Updates::from(sender.clone()).logging(log.clone());
         // The machines are this machine's to say, and so is the link: the window's list is this
         // machine's, whichever machine a page shows.
-        let remote = crate::machines::Remote::spawn(connect.clone(), device, sender.clone());
+        let remote = crate::machines::Remote::spawn_logged(
+            connect.clone(),
+            device,
+            sender.clone(),
+            crate::window_log::of(cx),
+        );
         let local = connect.clone();
-        let seen = link::spawn_into(local.clone(), sender.clone());
+        let seen = link::spawn_into(local.clone(), logged.clone());
         let follow = Follow {
             connect: local.clone(),
-            updates: sender.clone().into(),
+            updates: logged,
             opener: crate::open::system(),
             ghost: None,
+            heard: Some(seen.clone()),
         };
         // What the window tells of itself goes to this machine's daemon, whichever machine is shown.
         let presence = crate::presence::Presence::spawn(local.clone());
@@ -1240,6 +1256,8 @@ impl Shell {
             details_of: None,
             details_asked: 0,
             follow,
+            log,
+            heard_there: HashMap::new(),
             session_page: None,
             _chose: None,
             replies: HashMap::new(),
@@ -1487,6 +1505,8 @@ impl Shell {
             }
             self.copies.remove(&machine);
             let rang = self.bells.remove(&machine).is_some();
+            // What the window heard there goes with the machine (#2143).
+            self.heard_there.remove(&machine);
             if self.ended_there.remove(&machine).is_some() || rang {
                 self.ring(cx);
             }
@@ -1662,8 +1682,11 @@ impl Shell {
                 dials.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 aimed()
             });
-            let (updates, end) = link::Updates::from(self.sender.clone()).of(&name).ending();
-            link::spawn_bell_into(connect.clone(), updates);
+            let (updates, end) = link::Updates::from(self.sender.clone())
+                .logging(self.log.clone())
+                .of(&name)
+                .ending();
+            link::spawn_bell_into(connect.clone(), updates, self.heard_of(&name));
             self.bells.insert(
                 name,
                 Bell {
@@ -2373,8 +2396,10 @@ impl Shell {
 
     /// The connections to `machine` (`None`: this one): its actions, signed with the device key,
     /// and how a page follows a session there.
-    fn connections_to(&self, machine: Option<&str>) -> (Actions, Follow) {
-        let updates = link::Updates::from(self.sender.clone());
+    fn connections_to(&mut self, machine: Option<&str>) -> (Actions, Follow) {
+        // The shell's own, never those of the machine in front (`swap_pages`), which say what
+        // they bring is of that machine.
+        let updates = link::Updates::from(self.sender.clone()).logging(self.log.clone());
         match (machine, self.key.clone()) {
             (Some(name), Some(key)) => {
                 let aim = crate::machines::Aim::default();
@@ -2393,6 +2418,8 @@ impl Shell {
                         local: self.local.clone(),
                         machine: name.to_owned(),
                     }),
+                    // What its bell link heard there.
+                    heard: Some(self.heard_of(name)),
                 };
                 (actions, follow)
             }
@@ -2402,6 +2429,7 @@ impl Shell {
                     updates: updates.clone(),
                     opener: self.follow.opener.clone(),
                     ghost: None,
+                    heard: Some(self.seen.clone()),
                 };
                 let mut actions = Actions::spawn(self.local.clone(), updates);
                 if let Some(sign) = self.sign.clone() {
@@ -2410,6 +2438,42 @@ impl Shell {
                 (actions, follow)
             }
         }
+    }
+
+    /// The session's page drawn in the main area is the one the shell holds: one it does not
+    /// would never get its updates nor its answers (#2143). A defect: a debug build stops on it,
+    /// a release takes the page back and says it in the log.
+    fn hold_shown_page(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.main.read(cx).session_page().cloned() else {
+            return;
+        };
+        if self.session_page.as_ref() == Some(&shown) {
+            return;
+        }
+        debug_assert!(
+            false,
+            "a session's page is drawn that the shell does not hold (#2143)"
+        );
+        self.log.info(format!(
+            "a page drawn and not held was taken back: {}",
+            shown.read(cx).id()
+        ));
+        self.session_page = Some(shown);
+    }
+
+    /// For a scenario of the window: `update` comes as one of its links' would, taken at the next
+    /// poll.
+    #[cfg(feature = "test-support")]
+    pub fn send_update(&self, update: Update) {
+        let _ = self.sender.unbounded_send(update);
+    }
+
+    /// What the window heard of `machine` (its bell link's last event), made the first time.
+    fn heard_of(&mut self, machine: &str) -> Arc<Seen> {
+        self.heard_there
+            .entry(machine.to_owned())
+            .or_default()
+            .clone()
     }
 
     /// Shows in `page`, its launcher's page, a launch of `machine` (`None`: this one) that is
@@ -2429,7 +2493,7 @@ impl Shell {
 
     /// The actions and the way to read `machine` (`None`: this one), made once: what a page reads
     /// and asks of a launch of that machine goes by them.
-    pub(crate) fn reach_of(&mut self, machine: Option<String>) -> (Actions, Follow) {
+    pub fn reach_of(&mut self, machine: Option<String>) -> (Actions, Follow) {
         if let Some(reach) = self.reaches.get(&machine) {
             return reach.clone();
         }
@@ -3190,6 +3254,7 @@ impl Shell {
                     main.set_spec_page(spec);
                     main.show(page, forms, session, settings, cx)
                 });
+                self.hold_shown_page(cx);
             }
         }
     }
@@ -3401,7 +3466,11 @@ impl Shell {
             status,
         } = page
         else {
-            self.session_page = None;
+            // A modal over the page (Settings, a project's settings) leaves the page under it as
+            // it is, held here: its updates and answers are still its own (#2143).
+            if !matches!(page, Page::Settings | Page::ProjectSettings { .. }) {
+                self.session_page = None;
+            }
             return None;
         };
         // A session of another machine is known here by its row: its id there is its page's.
@@ -4531,14 +4600,7 @@ impl Shell {
                 let snapshot = self.with_elsewhere(snapshot, cx);
                 self.show(snapshot, window, cx);
                 self.sync_bots(window, cx);
-                if let Some((page, tab)) = self.reopen.take()
-                    && (page == Selection::WhatsNew || self.page_of(&page, cx) != Page::Empty)
-                {
-                    self.open(page, window, cx);
-                    if let Some(tab) = tab {
-                        self.settings.update(cx, |page, cx| page.choose(tab, cx));
-                    }
-                }
+                self.reopen_now(window, cx);
                 if std::mem::take(&mut self.texts_due) {
                     self.read_texts(cx);
                 }
@@ -4715,8 +4777,22 @@ impl Shell {
                     .chain(self.kept_pages.values())
                     .find(|page| page.read(cx).takes(token))
                     .cloned();
-                if let Some(page) = page {
-                    page.update(cx, |page, cx| page.apply(token, update, cx));
+                // The page drawn takes its own, held or not: a page drawn is never deaf.
+                let page = page.or_else(|| {
+                    let shown = self.main.read(cx).session_page().cloned()?;
+                    shown.read(cx).takes(token).then(|| {
+                        self.hold_shown_page(cx);
+                        shown
+                    })
+                });
+                match page {
+                    Some(page) => page.update(cx, |page, cx| page.apply(token, update, cx)),
+                    // Late words of a link whose page is gone are expected; a page that still
+                    // shows its conversation and gets nothing is not: the log tells them apart.
+                    None => self.log.info(format!(
+                        "an update no page takes was dropped: {} (link {token})",
+                        update.kind()
+                    )),
                 }
             }
         }
@@ -6735,6 +6811,20 @@ impl Shell {
         self.build = Some((full, reexec));
     }
 
+    /// Opens the page the window was started again on once it can be shown: kept until then (a
+    /// bot's page waits for the bots' first read), and dropped once the user opens another.
+    fn reopen_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((page, tab)) = self.reopen.clone()
+            && (page == Selection::WhatsNew || self.page_of(&page, cx) != Page::Empty)
+        {
+            self.reopen = None;
+            self.open(page, window, cx);
+            if let Some(tab) = tab {
+                self.settings.update(cx, |page, cx| page.choose(tab, cx));
+            }
+        }
+    }
+
     /// The page to open once the daemon's first read is in, as [`Shell::page_name`] names it.
     pub fn reopen(&mut self, page: &str) {
         self.reopen = page_named(page);
@@ -7551,6 +7641,7 @@ impl Shell {
                         main.set_spec_page(spec);
                         main.show(page, forms, session, settings, cx)
                     });
+                    self.hold_shown_page(cx);
                 }
                 self.say_reading(cx);
                 self.refresh_project(cx);
@@ -8535,6 +8626,14 @@ impl Shell {
 
     /// Opens a project's page or a session's: a choice made in a drawer closes it.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        // Another page opened: the one the window was started again on is no longer waited for.
+        if self
+            .reopen
+            .as_ref()
+            .is_some_and(|(page, _)| *page != selection)
+        {
+            self.reopen = None;
+        }
         if selection == Selection::WhatsNew {
             self.open_whats_new(window, cx);
             self.left.update(cx, |drawer, cx| drawer.close(cx));
@@ -8636,6 +8735,7 @@ impl Shell {
         let tab = self.settings.read(cx).tab();
         self.selected_on = Some((self.front.clone(), tab));
         self.main.update(cx, |main, cx| main.close_modal(cx));
+        self.hold_shown_page(cx);
         self.highlight(cx);
         self.say_reading(cx);
         self.refresh_project(cx);
@@ -8906,6 +9006,7 @@ impl Shell {
             main.set_spec_page(spec);
             main.show(page, forms, session, project_settings, cx)
         });
+        self.hold_shown_page(cx);
         self.say_reading(cx);
         self.refresh_project(cx);
     }
@@ -10827,11 +10928,13 @@ impl Shell {
                 page.update(cx, |page, cx| page.set_bot(Some(head), cx));
             }
         }
-        // The default bot opens at start; with no bot, the window opens as it did.
+        // The default bot opens at start; with no bot, the window opens as it did. A window
+        // started again on a page (an update) opens on that page, never on the default bot
+        // (#2143).
         if !std::mem::replace(&mut self.default_bot_opened, true)
+            && self.reopen.is_none()
             && let Some(bot) = bots.iter().find(|bot| bot.default)
         {
-            self.reopen = None;
             self.open(Selection::Bot(bot.id.clone()), window, cx);
         }
         if let Some(made) = self.bot_to_open.clone()
@@ -10840,6 +10943,7 @@ impl Shell {
             self.bot_to_open = None;
             self.open(Selection::Bot(made), window, cx);
         }
+        self.reopen_now(window, cx);
     }
 
     /// Reads on its machine what no list says of a bot, once: its picture, and the role of a bot

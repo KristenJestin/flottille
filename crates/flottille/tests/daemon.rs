@@ -596,6 +596,73 @@ fn a_request_that_waits_on_outside_work_is_not_said_stuck() {
     assert!(!log.contains("the daemon is stuck"), "{log}");
 }
 
+/// A watch whose events cannot be read ends its connection, never leaving its client waiting on
+/// a watch that sends nothing more while its requests are answered (#2143): the client watches
+/// again after its last event.
+#[test]
+fn a_watch_whose_events_cannot_be_read_ends_its_connection() {
+    let user = User::new().with_env("FLOTTILLE_TEST_HOLD", "1");
+    user.status();
+    user.call("test.lose_events", json!({})).unwrap();
+
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(user.path("runtime/flottille/daemon.sock"))
+            .unwrap();
+    let watch = json!({"id": "watch", "method": "events.watch", "params": {"after": 0}});
+    std::io::Write::write_all(&mut stream, format!("{watch}\n").as_bytes()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut read = std::io::BufReader::new(stream);
+    let mut answer = String::new();
+    std::io::BufRead::read_line(&mut read, &mut answer).unwrap();
+    assert!(answer.contains(r#""id":"watch""#), "{answer}");
+
+    let mut more = String::new();
+    let after = std::io::BufRead::read_line(&mut read, &mut more);
+    assert!(
+        matches!(after, Ok(0)),
+        "the connection stays open, silent: {after:?} {more}"
+    );
+}
+
+/// A handler that panics still answers its client, an error, and the connection goes on; the log
+/// names the method, never what it was asked (#2143).
+#[test]
+fn a_handler_that_panics_answers_an_error_and_its_connection_goes_on() {
+    let user = User::new().with_env("FLOTTILLE_TEST_HOLD", "1");
+    user.status();
+
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(user.path("runtime/flottille/daemon.sock"))
+            .unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let panic = json!({"id": "p", "method": "test.panic", "params": {"what": "invented-words-7"}});
+    let status = json!({"id": "s", "method": "daemon.status"});
+    std::io::Write::write_all(&mut stream, format!("{panic}\n{status}\n").as_bytes()).unwrap();
+    let mut read = std::io::BufReader::new(stream);
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut read, &mut line).unwrap();
+        answers.push(serde_json::from_str::<serde_json::Value>(&line).unwrap());
+    }
+    let of = |id: &str| {
+        answers
+            .iter()
+            .find(|a| a["id"] == id)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(of("p")["error"]["code"], "internal", "{answers:?}");
+    assert!(of("s")["result"]["pid"].is_u64(), "{answers:?}");
+    let log = log_of(&user);
+    assert!(log.contains("answering test.panic failed"), "{log}");
+    assert!(!log.contains("invented-words-7"), "{log}");
+}
+
 #[test]
 fn daemon_stop_ends_a_daemon_that_does_not_answer() {
     let user = User::with_fake_agent()

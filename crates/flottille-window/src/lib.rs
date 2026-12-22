@@ -107,6 +107,7 @@ pub mod vault_ask;
 pub mod version;
 pub mod waiting;
 pub mod whats_new;
+pub mod window_log;
 pub mod workspaces_folder;
 
 use futures::StreamExt as _;
@@ -174,6 +175,8 @@ pub struct Build {
     /// A connection to the daemon that only connects, never starting one: what holds the update
     /// back while a dialog is open (`dialogs`), which must not start a daemon that was stopped.
     pub hold: Connect,
+    /// Where the window writes its log (`window_log.rs`).
+    pub log: window_log::Log,
 }
 
 /// Opens the window and runs until it is closed. `connect` opens a connection to the daemon,
@@ -193,6 +196,9 @@ pub fn run(
             let memory = flottille_core::paths::Paths::from_env()
                 .ok()
                 .map(|paths| look::Memory::in_folder(&paths.state));
+            window_log::set(build.log.clone(), cx);
+            window_log::hook_panics(build.log.clone());
+            build.log.info(format!("window {} started", build.full));
             start(
                 gpui_design_system::omarchy::Environment::from_system(),
                 memory,

@@ -248,6 +248,9 @@ const REPLY_MAX_ROWS: usize = 10;
 pub const NOT_SENT: &str = "The message was not sent";
 /// What a message says under it from the moment it is sent until the daemon records it.
 pub const SENDING: &str = "Sending…";
+
+/// What a page says while its follow cannot start again though Flottille answers (#2143).
+pub const BEHIND: &str = "This conversation may be behind, trying again";
 /// What a message the daemon refused says before its reason.
 pub const NOT_SENT_LINE: &str = "Not sent";
 /// The button of a refused message that sends it again.
@@ -422,6 +425,9 @@ pub struct Follow {
     /// For a page of another machine: where its sessions' ghosts are read, at once and while
     /// that machine is off (`docs/remote.md`, "Machines are one").
     pub ghost: Option<crate::session_link::Ghosted>,
+    /// What the window's own link heard of this machine: a page's link that stays behind it
+    /// starts again from its last event (#2143).
+    pub heard: Option<Arc<crate::link::Seen>>,
 }
 
 /// What the shell knows of the session when it opens it.
@@ -675,6 +681,9 @@ pub struct SessionPage {
     resuming: bool,
     /// What the daemon said when it refused to resume the session.
     resume_error: Option<SharedString>,
+    /// The page's follow broke and cannot start again while Flottille answers: its conversation
+    /// may be behind, and why (#2143).
+    behind: Option<SharedString>,
     /// A reload of the root's tools was asked and not answered yet.
     reloading: bool,
     /// It was opened by a switch to its machine: its sections enter, one after the other.
@@ -928,6 +937,7 @@ impl SessionPage {
             by_said: (SharedString::default(), "session-started-by"),
             resuming: false,
             resume_error: None,
+            behind: None,
             reloading: false,
             arrived: false,
             renders: 0,
@@ -1783,6 +1793,16 @@ impl SessionPage {
         self.resume_error.as_deref()
     }
 
+    /// What the header of a bot's page says it does; `None` on a session's page.
+    pub fn bot_status(&self) -> Option<&crate::model::BotStatus> {
+        self.bot.as_ref().map(|head| &head.status)
+    }
+
+    /// What the page says of its follow that cannot start again, when it says it (#2143).
+    pub fn behind(&self) -> Option<&str> {
+        self.behind.as_deref()
+    }
+
     /// Reloads the root's tools: its process restarts on its conversation, once the turn that
     /// runs ended. Nothing happens for a session that ended, nor while one is asked.
     pub fn reload_tools(&mut self, cx: &mut Context<Self>) {
@@ -2065,6 +2085,8 @@ impl SessionPage {
     fn relink(&mut self) {
         self.link = None;
         self.read = false;
+        // What the link before said of its follow goes with it (#2143).
+        self.behind = None;
         self.link = Some(session_link::spawn(
             self.follow.connect.clone(),
             self.follow.updates.clone(),
@@ -2076,6 +2098,7 @@ impl SessionPage {
             },
             self.pages,
             self.follow.ghost.clone(),
+            self.follow.heard.clone(),
         ));
         if let Some(link) = &self.link {
             if self.bot.is_some() {
@@ -2755,7 +2778,10 @@ impl SessionPage {
             follow.updates.clone(),
             launch.agent.clone(),
             follow.ghost.clone(),
+            follow.heard.clone(),
         );
+        // What the link before said of its own follow is no longer what is shown.
+        self.behind = None;
         let key = launch.key.clone();
         self.aside = Some(Aside {
             launch,
@@ -2837,7 +2863,9 @@ impl SessionPage {
             aside.follow.updates.clone(),
             aside.launch.agent.clone(),
             aside.follow.ghost.clone(),
+            aside.follow.heard.clone(),
         );
+        self.behind = None;
     }
 
     /// Opens the place in the user's editor, with the system's default handler.
@@ -2947,6 +2975,7 @@ impl SessionPage {
                 | SessionUpdate::Earlier { .. }
                 | SessionUpdate::EarlierFailed(_)
                 | SessionUpdate::HistoryFailed(_)
+                | SessionUpdate::Behind(_)
                 | SessionUpdate::Live(_)
         );
         // While a launch of another machine is shown, its link fills the conversation; it says
@@ -3023,6 +3052,13 @@ impl SessionPage {
             SessionUpdate::EarlierFailed(why) => {
                 self.conversation
                     .update(cx, |view, cx| view.load_failed(why, cx));
+            }
+            SessionUpdate::Behind(why) => {
+                let why = why.map(|why| SharedString::from(format!("{BEHIND}: {why}")));
+                if self.behind != why {
+                    self.behind = why;
+                    cx.notify();
+                }
             }
             SessionUpdate::HistoryFailed(why) => {
                 self.shown_started(true, cx);
@@ -3347,6 +3383,7 @@ impl SessionPage {
                     follow.updates.clone(),
                     remote.agent.clone(),
                     follow.ghost.clone(),
+                    follow.heard.clone(),
                 );
                 let watch = Watch {
                     connect: follow.connect.clone(),
@@ -4671,6 +4708,30 @@ impl Render for SessionPage {
                             ),
                     ),
             )
+            // A follow that cannot start again says so once, and the line folds away when it
+            // follows again (#2143).
+            .child(presence_of(
+                "session-behind-line",
+                self.behind.clone(),
+                move |said| {
+                    div()
+                        .id("session-behind")
+                        .flex_none()
+                        .w_full()
+                        .max_w(px(780.))
+                        .mx_auto()
+                        .px(if narrow { space::LG } else { space::XXL })
+                        .pb(space::SM)
+                        .text_size(px(12.5))
+                        .text_color(p.fail)
+                        .aria_label(said.clone())
+                        .child(changing("session-behind-said", said, |said| {
+                            div().child(said).into_any_element()
+                        }))
+                        .test_support()
+                        .into_any_element()
+                },
+            ))
             // A review says what it waits for under its steps, and the line folds away with it.
             .child(presence_of(
                 "session-waiting-checks-line",
