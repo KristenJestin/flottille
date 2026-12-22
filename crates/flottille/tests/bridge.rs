@@ -1048,6 +1048,36 @@ fn a_rejected_rate_limit_ends_the_turn_with_a_limit_failure() {
 }
 
 #[test]
+fn a_spent_quota_that_says_its_windows_ends_the_turn_the_same() {
+    let user = User::with_fake_claude();
+    user.claude_script(
+        json!({"turns": [{"when": "work", "do": [{"limit": "five_hour",
+        "windows": {"five_hour": {"utilization": 1, "resetsAt": 1_792_950_000}}}]}]}),
+    );
+    let mut bridge = Bridge::start(&user);
+    let session = bridge.open(&user, &[]);
+
+    let (answer, seen) = bridge.prompt(&session, "work");
+
+    assert_eq!(answer.unwrap()["stopReason"], "end_turn");
+    let limits: Vec<Value> = updates(&seen)
+        .iter()
+        .map(|update| update["_meta"]["flottille"]["limits"].clone())
+        .filter(|limits| !limits.is_null())
+        .collect();
+    assert_eq!(
+        limits,
+        [json!([{"minutes": 300, "used_percent": 100, "resets_at": 1_792_950_000_000_u64}])]
+    );
+    let failures: Vec<_> = failures(&seen)
+        .into_iter()
+        .filter(|(severity, _, _)| !severity.is_empty())
+        .collect();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].1, "limit");
+}
+
+#[test]
 fn a_provider_error_ends_the_turn_with_a_failure_and_only_a_sign_in_error_fails_the_prompt() {
     let user = User::with_fake_claude();
     user.claude_script(json!({"turns": [

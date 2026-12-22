@@ -149,7 +149,12 @@ class RealPhone(
     override suspend fun startChoices(machine: String, project: String): StartChoices =
         guarded { core.startChoices(machine, project) }.let { choices ->
             StartChoices(
-                agents = choices.agents.map { StartAgent(it.name, it.title, it.model, it.effort, it.warnings) },
+                agents = choices.agents.map { agent ->
+                    StartAgent(
+                        agent.name, agent.title, agent.model, agent.effort, agent.warnings,
+                        agent.limits.map { StartLimit(it.said, it.resetsAt?.toLong()) },
+                    )
+                },
                 agent = choices.agent,
                 mode = choices.mode,
                 places = choices.places.map { StartPlace(it.workspace, it.ready) },

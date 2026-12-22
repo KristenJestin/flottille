@@ -181,8 +181,13 @@ fn invalid(message: impl Into<String>) -> Failure {
 }
 
 /// `settings` with what `set` changes; nothing is kept here, the caller writes the file once the
-/// whole of it is checked. Answers the sound to play once, when a preview is asked for.
-fn apply(daemon: &Daemon, settings: &mut Settings, set: Set) -> Result<Option<String>, Failure> {
+/// whole of it is checked. Answers the sound to play once and the kind it was chosen for (empty for
+/// every kind), when a preview is asked for.
+fn apply(
+    daemon: &Daemon,
+    settings: &mut Settings,
+    set: Set,
+) -> Result<Option<(String, String)>, Failure> {
     let Set {
         project,
         kinds,
@@ -281,11 +286,15 @@ fn apply(daemon: &Daemon, settings: &mut Settings, set: Set) -> Result<Option<St
                 .chosen
                 .choose_own(&kind, own.as_deref())
                 .map_err(invalid)?;
-            heard = heard.or(own);
+            // A kind back to the default is heard as it now rings.
+            heard = heard.or_else(|| {
+                let sound = own.unwrap_or_else(|| settings.chosen.choice().to_owned());
+                Some((sound, kind))
+            });
         }
         preview = sound
             .preview
-            .then(|| heard.unwrap_or_else(|| settings.chosen.choice().to_owned()));
+            .then(|| heard.unwrap_or_else(|| (settings.chosen.choice().to_owned(), String::new())));
     }
     if let Some(quiet) = quiet {
         if let Some(on) = quiet.on {
@@ -384,8 +393,8 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
             let mut settings = read(paths).map_err(|e| Failure::new("invalid-config", e))?;
             let preview = apply(daemon, &mut settings, set)?;
             let answer = save(daemon, &settings)?;
-            if let Some(sound) = preview {
-                crate::rings::preview(daemon, &sound, settings.volume());
+            if let Some((sound, kind)) = preview {
+                crate::rings::preview(daemon, &sound, &kind, settings.volume());
             }
             Ok(answer)
         }

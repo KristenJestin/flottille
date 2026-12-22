@@ -39,8 +39,8 @@
 //! The writes answer as `gh` does when they work: `pr create` prints the new pull request's URL
 //! (numbered `created`, 1 by default), `pr merge` and `run rerun` print nothing, and `run list`
 //! prints `runs` of the repository (`{"runs": {"acme/app": [{"databaseId": 7, …}]}}`), `[]`
-//! without; `api repos/<owner>/<name>/actions/runs` answers the same runs as the REST API names
-//! them. `pr comment` prints the new comment's URL (`…/pull/N#issuecomment-<commented>`, 1 by default), `pr edit`, `pr close` and `pr reopen` the pull request's URL, of one the script holds.
+//! without; `api repos/<owner>/<name>/actions/runs?…` answers the same runs as the REST API names
+//! them (a conditional request, below). `pr comment` prints the new comment's URL (`…/pull/N#issuecomment-<commented>`, 1 by default), `pr edit`, `pr close` and `pr reopen` the pull request's URL, of one the script holds.
 //! With `merge_methods` (`{"acme/app": ["merge", "rebase"]}`), `pr merge` fails for a method
 //! (`--squash`, `--merge`, `--rebase`) the repository does not allow, as GitHub refuses it, and
 //! `repo view <repository> --json …Allowed` says them (every one without). `pr view` gives a pull
@@ -60,7 +60,8 @@
 //! `listing_delay_ms` a `pr list` of every branch alone (a round's, not a branch's `--head`),
 //! `listing_wait_for` (a path) the same list until that file exists, 20 s at most: a round held
 //! for as long as a test wants, whatever the machine's load,
-//! `view_delay_ms` `pr view`. `read_delay_ms` makes every `pr` and `issue` call wait that long
+//! `view_stale` (`{"acme/app": {"12": {…}}}`) makes `pr view` and `issue view` of that number answer
+//! that object, as a detail that lags behind the lists does; `view_delay_ms` delays `pr view`. `read_delay_ms` makes every `pr` and `issue` call wait that long
 //! before it answers or fails, as a network of seconds does. `milestones_delay_ms` does the same for
 //! the `api` call that lists the milestones of a repository.
 //!
@@ -172,6 +173,22 @@
 //! token, as gh does for a classic token; without it no such line is printed (a fine-grained
 //! token has none to list).
 //!
+//! The conditional requests and the limit (#2144, `docs/forges.md`, "GitHub's limit"): `api <path>
+//! -i` prints the head of the answer, its `Etag` made of what the script holds, before the body;
+//! with `-H "If-None-Match: <etag>"` of an answer that did not change, the head alone, and ends
+//! with 1, noting the call in `free.jsonl` (GitHub does not count it): as `gh` 2.106 was seen to do,
+//! it says `gh: HTTP 304`, but with a `--jq`, which it runs on the empty body, `unexpected end of
+//! JSON input`. The head says what is left of REST (`rest_left`, else `rate_left`) and until when. Read
+//! so: `pulls?…` and `issues?…` of a repository (30 at most, the last changed first),
+//! `commits/<sha>/check-runs` and `…/status` (the `statusCheckRollup` of the pull requests whose
+//! `headRefOid` is that commit; as on GitHub, a check that moves changes nothing of `pulls`),
+//! `actions/runs/<id>` (`run_views`) and `actions/runs?…` (`runs`). `limited: true` makes every
+//! call fail as GitHub refuses past its limit, `limited: "secondary"` as it refuses what comes
+//! too fast, but `api rate_limit`, which says `rate_left` (5000 without) of 5000 left, none when
+//! limited so, until `rate_reset` (seconds since the epoch); a refusal of a call with `-i` has a
+//! head too, with `Retry-After: <retry_after>` when the script says one (as GitHub documents
+//! them: no refusal of its was seen).
+//!
 //! The sign-in (#1185): `auth status` (signed in as the script's `user`, its token line
 //! `status_token`), `auth login` and `auth logout` play the scripted sign-in of `sign_in.rs`,
 //! which every fake program shares. Called through a link named `glab`, the fake is GitLab's
@@ -223,10 +240,220 @@ fn main() {
     if glab_called {
         std::process::exit(glab(&dir, &script, &args));
     }
+    if let Some(code) = limited(&script, &args).or_else(|| conditional(&dir, &script, &args)) {
+        std::process::exit(code);
+    }
     if let Some(code) = auth(&dir, &script, &args) {
         std::process::exit(code);
     }
     std::process::exit(answer(&script, &args));
+}
+
+/// GitHub's limit (`limited`, `rate_left`, `rate_reset`: see the top of this file).
+fn limited(script: &Value, args: &[String]) -> Option<i32> {
+    if args.starts_with(&["api".to_owned(), "rate_limit".to_owned()]) {
+        let left = match script["limited"] == true {
+            true => 0,
+            false => script["rate_left"].as_u64().unwrap_or(5000),
+        };
+        let of = json!({"limit": 5000, "remaining": left, "reset": script["rate_reset"].as_u64()
+            .unwrap_or(4_000_000_000)});
+        println!("{}", json!({"resources": {"core": of, "graphql": of}}));
+        return Some(0);
+    }
+    if args == ["--version"] {
+        return None;
+    }
+    if script["limited"].is_null() || script["limited"] == false {
+        return None;
+    }
+    if args.iter().any(|arg| arg == "-i") {
+        let retry = script["retry_after"].as_u64();
+        println!(
+            "HTTP/2.0 403 Forbidden\n{}{}\r\n{{\"message\":\"refused\"}}",
+            rest_head(script),
+            retry.map_or(String::new(), |after| format!("Retry-After: {after}\r\n"))
+        );
+    }
+    if script["limited"] == true {
+        eprintln!("gh: API rate limit exceeded for user ID 1. (HTTP 403)");
+    } else {
+        eprintln!("gh: You have exceeded a secondary rate limit. (HTTP 403)");
+    }
+    Some(1)
+}
+
+/// What the head of an answer says of what is left of REST.
+fn rest_head(script: &Value) -> String {
+    let left = match script["limited"] == true {
+        true => 0,
+        false => script["rest_left"]
+            .as_u64()
+            .or(script["rate_left"].as_u64())
+            .unwrap_or(5000),
+    };
+    let reset = script["rate_reset"].as_u64().unwrap_or(4_000_000_000);
+    format!(
+        "X-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: {left}\r\nX-Ratelimit-Reset: \
+         {reset}\r\nX-Ratelimit-Resource: core\r\n"
+    )
+}
+
+/// `api <path> -i [-H "If-None-Match: <etag>"]` (see the top of this file); none for any other
+/// call.
+fn conditional(dir: &Path, script: &Value, args: &[String]) -> Option<i32> {
+    if args.first()? != "api" || !args.iter().any(|arg| arg == "-i") {
+        return None;
+    }
+    let path = args.get(1)?;
+    let route = path.split('?').next().unwrap_or(path);
+    let parts: Vec<&str> = route.split('/').collect();
+    let ["repos", owner, name, rest @ ..] = &parts[..] else {
+        eprintln!("fake gh: api {path} is not a call Flottille makes");
+        return Some(2);
+    };
+    let repository = format!("{owner}/{name}");
+    if let Some(failure) = script["fail"][&repository].as_str() {
+        eprintln!("{failure}");
+        return Some(1);
+    }
+    let not_found = || {
+        println!(
+            "HTTP/2.0 404 Not Found\n{}\r\n{{\"message\":\"Not Found\"}}",
+            rest_head(script)
+        );
+        eprintln!("gh: Not Found (HTTP 404)");
+        Some(1)
+    };
+    // The pull requests as the REST API lists them: nothing of their checks.
+    let pulls: Vec<Value> = script["pulls"][&repository]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, pull)| pull["number"].is_u64())
+        .map(|(branch, pull)| {
+            let mut pull = pull.clone();
+            pull["headRefName"] = json!(branch);
+            for field in ["statusCheckRollup", "mergeable"] {
+                pull.as_object_mut().map(|fields| fields.remove(field));
+            }
+            pull
+        })
+        .collect();
+    let listed = |mut all: Vec<Value>| {
+        all.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
+        let rows: Vec<Value> = all
+            .iter()
+            .take(30)
+            .map(|one| {
+                let mut row = json!({"number": one["number"], "updated_at": one["updatedAt"]});
+                // What each `--jq` keeps: the branch of a pull request, whether an issue is one.
+                match rest {
+                    ["pulls"] => row["head"] = one["headRefName"].clone(),
+                    _ => row["pull"] = one.get("headRefName").is_some().into(),
+                }
+                row
+            })
+            .collect();
+        (json!(all), json!(rows))
+    };
+    let (whole, body) = match rest {
+        ["pulls"] => listed(pulls),
+        ["issues"] => {
+            let issues = script["issues"][&repository].as_object();
+            listed(
+                issues
+                    .into_iter()
+                    .flat_map(|all| all.values().cloned())
+                    .chain(pulls)
+                    .collect(),
+            )
+        }
+        ["commits", sha, which @ ("check-runs" | "status")] => {
+            let checks: Vec<&Value> = script["pulls"][&repository]
+                .as_object()
+                .into_iter()
+                .flat_map(|all| all.values())
+                .filter(|pull| pull["headRefOid"] == *sha)
+                .flat_map(|pull| pull["statusCheckRollup"].as_array().into_iter().flatten())
+                .filter(|check| (check["__typename"] == "StatusContext") == (*which == "status"))
+                .collect();
+            (json!(checks), json!({"total": checks.len()}))
+        }
+        ["actions", "runs", id] => match script["run_views"][&repository].get(*id) {
+            Some(run) => (
+                run.clone(),
+                json!({"status": run["status"], "conclusion": run["conclusion"]}),
+            ),
+            None => return not_found(),
+        },
+        ["actions", "runs"] => {
+            let branch = path
+                .split(['?', '&'])
+                .find_map(|pair| pair.strip_prefix("branch="))
+                .and_then(percent_decoded);
+            let runs = rest_runs(script, &repository, branch.as_deref());
+            (json!(runs), json!({"workflow_runs": runs}))
+        }
+        _ => {
+            eprintln!("fake gh: api {path} is not a call Flottille makes");
+            return Some(2);
+        }
+    };
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&whole.to_string(), &mut hash);
+    let etag = format!("\"{:x}\"", std::hash::Hasher::finish(&hash));
+    if args
+        .iter()
+        .any(|arg| *arg == format!("If-None-Match: {etag}"))
+    {
+        let mut free = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("free.jsonl"))
+            .expect("the free calls");
+        free.write_all(format!("{}\n", json!({"args": args})).as_bytes())
+            .expect("the free calls");
+        print!(
+            "HTTP/2.0 304 Not Modified\nEtag: {etag}\r\n{}\r\n",
+            rest_head(script)
+        );
+        match args.iter().any(|arg| arg == "--jq") {
+            true => eprintln!("unexpected end of JSON input"),
+            false => eprintln!("gh: HTTP 304"),
+        }
+        return Some(1);
+    }
+    println!(
+        "HTTP/2.0 200 OK\nEtag: {etag}\r\n{}\r\n{body}",
+        rest_head(script)
+    );
+    Some(0)
+}
+
+/// The script's `runs` of the repository as the REST API names them, kept to `branch`; a run's
+/// `headRepository` (`owner/name`) is the repository itself unless the script names another (a
+/// fork).
+fn rest_runs(script: &Value, repository: &str, branch: Option<&str>) -> Vec<Value> {
+    script["runs"][repository]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|run| {
+            branch.is_none_or(|branch| run["headBranch"].as_str().is_none_or(|on| on == branch))
+        })
+        .map(|run| {
+            let head = run["headRepository"].as_str().unwrap_or(repository);
+            json!({"id": run["databaseId"], "name": run["workflowName"],
+                "display_title": run["displayTitle"], "path": run["path"],
+                "status": run["status"],
+                "conclusion": run["conclusion"].as_str().filter(|c| !c.is_empty()),
+                "event": run["event"], "head_branch": run["headBranch"],
+                "html_url": run["url"],
+                "head_repository": {"full_name": head},
+                "repository": {"full_name": repository}})
+        })
+        .collect()
 }
 
 /// The login of the account the fake is signed in as: the script's `user`, else `someone`.
@@ -779,39 +1006,6 @@ fn answer(script: &Value, args: &[String]) -> i32 {
             0
         }
         ["api", "graphql", ..] => graphql(script, &words),
-        ["api", path, ..] if path.starts_with("repos/") && path.ends_with("/actions/runs") => {
-            // `repos/<owner>/<name>/actions/runs`: the same `runs` as `run list`, named as the
-            // REST answer names them, kept to `-f branch=<branch>`; a run's `headRepository`
-            // (`owner/name`) is the repository itself unless the script names another (a fork).
-            let repository = &path["repos/".len()..path.len() - "/actions/runs".len()];
-            let branch = words.iter().find_map(|w| w.strip_prefix("branch="));
-            let runs: Vec<Value> = script["runs"][repository]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|run| {
-                    branch.is_none_or(|branch| {
-                        run["headBranch"].as_str().is_none_or(|on| on == branch)
-                    })
-                })
-                .map(|run| {
-                    let head = run["headRepository"].as_str().unwrap_or(repository);
-                    json!({"id": run["databaseId"], "name": run["workflowName"],
-                        "display_title": run["displayTitle"], "path": run["path"],
-                        "status": run["status"],
-                        "conclusion": run["conclusion"].as_str().filter(|c| !c.is_empty()),
-                        "event": run["event"], "head_branch": run["headBranch"],
-                        "html_url": run["url"],
-                        "head_repository": {"full_name": head},
-                        "repository": {"full_name": repository}})
-                })
-                .collect();
-            println!(
-                "{}",
-                json!({"total_count": runs.len(), "workflow_runs": runs})
-            );
-            0
-        }
         ["api", path, rest @ ..] if path.starts_with("repos/") && path.ends_with("/reviews") => {
             let parts: Vec<&str> = path.split('/').collect();
             let [_, owner, name, "pulls", number, "reviews"] = parts[..] else {
@@ -1049,7 +1243,8 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 eprintln!("{failure}");
                 return 1;
             }
-            match script["issues"][repository].get(*number) {
+            let stale = script["view_stale"][repository].get(*number);
+            match stale.or(script["issues"][repository].get(*number)) {
                 Some(issue) => {
                     println!("{issue}");
                     0
@@ -1447,6 +1642,10 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                 return 1;
             }
             let number: u64 = rest.first().and_then(|n| n.parse().ok()).unwrap_or(0);
+            if let Some(stale) = script["view_stale"][repository].get(number.to_string()) {
+                println!("{stale}");
+                return 0;
+            }
             let found = pulls
                 .as_object()
                 .into_iter()

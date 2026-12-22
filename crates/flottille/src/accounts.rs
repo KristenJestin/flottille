@@ -401,7 +401,10 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                     }
                     Ok((remove(&paths, &provider, &name), None))
                 })
-                .map_err(|error| Failure::new("unavailable", error.to_string()))??
+                .map_err(|error| Failure::new("unavailable", error.to_string()))??;
+            // Another account may take its name.
+            crate::providers::forget_limits(daemon, &provider, Some(&name));
+            true
         }
         _ => edit(&daemon.paths, &provider, |settings| {
             if name != DEFAULT_ACCOUNT && !settings.accounts.iter().any(|a| a.name == name) {

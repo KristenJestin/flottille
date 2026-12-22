@@ -18,6 +18,7 @@ use flottille_core::agent::{Agent, Choices, GateMode};
 use flottille_core::paths::Paths;
 use flottille_core::project::Project;
 use flottille_core::provider::{self, Judge, NewSession, Settings, says_default};
+use flottille_core::store::now_ms;
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
@@ -1134,6 +1135,62 @@ pub fn learn(
     if changed {
         let _ = daemon.emit("provider.models_read", json!({"name": provider.name}));
     }
+}
+
+/// The windows of the usage limits of the provider's `account` (none for `[]`), as a session on it
+/// said them, kept and announced when they changed.
+pub fn limited(
+    daemon: &Daemon,
+    provider: &'static Provider,
+    account: Option<&str>,
+    limits: &Value,
+) {
+    let account = crate::accounts::counted(provider.name, account);
+    let before = daemon
+        .provider_limits
+        .lock()
+        .unwrap()
+        .insert((provider.name, account), limits.clone());
+    if before.unwrap_or_else(|| json!([])) != *limits {
+        let _ = daemon.emit("provider.limits_read", json!({"name": provider.name}));
+    }
+}
+
+/// The user signed the program `name` in or out (its first account, which Flottille signs in), or
+/// removed its `account`: the limits known are those of the account it had.
+pub fn forget_limits(daemon: &Daemon, name: &str, account: Option<&str>) {
+    let account = crate::accounts::counted(name, account);
+    let mut known = false;
+    let gone = |(of, on): &(&str, String)| *of == name && *on == account;
+    daemon
+        .provider_limits
+        .lock()
+        .unwrap()
+        .retain(|key, limits| {
+            known |= gone(key) && *limits != json!([]);
+            !gone(key)
+        });
+    if known {
+        let _ = daemon.emit("provider.limits_read", json!({"name": name}));
+    }
+}
+
+/// The windows last said of the provider's active account, while it is enabled, less those that
+/// reset since: what was used of them says nothing of the new ones. `None` when there is none.
+fn limits(daemon: &Daemon, check: &Check, settings: &Settings) -> Option<Vec<Value>> {
+    let name = check.provider.name;
+    let account = crate::accounts::counted(name, Some(settings.active_account()));
+    let kept = daemon.provider_limits.lock().unwrap();
+    let now = now_ms();
+    let windows: Vec<Value> = kept
+        .get(&(name, account))
+        .filter(|_| check.enabled)?
+        .as_array()?
+        .iter()
+        .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
+        .cloned()
+        .collect();
+    (!windows.is_empty()).then_some(windows)
 }
 
 /// The value an option's `default` stands for, when the agent names it.
@@ -2310,6 +2367,9 @@ pub fn list_text(answer: &Value) -> String {
                 (true, Some(why)) => format!("{name}: enabled, its agents cannot run: {why}\n"),
             },
         );
+        if let Some(limits) = provider::limits_said(&provider["limits"], now_ms()) {
+            shown.push_str(&format!("  {limits}\n"));
+        }
     }
     let judge = &answer["judge"];
     shown.push_str(&match judge["provider"].as_str() {
@@ -2373,6 +2433,7 @@ fn list(daemon: &Arc<Daemon>, project: Option<&Project>) -> Result<Value, Failur
             entry["models"] = json!(last.map(|(models, _)| models));
             entry["models_learning"] = json!(crate::models::learning(check.provider.name));
             entry["images"] = json!(takes_images(daemon, check.provider.name));
+            entry["limits"] = json!(limits(daemon, check, &settings));
             entry["accounts"] = match provider::WITH_ACCOUNTS.contains(&check.provider.name) {
                 true => crate::accounts::listed(&settings),
                 false => Value::Null,

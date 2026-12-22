@@ -113,6 +113,15 @@ model whose efforts are not known while it lists, and reads the providers again.
 | `name` | The provider's name. |
 | `learning` | Whether the listing runs. |
 
+### `provider.limits_read`
+
+A session's agent said the usage limits of its provider's account, and they are not those said
+before, or the user signed the provider in or out, or removed the account, and those known are gone (`limits` of `provider.list`, `docs/protocol.md`). The window reads the providers again.
+
+| Field | |
+|---|---|
+| `name` | The provider's name. |
+
 ### `provider.checking`
 
 The start check of a provider's bare mode started (`"checking": true`), Codex's only
@@ -815,6 +824,14 @@ lists one it did (`docs/tools.md`, "An outside service's incident"). `service` (
 `monitoring`), `started_at` (ms, or `null`), `excerpt` (`<name> · <status> since 09:57`) and
 `link`, its page. The notification centre makes a row of kind `incident` of the first and resolves
 it with the second. A page that does not answer changes nothing.
+
+### `forge.limited`, `forge.limit_over`
+
+Reads wait for GitHub's limit, and nothing waits for it any more (`docs/forges.md`, "GitHub's
+limit"): `forge` (`github`), `since` (when its notice was first shown, ms: the same for a limit that
+grows or comes back within the hour), `until` (the reset, ms) and `title` (`GitHub's limit is reached
+until 22:40`). The first is said again when what it says changes. The notification centre makes one
+row of kind `limit` of a `since`, which says the last `title`, and resolves it with the second.
 
 ### `tunnel.opened`, `tunnel.closed`
 

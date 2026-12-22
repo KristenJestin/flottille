@@ -2030,6 +2030,7 @@ async fn process(
         daemon: daemon.clone(),
         agent: agent.id.clone(),
         provider,
+        account: agent.account.clone(),
         pid,
         speech: Speech::new(Secrets::new(&env, &[])),
         env,
@@ -2659,6 +2660,8 @@ struct Recorder {
     daemon: Arc<Daemon>,
     agent: String,
     provider: &'static Provider,
+    /// The account its process runs on.
+    account: Option<String>,
     pid: u32,
     /// Secrets of the daemon's environment are masked out of what the agent says and does.
     env: BTreeMap<OsString, OsString>,
@@ -2965,6 +2968,12 @@ impl acp::Events for Recorder {
         // The history a load replays is held already, as it happened: never recorded twice
         // (`docs/reference/hemera.md` §8.7).
         if data["replay"] == true {
+            return;
+        }
+        // Of the provider's account, not of the conversation.
+        if name == acp::PROVIDER_LIMITS {
+            let account = self.account.as_deref();
+            providers::limited(&self.daemon, self.provider, account, &data["limits"]);
             return;
         }
         crate::bots::heard(&self.daemon, &self.agent, name);

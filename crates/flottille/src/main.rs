@@ -481,11 +481,17 @@ enum NotificationsAction {
         /// What a kind does, `<kind>=<ring|centre|off|default>`; repeat for several
         #[arg(long = "kind", value_name = "KIND=LEVEL")]
         kinds: Vec<String>,
-        /// The sound, for every kind: on, off, or which one: soft-chime, glass, pop, bell, tick,
-        /// desktop (its own) or none
+        /// The sound, for every kind: on, off, or which: a family (zen, minimal, cinematic), one
+        /// sound (zen-mention, kenney-drop-002…), desktop (its own) or none
+        ///
+        /// With a family each kind rings with its own sound of it. Each family has complete,
+        /// error, info, mention, notification, reaction, receive (not cinematic), success and
+        /// warning, named `zen-mention`. Kenney's are kenney-confirmation-001 and -002,
+        /// kenney-drop-002, kenney-notification-pop, kenney-pep-sound-1 to -5,
+        /// kenney-question-001 to -004, kenney-select-003 to -005 and kenney-success-chime.
         #[arg(long, value_name = "on|off|SOUND")]
         sound: Option<String>,
-        /// A kind's own sound, `<kind>=<on|off|default|a sound>`; repeat for several
+        /// A kind's own sound, `<kind>=<on|off|default|one sound>`; repeat for several
         #[arg(long = "sound-kind", value_name = "KIND=on|off|default|SOUND")]
         sound_kinds: Vec<String>,
         /// How loud sounds are, from 0 to 100
@@ -1164,6 +1170,27 @@ fn print_status(status: &Value) {
         count("waiting_for_user"),
         count("failed")
     );
+    let github = &status["github"];
+    let calls = |of: &Value, key: &str| of[key].as_u64().unwrap_or(0);
+    let (hour, day) = (&github["hour"], &github["day"]);
+    if calls(day, "asked") > 0 {
+        println!(
+            "GitHub: {} calls this hour ({} free), {} in a day",
+            calls(hour, "asked"),
+            calls(hour, "unchanged"),
+            calls(day, "asked")
+        );
+        for (who, count) in day["by"].as_object().into_iter().flatten() {
+            println!(
+                "  {who}: {} in a day ({} free)",
+                calls(count, "asked"),
+                calls(count, "unchanged")
+            );
+        }
+    }
+    if let Some(limit) = github["limit"].as_str() {
+        println!("{limit}");
+    }
 }
 
 fn duration(seconds: u64) -> String {

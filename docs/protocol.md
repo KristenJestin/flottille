@@ -452,6 +452,13 @@ No parameters. The result:
     "browser_network": true,
     "ssh_lent": true,
     "warnings": []
+  },
+  "github": {
+    "hour": {"asked": 61, "unchanged": 54, "by": {"workspaces": {"asked": 61, "unchanged": 54}}},
+    "day": {"asked": 940, "unchanged": 802, "by": {"workspaces": {"asked": 700, "unchanged": 640}, "tools": {"asked": 240, "unchanged": 162}}},
+    "left": 0.93,
+    "limited_until": null,
+    "limit": null
   }
 }
 ```
@@ -462,6 +469,13 @@ that an older client would misread (`docs/remote.md`, "The version").
 `agents` counts the agents running (starting or in a turn), the root agents waiting for the user
 (with a request the user holds, `approval.list`, or a question not answered yet), and the agents
 that failed (`docs/agents.md`).
+`github` is what the daemon asked of GitHub since it started (`docs/forges.md`, "GitHub's limit"):
+its calls in this hour of the clock and in the last day, those answered "not modified", which
+GitHub does not count, and by whom; the smallest share left of its limits when it was read
+(`null` otherwise), and, while reads wait for the limit, reached or only near (under a twentieth left,
+once a read waits), the reset they wait for (`limited_until`, ms) and the sentence that says which
+(`limit`: `GitHub's limit is reached until 22:40`, `GitHub's limit is nearly reached: some reads wait
+until 22:40`); both `null` otherwise.
 `sandbox` is what confines the daemon's commands (`docs/vault.md`, "The runtime folder"):
 Landlock's ABI (0 without it), whether they start in their private mount namespace, whether the
 user's SSH agent is lent to a push the gate lets through (`ssh_lent`: false when what its `ssh`
@@ -3447,6 +3461,13 @@ first: its `name`, its `folder`, whether its sign-in file is there (`signed_in`,
 a link to nothing is none)
 and whether it is the `active` one, which new sessions start on; `null` for a provider without
 accounts.
+`limits` lists the windows of the usage limits of its account (the active one, for Claude), as the
+last session on it said them (`docs/agents.md`, "The Codex bridge", "The Claude bridge"): `minutes`, how long the window is (`300`, `10080`;
+`null` when not said), `used_percent`, the share used, and `resets_at`, when it resets in
+milliseconds since the epoch (`null` when not said). A window whose reset has passed is left out.
+`null` for a provider that gives none (only Codex's and Claude's are read), one that is not
+enabled, and until a session said them since the daemon started, or since the user signed that
+provider in or out from Flottille. `provider.limits_read` says they changed.
 `images` says whether its agents take images in a prompt, as the last of them that started said
 (`null` before one did): the window's composer says "takes no images" for a `false` before a start.
 `login.api_key` is the name of the API key found set, never its value. `override` is the test
@@ -3749,6 +3770,7 @@ bot's conversation.
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
+| `limit` | `GitHub's limit is reached until 22:40` | that what was read last is shown | nothing waits any more (`forge.limit_over`); one that comes back within the hour is waiting and unread again |
 | `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
 
@@ -3798,7 +3820,7 @@ the configuration folder says it, the defaults for what it does not:
 {"kinds": {"request": "ring", "question": "ring", "report": "ring", "failure": "ring",
            "pull_request": "centre", "ticket": "centre", "paused": "centre", "vault": "centre",
            "daemon": "centre", "routine": "centre", "incident": "centre"},
- "sound": {"on": true, "volume": 100, "choice": "soft-chime", "own": {"request": "bell"},
+ "sound": {"on": true, "volume": 100, "choice": "zen", "own": {"request": "kenney-drop-002"},
            "kinds": {"request": true, "report": false}, "desktop": true},
  "quiet": {"on": false, "from": "22:00", "to": "08:00",
            "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
@@ -3813,9 +3835,15 @@ all). The kinds are the notification centre's, `daemon` being what the daemon sa
 agent folders and of a dropped message. A kind that waits for the user (`request`, `question`,
 `vault`) is never `off`: only its ringing can be lowered to `centre`. `sound.kinds` says for every
 kind whether it rings with its sound; `sound.volume` is from 0 to 100. `sound.choice` is the sound
-of every kind: `soft-chime`, `glass`, `pop`, `bell`, `tick`, `desktop` (the desktop's own) or
-`none`; `sound.own` holds only the kinds that have another (never `none`: `sound.kinds` says it),
-`told`, a bot's message, being one there. `sound.desktop` says whether the desktop has a sound of
+of every kind: a family (`zen`, the default, `minimal`, `cinematic`), with which each kind has its
+own sound of it (`docs/design.md`, §11), one sound for all of them, `desktop` (the desktop's own) or
+`none`. One sound is `<family>-<what>` (`what` being `notification`, `mention`, `receive` but in
+`cinematic`, `info`, `success`, `complete`, `reaction`, `warning` or `error`) or one of
+`kenney-notification-pop`, `kenney-success-chime`, `kenney-confirmation-001` and `-002`,
+`kenney-drop-002`, `kenney-pep-sound-1` to `-5`, `kenney-question-001` to `-004` and
+`kenney-select-003` to `-005`. `sound.own` holds only the kinds that have another (one sound or
+`desktop`, never a family, nor `none`: `sound.kinds` says it), `told`, a bot's message, being one
+there. `sound.desktop` says whether the desktop has a sound of
 its own to play (its server says `sound`). These two are kept in `notification-sounds.toml`, where a
 sound this version does not know is the default. `quiet` is a daily range on
 the user's clock, `days` the days it starts on (Friday's `22:00`–`08:00` ends on Saturday
@@ -3839,7 +3867,8 @@ What changes, each key optional, at least one given: `{"kinds": {"<kind>": "ring
 "do_not_disturb": {"on", "until"}}`, and `"project": "<name>"` with `kinds` alone to set that
 project's own levels (`default` removes its own, so that it follows the defaults again).
 `sound.preview: true` plays once, at the volume set, what the request chose (a kind's own, else
-`choice`), even while nothing rings. `do_not_disturb` with `on: true` holds until turned off, or
+`choice`, a family by its `notification`, or by
+its sound for a kind set back to `default`), even while nothing rings. `do_not_disturb` with `on: true` holds until turned off, or
 until `until`; with `on: false` it ends. Everything is checked before anything is written: an
 unknown kind, a level, a sound, a volume past 100, a time that is not `HH:MM`, a range from and to
 the same time, a day that is not `mon` … `sun`, an unknown project, and `off` for a request, a

@@ -12,7 +12,9 @@ use flottille_core::store::now_ms;
 use flottille_core::subscription::Subscription;
 use serde_json::{Value, json};
 
-use super::{Checkout, Forge, bitbucket, ci, declared_forge, events, gh_json, pipelines};
+use super::{
+    Checkout, Forge, bitbucket, budget, ci, declared_forge, events, gh_json, pipelines, shared,
+};
 use crate::daemon::Daemon;
 use crate::mcp::Outcome;
 use crate::place::Place;
@@ -285,6 +287,10 @@ async fn read(forge: &Forge, context: &Result<String, String>, run: u64) -> Resu
             &pipelines::bitbucket_seen(forge, context.as_ref()?, run).await?,
         )),
         Forge::GitHub { .. } => {
+            // While it goes on, its state alone is asked: every agent that follows it shares it.
+            if let Some(run) = shared::run_of(forge, run).await? {
+                return Ok(github_seen(&run));
+            }
             let id = run.to_string();
             let run = gh_json(&[
                 "run",
@@ -330,6 +336,10 @@ pub(crate) async fn round(daemon: &Arc<Daemon>, project: &str, checkout: &Checko
             Ok(forge) => read(forge, &context, run).await,
             Err(why) => Err(why.clone()),
         };
+        // GitHub's limit says nothing of the run: it is read at the reset, and the user is told.
+        if matches!(&seen, Err(why) if budget::waits(why)) {
+            continue;
+        }
         said(daemon, &subscription, seen);
     }
 }

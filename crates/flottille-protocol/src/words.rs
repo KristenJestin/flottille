@@ -441,6 +441,42 @@ pub fn task_sessions_line<'a>(states: impl IntoIterator<Item = &'a str>) -> Stri
     line
 }
 
+/// How much of one window of a provider's usage limits (`limits` of `provider.list`) is used:
+/// `5-hour limit: 67% used`, `Weekly limit: 11% used`. When it resets is said after it, in the
+/// user's own time.
+pub fn limit_said(window: &serde_json::Value) -> Option<String> {
+    const HOUR: u64 = 60;
+    const DAY: u64 = 24 * HOUR;
+    const WEEK: u64 = 7 * DAY;
+    let used = window["used_percent"].as_u64()?;
+    let name = match window["minutes"].as_u64() {
+        None | Some(0) => "Usage limit".to_owned(),
+        Some(WEEK) => "Weekly limit".to_owned(),
+        Some(minutes) if minutes % DAY == 0 => format!("{}-day limit", minutes / DAY),
+        Some(minutes) if minutes % HOUR == 0 => format!("{}-hour limit", minutes / HOUR),
+        Some(minutes) => format!("{minutes}-minute limit"),
+    };
+    Some(format!("{name}: {used}% used"))
+}
+
+#[cfg(test)]
+mod limit_words {
+    use super::*;
+
+    #[test]
+    fn a_limit_is_named_by_the_length_of_its_window() {
+        let said = |minutes: serde_json::Value| {
+            limit_said(&serde_json::json!({"minutes": minutes, "used_percent": 67})).unwrap()
+        };
+        assert_eq!(said(300.into()), "5-hour limit: 67% used");
+        assert_eq!(said(10_080.into()), "Weekly limit: 67% used");
+        assert_eq!(said(43_200.into()), "30-day limit: 67% used");
+        assert_eq!(said(90.into()), "90-minute limit: 67% used");
+        assert_eq!(said(serde_json::Value::Null), "Usage limit: 67% used");
+        assert_eq!(limit_said(&serde_json::json!({"minutes": 300})), None);
+    }
+}
+
 #[cfg(test)]
 mod task_words {
     use super::*;
