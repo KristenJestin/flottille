@@ -420,6 +420,15 @@ fn a_command_of_a_message_runs_on_the_machine_of_its_session(cx: &mut TestAppCon
     assert!(place.starts_with("On server, in "), "{place}");
     assert!(place.contains(" of app (/"), "{place}");
     cx.update(|window, cx| window.click("run-line-action", cx));
+    // A success leaves after a few seconds: looked at first.
+    until(&shell, cx, "its end said in a toast", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            let toasts = shell.toasts().read(cx);
+            toasts
+                .toasts()
+                .any(|toast| toast.title() == "The command ended")
+        })
+    });
 
     let ran = || {
         runs(&server)

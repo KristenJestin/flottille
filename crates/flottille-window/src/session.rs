@@ -2483,11 +2483,16 @@ impl SessionPage {
             Some(aside) => aside.machine.clone(),
             None => self.machine.clone(),
         };
+        // The answers of a launch of another machine name it, not the page (`Shell`).
+        let session = match &self.aside {
+            Some(aside) => aside.launch.agent.clone(),
+            None => self.opened.id.clone(),
+        };
         let (asks, agent) = self.shown_there();
         let to = (asks.clone(), agent, machine);
         self.run_line = Some(crate::run_line::RunLine::ask(
             (line, self.lines_asked),
-            self.opened.id.clone(),
+            session,
             to,
             focus,
         ));
@@ -2520,9 +2525,8 @@ impl SessionPage {
 
     /// Runs the command asked about, on the machine of the conversation shown, as its agent's.
     pub(crate) fn confirm_run_line(&mut self, cx: &mut Context<Self>) {
-        let session = self.opened.id.clone();
         if let Some(asked) = &mut self.run_line {
-            asked.run(session);
+            asked.run();
             cx.notify();
         }
     }

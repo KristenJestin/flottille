@@ -100,6 +100,8 @@ pub(crate) struct RunLine {
     /// The conversation it was clicked in: its agent, its machine and the actions that reach it.
     /// Kept from the click: the page may show another one before the user answers.
     agent: String,
+    /// The session its answers name: the page's, or the launch of another machine it shows.
+    session: String,
     machine: Option<String>,
     asks: Actions,
     /// Run's focus: Enter runs, Escape reaches the dialog around it.
@@ -116,7 +118,7 @@ impl RunLine {
         focus: FocusHandle,
     ) -> Self {
         asks.send(Command::CheckLine {
-            session,
+            session: session.clone(),
             agent: agent.clone(),
             line: line.clone(),
             ask,
@@ -127,6 +129,7 @@ impl RunLine {
             ask,
             open: true,
             agent,
+            session,
             machine,
             asks,
             focus,
@@ -154,15 +157,15 @@ impl RunLine {
                 .is_some_and(|read| read.refused.is_none() && !read.words.is_empty())
     }
 
-    /// Closes the dialog and runs the command, of the page of `session`; nothing once closed,
-    /// refused, or before what it runs is shown.
-    pub(crate) fn run(&mut self, session: String) {
+    /// Closes the dialog and runs the command; nothing once closed, refused, or before what it
+    /// runs is shown.
+    pub(crate) fn run(&mut self) {
         if !self.runs() {
             return;
         }
         self.open = false;
         self.asks.send(Command::RunLine {
-            session,
+            session: self.session.clone(),
             agent: self.agent.clone(),
             line: self.line.to_string(),
         });

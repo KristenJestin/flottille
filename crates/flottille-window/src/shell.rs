@@ -4334,7 +4334,9 @@ impl Shell {
         | Outcome::QuestionAnswered { session, .. }
         | Outcome::ImageRead { session, .. }
         | Outcome::Answered { session, .. }
-        | Outcome::Allowing { session, .. }) = outcome
+        | Outcome::Allowing { session, .. }
+        | Outcome::LineChecked { session, .. }
+        | Outcome::LineStarted { session, .. }) = outcome
         else {
             return false;
         };
@@ -4360,6 +4362,12 @@ impl Shell {
         match outcome.clone() {
             Outcome::Stopped { refused, .. } => {
                 page.update(cx, |page, cx| page.stop_answered(refused, cx));
+            }
+            Outcome::LineChecked { ask, read, .. } => {
+                page.update(cx, |page, cx| page.line_checked(ask, read, cx));
+            }
+            Outcome::LineStarted { started, .. } => {
+                page.update(cx, |page, cx| page.line_started(started, cx));
             }
             Outcome::QuestionAnswered {
                 session,

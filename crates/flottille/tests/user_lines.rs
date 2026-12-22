@@ -444,7 +444,7 @@ fn an_agent_that_works_is_told_of_the_end_of_a_line_run_meanwhile() {
     user.fake_script(json!({"turns": [
         {"when": "work on it", "times": 1, "do": [{"hold": "release"}]}
     ]}));
-    let (agent, ..) = session(&user);
+    let (agent, mcp, _) = session(&user);
     user.call(
         "agent.send",
         json!({"agent": agent, "message": "work on it"}),
@@ -458,11 +458,14 @@ fn an_agent_that_works_is_told_of_the_end_of_a_line_run_meanwhile() {
 
     let id = run["run"].as_str().unwrap();
     eventually("its end", || output(&user, id)["state"] == "exited");
-    prompted(
-        &user,
-        &[
-            &format!("The user ran `./xdg-open proto.html` (run {id})"),
-            "exited with code 0",
-        ],
-    );
+    // In the middle of a turn, on the result of its next call, as any end is.
+    let told = format!("The user ran `./xdg-open proto.html` (run {id})");
+    let mut result = String::new();
+    eventually("the end on the result of its next call", || {
+        result = mcp.call("run_status", json!({"run": id})).text;
+        result.contains(&told)
+    });
+    assert!(result.contains("exited with code 0"), "{result}");
+    let shown = user.call("agent.show", json!({"agent": agent})).unwrap();
+    assert_eq!(shown["agent"]["state"], "working", "its turn goes on");
 }
