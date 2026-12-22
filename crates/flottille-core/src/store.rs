@@ -2996,8 +2996,8 @@ impl Store {
             "SELECT e.seq, e.at, e.name, e.data FROM agent_events a JOIN events e ON e.seq = a.seq \
              WHERE a.agent = ?1 AND a.seq > ?2 ORDER BY a.seq LIMIT ?3",
         )?;
-        let rows = statement.query_map(params![agent, after, limit as u64], event_row)?;
-        rows.map(|row| row?).collect()
+        let rows = statement.query_map(params![agent, after, limit as u64], numbered_event_row)?;
+        readable_events(rows)
     }
 
     /// At most `limit` events of the agent numbered before `before`, the last ones, oldest first.
@@ -3013,8 +3013,8 @@ impl Store {
         )?;
         // SQLite's integers are signed: a bound past them is every event.
         let before = i64::try_from(before).unwrap_or(i64::MAX);
-        let rows = statement.query_map(params![agent, before, limit as u64], event_row)?;
-        let mut events = rows.map(|row| row?).collect::<Result<Vec<_>>>()?;
+        let rows = statement.query_map(params![agent, before, limit as u64], numbered_event_row)?;
+        let mut events = readable_events(rows)?;
         events.reverse();
         Ok(events)
     }
@@ -6791,21 +6791,8 @@ impl Store {
         let mut statement = self.connection.prepare_cached(
             "SELECT seq, at, name, data FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![after, limit as u64], |row| {
-            Ok((row.get::<_, u64>(0)?, event_row(row)?))
-        })?;
-        let mut events = Vec::new();
-        for row in rows {
-            match row? {
-                (_, Ok(event)) => events.push(event),
-                // One event that cannot be read is passed, said once by its number: the page of
-                // the others never fails for it, and every client goes on after it (#2143).
-                (seq, Err(error)) => {
-                    eprintln!("flottille: the event {seq} cannot be read, it is passed: {error}")
-                }
-            }
-        }
-        Ok(events)
+        let rows = statement.query_map(params![after, limit as u64], numbered_event_row)?;
+        readable_events(rows)
     }
 
     /// Every event numbered after `after` whose name is one of `names`, oldest first.
@@ -7708,6 +7695,28 @@ fn agents_below_sql(seeds: &str) -> String {
          SELECT {AGENT_COLUMNS} FROM agents WHERE id IN (SELECT id FROM tree) \
          ORDER BY created_at, id"
     )
+}
+
+/// An event's row with its number, for [`readable_events`].
+fn numbered_event_row(row: &rusqlite::Row) -> rusqlite::Result<(u64, Result<Event>)> {
+    Ok((row.get(0)?, event_row(row)?))
+}
+
+/// The events of `rows` that can be read: one that cannot is passed, said once by its number, so
+/// that the page of the others never fails for it and every client goes on after it (#2143).
+fn readable_events(
+    rows: impl Iterator<Item = rusqlite::Result<(u64, Result<Event>)>>,
+) -> Result<Vec<Event>> {
+    let mut events = Vec::new();
+    for row in rows {
+        match row? {
+            (_, Ok(event)) => events.push(event),
+            (seq, Err(error)) => {
+                eprintln!("flottille: the event {seq} cannot be read, it is passed: {error}")
+            }
+        }
+    }
+    Ok(events)
 }
 
 fn event_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Event>> {
@@ -11978,6 +11987,31 @@ mod tests {
         let third = store.append_event("test.three", json!({"n": 3})).unwrap();
 
         assert_eq!(store.events_after(0, 10).unwrap(), vec![first, third]);
+    }
+
+    #[test]
+    fn a_conversation_with_an_event_that_cannot_be_read_opens() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store
+            .append_event("agent.told", json!({"agent": "a1", "text": "one"}))
+            .unwrap();
+        let broken = store
+            .append_event("agent.told", json!({"agent": "a1", "text": "two"}))
+            .unwrap();
+        store
+            .connection
+            .execute(
+                "UPDATE events SET data = 'not json' WHERE seq = ?1",
+                [broken.seq],
+            )
+            .unwrap();
+        let third = store
+            .append_event("agent.told", json!({"agent": "a1", "text": "three"}))
+            .unwrap();
+
+        let all = vec![first, third];
+        assert_eq!(store.agent_events("a1", 0, 10).unwrap(), all);
+        assert_eq!(store.agent_events_before("a1", u64::MAX, 10).unwrap(), all);
     }
 
     fn an_item(project: &str, kind: &str, repository: &str, key: &str, state: &str) -> Item {
