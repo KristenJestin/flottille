@@ -301,10 +301,18 @@ fn there_is_no_agent_install_any_more() {
     );
 }
 
+/// The fake `codex`, whose start check passes, saying it is of that version.
 fn codex(user: &User, version: &str) {
+    let folder = user.path("codex");
+    std::fs::create_dir_all(&folder).unwrap();
     write_script(
         &user.path("bin/codex"),
-        &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo 'codex-cli {version}'\n"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'codex-cli {version}'; exit 0; }}\n\
+             FLOTTILLE_FAKE_CODEX_DIR='{}' exec '{}' \"$@\"\n",
+            folder.display(),
+            common::fake_codex().display()
+        ),
     );
 }
 
@@ -334,7 +342,7 @@ fn doctor_reports_codex_enabled_or_not_ready_or_not_by_sign_in_or_by_key() {
     let entry = codex_of(&report);
     assert_eq!(entry["ready"], true, "{report}");
     assert_eq!(entry["program"]["version"], "0.162.0");
-    assert_eq!(entry["program"]["checked"], "0.162.0");
+    assert_eq!(entry["program"]["checked"], Value::Null);
     assert_eq!(entry["login"]["present"], false);
     assert_eq!(entry["login"]["api_key"], "CODEX_ACCESS_TOKEN");
     assert!(!report.to_string().contains("invented"), "{report}");
@@ -368,17 +376,12 @@ fn doctor_reports_codex_enabled_or_not_ready_or_not_by_sign_in_or_by_key() {
         "{report}"
     );
 
-    // Another version: its bare mode is not qualified there, so it is not ready.
+    // Another version is as ready: what it offers is what counts.
     codex(&user, "0.163.0");
     let (ok, report, text) = doctor(&user);
-    assert!(!ok, "{report}");
-    let why = codex_of(&report)["why"].as_str().unwrap().to_owned();
-    assert!(why.contains("codex is 0.163.0"), "{why}");
-    assert!(
-        why.contains("only 0.162.0 and 0.162.1 were qualified"),
-        "{why}"
-    );
-    assert!(text.contains("Codex agents cannot run"), "{text}");
+    assert!(ok, "{report}");
+    assert_eq!(codex_of(&report)["program"]["version"], "0.163.0");
+    assert!(text.contains("Codex agents can run"), "{text}");
 
     // Not on PATH: not ready.
     std::fs::remove_file(user.path("bin/codex")).unwrap();
@@ -420,21 +423,5 @@ fn doctor_reports_codex_not_ready_while_the_machine_has_codex_settings() {
     assert!(
         why.contains(&format!("{} exists", settings.display())),
         "{why}"
-    );
-}
-
-#[test]
-fn doctor_takes_codex_0_162_1_as_qualified_too() {
-    let user = user_with_codex("0.162.1");
-
-    let (ok, report, _) = doctor(&user);
-
-    assert!(ok, "{report}");
-    let entry = &report["providers"][2];
-    assert_eq!(entry["ready"], true, "{report}");
-    assert_eq!(entry["program"]["version"], "0.162.1");
-    assert!(
-        !report["warnings"].to_string().contains("0.162.1"),
-        "{report}"
     );
 }

@@ -113,6 +113,17 @@ model whose efforts are not known while it lists, and reads the providers again.
 | `name` | The provider's name. |
 | `learning` | Whether the listing runs. |
 
+### `provider.checking`
+
+The start check of a provider's bare mode started (`"checking": true`), Codex's only
+(`docs/agents.md`, "The start check"), or it ended, whatever it found (`"checking": false`). The window
+reads the providers again.
+
+| Field | |
+|---|---|
+| `name` | The provider's name. |
+| `checking` | Whether the check runs. |
+
 ### `provider.accounts_changed`
 
 The user added or removed an account of a provider's program, or chose the active one, through

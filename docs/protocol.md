@@ -420,6 +420,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `provider.list` | read |
 | `provider.enable` | drive |
 | `provider.disable` | drive |
+| `provider.check` | drive |
 | `provider.set_judge` | drive |
 | `provider.set_new_session` | drive |
 | `provider.set_new_session_mode` | drive |
@@ -3387,6 +3388,8 @@ when they name none:
                   "version": "2.1.295", "checked": "2.1.295"},
       "login": {"present": true, "path": "/home/user/.claude/.credentials.json", "api_key": null},
       "override": null,
+      "check": null,
+      "checking": false,
       "models": [{"id": "sonnet", "name": "Sonnet", "efforts": ["low", "medium", "high"], "default": true},
                  {"id": "opus", "name": "Opus", "efforts": null}],
       "models_outdated": false,
@@ -3416,11 +3419,24 @@ sign-in line of the provider (`Codex's login expired: sign in again (run codex l
 agent refused to list its models for no login: it stays while its program, its API keys and its
 sign-in file are those the listing was refused in, and goes once a listing is read (`models`
 stays `null` until then). For Codex, also the switches of its bare mode it said it ignores at its
-last start.
+last start, the tools it offers and the addresses it asks for that the user accepted, and `allow_unqualified_version` when it is set,
+which no longer counts for it.
+`check` is what the start check of Codex found (`docs/agents.md`, "The start check"):
+`{"passed", "refused_tools", "accepted_tools", "refused_addresses", "accepted_addresses", "consent",
+"unknown_features"}`: the tools it offers that Flottille does not control, and those the user accepted by
+name in `providers.toml` (`accept_tools`); the same of the addresses it asks for (`accept_addresses`); the
+lines that would accept what is refused, empty when nothing can; and, for
+information, the features that are on and that Flottille does not know; `null` for another provider, and while it is not known. When it failed, `why` says
+what was found (`is not ready: Codex offers `x`, which Flottille does not control (…)`). `checking`
+is `true` while the check runs: the list never waits for it, starts it when it is not known, and an
+agent started meanwhile waits for it, so that `ready` is not `false` for that alone.
+`provider.checking` says when it starts and ends. `program.checked` is `null` for Codex: no version
+of it is known to be right or wrong.
 `warning_kinds` is an array as long as `warnings`, in the same order, that tells what each
 warning is about: `version` (a version other than the one Flottille was checked against),
-`sign_in` (no sign-in it can see, or the sign-in line of a refused listing) or `switches` (the
-switches of its bare mode that Codex ignores). The kind is told
+`sign_in` (no sign-in it can see, or the sign-in line of a refused listing), `switches` (the
+switches of its bare mode that Codex ignores) or `bare_mode` (a tool or an address of Codex's that the user
+accepted, or a consent that no longer counts). The kind is told
 by the daemon, never read from the text; `warnings` stays an array of strings, so a client that
 knows no kinds keeps working. The window says the `sign_in` warnings under the composer's
 pickers, and the others only where the providers are looked at (Settings, `flottille providers`).
@@ -3479,6 +3495,14 @@ on it go on, and each fails at the next start of its process, saying why (`agent
 `not-found` when there is no provider of that name (the sentence names the providers);
 `invalid-config` when `providers.toml` cannot be read (the sentence names the key at fault), and
 the file is then left as it is.
+
+### `provider.check`
+
+`{"name"}`. Makes the start check of Codex again (`docs/agents.md`, "The start check"), whatever the
+last one found: the window's **Check again**. It answers `{"name", "checking": true}` at once; the end
+is said by `provider.checking` (`docs/events.md`), and `provider.list` then says what was found.
+`not-found` for an unknown provider; `refused` for one that has no start check, or that cannot run
+for another reason (not enabled, not on `PATH`), with the sentence that says it.
 
 ### `provider.set_new_session`
 

@@ -13,7 +13,7 @@
 //!   (`{"pid", "answered": <the answer>}`);
 //!   For each turn, the request a model would get, `{"pid", "request": {"model", "tools"}}`: the
 //!   tools Codex offers it, read from the catalogue as the real one does (`offered`). A
-//!   `codex debug models` is `{"pid", "debug": {"argv", "codex_home"}}`;
+//!   `codex debug models` is `{"pid", "debug": {"argv", "codex_home", "signed_in"}}`;
 //! - `threads/<id>`, one empty file per thread `thread/start` made: `thread/resume` of a thread
 //!   that has none fails, as the real one does, and `thread/delete` removes it.
 //!
@@ -28,6 +28,9 @@
 //! (`catalogue`). `unknown` lists the settings this Codex does not know: on its command line one
 //! stops it, in its `config.toml` it is ignored and named in a `configWarning`, the
 //! first three by name.
+//!
+//! `check` is what it gets wrong under Flottille's start check (`check.rs`), where it offers what it
+//! offers an agent.
 //!
 //! `account`, when given, replaces the account `account/read` answers (`null`: not signed in);
 //! `models` the models `model/list` answers (`MODELS`). A prompt plays the first turn whose
@@ -67,6 +70,8 @@ use serde_json::{Map, Value, json};
 
 #[path = "../../flottille-fake-gh/src/sign_in.rs"]
 mod sign_in;
+
+mod check;
 
 /// The version the bridge was checked against: `codex --version` prints it.
 const VERSION: &str = "0.162.0";
@@ -116,7 +121,11 @@ fn debug_models(script: &Value, args: &[String], record: &Record) -> Option<i32>
         return None;
     }
     record.write(json!({"debug": {"argv": args,
-        "codex_home": std::env::var("CODEX_HOME").unwrap_or_default()}}));
+        "codex_home": std::env::var("CODEX_HOME").unwrap_or_default(),
+        "signed_in": std::env::var_os("CODEX_ACCESS_TOKEN").is_some()
+            || PathBuf::from(std::env::var_os("CODEX_HOME").unwrap_or_default())
+                .join("auth.json")
+                .is_symlink()}}));
     let served = script.get("catalogue");
     // The server's is slow to come; the one it ships is not.
     if let Some(ms) = script["catalogue_ms"].as_u64()
@@ -281,6 +290,11 @@ fn main() {
     };
     if let Some(code) = debug_models(&script, &args, &record) {
         std::process::exit(code);
+    }
+    let settings = configuration();
+    if settings.contains_key("openai_base_url") {
+        check::serve(&dir, &script, &settings);
+        return;
     }
     let overrides = args.windows(2).filter(|pair| pair[0] == "-c");
     for key in overrides.filter_map(|pair| pair[1].split('=').next()) {
