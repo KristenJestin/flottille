@@ -512,6 +512,10 @@ first event. Then every event follows, in the order of its number, none missing 
 until the connection closes. A client that lost its connection resumes with the `seq` of the last
 event it saw as `after`.
 
+A client that reads nothing of what it is written for 20 s has its connection closed, whatever it
+asked; the others are not held ([`reference/daemon.md`](reference/daemon.md), "A client that stops
+reading").
+
 A subscription that ends while its client stays (its events could not be read) ends its
 connection: a client never waits on a watch that sends nothing more, it watches again after its
 last event. So does one carried to this machine by its own name. A stored event that cannot be
