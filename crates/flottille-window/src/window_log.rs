@@ -84,7 +84,13 @@ impl Log {
 
     /// A panic of the window, as its hook says it: the thread, where, and the message, masked as
     /// every line is. The window's standard error goes nowhere once a desktop started it.
+    /// The message is cut before any quoted text: a panic may quote what it worked on (a cut
+    /// that falls inside a character quotes the text), which is no business of the log.
     pub fn panicked(&self, thread: &str, at: &str, message: &str) {
+        let message = match message.find(['`', '\'', '"']) {
+            Some(at) => format!("{}…", message[..at].trim_end()),
+            None => message.to_owned(),
+        };
         self.info(format!("panic in thread {thread} at {at}: {message}"));
     }
 
@@ -236,6 +242,11 @@ mod tests {
             "crates/flottille-window/src/session_link.rs:12",
             "bad token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
         );
+        log.panicked(
+            "main",
+            "crates/flottille-window/src/conversation.rs:40",
+            "byte index 3 is not a char boundary; it is inside 'é' (bytes 2..4) of `Café secret`",
+        );
         let written = std::fs::read_to_string(folder.join("window.log")).unwrap();
         assert!(
             written.contains(
@@ -244,6 +255,14 @@ mod tests {
             ),
             "{written}"
         );
+        assert!(
+            written.contains(
+                " info panic in thread main at crates/flottille-window/src/conversation.rs:40: \
+                 byte index 3 is not a char boundary; it is inside…"
+            ),
+            "{written}"
+        );
+        assert!(!written.contains("Café"), "{written}");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
