@@ -3914,15 +3914,20 @@ impl Store {
         Ok(Some((request, event)))
     }
 
-    /// What a pending request says is said again, in other words: its `approval.reworded` event;
-    /// `None` when it waits no more.
-    pub fn reword_request(&mut self, number: u64, says: &[String]) -> Result<Option<Event>> {
+    /// What a pending removal says is said again, in other words, of the workspace's state
+    /// `digest`: its `approval.reworded` event; `None` when it waits no more or says so already.
+    pub fn reword_request(
+        &mut self,
+        number: u64,
+        says: &[String],
+        digest: &str,
+    ) -> Result<Option<Event>> {
         let transaction = self.connection.transaction()?;
         let agent: Option<String> = transaction
             .query_row(
-                "UPDATE approval_requests SET says = ?2 WHERE number = ?1 AND state = 'pending' \
-                 RETURNING agent",
-                params![number, serde_json::to_string(says)?],
+                "UPDATE approval_requests SET says = ?2, digest = ?3 WHERE number = ?1 \
+                 AND state = 'pending' AND (says <> ?2 OR digest IS NOT ?3) RETURNING agent",
+                params![number, serde_json::to_string(says)?, digest],
                 |row| row.get(0),
             )
             .optional()?;

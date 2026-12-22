@@ -47,12 +47,35 @@ pub fn approve(
     number: u64,
     discard: bool,
     steps: Option<Vec<String>>,
+    words: Option<String>,
 ) -> Result<()> {
+    let mut client = Client::connect_or_start(paths)?;
     let mut asked = json!({"number": number, "discard": discard});
+    // Without the words read before (`--read`), the answer is to those of now, said here first.
+    let words = match words {
+        Some(words) => Some(words),
+        None => {
+            let listed = client.request("approval.list", Value::Null)?;
+            let request = listed["requests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|request| request["number"] == number)
+                .cloned()
+                .unwrap_or_default();
+            for lost in lost_by(&request).iter().filter(|_| discard) {
+                println!("Discarded: {lost}");
+            }
+            request["words"].as_str().map(str::to_owned)
+        }
+    };
+    if let Some(words) = words {
+        asked["words"] = words.into();
+    }
     if let Some(steps) = steps {
         asked["steps"] = json!(steps);
     }
-    let decided = Client::connect_or_start(paths)?.request("approval.approve", asked)?;
+    let decided = client.request("approval.approve", asked)?;
     let agent = decided["request"]["agent"].as_str().unwrap_or("?");
     let discarding = match discard {
         true => ", discarding what the workspace's removal would lose,",
@@ -71,6 +94,17 @@ pub fn deny(paths: &Paths, number: u64) -> Result<()> {
     let agent = decided["request"]["agent"].as_str().unwrap_or("?");
     println!("Request #{number} is denied; agent {agent} is told nothing was done.");
     Ok(())
+}
+
+/// What the removal `request` asks would lose, a line each; empty for any other.
+fn lost_by(request: &Value) -> Vec<String> {
+    let says: Vec<String> = request["says"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|said| said.as_str().unwrap_or_default().to_owned())
+        .collect();
+    flottille_protocol::words::losses(&says).to_vec()
 }
 
 fn approvals_text(listed: &Value) -> String {
@@ -119,22 +153,17 @@ pub fn request_lines(requests: &[Value]) -> String {
             }
         }
         // What a removal would lose, and the answer that takes it: a plain approve removes nothing.
-        let says: Vec<String> = request["says"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|said| said.as_str().unwrap_or_default().to_owned())
-            .collect();
-        let losses = flottille_protocol::words::losses(&says);
+        let losses = lost_by(request);
         if !losses.is_empty() {
             text.push_str("    This would be lost:\n");
-            for lost in losses {
+            for lost in &losses {
                 text.push_str(&format!("      {lost}\n"));
             }
             text.push_str(&format!(
-                "    `flottille approve {0} --discard` removes it all the same, `flottille deny \
-                 {0}` keeps it\n",
-                request["number"]
+                "    `flottille approve {0} --discard --read {1}` removes it all the same, \
+                 `flottille deny {0}` keeps it\n",
+                request["number"],
+                request["words"].as_str().unwrap_or_default()
             ));
         }
         if let Some(missing) = flottille_protocol::words::missing(&request["cut"]) {

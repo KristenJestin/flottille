@@ -2158,13 +2158,15 @@ $ flottille approvals
 Answer with `flottille approve <n>` or `flottille deny <n>`.
 ```
 
-### `flottille approve <number> [--discard] [--step <label>]… [--no-steps]`
+### `flottille approve <number> [--discard] [--read <words>] [--step <label>]… [--no-steps]`
 
 Allows the request: its call is checked again, performed, and its result handed to the agent. It
 allows that call once; nothing is remembered for the next one, but for a request that asks an
 exception, whose rule no longer stops that session (`flottille exception list`). `--discard`, for an agent's removal
 of a workspace only, removes it even with the work its card says would be lost; without it such a
-removal is refused, and the request still waits. `--step` (once
+removal is refused, and the request still waits. `--read`, the words you read as `flottille approvals`
+names them, refuses the answer once the request says something else; without it, the answer is to what
+it says now, and `--discard` prints what is lost. `--step` (once
 per step) and `--no-steps`, for an agent's removal of a workspace, choose the teardown steps
 that run in place of those its card checked; for an agent's creation of a workspace (`workspace`
 `create`, `agent_launch` with `new_workspace`), its setup steps.

@@ -8196,6 +8196,7 @@ impl Shell {
                                 number,
                                 answer,
                                 steps: None,
+                                words: None,
                             })
                         })
                         .ok();

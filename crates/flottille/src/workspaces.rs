@@ -2820,7 +2820,20 @@ pub async fn remove_with_project(
 /// content of each file it names. The losses' sentences cannot tell a file not committed from
 /// the same file with more written in it; two equal digests can.
 pub async fn digest(workspace: &Workspace) -> Result<String, Failure> {
-    let mut read = String::new();
+    Ok(states(workspace).await?.digest)
+}
+
+/// A workspace's state as `digest` names it, and as a Flottille of before #2217 did.
+pub struct States {
+    pub digest: String,
+    /// Without what is in no repository, nor what a repository standing in another holds.
+    pub before: String,
+    /// The files in no repository, below the workspace's folder: what `before` leaves out.
+    pub loose: Vec<String>,
+}
+
+pub async fn states(workspace: &Workspace) -> Result<States, Failure> {
+    let (mut read, mut before) = (String::new(), String::new());
     for worktree in &workspace.repositories {
         let dir = workspace.folder_of(&worktree.path);
         if std::fs::symlink_metadata(dir.join(".git")).is_err() {
@@ -2855,25 +2868,36 @@ pub async fn digest(workspace: &Workspace) -> Result<String, Failure> {
             files
                 .iter()
                 .map(|file| match std::fs::symlink_metadata(file) {
-                    Ok(meta) if meta.is_symlink() => {
-                        std::fs::read_link(file).map(|target| format!("link {}", target.display()))
-                    }
-                    Ok(meta) if meta.is_file() => std::fs::File::open(file)
-                        .and_then(|mut file| crate::files::sha256_of(&mut file)),
                     // Another repository: its files, and where its commits are.
-                    Ok(meta) if meta.is_dir() => repository_state(file),
+                    Ok(meta) if meta.is_dir() => repository_state(file).map(|state| (state, true)),
+                    Ok(meta) if meta.is_symlink() => std::fs::read_link(file)
+                        .map(|target| (format!("link {}", target.display()), false)),
+                    Ok(meta) if meta.is_file() => std::fs::File::open(file)
+                        .and_then(|mut file| crate::files::sha256_of(&mut file))
+                        .map(|hash| (hash, false)),
                     // Gone: `git status` said it already.
-                    _ => Ok("-".to_owned()),
+                    _ => Ok(("-".to_owned(), false)),
                 })
-                .collect::<std::io::Result<Vec<String>>>()
+                .collect::<std::io::Result<Vec<(String, bool)>>>()
         })
         .await
         .map_err(|error| Failure::new("unavailable", error.to_string()))?
         .map_err(|error| cannot_check(&worktree.path, &error.to_string()))?;
-        read.push_str(&format!(
-            "{}\0{head}\0{status}\0{}\0",
-            worktree.path,
-            contents.join("\0")
+        let said = |contents: Vec<&str>| {
+            format!(
+                "{}\0{head}\0{status}\0{}\0",
+                worktree.path,
+                contents.join("\0")
+            )
+        };
+        read.push_str(&said(
+            contents.iter().map(|(now, _)| now.as_str()).collect(),
+        ));
+        before.push_str(&said(
+            contents
+                .iter()
+                .map(|(now, nested)| if *nested { "-" } else { now.as_str() })
+                .collect(),
         ));
     }
     // What is in no repository is said by folder: another file in the place of one is no longer
@@ -2885,12 +2909,16 @@ pub async fn digest(workspace: &Workspace) -> Result<String, Failure> {
         .filter(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
         .collect();
     let of = workspace.clone();
-    let outside = crate::timings::spawn_blocking(move || outside_state(&of, &made))
+    let (outside, loose) = crate::timings::spawn_blocking(move || outside_state(&of, &made))
         .await
         .map_err(|error| Failure::new("unavailable", error.to_string()))?
         .map_err(Failure::refused)?;
     read.push_str(&outside);
-    Ok(crate::files::sha256(read.as_bytes()))
+    Ok(States {
+        digest: crate::files::sha256(read.as_bytes()),
+        before: crate::files::sha256(before.as_bytes()),
+        loose,
+    })
 }
 
 async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checked<'a>, Failure> {
@@ -4309,22 +4337,22 @@ fn outside_worktrees(workspace: &Workspace, made: &[PathBuf]) -> Result<Lost, St
 }
 
 /// The files outside every repository as `digest` reads them: each one's path, size and time, and
-/// the content of a small one. Empty when there is none.
-fn outside_state(workspace: &Workspace, made: &[PathBuf]) -> Result<String, String> {
+/// the content of a small one that can be read; then their paths below the workspace's folder.
+fn outside_state(workspace: &Workspace, made: &[PathBuf]) -> Result<(String, Vec<String>), String> {
     use std::os::unix::fs::MetadataExt as _;
     const SMALL: u64 = 1 << 20;
-    let mut read = String::new();
+    let (mut read, mut loose) = (String::new(), Vec::new());
     for path in outside_files(workspace, made)? {
-        let cannot = |error: std::io::Error| format!("cannot read {}: {error}", path.display());
-        let meta = std::fs::symlink_metadata(&path).map_err(cannot)?;
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        // One whose content the user cannot read is told by its size and its time alone.
         let content = match () {
             _ if meta.is_symlink() => std::fs::read_link(&path)
-                .map_err(cannot)?
-                .display()
-                .to_string(),
+                .map(|target| target.display().to_string())
+                .unwrap_or_default(),
             _ if meta.is_file() && meta.len() <= SMALL => std::fs::File::open(&path)
                 .and_then(|mut file| crate::files::sha256_of(&mut file))
-                .map_err(cannot)?,
+                .unwrap_or_default(),
             _ => String::new(),
         };
         read.push_str(&format!(
@@ -4334,8 +4362,10 @@ fn outside_state(workspace: &Workspace, made: &[PathBuf]) -> Result<String, Stri
             meta.mtime(),
             meta.mtime_nsec()
         ));
+        let below = path.strip_prefix(&workspace.folder).unwrap_or(&path);
+        loose.push(below.display().to_string());
     }
-    Ok(read)
+    Ok((read, loose))
 }
 
 /// A link into the project folder, made by a `link` or `root_entries` step.

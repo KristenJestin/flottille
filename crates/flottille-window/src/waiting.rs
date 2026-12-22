@@ -525,6 +525,12 @@ impl Waiting {
             Answer::Deny => None,
         };
         self.errors.remove(&key);
+        // Its answer is to the words this card shows.
+        let words = self
+            .cards
+            .iter()
+            .find(|card| card.key == key)
+            .and_then(|card| card.words.clone());
         let shares = self
             .cards
             .iter()
@@ -534,7 +540,7 @@ impl Waiting {
         self.page
             .update(cx, |page, cx| match shares {
                 Some(fields) => page.allow_about(key, fields, cx),
-                None => page.answer(key, answer, steps, cx),
+                None => page.answer(key, answer, steps, words, cx),
             })
             .ok();
         cx.notify();

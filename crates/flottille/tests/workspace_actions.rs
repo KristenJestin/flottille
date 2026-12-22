@@ -667,7 +667,7 @@ fn nothing_is_removed_when_work_would_be_lost_unless_discarded() {
     let listed = String::from_utf8_lossy(&listed.stdout);
     assert!(
         listed.contains("      notes.txt holds work that is not committed\n")
-            && listed.contains(&format!("`flottille approve {number} --discard`")),
+            && listed.contains(&format!("`flottille approve {number} --discard --read ")),
         "{listed}"
     );
     assert!(folder.join("notes.txt").exists());
@@ -821,10 +821,29 @@ fn a_removal_that_waits_across_an_update_is_said_in_the_new_words_and_discarded(
         )
         .unwrap();
     drop(store);
+    let read = Store::open_read_only(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .request(number)
+        .unwrap()
+        .unwrap()
+        .words();
 
     eventually("its card in the new words", || {
         request(&user, number)["says"] == new
     });
+    // The phone still shows the old one: an answer to it discards nothing, nor does one of a
+    // client that names no words.
+    for words in [json!({"words": read}), json!({})] {
+        let mut asked = json!({"number": number, "discard": true});
+        asked
+            .as_object_mut()
+            .unwrap()
+            .extend(words.as_object().unwrap().clone());
+        let (code, why) = user.call("approval.approve", asked).unwrap_err();
+        assert_eq!(code, "refused", "{why}");
+    }
+    assert_eq!(request(&user, number)["state"], "pending");
+    assert!(folder.join("target-x/object-0").exists());
     let output = user.run(&["approve", &number.to_string(), "--discard"]);
     assert!(
         output.status.success(),
@@ -834,6 +853,74 @@ fn a_removal_that_waits_across_an_update_is_said_in_the_new_words_and_discarded(
     let body = answer_of(&user, number).body;
     assert!(body.contains("it was discarded"), "{body}");
     assert!(!folder.exists());
+}
+
+#[test]
+fn a_card_of_before_that_names_its_loose_files_is_kept() {
+    use sha2::Digest as _;
+    let user = user();
+    let folder = user.path("work/app");
+    for repository in ["api", "web"] {
+        let repository = folder.join(repository);
+        user.git_init(&repository);
+        std::fs::write(repository.join("README.md"), "read me\n").unwrap();
+        user.git(&repository, &["add", "."]);
+        user.git(&repository, &["commit", "--quiet", "-m", "start"]);
+    }
+    user.call(
+        "project.add",
+        json!({"folder": folder, "name": "app", "repositories": ["api", "web"]}),
+    )
+    .unwrap();
+    let there = login(&user);
+    std::fs::write(there.join("notes.txt"), "notes\n").unwrap();
+    let (_, mcp) = root(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove", "name": "login"})));
+    let says = request(&user, number)["says"].clone();
+    assert!(
+        says.to_string().contains("notes.txt is in no repository"),
+        "{says}"
+    );
+    let repositories = workspace(&user, "login").unwrap()["repositories"].clone();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    // The state as the version before named it: the repositories alone, both clean.
+    let mut state = String::new();
+    for repository in repositories.as_array().unwrap() {
+        let path = repository["path"].as_str().unwrap();
+        let head = user.git(&there.join(path), &["rev-parse", "HEAD"]);
+        state.push_str(&format!("{path}\0{}\n\0\0\0", head.trim()));
+    }
+    let before: String = sha2::Sha256::digest(state.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let stored = || {
+        Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .request(number)
+            .unwrap()
+            .unwrap()
+            .digest
+            .unwrap()
+    };
+    let now = stored();
+    rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE approval_requests SET digest = ?2 WHERE number = ?1",
+            rusqlite::params![number, before],
+        )
+        .unwrap();
+
+    // Any command starts the daemon again.
+    assert!(!no_request(&user));
+    eventually("its state as it is named now", || stored() == now);
+    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    assert!(output.status.success());
+    let body = answer_of(&user, number).body;
+    assert!(body.contains("it was discarded"), "{body}");
+    assert!(!there.exists());
 }
 
 #[test]

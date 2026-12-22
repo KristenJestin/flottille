@@ -950,6 +950,8 @@ pub enum Command {
         /// For a workspace's removal: the labels of the teardown steps to run, in place of those
         /// the request checked.
         steps: Option<Vec<String>>,
+        /// The words of the card answered; none when no card was.
+        words: Option<String>,
     },
     /// Reads a request whole, by parts (`approval.show`), for the page of `session`.
     ShowRequest {
@@ -966,6 +968,7 @@ pub enum Command {
         number: u64,
         needs: crate::waiting::Needs,
         from_step: usize,
+        words: Option<String>,
     },
     /// Allow on an agent's change of About you for all machines: the `fields` the card shows
     /// signed as `about.share` with this device's key, as Save on All machines signs them, then
@@ -974,6 +977,7 @@ pub enum Command {
         session: String,
         number: u64,
         fields: Vec<(String, String)>,
+        words: Option<String>,
         /// The session is another machine's, reached through the aim, which signs each request
         /// for it with the device key: `about.share` is asked plainly there, never signed here.
         aimed: bool,
@@ -2115,6 +2119,7 @@ impl Actions {
             number,
             needs,
             from_step,
+            words,
         } = command
         {
             let (local, shown, updates, bounds) = (
@@ -2127,7 +2132,7 @@ impl Actions {
             std::thread::Builder::new()
                 .name("flottille-allow".into())
                 .spawn(move || {
-                    let ask = (session, number, needs, from_step);
+                    let ask = (session, number, words, needs, from_step);
                     allow_sharing(&local, (&shown, here), sign, ask, bounds, &updates);
                 })
                 .expect("a thread for an Allow that shares files");
@@ -2169,11 +2174,13 @@ impl Actions {
                 session,
                 number,
                 fields,
+                words,
                 ..
             } if shown.is_some() => Command::AllowAbout {
                 session,
                 number,
                 fields,
+                words,
                 aimed: true,
             },
             command => command,
@@ -2685,7 +2692,13 @@ fn allow_sharing(
     local: &Connect,
     (shown, here): (&Connect, Option<String>),
     sign: Option<Sign>,
-    (session, number, needs, from_step): (String, u64, crate::waiting::Needs, usize),
+    (session, number, words, needs, from_step): (
+        String,
+        u64,
+        Option<String>,
+        crate::waiting::Needs,
+        usize,
+    ),
     bounds: Bounds,
     updates: &Updates,
 ) {
@@ -2742,7 +2755,7 @@ fn allow_sharing(
     let outcome = match ask_alone(
         shown,
         "approval.approve",
-        json!({"number": number}),
+        json!({"number": number, "words": words}),
         bounds.quick,
     ) {
         Ok(Ok(answered)) => Outcome::Answered {
@@ -5176,13 +5189,17 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             number,
             answer,
             steps,
+            words,
         } => {
             let (method, mut params) = match answer {
                 Answer::Deny => ("approval.deny", json!({"number": number})),
-                Answer::Once => ("approval.approve", json!({"number": number})),
+                Answer::Once => (
+                    "approval.approve",
+                    json!({"number": number, "words": words}),
+                ),
                 Answer::Discard => (
                     "approval.approve",
-                    json!({"number": number, "discard": true}),
+                    json!({"number": number, "discard": true, "words": words}),
                 ),
             };
             if let Some(steps) = steps {
@@ -5207,6 +5224,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             number,
             fields,
+            words,
             aimed,
         } => {
             let params = Value::Object(
@@ -5227,7 +5245,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                     ask_alone(
                         connect,
                         "approval.approve",
-                        json!({"number": number}),
+                        json!({"number": number, "words": words}),
                         bounds.quick,
                     )?
                 });

@@ -4615,7 +4615,8 @@ held by an agent is not there. Each is bounded, whatever it holds and whoever wr
 500 (8,000 for a `set_about`, which the window signs) (`‹+N chars›` says how many more), a list up to
 100 items (`‹+N more›`, its last line when it is one of sentences), and each field within 64 KiB, its
 keys counted. `cut` is `null`, or `{"chars", "items"}`: how
-much of it is left out (#2217). With `tree`, an agent's id: every request an agent of its root's
+much of it is left out (#2217). `words` names all it says, whole, by a hash: an answer gives it back
+(`approval.approve`). With `tree`, an agent's id: every request an agent of its root's
 tree asked that reached the user: those that wait first, oldest first, then the decided and the
 cancelled ones, the latest that fit after them, oldest first (`not-found` when there is no such
 agent). The tree is the one `agent.tree` shows: the sessions an agent of it
@@ -4633,11 +4634,13 @@ missing from it, with Show all, which reads this.
 
 #### `approval.approve`
 
-`{"number", "discard"?, "steps"?}`. Allows the request, once: nothing it answers allows a later call.
+`{"number", "discard"?, "steps"?, "words"?}`. Allows the request, once: nothing it answers allows a later call.
 `discard`, `true` for a workspace's removal only (`refused` for any other request), removes it
 even with what would be lost (`docs/workspaces.md`, "Removal"). Without it, the removal of a
 workspace whose card says something would be lost is `refused`, saying so, and the request still
-waits: allowed so, it would remove nothing and be asked again (#2217). `steps`, for a workspace's removal,
+waits: allowed so, it would remove nothing and be asked again (#2217). `words` are those of the request
+as the user read it: once it says something else, the answer is `refused` with what it says now, and it
+still waits. A client that gives none (one of before) may allow, never discard. `steps`, for a workspace's removal,
 the labels of the teardown steps to run in place of those its card checked, and for a workspace's
 creation (`workspace` `create`, `agent_launch` with `new_workspace`), of its setup steps; a label
 with no step is `refused` and the request still waits; `refused` for any other request. Answered `{"request"}` once it

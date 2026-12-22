@@ -139,10 +139,11 @@ class RealPhone(
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
         guarded { core.answerAsk(machine, agent, asked, replies.map { org.flottille.core.ffi.Reply(it.choices, it.text) }) }
 
-    override suspend fun answer(machine: String, number: Long, allow: Boolean) =
-        guarded { core.answer(machine, number, allow) }
+    override suspend fun answer(machine: String, number: Long, allow: Boolean, words: String?) =
+        guarded { core.answer(machine, number, allow, words) }
 
-    override suspend fun allowDiscarding(machine: String, number: Long) = guarded { core.allowDiscarding(machine, number) }
+    override suspend fun allowDiscarding(machine: String, number: Long, words: String) =
+        guarded { core.allowDiscarding(machine, number, words) }
 
     override suspend fun wholeRequest(machine: String, number: Long): String = guarded { core.wholeRequest(machine, number) }
 
@@ -302,7 +303,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 it.machine, it.number.toLong(), it.agent, it.tool, it.kind, it.call, it.base, it.judgement, it.why, it.always, it.source, it.says,
                 at = it.at.toLong(), session = it.session, child = it.child,
                 sessionMachine = it.sessionMachine, arguments = it.arguments.map { a -> Argument(a.name, a.value) },
-                missing = it.missing, loses = it.loses,
+                missing = it.missing, words = it.words, loses = it.loses,
             )
         },
         tunnels = tunnels.map { it.toTunnel() },

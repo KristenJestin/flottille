@@ -281,6 +281,9 @@ pub struct Request {
     pub kind: String,
     /// What it changes, in words, one sentence each.
     pub says: Vec<String>,
+    /// The words it says, by the name its machine gives them: an answer is to these. None from a
+    /// machine of before.
+    pub words: Option<String>,
     /// What its machine left out of it, in words (`14,185 more lines`); none when it is whole.
     pub missing: Option<String>,
     /// When it was asked.
@@ -343,6 +346,7 @@ impl Request {
                 .flatten()
                 .map(text)
                 .collect(),
+            words: request["words"].as_str().map(str::to_owned),
             missing: flottille_protocol::words::missing(&request["cut"]),
             created_at: request["created_at"].as_u64().unwrap_or(0),
             decision: match request["state"].as_str() {

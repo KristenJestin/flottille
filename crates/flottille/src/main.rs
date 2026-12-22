@@ -299,6 +299,10 @@ enum Command {
         /// For a workspace's removal: remove it even with work that would be lost
         #[arg(long)]
         discard: bool,
+        /// The words you read, as `flottille approvals` names them: refused once the request says
+        /// something else (without it, the answer is to what it says now)
+        #[arg(long, value_name = "WORDS")]
+        read: Option<String>,
         /// For a workspace's removal: run this teardown step, by its label, once per step, in
         /// place of those the request checked; for its creation, this setup step
         #[arg(long = "step", value_name = "LABEL", conflicts_with = "no_steps")]
@@ -889,6 +893,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Approve {
             number,
             discard,
+            read,
             steps,
             no_steps,
         } => approval_command::approve(
@@ -896,6 +901,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             number,
             discard,
             (no_steps || !steps.is_empty()).then_some(steps),
+            read,
         )?,
         Command::Deny { number } => approval_command::deny(&paths, number)?,
         Command::Exception { action } => exception_command::run(&paths, action)?,

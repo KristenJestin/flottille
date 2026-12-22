@@ -3573,6 +3573,7 @@ impl SessionPage {
         key: RequestKey,
         answer: Answer,
         steps: Option<Vec<String>>,
+        words: Option<String>,
         _: &mut Context<Self>,
     ) {
         let Some((asks, session)) = self.answering(&key) else {
@@ -3583,6 +3584,7 @@ impl SessionPage {
             number: key.number,
             answer,
             steps,
+            words,
         });
     }
 
@@ -3596,6 +3598,7 @@ impl SessionPage {
         from_step: usize,
         _: &mut Context<Self>,
     ) {
+        let words = self.request(&key).and_then(|r| r.words.clone());
         let Some((asks, session)) = self.answering(&key) else {
             return;
         };
@@ -3604,6 +3607,7 @@ impl SessionPage {
             number: key.number,
             needs,
             from_step,
+            words,
         });
     }
 
@@ -3616,6 +3620,7 @@ impl SessionPage {
         fields: Vec<(String, String)>,
         _: &mut Context<Self>,
     ) {
+        let words = self.request(&key).and_then(|r| r.words.clone());
         let Some((asks, session)) = self.answering(&key) else {
             return;
         };
@@ -3623,6 +3628,7 @@ impl SessionPage {
             session,
             number: key.number,
             fields,
+            words,
             aimed: false,
         });
     }
@@ -4494,6 +4500,7 @@ impl SessionPage {
             needs: request.and_then(|r| r.needs.clone()),
             shares_about: request.and_then(|r| r.shares_about.clone()),
             missing: request.and_then(|r| r.missing.clone()),
+            words: request.and_then(|r| r.words.clone()),
             shared: self.shared.get(key).copied(),
             decision,
         })
@@ -7954,6 +7961,8 @@ pub struct ApprovalCard {
     pub shares_about: Option<Vec<(String, String)>>,
     /// What is left out of it, in words: the card says it, with Show all.
     pub missing: Option<String>,
+    /// The words the card says: its Allow answers these.
+    pub words: Option<String>,
     /// How many files this window shared before it allowed it.
     pub shared: Option<usize>,
     /// `deny`, `once` or `cancelled`, once decided.
@@ -17828,6 +17837,7 @@ mod tests {
             needs: None,
             shares_about: None,
             missing: None,
+            words: None,
             shared: None,
             decision: Some("once".into()),
         };

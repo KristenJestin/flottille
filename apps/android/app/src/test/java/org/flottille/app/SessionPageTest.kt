@@ -569,7 +569,7 @@ class SessionPageTest {
 
     @Test
     fun the_allow_of_a_removal_that_would_lose_something_says_and_does_it() {
-        val phone = phone(requests = listOf(request(4, tool = "workspace", kind = "action").copy(loses = true)))
+        val phone = phone(requests = listOf(request(4, tool = "workspace", kind = "action").copy(loses = true, words = "1a2b")))
         start(phone)
         open()
         assertHas("request:4", "Remove and discard")
@@ -577,7 +577,7 @@ class SessionPageTest {
         rule.onNodeWithTag("allow:4").performClick()
         rule.waitForIdle()
 
-        assertEquals(listOf("server" to 4L), phone.discarded)
+        assertEquals(listOf(Triple("server", 4L, "1a2b")), phone.discarded)
         assertEquals(emptyList<Triple<String, Long, Boolean>>(), phone.allowed)
     }
 

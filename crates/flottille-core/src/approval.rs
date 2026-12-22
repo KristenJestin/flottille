@@ -203,11 +203,31 @@ impl Request {
             "held_by": self.held_by,
             "forwards": forwards,
             "cut": cut.to_json(),
+            "words": self.words(),
             "state": self.state,
             "decision": self.decision,
             "created_at": self.created_at,
             "decided_at": self.decided_at,
         })
+    }
+
+    /// What it shows, whole, named by a hash: an answer says by it which words it answers, so that
+    /// a request said otherwise since is not decided on what the user no longer sees (#2217).
+    pub fn words(&self) -> String {
+        use sha2::Digest as _;
+        let said = json!([
+            self.tool,
+            self.shown,
+            self.says,
+            self.reasons,
+            self.judgement,
+            self.forwards
+        ]);
+        let hash = sha2::Sha256::digest(said.to_string().as_bytes());
+        hash.iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     /// The request whole, as text: what it does, its call one argument after the other, why it

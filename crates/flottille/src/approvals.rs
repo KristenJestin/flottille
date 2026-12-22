@@ -8,6 +8,7 @@
 //! (`child-asks`) and denies it or forwards it up (`approval_answer`, `tree`); the user answers
 //! only what reaches them.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use flottille_core::agent::Agent;
@@ -306,6 +307,10 @@ struct Approve {
     /// card checked.
     #[serde(default)]
     steps: Option<Vec<String>>,
+    /// The words the answer is to (`words` of the request as it was shown): refused once it says
+    /// something else. A client of before names none.
+    #[serde(default)]
+    words: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -377,11 +382,18 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         }
         "approval.approve" => {
             let asked: Approve = serde_json::from_value(params)?;
-            decide_steps(&daemon, asked.number, asked.discard, asked.steps).await
+            decide_steps(
+                &daemon,
+                asked.number,
+                asked.discard,
+                asked.steps,
+                asked.words,
+            )
+            .await
         }
         "approval.deny" => {
             let asked: Deny = serde_json::from_value(params)?;
-            decide(&daemon, asked.number, Decision::Deny, false, None).await
+            decide(&daemon, asked.number, Decision::Deny, false, None, None).await
         }
         method => Err(Failure::new(
             "unknown-method",
@@ -398,9 +410,10 @@ async fn decide_steps(
     number: u64,
     discard: bool,
     steps: Option<Vec<String>>,
+    words: Option<String>,
 ) -> Answer {
     let Some(steps) = steps else {
-        return decide(daemon, number, Decision::Once, discard, None).await;
+        return decide(daemon, number, Decision::Once, discard, None, words).await;
     };
     let request = daemon
         .read(|store| store.request(number))?
@@ -427,7 +440,7 @@ async fn decide_steps(
             .unwrap_or(&agent.project);
         let project = crate::projects::load_project(daemon, project)?;
         crate::workspaces::chosen_setup(&project, Some(&steps))?;
-        return decide(daemon, number, Decision::Once, discard, Some(steps)).await;
+        return decide(daemon, number, Decision::Once, discard, Some(steps), words).await;
     }
     let name = request.arguments["name"]
         .as_str()
@@ -438,7 +451,24 @@ async fn decide_steps(
     {
         crate::workspaces::chosen_teardown(&workspace, Some(&steps))?;
     }
-    decide(daemon, number, Decision::Once, discard, Some(steps)).await
+    decide(daemon, number, Decision::Once, discard, Some(steps), words).await
+}
+
+/// The refusal of an answer to words the request no longer says, with what it says now.
+fn said_otherwise(request: &Request) -> Failure {
+    let card = request.to_json();
+    let says: Vec<&str> = card["says"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    Failure::refused(format!(
+        "request #{} says something else since you read it, and still waits: read it again. It \
+         now says: {}",
+        request.number,
+        says.join("; ")
+    ))
 }
 
 /// The user's decision: refused for a request they do not hold, and one already decided. A denial is answered to the agent now; an allowed
@@ -450,6 +480,7 @@ async fn decide(
     decision: Decision,
     discard: bool,
     steps: Option<Vec<String>>,
+    words: Option<String>,
 ) -> Answer {
     let request = daemon
         .read(|store| store.request(number))?
@@ -464,16 +495,23 @@ async fn decide(
         return Err(already(&request));
     }
     // A removal is allowed as this Flottille says it, never as an older one did.
-    if decision != Decision::Deny && removes_a_workspace(&request) {
-        removals_reworded(daemon).await;
-        let now = daemon.read(|store| store.request(number))?;
-        if now.is_some_and(|now| now.says != request.says) {
-            return Err(Failure::refused(format!(
-                "what request #{number} would lose is said again, in other words: read its card, \
-                 then answer it"
-            )));
+    let request = match decision != Decision::Deny
+        && removes_a_workspace(&request)
+        && request.created_at < daemon.started_at
+    {
+        true => {
+            reword(daemon, &request).await;
+            let now = daemon
+                .read(|store| store.request(number))?
+                .unwrap_or_else(|| request.clone());
+            // A client of before, which names no words, may show the old ones.
+            if words.is_none() && now.says != request.says {
+                return Err(said_otherwise(&now));
+            }
+            now
         }
-    }
+        false => request,
+    };
     // Accept waits, the request held, until the vault entries it names exist.
     if decision != Decision::Deny
         && request.tool == "connections"
@@ -500,12 +538,27 @@ async fn decide(
             request.tool
         )));
     }
+    // What is lost for good is lost on words the user read, which only they can name.
+    if discard && words.is_none() {
+        return Err(Failure::refused(format!(
+            "an answer that discards says which words it answers, and this client names none: \
+             update it, or answer with `flottille approve {number} --discard`"
+        )));
+    }
+    // Compared in the same lock as the decision: nothing is said otherwise in between.
     let decided = daemon.write(|store| {
+        if let Some(words) = &words
+            && let Some(now) = store.request(number)?
+            && now.words() != *words
+        {
+            return Ok((Err(now), None));
+        }
         Ok(match store.decide(number, decision, approval::USER)? {
-            Some((request, event)) => (Some(request), Some(event)),
-            None => (None, None),
+            Some((request, event)) => (Ok(Some(request)), Some(event)),
+            None => (Ok(None), None),
         })
     })?;
+    let decided = decided.map_err(|now| said_otherwise(&now))?;
     let Some(request) = decided else {
         // Decided meanwhile.
         let request = daemon
@@ -678,33 +731,38 @@ fn grant_for(daemon: &Arc<Daemon>, agent: &Agent, request: &Request) -> Result<m
     }
 }
 
-/// Says again, once since the daemon started, the cards of the removals that waited: a card an
-/// older Flottille worded otherwise would be refused as changed once allowed, though its workspace
-/// is as it was (#2217). One whose state is no longer the one it was asked in is left as it is.
-pub async fn removals_reworded(daemon: &Arc<Daemon>) {
-    daemon
-        .removals_reworded
-        .get_or_init(|| async {
-            let waiting = daemon
-                .read(|store| store.pending_requests(approval::USER))
-                .unwrap_or_default();
-            for request in waiting.iter().filter(|r| removes_a_workspace(r)) {
-                if let Some(says) = reworded(daemon, request).await
-                    && let Err(error) = daemon.write(|store| {
-                        let event = store.reword_request(request.number, &says)?;
-                        Ok(((), event))
-                    })
-                {
-                    eprintln!("flottille daemon: request #{}: {error}", request.number);
-                }
-            }
-        })
-        .await;
+/// Says again the cards of the removals that waited when the daemon started, each on its own: one
+/// whose repository is stuck delays no other.
+pub fn reword_at_start(daemon: &Arc<Daemon>) {
+    let waiting = daemon
+        .read(|store| store.pending_requests(approval::USER))
+        .unwrap_or_default();
+    for request in waiting.into_iter().filter(removes_a_workspace) {
+        let daemon = daemon.clone();
+        tokio::spawn(async move { reword(&daemon, &request).await });
+    }
 }
 
-/// What the removal `request` asks would say now, when it is of the state it was asked in and says
-/// otherwise.
-async fn reworded(daemon: &Arc<Daemon>, request: &Request) -> Option<Vec<String>> {
+/// Says again the card of the removal `request` asks, made before this daemon started: one an
+/// older Flottille worded otherwise would be refused as changed once allowed, though its workspace
+/// is as it was (#2217). One whose workspace is no longer in the state it was asked in is left as
+/// it is.
+async fn reword(daemon: &Arc<Daemon>, request: &Request) {
+    let Some((says, digest)) = said_now(daemon, request).await else {
+        return;
+    };
+    let written = daemon.write(|store| {
+        let event = store.reword_request(request.number, &says, &digest)?;
+        Ok(((), event))
+    });
+    if let Err(error) = written {
+        eprintln!("flottille daemon: request #{}: {error}", request.number);
+    }
+}
+
+/// What the removal `request` asks says now, and its workspace's state, when that is the one it
+/// was asked in.
+async fn said_now(daemon: &Arc<Daemon>, request: &Request) -> Option<(Vec<String>, String)> {
     let agent = still_to_perform(daemon, request).ok()?;
     let grant = Arc::new(grant_for(daemon, &agent, request).ok()?);
     let (grant, arguments) =
@@ -712,17 +770,33 @@ async fn reworded(daemon: &Arc<Daemon>, request: &Request) -> Option<Vec<String>
             Some((placed, arguments)) => (Arc::new(placed), arguments),
             None => (grant, request.arguments.clone()),
         };
-    let digest = actions::removal_digest(daemon, &grant, &arguments).await;
-    if digest.is_none() || digest != request.digest {
+    let states = actions::removal_states(daemon, &grant, &arguments).await?;
+    let asked = request.digest.as_ref()?;
+    // A state named before #2217 left out what is in no repository, which the card named, each
+    // file on its own line: the same files are the same state.
+    let before = || {
+        let named: BTreeSet<&str> = request
+            .says
+            .iter()
+            .filter_map(|said| said.strip_suffix(" is in no repository"))
+            .collect();
+        let loose: Vec<String> = states
+            .loose
+            .iter()
+            .map(|path| mcp::masked(path, &grant.place))
+            .collect();
+        *asked == states.before && named == loose.iter().map(String::as_str).collect()
+    };
+    if *asked != states.digest && !before() {
         return None;
     }
-    let says: Vec<String> = actions::prepared(daemon, &grant, &request.tool, &arguments)
+    let says = actions::prepared(daemon, &grant, &request.tool, &arguments)
         .await
         .ok()?
         .iter()
         .map(|said| mcp::masked(said, &grant.place))
         .collect();
-    (says != request.says).then_some(says)
+    Some((says, states.digest))
 }
 
 /// What became of an allowed request: its outcome's word, the answer's text, masked, and the

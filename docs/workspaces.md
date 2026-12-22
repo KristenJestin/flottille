@@ -376,7 +376,9 @@ still covers every file, those in no repository by their size, time and, when sm
 files and the last commit of a repository standing untracked in another, which has a line of its own: one
 written into or replaced since the card refuses the discard, whatever the lines say. A removal that
 waits while Flottille is updated has its card said again in the new words before it can be allowed
-(`approval.reworded`), as long as its workspace is as it was.
+(`approval.reworded`), as long as its workspace is as it was (for a card made
+before #2217, which named each file that is in no repository, as long as these are the same files). An
+answer names the words it answers: one given to the old card discards nothing.
 
 ### Its own workspace
 

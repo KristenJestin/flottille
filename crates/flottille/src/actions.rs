@@ -797,13 +797,22 @@ fn removal_words(removal: Removal) -> Vec<String> {
 /// card, it is what the user's answer to discard covers, a file written in since included.
 /// `None` when it cannot be read: nothing is then discarded.
 pub async fn removal_digest(daemon: &Daemon, grant: &Grant, args: &Value) -> Option<String> {
+    Some(removal_states(daemon, grant, args).await?.digest)
+}
+
+/// [`removal_digest`], with what a Flottille of before said of that state.
+pub async fn removal_states(
+    daemon: &Daemon,
+    grant: &Grant,
+    args: &Value,
+) -> Option<crate::workspaces::States> {
     let call: WorkspaceCall = arguments("workspace", args.clone()).ok()?;
     let place = &grant.place;
     let name = workspace_named(daemon, place, call.name.as_deref(), "workspace remove").ok()?;
     let workspace = daemon
         .read(|store| store.workspace(&place.project, &name))
         .ok()??;
-    crate::workspaces::digest(&workspace).await.ok()
+    crate::workspaces::states(&workspace).await.ok()
 }
 
 /// The losses the user's answer to discard covers: what removing the workspace loses now, once

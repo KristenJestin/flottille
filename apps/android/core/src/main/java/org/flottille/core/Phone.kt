@@ -255,6 +255,8 @@ data class Request(
     val arguments: List<Argument> = emptyList(),
     /** What its machine left out of it, in words; empty when it is whole. */
     val missing: String = "",
+    /** The words its card says, by the name its machine gives them: an answer is to these. */
+    val words: String = "",
     /** A workspace's removal that would lose what it [says]: its Allow discards it, and says so. */
     val loses: Boolean = false,
 ) {
@@ -504,11 +506,11 @@ interface Phone {
     /** The answers to the ask [asked], one per question. */
     suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>)
 
-    /** Allow ([allow]) or Deny for the request [number] of [machine]. */
-    suspend fun answer(machine: String, number: Long, allow: Boolean)
+    /** Allow ([allow]) or Deny for the request [number] of [machine]; an Allow from a card is to its [words]. */
+    suspend fun answer(machine: String, number: Long, allow: Boolean, words: String? = null)
 
-    /** Allows the removal [number] of [machine] with what its card says would be lost. */
-    suspend fun allowDiscarding(machine: String, number: Long)
+    /** Allows the removal [number] of [machine] with what its card, which says [words], says would be lost. */
+    suspend fun allowDiscarding(machine: String, number: Long, words: String)
 
     /** The request [number] of [machine] whole, as text. */
     suspend fun wholeRequest(machine: String, number: Long): String

@@ -129,7 +129,11 @@ fun RequestCard(
 
 /** Allow or Deny for [request]: a removal that would lose something is allowed with it, as its card says. */
 suspend fun Phone.answerRequest(request: Request, allow: Boolean) =
-    if (allow && request.loses) allowDiscarding(request.machine, request.number) else answer(request.machine, request.number, allow)
+    if (allow && request.loses) {
+        allowDiscarding(request.machine, request.number, request.words)
+    } else {
+        answer(request.machine, request.number, allow, request.words)
+    }
 
 /** The characters of a request read whole that are drawn at once: Show more draws as many again. */
 private const val WHOLE_CHARS = 20_000

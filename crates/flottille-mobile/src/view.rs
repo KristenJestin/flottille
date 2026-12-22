@@ -462,6 +462,10 @@ pub struct RequestView {
     /// [`crate::Core::whole_request`] reads it whole.
     #[uniffi(default = "")]
     pub missing: String,
+    /// The words the card says, by the name its machine gives them: an answer is to these. Empty
+    /// from a machine of before.
+    #[uniffi(default = "")]
+    pub words: String,
     /// It asks a workspace's removal that would lose what it `says`: its Allow is
     /// [`crate::Core::allow_discarding`], a plain one being refused.
     #[uniffi(default = false)]
@@ -636,6 +640,7 @@ struct Held {
     base: bool,
     says: Vec<String>,
     missing: String,
+    words: String,
     judgement: Option<(String, String, String)>,
     reasons: Vec<String>,
     forwards: Vec<(String, String)>,
@@ -954,6 +959,11 @@ impl View {
                 },
             );
         }
+        self.waiting(machine, requests);
+    }
+
+    /// The requests that wait for the user on `machine`, as it lists them (`approval.list`).
+    pub(crate) fn waiting(&mut self, machine: &str, requests: &Value) {
         // A list that could not be read says nothing of the requests known.
         if requests.is_null() {
             return;
@@ -1524,6 +1534,7 @@ impl View {
                 base: request["class"] == "base",
                 says: strings(&request["says"]),
                 missing: words::missing(&request["cut"]).unwrap_or_default(),
+                words: text(&request["words"]),
                 judgement: request["judgement"].is_object().then(|| {
                     let judgement = &request["judgement"];
                     (
@@ -1656,6 +1667,7 @@ impl View {
             session_machine: lives_on,
             arguments: held.arguments.clone(),
             missing: held.missing.clone(),
+            words: held.words.clone(),
             loses: held.tool == "workspace" && !words::losses(&held.says).is_empty(),
         }
     }
