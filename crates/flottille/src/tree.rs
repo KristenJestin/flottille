@@ -4105,7 +4105,8 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
 }
 
 /// A root whose question waits for the user's answer, whatever it asked its pilot since; a root
-/// that ended waits for nothing.
+/// that ended waits for nothing, and a question they answered from its card waits for the agent
+/// (#2240).
 pub fn asks_the_user(daemon: &Daemon, agent: &Agent) -> bool {
     daemon
         .read(|store| Ok(asks_the_user_in(store, agent)))
@@ -4115,7 +4116,7 @@ pub fn asks_the_user(daemon: &Daemon, agent: &Agent) -> bool {
 /// [`asks_the_user`], read from `store`.
 pub fn asks_the_user_in(store: &Store, agent: &Agent) -> bool {
     waits_on_answer(agent)
-        && (unanswered_in(store, &agent.id, "user", &[]).is_ok_and(|open| !open.is_empty())
+        && (waiting_in(store, &agent.id).is_ok_and(|open| !open.is_empty())
             || asks_a_parent_away(store, agent))
 }
 
@@ -4129,6 +4130,31 @@ fn asks_a_parent_away(store: &Store, agent: &Agent) -> bool {
                 .first()
                 .is_none_or(|event| event.data["to"] == "parent")
         })
+}
+
+/// The asks of the root the user answered from their card, whose answers the root has not taken
+/// yet, each with the delivery that holds them. Taken back, the ask waits for the user again.
+fn given(store: &Store, id: &str) -> flottille_core::Result<Vec<(u64, String)>> {
+    Ok(store
+        .deliveries(id, "queued")?
+        .into_iter()
+        .filter(|delivery| delivery.kind == "user")
+        .filter_map(|delivery| Some((question::answered_ask(&delivery.id)?, delivery.id)))
+        .collect())
+}
+
+/// The questions the root asked the user that wait for them: [`unanswered`], without those they
+/// answered from the card, whose answers the root has not taken yet.
+pub fn waiting_for_the_user(daemon: &Daemon, id: &str) -> Result<Vec<Value>, Failure> {
+    Ok(daemon.read(|store| waiting_in(store, id))?)
+}
+
+/// [`waiting_for_the_user`], read from `store`.
+fn waiting_in(store: &Store, id: &str) -> flottille_core::Result<Vec<Value>> {
+    let given = given(store, id)?;
+    let mut open = unanswered_in(store, id, "user", &[])?;
+    open.retain(|question| given.iter().all(|(seq, _)| question["seq"] != *seq));
+    Ok(open)
 }
 
 fn waits_on_answer(agent: &Agent) -> bool {
@@ -4150,10 +4176,11 @@ fn waits_on_pilot(daemon: &Daemon, agent: &Agent) -> bool {
 }
 
 /// The questions a root asked the user that wait for the answer, the oldest first, each with
-/// when it was asked: none while it does not wait (`waiting_on_answer`), else [`unanswered`].
+/// when it was asked: none while it does not wait (`waiting_on_answer`), else
+/// [`waiting_for_the_user`].
 pub fn open_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
     match waits_on_answer(agent) {
-        true => unanswered(daemon, &agent.id),
+        true => waiting_for_the_user(daemon, &agent.id),
         false => Ok(Vec::new()),
     }
 }
@@ -4378,6 +4405,8 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             (_, false) => Value::Null,
             (Some(_), true) => "parent".into(),
             (None, true) if !asking && waits_on_pilot(daemon, &agent) => "pilot".into(),
+            // Every question answered from its card: it waits for its own turn to end.
+            (None, true) if !asking && !asks_the_user(daemon, &agent) => Value::Null,
             (None, true) => "user".into(),
         };
         let needs_user = agent.parent_here().is_none()
@@ -4392,7 +4421,7 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             None => daemon
                 .read(|store| store.deliveries(&agent.id, "queued"))?
                 .into_iter()
-                // The answer of a question's card waits on the card, which says so.
+                // The answer of a question's card is said apart (`answering`).
                 .filter(|delivery| {
                     delivery.kind == "user" && question::answered_ask(&delivery.id).is_none()
                 })
@@ -4443,12 +4472,22 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             None => &elsewhere,
             Some(_) => &HashMap::new(),
         };
+        // The asks answered from their card, whose answers it has not taken.
+        let answering: Vec<Value> = match agent.parent_here() {
+            Some(_) => Vec::new(),
+            None => daemon
+                .read(|store| given(store, &agent.id))?
+                .into_iter()
+                .map(|(seq, delivery)| json!({"question": seq, "delivery": delivery}))
+                .collect(),
+        };
         out.push(json!({
             "agent": summary_known(daemon, &agent, browsers, &known),
             "doing": doing(daemon, &agent),
             "waiting_on": waiting_on,
             "needs_user": needs_user,
             "questions": open_questions(daemon, &agent)?,
+            "answering": answering,
             "context": percent_used(tokens),
             "context_tokens": tokens.map(|(used, _)| used),
             "queued": queued,

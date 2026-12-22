@@ -593,6 +593,8 @@ pub(crate) struct View {
     parents: HashMap<(String, String), String>,
     requests: BTreeMap<(String, u64), Held>,
     asks: BTreeMap<(String, u64), AskView>,
+    /// The asks answered from their card, for when the answer is taken back.
+    answered: BTreeMap<(String, u64), AskView>,
     /// The followed session and its events by number: an event seen twice (loaded, then live) is
     /// one.
     followed: Option<Followed>,
@@ -1430,12 +1432,32 @@ impl View {
             }
             "agent.answered" => match data["asked"].as_u64() {
                 Some(asked) => {
-                    self.asks.remove(&(machine.to_owned(), asked));
+                    let key = (machine.to_owned(), asked);
+                    // Answered from its card, it may be taken back until the agent reads it.
+                    if let Some(ask) = self.asks.remove(&key)
+                        && data["answers"].is_array()
+                    {
+                        self.answered.insert(key, ask);
+                    }
                 }
                 None => self
                     .asks
                     .retain(|(at, _), ask| at != machine || ask.agent != agent),
             },
+            // An answer taken back: its question waits again.
+            "delivery.withdrawn" => {
+                for asked in data["deliveries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| answered_ask(id.as_str()?))
+                {
+                    let key = (machine.to_owned(), asked);
+                    if let Some(ask) = self.answered.remove(&key) {
+                        self.asks.insert(key, ask);
+                    }
+                }
+            }
             _ => {}
         }
         let state = match name {
@@ -1448,8 +1470,9 @@ impl View {
             _ => None,
         };
         if matches!(name, "agent.ended" | "agent.failed") {
-            self.asks
-                .retain(|(at, _), ask| at != machine || ask.agent != agent);
+            for asks in [&mut self.asks, &mut self.answered] {
+                asks.retain(|(at, _), ask| at != machine || ask.agent != agent);
+            }
         }
         self.follow_children(machine, name, &agent, data, state);
         if let Some(session) = self.sessions.get_mut(&key) {
@@ -2452,6 +2475,13 @@ fn runs<'a>(events: impl Iterator<Item = &'a Value>) -> Vec<RunView> {
     }
     runs.retain(|run| !run.url.is_empty());
     runs
+}
+
+/// The ask a delivery answers from its card: `answer-<asked>-…` (`docs/protocol.md`,
+/// `agent.answer`).
+fn answered_ask(delivery: &str) -> Option<u64> {
+    let (asked, _) = delivery.strip_prefix("answer-")?.split_once('-')?;
+    asked.parse().ok()
 }
 
 /// A question of the agent `agent`, from an `agent.asked` event or a question of `agent.tree`:
@@ -3862,6 +3892,31 @@ mod tests {
             kept,
             vec![("laptop".to_owned(), 3), ("server".to_owned(), 13)]
         );
+    }
+
+    #[test]
+    fn a_question_waits_again_once_its_answer_is_taken_back() {
+        let mut view = View::default();
+        let mut say = |name: &str, data: Value| {
+            view.apply(
+                "server",
+                &serde_json::json!({"name": name, "seq": 3, "at": 1, "data": data}),
+            );
+            let asks = view.state().asks;
+            asks.iter().map(|ask| ask.asked).collect::<Vec<_>>()
+        };
+        let asked = serde_json::json!({"agent": "a1", "to": "user", "question": "Ship?"});
+        assert_eq!(say("agent.asked", asked), [3]);
+        let answered = serde_json::json!({"agent": "a1", "asked": 3, "answers": [{"text": "Yes"}]});
+        assert!(say("agent.answered", answered.clone()).is_empty());
+        let other = serde_json::json!({"agent": "a1", "deliveries": ["user-9", "answer-4-b"]});
+        assert!(say("delivery.withdrawn", other).is_empty());
+        let back = serde_json::json!({"agent": "a1", "deliveries": ["answer-3-a"]});
+        assert_eq!(say("delivery.withdrawn", back.clone()), [3]);
+        // The session over, nothing comes back.
+        assert!(say("agent.answered", answered).is_empty());
+        assert!(say("agent.ended", serde_json::json!({"agent": "a1"})).is_empty());
+        assert!(say("delivery.withdrawn", back).is_empty());
     }
 
     /// A view linked to `server` and `laptop`, as the members and the links say them.
