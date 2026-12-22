@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use flottille_core::notification_settings::{
-    DAYS, KINDS, Level, LocalTime, Settings, local_time, may_be_off, minute_of,
+    DAYS, KINDS, Level, LocalTime, Settings, Sounds, local_time, may_be_off, minute_of,
 };
 use flottille_core::paths::Paths;
 use flottille_core::store::now_ms;
@@ -21,13 +21,26 @@ use crate::daemon::Daemon;
 use crate::projects::Failure;
 use crate::providers;
 
-/// What `notifications.toml` says; the defaults when there is no file.
-pub fn read(paths: &Paths) -> Result<Settings, String> {
-    match std::fs::read_to_string(paths.notifications()) {
-        Ok(text) => Settings::parse(&text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
-        Err(error) => Err(format!("notifications.toml: {error}")),
+/// What a file of the settings says; the defaults when there is none.
+fn read_file<T: Default>(
+    file: &std::path::Path,
+    parse: impl Fn(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => parse(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            Err(format!("{name}: {error}"))
+        }
     }
+}
+
+/// What `notifications.toml` and `notification-sounds.toml` say.
+pub fn read(paths: &Paths) -> Result<Settings, String> {
+    let mut settings = read_file(&paths.notifications(), Settings::parse)?;
+    settings.chosen = read_file(&paths.notification_sounds(), Sounds::parse)?;
+    Ok(settings)
 }
 
 /// What the daemon follows: a file that cannot be read is the defaults', which ring what needs the
@@ -35,21 +48,23 @@ pub fn read(paths: &Paths) -> Result<Settings, String> {
 /// answers it to Settings.
 pub fn load(paths: &Paths) -> Settings {
     static SAID: Mutex<Option<String>> = Mutex::new(None);
-    let read = read(paths);
-    let mut said = SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match read {
-        Ok(settings) => {
-            *said = None;
-            settings
-        }
-        Err(why) => {
-            if said.as_deref() != Some(why.as_str()) {
-                eprintln!("flottille daemon: {why}: the defaults ring until it is fixed");
-                *said = Some(why);
-            }
-            Settings::default()
-        }
+    // A file of sounds that cannot be read costs the sounds alone, never what rings.
+    let (mut settings, mut why) = match read_file(&paths.notifications(), Settings::parse) {
+        Ok(settings) => (settings, None),
+        Err(why) => (Settings::default(), Some(why)),
+    };
+    match read_file(&paths.notification_sounds(), Sounds::parse) {
+        Ok(chosen) => settings.chosen = chosen,
+        Err(sounds) => why = why.or(Some(sounds)),
     }
+    let mut said = SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(why) = &why
+        && said.as_ref() != Some(why)
+    {
+        eprintln!("flottille daemon: {why}: the defaults ring until it is fixed");
+    }
+    *said = why;
+    settings
 }
 
 /// The user's clock. In a test build `FLOTTILLE_TEST_LOCAL_TIME` (`Fri 23:30`) says what it
@@ -96,9 +111,9 @@ fn said(daemon: &Daemon, settings: &Settings) -> Value {
         "sound": {
             "on": settings.sound.on,
             "volume": settings.sound.volume,
-            "choice": settings.sound.choice,
+            "choice": settings.chosen.choice(),
             "kinds": sounds,
-            "own": settings.sound.own,
+            "own": settings.chosen.own(),
             "desktop": daemon.rings.desktop_sounds(),
         },
         "quiet": {
@@ -257,20 +272,20 @@ fn apply(daemon: &Daemon, settings: &mut Settings, set: Set) -> Result<Option<St
             };
         }
         if let Some(choice) = sound.choice {
-            settings.sound.choice = choice;
+            settings.chosen.choose(&choice).map_err(invalid)?;
         }
         let mut heard = None;
         for (kind, own) in sound.own.into_iter().flatten() {
-            if own == "default" {
-                settings.sound.own.remove(&kind);
-            } else {
-                heard = Some(own.clone());
-                settings.sound.own.insert(kind, own);
-            }
+            let own = Some(own).filter(|own| own != "default");
+            settings
+                .chosen
+                .choose_own(&kind, own.as_deref())
+                .map_err(invalid)?;
+            heard = heard.or(own);
         }
         preview = sound
             .preview
-            .then(|| heard.unwrap_or_else(|| settings.sound.choice.clone()));
+            .then(|| heard.unwrap_or_else(|| settings.chosen.choice().to_owned()));
     }
     if let Some(quiet) = quiet {
         if let Some(on) = quiet.on {
@@ -312,6 +327,12 @@ fn save(daemon: &Daemon, settings: &Settings) -> Result<Value, Failure> {
     let text = settings.to_toml().map_err(invalid)?;
     std::fs::create_dir_all(&paths.config)
         .map_err(|e| Failure::new("unavailable", format!("{}: {e}", paths.config.display())))?;
+    // The sounds' file is written once one was chosen.
+    let sounds = settings.chosen.to_toml().map_err(invalid)?;
+    if read_file(&paths.notification_sounds(), Sounds::parse).as_ref() != Ok(&settings.chosen) {
+        providers::write_in_place(&paths.notification_sounds(), &sounds)
+            .map_err(|e| Failure::new("unavailable", format!("notification-sounds.toml: {e}")))?;
+    }
     providers::write_in_place(&paths.notifications(), &text)
         .map_err(|e| Failure::new("unavailable", format!("notifications.toml: {e}")))?;
     let answer = said(daemon, settings);

@@ -162,14 +162,9 @@ pub struct SoundSettings {
     pub on: bool,
     /// From 0 to 100.
     pub volume: u8,
-    /// The sound of every kind that has none of its own: one of `SOUNDS`, the desktop's or none.
-    pub choice: String,
     /// The kinds that ring without a sound (`false`); the others follow `on`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<String, bool>,
-    /// The sound of a kind (`SOUND_KINDS`) that has its own; the others have `choice`.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub own: BTreeMap<String, String>,
 }
 
 impl Default for SoundSettings {
@@ -177,11 +172,88 @@ impl Default for SoundSettings {
         SoundSettings {
             on: true,
             volume: 100,
-            choice: DEFAULT_SOUND.into(),
             kinds: BTreeMap::new(),
-            own: BTreeMap::new(),
         }
     }
+}
+
+/// Which sounds the user chose, as `notification-sounds.toml` keeps them. A name this version does
+/// not know (another version's) is kept, and read as the default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sounds {
+    /// The sound of every kind that has none of its own: one of `SOUNDS`, the desktop's or none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    choice: Option<String>,
+    /// The sound of a kind (`SOUND_KINDS`) that has its own; the others have `choice`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    own: BTreeMap<String, String>,
+}
+
+const SOUNDS_FILE: &str = "notification-sounds.toml";
+
+impl Sounds {
+    pub fn parse(text: &str) -> Result<Sounds, String> {
+        toml::from_str(text).map_err(|error| format!("{SOUNDS_FILE}: {}", error.message()))
+    }
+
+    pub fn to_toml(&self) -> Result<String, String> {
+        toml::to_string_pretty(self).map_err(|error| format!("{SOUNDS_FILE}: {error}"))
+    }
+
+    /// The sound of every kind that has none of its own.
+    pub fn choice(&self) -> &str {
+        self.choice
+            .as_deref()
+            .filter(|sound| sound_label(sound).is_some())
+            .unwrap_or(DEFAULT_SOUND)
+    }
+
+    /// The sound of each kind that has its own.
+    pub fn own(&self) -> BTreeMap<&str, &str> {
+        self.own
+            .iter()
+            .filter(|(kind, sound)| check_own(kind, sound).is_ok())
+            .map(|(kind, sound)| (kind.as_str(), sound.as_str()))
+            .collect()
+    }
+
+    /// Chooses the sound of every kind that has none of its own.
+    pub fn choose(&mut self, sound: &str) -> Result<(), String> {
+        if sound_label(sound).is_none() {
+            return Err(format!(
+                "{sound} is not a sound: {}, {DESKTOP_SOUND} or {NO_SOUND}",
+                SOUNDS.map(|(name, _)| name).join(", ")
+            ));
+        }
+        self.choice = Some(sound.to_owned());
+        Ok(())
+    }
+
+    /// Chooses the sound of a kind, `None` for the one of every kind.
+    pub fn choose_own(&mut self, kind: &str, sound: Option<&str>) -> Result<(), String> {
+        check_own(kind, sound.unwrap_or(DEFAULT_SOUND))?;
+        match sound {
+            Some(sound) => self.own.insert(kind.to_owned(), sound.to_owned()),
+            None => self.own.remove(kind),
+        };
+        Ok(())
+    }
+}
+
+/// Whether `kind` can have `sound` of its own. A kind with no sound is `SoundSettings::kinds`' to
+/// say: it is said once.
+fn check_own(kind: &str, sound: &str) -> Result<(), String> {
+    if !SOUND_KINDS.contains(&kind) {
+        return Err(format!("{kind} is not a kind of notification"));
+    }
+    if sound == NO_SOUND || sound_label(sound).is_none() {
+        return Err(format!(
+            "{sound} is not a sound of a kind: {}, {DESKTOP_SOUND} or default",
+            SOUNDS.map(|(name, _)| name).join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// A daily range in which nothing rings, on the days it starts.
@@ -301,6 +373,9 @@ pub struct Settings {
     pub kinds: BTreeMap<String, Level>,
     #[serde(skip_serializing_if = "is_default")]
     pub sound: SoundSettings,
+    /// Which sounds, from a file of their own (`Sounds`).
+    #[serde(skip)]
+    pub chosen: Sounds,
     #[serde(skip_serializing_if = "is_default")]
     pub quiet: Quiet,
     #[serde(skip_serializing_if = "is_default")]
@@ -338,7 +413,7 @@ impl Settings {
     }
 
     /// Whether the settings can be kept: each kind known, a kind that waits for the user never
-    /// Off, a volume from 0 to 100, sounds that exist, a range that is a range, days that are days.
+    /// Off, a volume from 0 to 100, a range that is a range, days that are days.
     pub fn check(&self) -> Result<(), String> {
         let levels = |what: &str, levels: &BTreeMap<String, Level>| {
             for (kind, level) in levels {
@@ -371,28 +446,6 @@ impl Settings {
             return Err(format!(
                 "{FILE}: sound.kinds.{kind}: not a kind of notification"
             ));
-        }
-        if sound_label(&self.sound.choice).is_none() {
-            return Err(format!(
-                "{FILE}: sound.choice: {} is not a sound: {}, {DESKTOP_SOUND} or {NO_SOUND}",
-                self.sound.choice,
-                SOUNDS.map(|(name, _)| name).join(", ")
-            ));
-        }
-        for (kind, sound) in &self.sound.own {
-            if !SOUND_KINDS.contains(&kind.as_str()) {
-                return Err(format!(
-                    "{FILE}: sound.own.{kind}: not a kind of notification"
-                ));
-            }
-            // A kind with no sound is `kinds`' to say: it is said once.
-            if sound == NO_SOUND || sound_label(sound).is_none() {
-                return Err(format!(
-                    "{FILE}: sound.own.{kind}: {sound} is not a sound of a kind: {} or \
-                     {DESKTOP_SOUND}",
-                    SOUNDS.map(|(name, _)| name).join(", ")
-                ));
-            }
         }
         let (from, to) = (minute_of(&self.quiet.from), minute_of(&self.quiet.to));
         match (from, to) {
@@ -455,9 +508,11 @@ impl Settings {
             "told" => "told",
             other => kind_of(other),
         };
-        let sound = self.sound.own.get(kind).unwrap_or(&self.sound.choice);
-        (self.sounds(row_kind) && self.sound.volume > 0 && sound != NO_SOUND)
-            .then_some(sound.as_str())
+        let own = self.chosen.own.get(kind).map(String::as_str);
+        let sound = own
+            .filter(|sound| check_own(kind, sound).is_ok())
+            .unwrap_or(self.chosen.choice());
+        (self.sounds(row_kind) && self.sound.volume > 0 && sound != NO_SOUND).then_some(sound)
     }
 
     /// The volume sounds play at, from 0 to 1.
@@ -529,9 +584,6 @@ mod tests {
             ("[kinds]\nreport = \"loud\"\n", "loud"),
             ("[sound]\nvolume = 101\n", "sound.volume"),
             ("[sound.kinds]\nnonsense = false\n", "sound.kinds.nonsense"),
-            ("[sound]\nchoice = \"foghorn\"\n", "foghorn"),
-            ("[sound.own]\nnonsense = \"bell\"\n", "sound.own.nonsense"),
-            ("[sound.own]\nreport = \"none\"\n", "sound.own.report"),
             ("[quiet]\nfrom = \"25:00\"\n", "quiet"),
             ("[quiet]\nfrom = \"9:00\"\n", "quiet"),
             ("[quiet]\nfrom = \"10:00\"\nto = \"10:00\"\n", "same time"),
@@ -551,7 +603,6 @@ mod tests {
         settings.kinds.insert("report".into(), Level::Centre);
         settings.sound.volume = 40;
         settings.sound.kinds.insert("report".into(), false);
-        settings.sound.own.insert("request".into(), "bell".into());
         settings.quiet.on = true;
         settings.quiet.days = vec!["mon".into(), "fri".into()];
         settings.do_not_disturb = DoNotDisturb {
@@ -590,9 +641,9 @@ mod tests {
         for kind in ["request", "report", "told", "unchecked", "x"] {
             assert_eq!(settings.sound_of(kind), Some("soft-chime"), "{kind}");
         }
-        settings.sound.choice = NO_SOUND.into();
-        settings.sound.own.insert("told".into(), "pop".into());
-        settings.sound.own.insert("daemon".into(), "tick".into());
+        settings.chosen.choose(NO_SOUND).unwrap();
+        settings.chosen.choose_own("told", Some("pop")).unwrap();
+        settings.chosen.choose_own("daemon", Some("tick")).unwrap();
         assert_eq!(settings.sound_of("request"), None);
         assert_eq!(settings.sound_of("unchecked"), Some("tick"));
         // A bot's message has a sound apart from a session's report, and its silence.
@@ -603,6 +654,87 @@ mod tests {
         settings.sound.kinds.clear();
         settings.sound.volume = 0;
         assert_eq!(settings.sound_of("told"), None);
+    }
+
+    /// `notifications.toml` as 0.7.1 reads it: any other key is refused, and every setting of the
+    /// file with it.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct File071 {
+        #[serde(default)]
+        kinds: BTreeMap<String, Level>,
+        #[serde(default)]
+        sound: Sound071,
+        #[serde(default)]
+        quiet: Quiet,
+        #[serde(default)]
+        do_not_disturb: DoNotDisturb,
+        #[serde(default)]
+        projects: BTreeMap<String, ProjectLevels>,
+    }
+
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Sound071 {
+        on: bool,
+        volume: u8,
+        kinds: BTreeMap<String, bool>,
+    }
+
+    #[test]
+    fn the_file_written_after_a_choice_of_sounds_is_still_read_by_0_7_1() {
+        let mut settings = Settings::default();
+        settings.kinds.insert("ticket".into(), Level::Ring);
+        settings.sound.volume = 40;
+        settings.sound.kinds.insert("report".into(), false);
+        settings.chosen.choose("bell").unwrap();
+        settings
+            .chosen
+            .choose_own("request", Some("glass"))
+            .unwrap();
+
+        let old: File071 = toml::from_str(&settings.to_toml().unwrap()).unwrap();
+
+        assert_eq!(old.kinds["ticket"], Level::Ring);
+        assert_eq!(old.sound.volume, 40);
+        // The sounds are in their own file, and read back from it.
+        let text = settings.chosen.to_toml().unwrap();
+        assert_eq!(Sounds::parse(&text).unwrap(), settings.chosen, "{text}");
+        assert_eq!(Sounds::default().to_toml().unwrap(), "");
+    }
+
+    #[test]
+    fn a_sound_of_another_version_is_the_default_and_is_kept() {
+        let text = "choice = \"foghorn\"\n\n[own]\nreport = \"harp\"\nrequest = \"bell\"\n";
+        let mut settings = Settings {
+            chosen: Sounds::parse(text).unwrap(),
+            ..Settings::default()
+        };
+        assert_eq!(settings.sound_of("question"), Some(DEFAULT_SOUND));
+        assert_eq!(settings.sound_of("report"), Some(DEFAULT_SOUND));
+        assert_eq!(settings.sound_of("request"), Some("bell"));
+        assert_eq!(settings.chosen.own(), BTreeMap::from([("request", "bell")]));
+        // Another choice leaves them to the version that knows them.
+        settings.chosen.choose_own("request", None).unwrap();
+        let text = settings.chosen.to_toml().unwrap();
+        assert!(text.contains("foghorn") && text.contains("harp"), "{text}");
+        // Choosing one is strict.
+        assert!(settings.chosen.choose("harp").is_err());
+        assert!(settings.chosen.choose_own("report", Some("harp")).is_err());
+        assert!(
+            settings
+                .chosen
+                .choose_own("report", Some(NO_SOUND))
+                .is_err()
+        );
+        assert!(
+            settings
+                .chosen
+                .choose_own("nonsense", Some("bell"))
+                .is_err()
+        );
     }
 
     #[test]

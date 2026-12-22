@@ -401,6 +401,105 @@ fn desk_that_sounds() -> Option<Desk> {
 
 const SOUND_HINT: &str = "sound-name";
 
+/// Past what the daemon takes the desktop's own sound to last (`sounds.rs`).
+const DESKTOP_LASTS: Duration = Duration::from_millis(2_200);
+
+fn sounds_file(user: &User) -> PathBuf {
+    user.path("config/flottille/notification-sounds.toml")
+}
+
+#[test]
+fn the_sounds_are_kept_where_0_7_1_does_not_look_and_only_once_chosen() {
+    let user = User::with_fake_agent();
+    // Another setting writes no sound.
+    set(&user, json!({"sound": {"volume": 40}}));
+    assert!(!sounds_file(&user).exists());
+
+    set(
+        &user,
+        json!({"sound": {"choice": "bell", "own": {"request": "glass"}}}),
+    );
+
+    // 0.7.1 refuses the whole file for a key of `[sound]` that it does not know.
+    let text = std::fs::read_to_string(config(&user)).unwrap();
+    for word in ["choice", "own", "bell", "glass"] {
+        assert!(!text.contains(word), "{word}: {text}");
+    }
+    assert!(text.contains("volume = 40"), "{text}");
+    let sounds = std::fs::read_to_string(sounds_file(&user)).unwrap();
+    assert!(sounds.contains("choice = \"bell\""), "{sounds}");
+    assert!(sounds.contains("request = \"glass\""), "{sounds}");
+}
+
+#[test]
+fn a_sound_this_version_does_not_know_rings_as_the_default() {
+    let Some(desk) = desk(User::with_fake_agent()) else {
+        return;
+    };
+    set(&desk.user, json!({"kinds": {"ticket": "ring"}}));
+    std::fs::write(sounds_file(&desk.user), "choice = \"foghorn\"\n").unwrap();
+
+    let said = settings(&desk.user);
+    assert_eq!(said["sound"]["choice"], "soft-chime", "{said}");
+    assert_eq!(said["kinds"]["ticket"], "ring", "{said}");
+    held(&desk.mcp);
+    eventually("the default", || {
+        desktop::played(&desk.played) == ["soft-chime"]
+    });
+
+    // A file that cannot be read costs the sounds alone: what was chosen to ring still does.
+    std::fs::write(sounds_file(&desk.user), "choice = ").unwrap();
+    set_kinds_by_hand(&desk.user);
+    report(&desk.mcp);
+    held(&desk.mcp);
+    eventually("the request still rings", || {
+        desktop::played(&desk.played).len() == 2
+    });
+    let told = desk.server.wait_for(2);
+    assert!(
+        told.iter().all(|one| one.summary.starts_with("Request")),
+        "the report was chosen for the centre: {told:?}"
+    );
+}
+
+/// The reports for the centre alone, written in the file as the user does.
+fn set_kinds_by_hand(user: &User) {
+    std::fs::write(config(user), "[kinds]\nreport = \"centre\"\n").unwrap();
+}
+
+#[test]
+fn the_desktop_s_own_sound_plays_one_at_a_time() {
+    let Some(desk) = desk_that_sounds() else {
+        return;
+    };
+    set(
+        &desk.user,
+        json!({"sound": {"choice": "desktop", "own": {"report": "bell"}}}),
+    );
+
+    // A burst: each is shown, the first alone has the desktop's sound.
+    held(&desk.mcp);
+    held(&desk.mcp);
+    report(&desk.mcp);
+    let told = desk.server.wait_for(3);
+    let hinted: Vec<bool> = told
+        .iter()
+        .map(|one| one.hints.contains_key(SOUND_HINT))
+        .collect();
+    assert_eq!(hinted, [true, false, false], "{told:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        desktop::played(&desk.played).is_empty(),
+        "nor one of Flottille's over it"
+    );
+
+    // It has ended: the next has it again.
+    std::thread::sleep(DESKTOP_LASTS);
+    held(&desk.mcp);
+    let told = desk.server.wait_for(4);
+    assert!(told[3].hints.contains_key(SOUND_HINT), "{:?}", told[3]);
+}
+
 #[test]
 fn a_kind_with_its_own_sound_rings_with_it_and_the_others_with_the_default() {
     let Some(desk) = desk(User::with_fake_agent()) else {
@@ -493,7 +592,9 @@ fn the_desktop_s_own_sound_is_the_one_its_server_plays() {
     assert!(told[0].hints.contains_key(SOUND_HINT), "{:?}", told[0]);
     assert!(desktop::played(&desk.played).is_empty(), "one sound, its");
 
-    // Another kind's own is Flottille's, and the desktop plays none beside it.
+    // Another kind's own is Flottille's, and the desktop plays none beside it. The desktop's has
+    // ended: one sound at a time.
+    std::thread::sleep(DESKTOP_LASTS);
     report(&desk.mcp);
     let told = desk.server.wait_for(2);
     assert!(!told[1].hints.contains_key(SOUND_HINT), "{:?}", told[1]);

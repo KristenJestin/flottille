@@ -186,6 +186,8 @@ async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, 
     {
         play(daemon, sound, settings.volume());
     }
+    // One at a time, as Flottille's: one that rings while a sound plays has none.
+    let hinted = desktop_s && daemon.rings.sounds.desktop_plays();
     let request = request_of(source);
     let whole = request.and_then(|number| whole_of(daemon, number));
     if !focused.is_empty() {
@@ -208,18 +210,10 @@ async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, 
         );
         return;
     }
-    let shown = to_the_desktop(
-        daemon,
-        hears,
-        notification,
-        request,
-        whole,
-        waited,
-        desktop_s,
-    )
-    .await;
+    let shown = to_the_desktop(daemon, hears, notification, request, whole, waited, hinted).await;
     // The desktop left meanwhile: the sound still tells the user.
-    if desktop_s && !shown {
+    if hinted && !shown {
+        daemon.rings.sounds.desktop_did_not();
         play(daemon, DESKTOP_SOUND, settings.volume());
     }
 }
@@ -246,6 +240,9 @@ pub fn preview(daemon: &Arc<Daemon>, sound: &str, volume: f32) {
         play(daemon, sound, volume);
         return;
     }
+    if !daemon.rings.sounds.desktop_plays() {
+        return;
+    }
     let daemon = daemon.clone();
     tokio::spawn(async move {
         let outgoing = Outgoing {
@@ -259,11 +256,12 @@ pub fn preview(daemon: &Arc<Daemon>, sound: &str, volume: f32) {
             sounds: true,
             passes: true,
         };
-        daemon
-            .rings
-            .desktop
-            .notify(&hears_of(&daemon), &outgoing)
-            .await;
+        let hears = hears_of(&daemon);
+        let shown = daemon.rings.desktop.notify(&hears, &outgoing).await;
+        if shown.is_none() {
+            daemon.rings.sounds.desktop_did_not();
+            play(&daemon, DESKTOP_SOUND, volume);
+        }
     });
 }
 

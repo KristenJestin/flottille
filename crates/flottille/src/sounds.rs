@@ -8,12 +8,13 @@
 //! keeps a thread that ends only once its server closes the connection, so a client made for
 //! each sound would leave one behind each time. A sound is given [`PLAYS_WITHIN`]; one that rings
 //! while another plays is dropped rather than queued, and a server that stalls holds no later
-//! sound up.
+//! sound up. The desktop's own sound, which its server plays, follows the same rule
+//! ([`Sounds::desktop_plays`]).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flottille_core::paths::Paths;
 
@@ -25,6 +26,9 @@ const CHOICE: &str = "audio.toml";
 
 /// How long a sound has to be played, its connection made: they last half a second.
 const PLAYS_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long the desktop's own sound is taken to last: its server does not say when it ends.
+const DESKTOP_LASTS: Duration = Duration::from_secs(2);
 
 /// The WAV file of a sound of Flottille's (`SOUNDS`): the default's for the desktop's own, which
 /// comes here only where the desktop does not play it.
@@ -108,6 +112,8 @@ pub struct Sounds {
     /// The sound server's client while one plays, kept for the next: a second sound in the same
     /// instant is dropped rather than mixed into the first or queued behind it.
     playing: tokio::sync::Mutex<Option<pulseaudio::Client>>,
+    /// When the desktop was last asked to play its own sound.
+    desktop: Mutex<Option<Instant>>,
     /// What was last said of the device, for Settings.
     why: Mutex<Option<String>>,
 }
@@ -122,8 +128,29 @@ impl Sounds {
             backend,
             said: AtomicBool::new(false),
             playing: tokio::sync::Mutex::new(None),
+            desktop: Mutex::new(None),
             why: Mutex::new(None),
         }
+    }
+
+    /// Whether the desktop may play its own sound now: not while a sound plays, its own or one of
+    /// Flottille's. It is then taken to play.
+    pub fn desktop_plays(&self) -> bool {
+        let free = self.playing.try_lock().is_ok() && !self.desktop_is_playing();
+        if free {
+            *self.desktop.lock().unwrap() = Some(Instant::now());
+        }
+        free
+    }
+
+    /// The desktop played nothing after all.
+    pub fn desktop_did_not(&self) {
+        *self.desktop.lock().unwrap() = None;
+    }
+
+    fn desktop_is_playing(&self) -> bool {
+        let last = *self.desktop.lock().unwrap();
+        last.is_some_and(|at| at.elapsed() < DESKTOP_LASTS)
     }
 
     /// Why no sound is played, when it is the case.
@@ -136,6 +163,9 @@ impl Sounds {
         let Ok(mut client) = self.playing.try_lock() else {
             return;
         };
+        if self.desktop_is_playing() {
+            return;
+        }
         let played = match &self.backend {
             Backend::Fake(file) => record(file, sound, volume),
             Backend::System => {

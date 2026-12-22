@@ -3735,7 +3735,8 @@ kind whether it rings with its sound; `sound.volume` is from 0 to 100. `sound.ch
 of every kind: `soft-chime`, `glass`, `pop`, `bell`, `tick`, `desktop` (the desktop's own) or
 `none`; `sound.own` holds only the kinds that have another (never `none`: `sound.kinds` says it),
 `told`, a bot's message, being one there. `sound.desktop` says whether the desktop has a sound of
-its own to play (its server says `sound`). `quiet` is a daily range on
+its own to play (its server says `sound`). These two are kept in `notification-sounds.toml`, where a
+sound this version does not know is the default. `quiet` is a daily range on
 the user's clock, `days` the days it starts on (Friday's `22:00`–`08:00` ends on Saturday
 morning). `do_not_disturb.on` is `true` while it holds: until turned off, or until `until`
 (milliseconds since the epoch), after which it is `false` with nobody turning it off. `projects`
