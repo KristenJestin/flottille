@@ -1150,6 +1150,13 @@ fn a_file_and_a_folder_of_another_machine_open_there_from_a_conversation_of_this
         json!({"agent": agent, "src": src, "sources": [src], "kind": "folder", "target": out,
             "shown": "out", "line": null, "machine": "server", "there": there}),
     );
+    // Its paths are links once the message is no longer arriving.
+    say(
+        &pc,
+        &agent,
+        "agent.turn_ended",
+        json!({"agent": agent, "stop_reason": "end_turn"}),
+    );
     let (shell, cx, opened) = window(&pc, cx);
     on_the_server(&shell, cx);
     let row = session_id(&agent);
@@ -1172,11 +1179,9 @@ fn a_file_and_a_folder_of_another_machine_open_there_from_a_conversation_of_this
     assert_ne!(copy, report, "the server's path is not on this machine");
     assert_eq!(std::fs::read(&copy).unwrap(), b"<h1>report</h1>");
 
-    click(
-        &shell,
-        cx,
-        &format!("path-{src}-{}", text.find('`').unwrap()),
-    );
+    let link = format!("path-{src}-{}", text.find('`').unwrap());
+    until(&shell, cx, "the folder is a link", |cx| present(cx, &link));
+    click(&shell, cx, &link);
     until(&shell, cx, "the server's folder is listed", |cx| {
         picker_lists(&shell, &out, cx)
     });
