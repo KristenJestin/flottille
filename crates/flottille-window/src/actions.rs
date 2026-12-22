@@ -783,6 +783,8 @@ pub enum Command {
         id: String,
         name: String,
         hide: bool,
+        /// No toast says it: a removed bot leaving the list.
+        quiet: bool,
     },
     /// What this machine hides now, as its daemon says it (`project.hidden`, `bot.hidden`):
     /// another client may have changed it since the window read it. `serial` counts the user's
@@ -1740,6 +1742,7 @@ pub enum Outcome {
         id: String,
         name: String,
         hide: bool,
+        quiet: bool,
         result: Result<Vec<String>, String>,
     },
     /// What this machine hides, projects and bots, as its daemon said each, nothing when it did
@@ -4728,7 +4731,12 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::ProjectHidden { name, hide, result }
         }
-        Command::HideBot { id, name, hide } => {
+        Command::HideBot {
+            id,
+            name,
+            hide,
+            quiet,
+        } => {
             let method = if hide { "bot.hide" } else { "bot.unhide" };
             let result = match ask_alone(connect, method, json!({"bot": id}), bounds.quick) {
                 Ok(Ok(answer)) => Ok(hidden_of(&answer)),
@@ -4738,6 +4746,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 id,
                 name,
                 hide,
+                quiet,
                 result,
             }
         }

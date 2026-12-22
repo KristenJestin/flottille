@@ -452,8 +452,8 @@ pub struct Shell {
     bot_pictures: HashMap<String, Arc<gpui_kit::Image>>,
     /// The ⋯ menu of each bot's page, and the menu of its row, each with the count of routines
     /// it says: a new count builds it again.
-    bot_menus: HashMap<String, (usize, Entity<gpui_design_system::Menu>)>,
-    bot_row_menus: HashMap<String, (usize, Entity<gpui_design_system::Menu>)>,
+    bot_menus: HashMap<String, ((usize, bool), Entity<gpui_design_system::Menu>)>,
+    bot_row_menus: HashMap<String, ((usize, bool), Entity<gpui_design_system::Menu>)>,
     /// The projects of each bot's routines, as its machine listed them: their count is its
     /// menus' (#2042).
     bot_routines: HashMap<String, Vec<String>>,
@@ -4035,6 +4035,7 @@ impl Shell {
             id: id.to_owned(),
             name,
             hide,
+            quiet: false,
         });
     }
 
@@ -4078,6 +4079,14 @@ impl Shell {
         self.bots_section.update(cx, |section, cx| {
             section.set_view(hidden, homes, grouped, cx)
         });
+        // The open page's header marks the machine as the rows do, its state with them.
+        if let Some(page) = self.session_page.clone() {
+            let id = page.read(cx).id().to_owned();
+            if let Some(bot) = self.snapshot.bot(&id).cloned() {
+                let home = self.bots_section.read(cx).home_of(&bot);
+                page.update(cx, |page, cx| page.set_bot_home(home, cx));
+            }
+        }
     }
 
     fn set_hidden(&mut self, name: &str, hide: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -4105,6 +4114,17 @@ impl Shell {
         let hidden = self.hidden.clone();
         self.switcher
             .update(cx, |switcher, cx| switcher.set_snapshot(&read, &hidden, cx));
+        self.say_hidden(cx);
+        let homes = self.snapshot.homes.clone();
+        self.bots_view(homes, cx);
+        // Their menus say Hide or Show on this machine.
+        self.mark_bots(cx);
+        self.leave_hidden_page(window, cx);
+    }
+
+    /// Settings' list of what this machine hides, each bot by its name as the last read of the
+    /// bots says it (its id until they are read, after a restart): a rename follows.
+    fn say_hidden(&mut self, cx: &mut Context<Self>) {
         let bots: Vec<(String, String)> = self
             .hidden_bots
             .iter()
@@ -4116,11 +4136,27 @@ impl Shell {
                 (id.clone(), name)
             })
             .collect();
+        let hidden = self.hidden.clone();
         let section = self.settings.read(cx).hidden().clone();
         section.update(cx, |section, cx| section.set(hidden, bots, cx));
-        let homes = self.snapshot.homes.clone();
-        self.bots_view(homes, cx);
-        self.leave_hidden_page(window, cx);
+    }
+
+    /// The page of the bot in front gives way when the daemon's list hides it now and `before`
+    /// did not: a hidden bot's page opened since (a notification, the switcher) stays where it is,
+    /// whatever else is hidden or shown.
+    fn leave_newly_hidden_bot(
+        &mut self,
+        before: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Selection::Bot(id)) = self.selected.clone()
+            && self.is_bot_hidden(&id)
+            && !before.contains(&id)
+        {
+            let next = self.next_shown_bot(&id);
+            self.leave_bot_page(next, window, cx);
+        }
     }
 
     /// The page of a project this machine hides is not left in front, with no row in the sidebar:
@@ -4135,11 +4171,6 @@ impl Shell {
                 | Selection::ProjectSettings(name)
                 | Selection::Spec { project: name, .. },
             ) => name.clone(),
-            Some(Selection::Bot(id)) if self.is_bot_hidden(id) => {
-                let next = self.next_shown_bot(id);
-                self.leave_bot_page(next, window, cx);
-                return;
-            }
             _ => return,
         };
         if self.is_hidden(&on) {
@@ -4656,8 +4687,8 @@ impl Shell {
             Update::Kept(folds, arrangement, drafts, hidden, hidden_bots) => {
                 let by_machine = folds.by_machine;
                 let projects = std::mem::replace(&mut self.hidden, hidden) != self.hidden;
-                let bots =
-                    std::mem::replace(&mut self.hidden_bots, hidden_bots) != self.hidden_bots;
+                let bots_before = std::mem::replace(&mut self.hidden_bots, hidden_bots);
+                let bots = bots_before != self.hidden_bots;
                 let hid = projects || bots;
                 self.starts = folds.starts.clone();
                 self.kept = folds;
@@ -4671,6 +4702,7 @@ impl Shell {
                 if std::mem::replace(&mut self.by_machine, by_machine) != by_machine || hid {
                     self.rearrange(window, cx);
                     self.hidden_changed(window, cx);
+                    self.leave_newly_hidden_bot(&bots_before, window, cx);
                 } else if moved {
                     self.show_arrangement(cx);
                 }
@@ -5165,35 +5197,47 @@ impl Shell {
                     if let Some(hidden) = projects {
                         self.hidden = hidden;
                     }
-                    if let Some(bots) = bots {
-                        self.hidden_bots = bots;
-                    }
+                    let before = match bots {
+                        Some(bots) => std::mem::replace(&mut self.hidden_bots, bots),
+                        None => self.hidden_bots.clone(),
+                    };
                     self.rearrange(window, cx);
                     self.hidden_changed(window, cx);
+                    self.leave_newly_hidden_bot(&before, window, cx);
                 }
             }
             Outcome::BotHidden {
                 id,
                 name,
                 hide,
+                quiet,
                 result,
             } => match result {
                 Ok(hidden) => {
-                    gpui_design_system::toast(
-                        match hide {
-                            true => gpui_design_system::Toast::success("Hidden on this machine")
-                                .detail(format!("{name}: show it again in Settings, General.")),
-                            false => gpui_design_system::Toast::success("Shown again")
-                                .detail(format!("{name} is back in the sidebar.")),
-                        },
-                        cx,
-                    );
+                    if !quiet {
+                        gpui_design_system::toast(
+                            match hide {
+                                true => {
+                                    gpui_design_system::Toast::success("Hidden on this machine")
+                                        .detail(format!(
+                                            "{name}: show it again in Settings, General."
+                                        ))
+                                }
+                                false => gpui_design_system::Toast::success("Shown again")
+                                    .detail(format!("{name} is back in the sidebar.")),
+                            },
+                            cx,
+                        );
+                    }
                     // The daemon's list is the truth (another window may have hidden another).
                     if self.hidden_bots != hidden {
-                        self.hidden_bots = hidden;
+                        let before = std::mem::replace(&mut self.hidden_bots, hidden);
                         self.hidden_changed(window, cx);
+                        self.leave_newly_hidden_bot(&before, window, cx);
                     }
                 }
+                // A removed bot's id left behind is no row: nothing to take back or say.
+                Err(_) if quiet => {}
                 Err(why) => {
                     // What the window showed at once is taken back.
                     match hide {
@@ -10964,6 +11008,8 @@ impl Shell {
         });
         let homes = self.snapshot.homes.clone();
         self.bots_view(homes, cx);
+        // A hidden bot is named in Settings as the bots are read: after a restart, after a rename.
+        self.say_hidden(cx);
         self.mark_bots(cx);
         if let Some(page) = self.session_page.clone() {
             let id = page.read(cx).id().to_owned();
@@ -11093,13 +11139,14 @@ impl Shell {
     ) -> Entity<gpui_design_system::Menu> {
         let routines = self.bot_routines.get(id).map_or(0, Vec::len);
         let show_work = self.snapshot.bot(id).is_some_and(|bot| bot.show_work);
+        let hidden = self.is_bot_hidden(id);
         let menus = match row {
             true => &self.bot_row_menus,
             false => &self.bot_menus,
         };
         // A menu open on screen is kept until it closes: a new count rebuilds it then.
         if let Some((count, menu)) = menus.get(id)
-            && (*count == routines || menu.read(cx).is_open())
+            && (*count == (routines, hidden) || menu.read(cx).is_open())
         {
             // Another client may have changed it: the switch follows the bot.
             let switch = match row {
@@ -11111,12 +11158,12 @@ impl Shell {
             return menu;
         }
         let shell = cx.entity().downgrade();
-        let menu = crate::bots::menu(shell, id, routines, show_work, row, cx);
+        let menu = crate::bots::menu(shell, id, routines, show_work, hidden, row, cx);
         let menus = match row {
             true => &mut self.bot_row_menus,
             false => &mut self.bot_menus,
         };
-        menus.insert(id.to_owned(), (routines, menu.clone()));
+        menus.insert(id.to_owned(), ((routines, hidden), menu.clone()));
         menu
     }
 
@@ -11405,13 +11452,8 @@ impl Shell {
     /// Asks its machine to remove `bot`: its name and what opens after it (the next bot's page,
     /// the one before it for the last) are taken now; with no other bot, the first project's opens.
     pub fn remove_bot(&mut self, bot: &crate::model::Bot, cx: &mut Context<Self>) {
-        let bots = &self.snapshot.bots;
-        let at = bots.iter().position(|listed| listed.id == bot.id);
-        let next = at.and_then(|at| {
-            bots.get(at + 1)
-                .or_else(|| at.checked_sub(1).and_then(|before| bots.get(before)))
-        });
-        let then = next.map(|next| Selection::Bot(next.id.clone()));
+        // Never a bot this machine hides: its page would open with no row in the sidebar.
+        let then = self.next_shown_bot(&bot.id).map(Selection::Bot);
         self.bot_removals
             .insert(bot.id.clone(), (bot.name.clone(), then));
         self.ask_bot(
@@ -11546,6 +11588,18 @@ impl Shell {
                     self.bot_row_menus.remove(&id);
                     self.bot_routines.remove(&id);
                     self.bot_roles.remove(&id);
+                    // A removed bot leaves the list of what this machine hides, whichever
+                    // machine it ran on: this machine's daemon forgets it too.
+                    if self.is_bot_hidden(&id) {
+                        self.hidden_bots.retain(|hidden| *hidden != id);
+                        self.say_hidden(cx);
+                        self.perform_here(Command::HideBot {
+                            id: id.clone(),
+                            name: String::new(),
+                            hide: false,
+                            quiet: true,
+                        });
+                    }
                 }
             }
             crate::bots::Then::Settings(id) => {

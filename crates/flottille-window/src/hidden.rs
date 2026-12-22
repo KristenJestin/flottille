@@ -56,9 +56,10 @@ impl Hidden {
         &self.names
     }
 
-    /// The ids of the bots this machine hides, in the order they were hidden.
-    pub fn bots(&self) -> Vec<&str> {
-        self.bots.iter().map(|(id, _)| id.as_str()).collect()
+    /// The bots this machine hides, in the order they were hidden: each id with the name its row
+    /// says.
+    pub fn bots(&self) -> &[(String, String)] {
+        &self.bots
     }
 
     /// What the window says this machine hides; nothing is drawn again when it is what was drawn.

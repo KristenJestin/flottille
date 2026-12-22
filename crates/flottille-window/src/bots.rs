@@ -47,8 +47,12 @@ pub const MEMORY_ENTRY: &str = "Memory";
 pub const SHOW_WORK: &str = "Show its work";
 pub const MARK_DEFAULT: &str = "Mark as default";
 pub const REMOVE_BOT: &str = "Remove bot…";
+/// The entry of a bot's menus that shows it again, while this machine hides it.
+pub const SHOW_HERE: &str = "Show on this machine";
 /// What the empty Bots section says under its heading.
 pub const NO_BOT_YET: &str = "No bot yet.";
+/// What the Bots section says when this machine hides every bot.
+pub const ALL_HIDDEN: &str = "Every bot is hidden on this machine";
 /// The side of a bot's avatar on its row, and in its page's header (#2042).
 pub const ROW_AVATAR: f32 = 28.;
 pub const PAGE_AVATAR: f32 = 40.;
@@ -162,6 +166,10 @@ pub fn new_bot_id() -> ElementId {
 /// The line of the empty section.
 pub fn no_bot_id() -> ElementId {
     "bots-none".into()
+}
+/// The line of the section when this machine hides every bot.
+pub fn all_hidden_id() -> ElementId {
+    "bots-all-hidden".into()
 }
 /// A bot's row's second line: its state and how many sessions it launched are open.
 pub fn bot_row_line_id(id: &str) -> ElementId {
@@ -477,35 +485,6 @@ pub fn status_mark(
 /// What the unread dot of a bot's row means.
 const UNREAD: &str = "Something new";
 
-/// While its machine, another, is off, the bot's page's header names it (`server is off`): its state
-/// is otherwise its face's or its row's mark's to say (#2112). The words fade in and out over
-/// `PANEL`.
-fn off_words(bot: &Bot, status: &BotStatus, window: &mut Window, cx: &mut App) -> AnyElement {
-    let off = matches!(status, BotStatus::Off(Some(_)));
-    let t = fade(
-        ElementId::Name(format!("bot-page-off-fade-{}", bot.id).into()),
-        off,
-        PANEL,
-        window,
-        cx,
-    );
-    let Some(machine) = bot.machine.as_deref().filter(|_| t > 0.0) else {
-        return div().into_any_element();
-    };
-    let word = SharedString::from(format!("{machine} is off"));
-    div()
-        .id(bot_state_id(&bot.id))
-        .flex_none()
-        .whitespace_nowrap()
-        .text_size(px(12.5))
-        .text_color(palette(cx).faint)
-        .opacity(t)
-        .aria_label(word.clone())
-        .child(word)
-        .test_support()
-        .into_any_element()
-}
-
 /// What the Bots section shows of a bot beside its look: its status, how many sessions it
 /// launched are open, the icon of its state, its menu.
 #[derive(Clone)]
@@ -776,7 +755,9 @@ fn machine_mark(
     div()
         .flex_none()
         .w(px(MACHINE_MARK_WIDTH * t))
-        .overflow_hidden()
+        // Cut only while it unfolds: at rest its badge hangs out of its icon whole, as a
+        // project's does.
+        .when(t < 1.0, |d| d.overflow_hidden())
         .opacity(t)
         .child(
             div()
@@ -965,6 +946,19 @@ impl Render for BotsSection {
             .test_support();
         // A bot hidden on this machine is no reason to say there is none.
         let empty = self.read && self.bots.is_empty() && self.list.rows().next().is_none();
+        // Every bot hidden: one faint line, and nothing else.
+        let all_hidden = self.read
+            && !self.bots.is_empty()
+            && self.bots.iter().all(|bot| self.hidden.contains(&bot.id));
+        let hidden_line = div()
+            .id(all_hidden_id())
+            .px(space::XS)
+            .pb(space::XS)
+            .text_size(px(12.5))
+            .text_color(p.faint)
+            .aria_label(ALL_HIDDEN)
+            .child(ALL_HIDDEN)
+            .test_support();
         div()
             .id(section_id())
             .flex()
@@ -972,6 +966,7 @@ impl Render for BotsSection {
             .pb(space::SM)
             .child(heading)
             .child(presence("bots-none-block", empty, none))
+            .child(presence("bots-all-hidden-block", all_hidden, hidden_line))
             .children(rows)
             .test_support()
     }
@@ -3296,6 +3291,7 @@ pub fn menu(
     bot: &str,
     routines: usize,
     show_work: bool,
+    hidden: bool,
     row: bool,
     cx: &mut App,
 ) -> Entity<Menu> {
@@ -3402,14 +3398,24 @@ pub fn menu(
                     .ok();
             },
         )
-        // This machine's view alone, as a project's row has it (#2101).
+        // This machine's view alone, as a project's row has it (#2101); a bot hidden, its page
+        // opened from a notification or the switcher, is shown again from the same entry.
         .entry(
             entry("hide"),
-            crate::tree::HIDE_LABEL,
-            Some(crate::glyphs::HIDE),
+            match hidden {
+                true => SHOW_HERE,
+                false => crate::tree::HIDE_LABEL,
+            },
+            Some(match hidden {
+                true => crate::glyphs::SHOW,
+                false => crate::glyphs::HIDE,
+            }),
             move |window, cx| {
-                hide.update(cx, |shell, cx| shell.hide_bot(&h, window, cx))
-                    .ok();
+                hide.update(cx, |shell, cx| match shell.is_bot_hidden(&h) {
+                    true => shell.show_bot(&h, window, cx),
+                    false => shell.hide_bot(&h, window, cx),
+                })
+                .ok();
             },
         )
         .danger(entry("remove"), REMOVE_BOT, move |_, cx| {
@@ -3433,9 +3439,9 @@ pub fn picture_of(shown: &Value) -> Option<Arc<gpui_kit::Image>> {
     )))
 }
 
-/// The bot's page header, as the prototype draws it: its avatar at 40 px, its name (and its
-/// machine while it is off: its state is otherwise its face's or its row's to say, #2112), then
-/// Settings and its ⋯. A face is still there, with its events
+/// The bot's page header, as the prototype draws it: its avatar at 40 px, its name and, for a bot
+/// of another machine, that machine's mark, whose badge alone says it is off (its state is its
+/// face's or its row's to say, #2112; the mark's tooltip keeps the words), then Settings and its ⋯. A face is still there, with its events
 /// (blinks, glances, changes), not alive: a face's frames redraw it alone only where GPUI can draw
 /// the view around it again from its last frame, and a page with a composer cannot be (its slash
 /// menu is a deferred draw, which `gpui-fast` will not splice around), so an alive face would
@@ -3446,7 +3452,6 @@ pub fn header(
     bot: &Bot,
     picture: Option<Arc<gpui_kit::Image>>,
     waiting: bool,
-    status: &BotStatus,
     home: Option<&crate::model::Home>,
     menu: Option<Entity<Menu>>,
     window: &mut Window,
@@ -3526,7 +3531,6 @@ pub fn header(
                 .test_support(),
         )
         .children(machine)
-        .child(off_words(bot, status, window, cx))
         .child(div().flex_1())
         .child(
             div()

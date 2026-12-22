@@ -1093,6 +1093,16 @@ impl SessionPage {
         }
     }
 
+    /// The machine the bot runs on, as the sidebar marks it now: its header's mark follows.
+    pub fn set_bot_home(&mut self, home: Option<crate::model::Home>, cx: &mut Context<Self>) {
+        if let Some(head) = &mut self.bot
+            && head.home != home
+        {
+            head.home = home;
+            cx.notify();
+        }
+    }
+
     /// The bot whose page this is, as its header draws it.
     pub fn set_bot(&mut self, head: Option<BotHead>, cx: &mut Context<Self>) {
         if head.is_some()
@@ -4356,7 +4366,6 @@ impl Render for SessionPage {
                         &head.bot,
                         head.picture,
                         head.waiting,
-                        &head.status,
                         head.home.as_ref(),
                         Some(head.menu),
                         window,
