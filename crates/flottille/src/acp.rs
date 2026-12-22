@@ -82,7 +82,7 @@ fn said_in_place(
     places: &mut [usize],
     scans: Vec<Shown>,
 ) -> Vec<(usize, ContentBlock)> {
-    let mut blocks = Vec::new();
+    let mut blocks: Vec<(usize, ContentBlock)> = Vec::new();
     // From the last, so that the places of the others stay.
     for scan in scans.into_iter().rev() {
         let (range, end) = (scan.range.clone(), scan.range.start + scan.said.len());

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use flottille_core::protocol::attached::older;
 use serde_json::{Value, json};
 
 use crate::arrange::{self, Arrangement, Change};
@@ -2706,7 +2707,6 @@ fn share_files(
     told: impl Fn(Option<usize>, crate::waiting::Step, Option<String>) -> bool,
 ) -> bool {
     use crate::waiting::Step;
-    use flottille_core::protocol::attached::older;
     use flottille_core::vault::{entry_for, file_use};
     if needs.to != here {
         let why = format!(
