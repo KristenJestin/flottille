@@ -110,16 +110,44 @@ fn file_address(path: &Path) -> String {
 /// default handler, a folder in the file manager, and a file a desktop would run never: its
 /// folder opens with it selected (`reveal`). Anything else opens nothing, and a failure toast
 /// says why.
-pub fn shown(opener: &Opener, reveal: &Opener, target: &str, cx: &mut gpui_kit::App) {
+pub fn shown(
+    opener: &Opener,
+    reveal: &Opener,
+    target: &str,
+    fragment: Option<&str>,
+    cx: &mut gpui_kit::App,
+) {
     use flottille_core::shown::Opening;
     match flottille_core::shown::opening(target) {
-        Ok(Opening::Open | Opening::Folder) => opener(Path::new(target)),
+        Ok(Opening::Open) => match at_anchor(Path::new(target), fragment) {
+            Some(address) => opener(Path::new(&address)),
+            None => opener(Path::new(target)),
+        },
+        Ok(Opening::Folder) => opener(Path::new(target)),
         Ok(Opening::Reveal(_)) => reveal(Path::new(target)),
         Err(why) => gpui_design_system::toast(
             gpui_design_system::Toast::failure(format!("Not opened: {why}")),
             cx,
         ),
     }
+}
+
+/// The `file://` address of the HTML file at `path` with `fragment` as its anchor, which the
+/// handler opens at it (`/w/mock.html#screen-2`); `None` for no anchor, or a file that is no HTML
+/// page, which takes none.
+pub fn at_anchor(path: &Path, fragment: Option<&str>) -> Option<String> {
+    let fragment = fragment.filter(|fragment| !fragment.is_empty())?;
+    let html = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "html" | "htm" | "xhtml"));
+    html.then(|| {
+        format!(
+            "{}#{}",
+            file_address(path),
+            file_address(Path::new(fragment)).trim_start_matches("file://")
+        )
+    })
 }
 
 #[cfg(test)]
@@ -172,6 +200,22 @@ mod tests {
             opened.lock().unwrap().push(folder.to_owned())
         });
         assert!(opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_html_file_opens_at_its_anchor_and_another_file_without_it() {
+        assert_eq!(
+            super::at_anchor(std::path::Path::new("/w/mock up.html"), Some("screen-2")).as_deref(),
+            Some("file:///w/mock%20up.html#screen-2")
+        );
+        assert_eq!(
+            super::at_anchor(std::path::Path::new("/w/notes.md"), Some("intro")),
+            None
+        );
+        assert_eq!(
+            super::at_anchor(std::path::Path::new("/w/a.html"), None),
+            None
+        );
     }
 
     #[test]

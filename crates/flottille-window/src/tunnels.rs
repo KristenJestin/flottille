@@ -246,6 +246,19 @@ fn not_opened(url: &str) -> String {
     }
 }
 
+/// [`open_shown`], an HTML file at the anchor a link of a message named.
+fn open_shown_at(target: &str, fragment: Option<&str>, cx: &mut App) {
+    let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
+        return;
+    };
+    let (target, fragment) = (target.to_owned(), fragment.map(str::to_owned));
+    shell
+        .update(cx, |shell, cx| {
+            shell.open_shown_at(&target, fragment.as_deref(), cx)
+        })
+        .ok();
+}
+
 /// Opens what an agent showed, after the checks Open makes (`Shell::open_shown`).
 pub fn open_shown(target: &str, cx: &mut App) {
     let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
@@ -285,7 +298,7 @@ pub fn open_link_then(
         }
         Some(_) if !address => crate::shown_files::open_then(link, cx, opened),
         _ => {
-            open_shown(&link.target, cx);
+            open_shown_at(&link.target, link.fragment.as_deref(), cx);
             opened(cx);
         }
     }

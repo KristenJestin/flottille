@@ -368,6 +368,7 @@ mod tests {
                 seq: 7,
                 folder: false,
                 program: false,
+                fragment: None,
             },
             size: 70,
             width,

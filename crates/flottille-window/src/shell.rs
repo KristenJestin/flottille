@@ -3261,6 +3261,15 @@ impl Shell {
         (self.follow.opener)(path);
     }
 
+    /// [`Shell::open_local`], an HTML file at the anchor a link of a message named
+    /// (`open::at_anchor`).
+    pub fn open_local_at(&self, path: &std::path::Path, fragment: Option<&str>) {
+        match crate::open::at_anchor(path, fragment) {
+            Some(address) => (self.follow.opener)(std::path::Path::new(&address)),
+            None => (self.follow.opener)(path),
+        }
+    }
+
     /// Opens a link (a pull request) with the system's default handler.
     pub fn open_link(&self, url: &str) {
         (self.follow.opener)(std::path::Path::new(url));
@@ -3335,8 +3344,19 @@ impl Shell {
     /// Opens what an agent showed (`show_link`) after the checks Open makes: of this machine, as
     /// it is; of another, through [`Shell::open_address`].
     pub fn open_shown(&mut self, target: &str, cx: &mut Context<Self>) {
+        self.open_shown_at(target, None, cx)
+    }
+
+    /// [`Shell::open_shown`], an HTML file of this machine at the anchor a link of a message named.
+    pub fn open_shown_at(&mut self, target: &str, fragment: Option<&str>, cx: &mut Context<Self>) {
         match self.front.clone() {
-            None => crate::open::shown(&self.follow.opener, &self.follow.reveal, target, cx),
+            None => crate::open::shown(
+                &self.follow.opener,
+                &self.follow.reveal,
+                target,
+                fragment,
+                cx,
+            ),
             Some(_) => self.open_address(None, target, cx),
         }
     }
@@ -7621,6 +7641,7 @@ impl Shell {
                     seq: only.seq,
                     folder: only.folder,
                     program: only.program,
+                    fragment: None,
                 };
                 match self.front.clone().filter(|_| !is_address(&target)) {
                     // A picture or a video of another machine: that machine sends a copy.

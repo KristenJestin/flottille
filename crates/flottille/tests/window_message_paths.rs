@@ -613,3 +613,31 @@ fn a_markdown_link_of_another_scheme_says_why_in_a_toast(cx: &mut TestAppContext
         every_label(cx)
     );
 }
+
+#[gpui_kit::test]
+fn a_markdown_link_to_an_html_file_opens_it_at_its_anchor(cx: &mut TestAppContext) {
+    let (user, text) = user(
+        |folder, _| {
+            format!(
+                "See [the second screen]({}/mock.html#screen-2).",
+                folder.display()
+            )
+        },
+        |folder, _| std::fs::write(folder.join("mock.html"), "<p id=screen-2>").unwrap(),
+    );
+    let folder = user.path("home/work/app");
+    let src = format!("{}/mock.html#screen-2", folder.display());
+    let (shell, cx, opened) = said(&user, cx);
+    let link = link_id(&text, "[the second screen]", &src);
+
+    until(&shell, cx, "the link is drawn", |cx| has(&link, cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(link.clone(), cx));
+    settle(cx);
+
+    let real = std::fs::canonicalize(folder.join("mock.html")).unwrap();
+    assert_eq!(
+        *opened.lock().unwrap(),
+        [PathBuf::from(format!("file://{}#screen-2", real.display()))]
+    );
+}
