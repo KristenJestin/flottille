@@ -860,8 +860,9 @@ fn a_commit_in_an_ignored_repository_since_the_card_stops_its_discard() {
 
     user.discard(number);
 
-    let body = answer_of(&user, number).body;
-    assert!(body.contains("it changed since it was shown"), "{body}");
+    let again = user.asked_again(number);
+    let why = again["reasons"].to_string();
+    assert!(why.contains("it changed since it was shown"), "{why}");
     assert!(kit.exists());
 }
 

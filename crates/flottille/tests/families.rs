@@ -5086,12 +5086,11 @@ fn a_repository_made_while_a_removal_is_under_way_is_not_discarded_by_it() {
 
         assert!(user.discard(number).status.success());
 
-        let id = format!("approval-{number}");
-        eventually("the answer", || {
-            store(&user).delivery(&id).unwrap().is_some()
-        });
-        let answer = store(&user).delivery(&id).unwrap().unwrap().body;
-        assert!(answer.contains("was not executed"), "{look}: {answer}");
+        let again = user.asked_again(number);
+        assert!(
+            again["says"].to_string().contains("cache/kit/"),
+            "{look}: {again}"
+        );
         assert!(folder.join("cache/kit/.git").exists(), "{look}: it went");
     }
 }
