@@ -831,26 +831,15 @@ fn a_version_changed_while_the_request_waits_is_not_written() {
         {"id": "10001", "name": "1.2", "releaseDate": "2026-12-01"},
         {"id": "20000", "name": "1.1", "releaseDate": "2027-01-01"}
     ]}}));
-    for number in [renamed, gone] {
-        let said = allow(&user, number);
-        assert!(!said.contains("and Flottille has now done it"), "{said}");
-    }
-    assert!(acli_writes(&user).is_empty(), "{:?}", acli_writes(&user));
-    let said = store(&user)
-        .delivery(&format!("approval-{renamed}"))
-        .unwrap()
-        .unwrap()
-        .body;
+    user.call("approval.approve", json!({"number": renamed}))
+        .unwrap();
+    let again = user.asked_again(renamed);
     assert!(
-        said.contains("what it does changed since the user allowed it")
-            && said.contains("\"1.1\" (id 20000"),
-        "{said}"
+        again["says"].to_string().contains("\\\"1.1\\\" (id 20000"),
+        "{again}"
     );
-    let said = store(&user)
-        .delivery(&format!("approval-{gone}"))
-        .unwrap()
-        .unwrap()
-        .body;
+    let said = allow(&user, gone);
+    assert!(acli_writes(&user).is_empty(), "{:?}", acli_writes(&user));
     assert!(
         said.contains("there is no milestone \"2.0\" among the versions of ABC")
             && said.contains("nothing was written"),
@@ -889,13 +878,10 @@ fn each_request_writes_the_version_its_own_card_showed() {
     assert!(cards[0].contains("(id 10001"), "{}", cards[0]);
     assert!(cards[1].contains("(id 10009"), "{}", cards[1]);
 
-    let said = allow(&user, first);
-    assert!(
-        said.contains("what it does changed since the user allowed it")
-            && said.contains("(id 10009")
-            && !said.contains("and Flottille has now done it"),
-        "{said}"
-    );
+    user.call("approval.approve", json!({"number": first}))
+        .unwrap();
+    let again = user.asked_again(first);
+    assert!(again["says"].to_string().contains("(id 10009"), "{again}");
     assert!(acli_writes(&user).is_empty(), "{:?}", acli_writes(&user));
 
     let said = allow(&user, second);
@@ -924,12 +910,10 @@ fn a_creation_allowed_after_a_restart_is_checked_against_its_card() {
     assert!(user.run(&["daemon", "stop"]).status.success());
     user.acli_script(renamed_and_replaced());
 
-    let said = allow(&user, number);
-    assert!(
-        said.contains("what it does changed since the user allowed it")
-            && said.contains("(id 10009"),
-        "{said}"
-    );
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
+    assert!(again["says"].to_string().contains("(id 10009"), "{again}");
     assert!(acli_writes(&user).is_empty(), "{:?}", acli_writes(&user));
 }
 

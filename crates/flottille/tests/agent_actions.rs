@@ -896,19 +896,65 @@ fn a_command_whose_instructions_changed_after_it_was_asked_is_not_written() {
 
     cli(&user, &["approve", &number.to_string()]).unwrap();
 
-    let body = settled(&user, number).body;
-    assert!(
-        body.starts_with(&format!(
-            "Request #{number} (commands) was not executed: what it does changed since the user \
-             allowed it"
-        )),
-        "{body}"
-    );
-    assert!(body.contains("then force-push"), "{body}");
+    let again = user.asked_again(number);
+    assert!(again.to_string().contains("then force-push"), "{again}");
     let shown = user
         .call("command.show", json!({"project": "app", "name": "ship"}))
         .unwrap();
     assert_eq!(shown["instructions"], "Push it, then force-push.");
+}
+
+#[test]
+fn a_call_whose_target_changed_is_asked_again() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (_, mcp) = root(&user, Some("login"));
+    let number = held(mcp.call(
+        "commands",
+        json!({"action": "edit", "name": "ship", "instructions": "Push it, then open the PR."}),
+    ));
+    let read = request(&user, number)["words"].clone();
+    user.call(
+        "command.edit",
+        json!({"project": "app", "name": "ship", "instructions": "Push it, then force-push."}),
+    )
+    .unwrap();
+
+    cli(&user, &["approve", &number.to_string()]).unwrap();
+
+    // The same request waits again, with what it would now do; the daemon says it is asked.
+    let again = user.asked_again(number);
+    assert!(
+        again["says"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("They were: Push it, then force-push.")),
+        "{again}"
+    );
+    assert_ne!(again["words"], read);
+    let asked = user
+        .watch(&["--after", "0"])
+        .until(|e| e["name"] == "approval.decided");
+    let after = asked.last().unwrap()["seq"].as_u64().unwrap();
+    user.watch(&["--after", &after.to_string()])
+        .until(|e| e["name"] == "approval.requested" && e["data"]["number"] == number);
+    // An answer to the card of before is refused.
+    let error = user
+        .call("approval.approve", json!({"number": number, "words": read}))
+        .unwrap_err();
+    assert!(
+        format!("{error:?}").contains("says something else"),
+        "{error:?}"
+    );
+
+    // Allowed as it is now, it is done.
+    cli(&user, &["approve", &number.to_string()]).unwrap();
+    let body = settled(&user, number).body;
+    assert!(body.contains("and Flottille has now done it"), "{body}");
+    let shown = user
+        .call("command.show", json!({"project": "app", "name": "ship"}))
+        .unwrap();
+    assert_eq!(shown["instructions"], "Push it, then open the PR.");
 }
 
 #[test]

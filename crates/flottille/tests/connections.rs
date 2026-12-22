@@ -7476,8 +7476,9 @@ fn a_file_whose_content_changed_after_it_was_allowed_is_not_sent() {
     let number = request_number(&upload(&mcp, &[photo.to_str().unwrap()]));
     // The same size, other bytes.
     std::fs::write(&photo, "a private key, 23 bytes").unwrap();
-    let said = answered(&user, number, "approval.approve");
-    assert!(said.contains("not executed"), "{said}");
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    user.asked_again(number);
     assert!(uploaded(&user).is_empty(), "{:?}", uploaded(&user));
 }
 

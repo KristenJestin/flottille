@@ -2104,11 +2104,11 @@ pub async fn stop_says(
     daemon: &Arc<Daemon>,
     grant: &Grant,
     args: &Value,
-) -> Result<Vec<String>, Outcome> {
+) -> Result<crate::actions::Card, Outcome> {
     let asked: StopChild = arguments("agent_stop", args.clone())?;
     let caller = caller_of(daemon, grant)?;
     let Stopped::Session(session) = stopped(daemon, &caller, &asked.agent_id)? else {
-        return Ok(Vec::new());
+        return Ok(crate::actions::Card::of_arguments(Vec::new()));
     };
     let place = match &session.workspace {
         Some(name) => format!("the workspace {name}"),
@@ -2127,23 +2127,21 @@ pub async fn stop_says(
             _ => format!("agent {id}, not by this agent"),
         },
     };
-    let mut says = vec![format!(
+    let mut card = crate::actions::Card::of_arguments(vec![format!(
         "End the session {}, in {place}, started by {starter}: its tree, its runs and what was \
          queued for it are stopped; its workspace stays",
         named(&session)
-    )];
+    )]);
     // The sessions it leads end with it: the user reads them here, as the window's confirmation
     // lists them (`agent.ending`), before the end is allowed.
     let ending = ending(daemon, &session.id)
         .await
         .map_err(|failure| failed(failure.message))?;
     for led in ending["sessions"].as_array().into_iter().flatten() {
+        let id = format!("agent {}", led["id"].as_str().unwrap_or_default());
         let title = match led["title"].as_str() {
-            Some(title) => format!(
-                "\"{title}\" (agent {})",
-                led["id"].as_str().unwrap_or_default()
-            ),
-            None => format!("agent {}", led["id"].as_str().unwrap_or_default()),
+            Some(title) => format!("\"{title}\" ({id})"),
+            None => id.clone(),
         };
         let unsaved = match led["state"].as_str() {
             Some("clean") | None => String::new(),
@@ -2151,12 +2149,17 @@ pub async fn stop_says(
             Some("unpushed") => ", which holds commits not pushed".to_owned(),
             Some(_) => ", whose work cannot be checked".to_owned(),
         };
-        says.push(format!(
-            "It ends with it the session {title}, in project {}{unsaved}",
-            led["project"].as_str().unwrap_or_default()
-        ));
+        let ends = |session: &str| {
+            format!(
+                "It ends with it the session {session}, in project {}{unsaved}",
+                led["project"].as_str().unwrap_or_default()
+            )
+        };
+        card.says.push(ends(&title));
+        // Held to by its id: a title that changed ends no other session.
+        card.does.push(ends(&id));
     }
-    Ok(says)
+    Ok(card)
 }
 
 /// Whether an `agent_stop` ends a session that is neither one of the caller's children nor one

@@ -1344,7 +1344,9 @@ its process ended.
 
 #### `approval.requested`
 
-The gate held one of the agent's calls: a request was written (`docs/tools.md`, "The gate").
+The gate held one of the agent's calls: a request was written (`docs/tools.md`, "The gate"). Sent
+again, with the same number, for a request the user allowed whose call would do something else by
+then: nothing was done, and it waits for them again as this event says it.
 
 | Field | |
 |---|---|
@@ -1416,7 +1418,7 @@ it was performed for an allowed request.
 |---|---|
 | `number` | |
 | `agent` | |
-| `outcome` | `done`, `failed`, `not_executed` (refused, or the situation changed), `refused` (denied by the user), or `interrupted` (a daemon stopped while it performed it). |
+| `outcome` | `done`, `failed`, `not_executed` (refused), `refused` (denied by the user), or `interrupted` (a daemon stopped while it performed it). |
 | `delivery` | The delivery's id, `approval-<number>`. |
 
 #### `agent.turn_ended`

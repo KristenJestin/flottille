@@ -925,19 +925,21 @@ pub const REQUEST_ANSWERED: &str = "session-request-answered";
 ///
 /// The kind is in it: a vault ask's number is an event's, a call's the approval counter's, and two
 /// can be equal, so one answer would otherwise be dropped as the other's duplicate.
-fn answered_id(following: &str, kind: &str, number: u64) -> String {
+fn answered_id(following: &str, kind: &str, number: &str) -> String {
     format!("{REQUEST_ANSWERED}-{following}-{kind}-{number}")
 }
 
 /// The user answered the request `number`, of `kind` (`call`, `connection` or `vault`), of the
 /// agent `asker`, which asked `what`: each agent that leads it, or the session of its tree it is
 /// below, here or on another machine, is told `the user <how>`, once, with what wakes it next;
-/// nothing rings it for this.
+/// nothing rings it for this. `again` is when a request that was asked again was answered: a notice of
+/// its own.
 pub fn request_answered(
     daemon: &Arc<Daemon>,
     asker: &str,
     kind: &str,
     number: u64,
+    again: Option<u64>,
     what: &str,
     how: &str,
 ) {
@@ -971,7 +973,11 @@ pub fn request_answered(
         ),
         &env,
     );
-    tell_leads(daemon, &root, &followers, remote, kind, number, &body);
+    let number = match again {
+        Some(at) => format!("{number}-{at}"),
+        None => number.to_string(),
+    };
+    tell_leads(daemon, &root, &followers, remote, kind, &number, &body);
 }
 
 /// The user answered a question `asker` put to its launcher: `answered` quotes it and says the
@@ -997,7 +1003,8 @@ pub fn question_answered(daemon: &Arc<Daemon>, asker: &str, seq: u64, answered: 
         ),
         &env,
     );
-    tell_leads(daemon, &root, &followers, remote, QUESTION, seq, &body);
+    let seq = seq.to_string();
+    tell_leads(daemon, &root, &followers, remote, QUESTION, &seq, &body);
 }
 
 /// The kind of what is answered, in the id of the notice of a question the user answered.
@@ -1046,7 +1053,7 @@ fn tell_leads(
     followers: &[Subscription],
     remote: bool,
     kind: &str,
-    number: u64,
+    number: &str,
     body: &str,
 ) {
     for follower in followers {
@@ -1855,7 +1862,7 @@ mod answers {
     #[test]
     fn two_requests_of_different_kinds_with_the_same_number_have_two_deliveries() {
         // A vault ask's number is an event's, a call's the approval counter's: they can be equal.
-        let ids = ["vault", "call", "connection"].map(|kind| answered_id("s", kind, 7));
+        let ids = ["vault", "call", "connection"].map(|kind| answered_id("s", kind, "7"));
         assert_eq!(
             ids.iter().collect::<std::collections::HashSet<_>>().len(),
             3

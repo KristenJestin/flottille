@@ -5044,20 +5044,13 @@ fn work_appearing_after_the_user_s_answer_is_checked_is_not_discarded_by_the_rem
         "{}",
         String::from_utf8_lossy(&approved.stderr)
     );
-    let id = format!("approval-{number}");
-    eventually("the answer", || {
-        store(&user).delivery(&id).unwrap().is_some()
-    });
-    let answer = store(&user).delivery(&id).unwrap().unwrap().body;
+    let again = user.asked_again(number);
 
-    assert!(answer.contains("was not executed"), "{answer}");
     assert!(
-        answer.contains("late.txt holds work that is not committed"),
-        "{answer}"
-    );
-    assert!(
-        answer.contains("is not what the user answered to discard"),
-        "{answer}"
+        again["says"]
+            .to_string()
+            .contains("late.txt holds work that is not committed"),
+        "{again}"
     );
     assert!(workspace_exists(&user, "login"));
     assert!(folder.join("late.txt").exists());

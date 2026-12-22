@@ -4658,9 +4658,11 @@ the agent (`approval.settled`), except a `connections` write, which the call wai
 own Save does the same, up to 30 seconds for a server's tools) and whose answer then also says what
 became of the connection: `{"request", "outcome", "failure"?, "connection": {"name", "state", "review"}}`,
 `outcome` being how the write ended (`done`, or what it was not: `failed`, `refused`, `not_executed`,
+or `asked_again` when the request waits for the user again,
 with `failure`, the sentence that says why), `review` being `true` when the connection now waits for a
-review the user can make, which the window opens at once, once the write is `done`. An `action` is done only while what it `says` still holds (a
-command edited meanwhile is not written). `not-found` when there is no such request; `refused` when it is held by an agent, or already
+review the user can make, which the window opens at once, once the write is `done`. A call is done only while what it does is still what was allowed (a command edited meanwhile is not
+written; a session renamed changes nothing): otherwise the request is `pending` again under the
+same number, with its new words and a second `approval.requested` (`docs/tools.md`, "The gate"). `not-found` when there is no such request; `refused` when it is held by an agent, or already
 decided.
 
 #### `approval.deny`

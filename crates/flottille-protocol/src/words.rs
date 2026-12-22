@@ -350,6 +350,11 @@ pub fn subject_line(kind: &str, title: Option<&str>, key: Option<&str>) -> Strin
     }
 }
 
+/// The last reason of a request the user allowed, whose call did something else by then: nothing
+/// was done, and it waits for them again as it is now.
+pub const ASKED_AGAIN: &str = "it changed since the user allowed it: nothing was done, and it asks \
+    again as it is now";
+
 /// What follows the sender's name on the first line of a message `session_send` delivers.
 pub const SESSION_WROTE: &str = " wrote to this session:";
 

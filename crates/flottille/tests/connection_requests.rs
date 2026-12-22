@@ -355,8 +355,13 @@ fn an_edit_changed_since_its_card_is_not_written() {
         .unwrap();
     assert_eq!(proposed["current"], false, "{proposed}");
 
-    let body = approve(&user, number);
-    assert!(body.contains("was not executed"), "{body}");
+    let answered = user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+    assert_eq!(answered["outcome"], "asked_again", "{answered}");
+    let failure = answered["failure"].as_str().unwrap();
+    assert!(failure.contains("waits for you again"), "{failure}");
+    user.asked_again(number);
     assert_eq!(
         connection(&user, "almanac").unwrap()["about"],
         "The notes of the user."

@@ -605,3 +605,86 @@ fn a_send_allowed_after_its_session_ended_says_it_ended() {
     assert!(said.contains(&x) && said.contains(" has ended"), "{said}");
     assert!(!said.contains("situation changed"), "{said}");
 }
+
+fn rename(user: &User, agent: &str, title: &str) {
+    user.call("agent.rename", json!({"agent": agent, "title": title}))
+        .unwrap();
+}
+
+#[test]
+fn an_allowed_message_goes_though_the_session_was_renamed() {
+    let user = user();
+    let (a, mcp) = root(&user, "app");
+    let (x, _) = root(&user, "app");
+    rename(&user, &x, "Login");
+    let first = held(&send(&mcp, &x, "First."));
+    assert!(requests(&user)[0]["says"].to_string().contains("Login"));
+
+    // The card is old: both sessions have another title by the time the user allows it.
+    rename(&user, &x, "Login, reviewed");
+    rename(&user, &a, "Lead");
+    let done = answer(&user, first, "approval.approve");
+    assert!(done.contains("and Flottille has now done it"), "{done}");
+    assert!(written_to(&user, &x)[0].contains("First."));
+
+    // The same under the leave it gave.
+    set_mode(&user, &a, "ask");
+    let second = held(&send(&mcp, &x, "Second."));
+    // Asked by a Flottille of before, which kept its words alone.
+    rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE approval_requests SET does = NULL WHERE number = ?1",
+            [second],
+        )
+        .unwrap();
+    rename(&user, &x, "Logout");
+    let done = answer(&user, second, "approval.approve");
+    assert!(done.contains("and Flottille has now done it"), "{done}");
+}
+
+#[test]
+fn a_message_allowed_once_its_leave_was_given_is_sent() {
+    let user = user();
+    let (a, mcp) = root(&user, "app");
+    let (x, _) = root(&user, "app");
+    let number = held(&send(&mcp, &x, "First."));
+    // The leave of the pair, given meanwhile by another request.
+    Store::open(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .grant_leave(&a, &x, number)
+        .unwrap();
+
+    let done = answer(&user, number, "approval.approve");
+
+    assert!(done.contains("and Flottille has now done it"), "{done}");
+    assert!(written_to(&user, &x)[0].contains("First."));
+}
+
+#[test]
+fn a_message_whose_leave_was_withdrawn_since_is_asked_again_as_a_leave() {
+    let user = user();
+    let (a, mcp) = root(&user, "app");
+    let (x, _) = root(&user, "app");
+    allowed_pair(&user, &mcp, &x);
+    set_mode(&user, &a, "ask");
+    let number = held(&send(&mcp, &x, "Second."));
+    user.call("leave.withdraw", json!({"writer": a, "session": x}))
+        .unwrap();
+
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
+
+    assert!(
+        again["says"]
+            .to_string()
+            .contains(&format!("Let the session agent {a} write to")),
+        "{again}"
+    );
+    assert_eq!(again["class"], "base", "{again}");
+    assert_eq!(written_to(&user, &x).len(), 1);
+    let done = answer(&user, number, "approval.approve");
+    assert!(done.contains("and Flottille has now done it"), "{done}");
+    assert_eq!(leaves(&user, &x), [(a, x)]);
+}

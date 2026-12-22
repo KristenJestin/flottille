@@ -359,6 +359,48 @@ fn an_agent_stopping_a_session_the_user_opened_is_held_for_the_user_every_time()
 }
 
 #[test]
+fn an_end_allowed_though_the_sessions_were_renamed_ends_them() {
+    let user = user();
+    let (_, mcp) = root(&user, "app");
+    let (x, x_mcp) = root(&user, "app");
+    let led = launched(&user, &x_mcp, "led", "Login");
+    let number = held(&stop(&mcp, &x));
+    let says = requests(&user)[0]["says"].to_string();
+    assert!(
+        says.contains(&format!(
+            "It ends with it the session \\\"Login\\\" (agent {led})"
+        )),
+        "{says}"
+    );
+    for (session, title) in [(&x, "Lead"), (&led, "Logout")] {
+        user.call("agent.rename", json!({"agent": session, "title": title}))
+            .unwrap();
+    }
+
+    let done = answer(&user, number, "approval.approve");
+
+    assert!(done.contains("and Flottille has now done it"), "{done}");
+    ended(&user, &x);
+    ended(&user, &led);
+}
+
+#[test]
+fn an_end_that_would_end_one_more_session_is_asked_again() {
+    let user = user();
+    let (_, mcp) = root(&user, "app");
+    let (x, x_mcp) = root(&user, "app");
+    let number = held(&stop(&mcp, &x));
+    let led = launched(&user, &x_mcp, "led", "Login");
+
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    let again = user.asked_again(number);
+    assert!(again["says"].to_string().contains(&led), "{again}");
+    assert_eq!(shown(&user, &x)["state"], "idle");
+}
+
+#[test]
 fn an_agent_stopping_a_handed_session_is_held_for_the_user_every_time() {
     for mode in ["full", "auto"] {
         let user = user();

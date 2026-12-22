@@ -356,29 +356,83 @@ pub fn folders(place: &Place, sets: &Sets) -> Vec<Resolved> {
         .unwrap_or_default()
 }
 
+/// What a call does, as its card says it and as it is compared once the user allowed it.
+#[derive(Debug)]
+pub struct Card {
+    /// The words the user reads, one sentence each.
+    pub says: Vec<String>,
+    /// What the user's answer holds to: what is done only while it still is so. The arguments of
+    /// the call are frozen with its request, so what only says them again is not in it, nor a
+    /// name (a session's title), nor how two sessions stand to each other, which the gate judges.
+    pub does: Vec<String>,
+}
+
+impl Card {
+    /// Words that say the call's arguments, with the names of what they give by its id: nothing
+    /// of them can change what the call does.
+    pub fn of_arguments(says: Vec<String>) -> Card {
+        Card {
+            says,
+            does: Vec::new(),
+        }
+    }
+
+    pub fn masked(self, place: &Place) -> Card {
+        let masked = |said: Vec<String>| -> Vec<String> {
+            said.iter()
+                .map(|said| crate::mcp::masked(said, place))
+                .collect()
+        };
+        Card {
+            says: masked(self.says),
+            does: masked(self.does),
+        }
+    }
+}
+
+/// Words read from what the call acts on: each is held to (`compared`).
+impl From<Vec<String>> for Card {
+    fn from(says: Vec<String>) -> Card {
+        Card {
+            does: compared(&says)
+                .into_iter()
+                .map(std::borrow::Cow::into_owned)
+                .collect(),
+            says,
+        }
+    }
+}
+
 /// A call checked before the gate is asked: what a write changes, in words (nothing for a read),
-/// or the tool's refusal. A request shows these words, and is done only while they still hold.
+/// or the tool's refusal. A request shows these words, and is done only while what they say it
+/// does still holds.
 pub async fn prepared(
     daemon: &Arc<Daemon>,
     grant: &Grant,
     tool: &str,
     args: &Value,
-) -> Result<Vec<String>, Outcome> {
+) -> Result<Card, Outcome> {
     if let Some(says) = crate::across::says(daemon, grant, tool, args) {
-        return Ok(says);
+        return Ok(Card::of_arguments(says));
     }
-    if tool == "agent_launch" {
-        return launch_says(daemon, grant, args).await;
+    match tool {
+        "agent_launch" => launch_says(daemon, grant, args).await,
+        "session_send" => session_says(daemon, grant, args).map(Card::of_arguments),
+        "agent_stop" => crate::tree::stop_says(daemon, grant, args).await,
+        "session_read" => crate::session_read::says(daemon, grant, args).map(Card::of_arguments),
+        _ => written_says(daemon, grant, tool, args)
+            .await
+            .map(Card::from),
     }
-    if tool == "session_send" {
-        return session_says(daemon, grant, args);
-    }
-    if tool == "agent_stop" {
-        return crate::tree::stop_says(daemon, grant, args).await;
-    }
-    if tool == "session_read" {
-        return crate::session_read::says(daemon, grant, args);
-    }
+}
+
+/// [`prepared`], of a tool that acts on no session.
+async fn written_says(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    tool: &str,
+    args: &Value,
+) -> Result<Vec<String>, Outcome> {
     if tool == "tickets" {
         let project = own(daemon, grant)?;
         if let Some(why) =
@@ -2688,7 +2742,7 @@ pub const CHILD_ROOTS: &str = "refused: only the agent the user talks to starts 
 /// create` says it, since it creates the workspace the same way; with `root`, the session it
 /// starts for the user and its first message whole. Nothing for any other launch. Only a root
 /// starts a root: a child doing so would leave its tree, its parent and its parent's sight.
-async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<String>, Outcome> {
+async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Card, Outcome> {
     let root = crate::tree::starts_session(args);
     if root && !is_root(daemon, grant) {
         return Err(Outcome::Refused(CHILD_ROOTS.into()));
@@ -2718,11 +2772,11 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
     )?;
     // A child says nothing to the user, a bot's as any other.
     if bot && !root {
-        return Ok(Vec::new());
+        return Ok(Card::of_arguments(Vec::new()));
     }
     // Judged by the machine it starts on, with its own words.
     if !args["machine"].is_null() {
-        return Ok(Vec::new());
+        return Ok(Card::of_arguments(Vec::new()));
     }
     if let Some(elsewhere) = crate::tree::launched_elsewhere(&grant.place.project, args) {
         return launch_elsewhere_says(daemon, grant, elsewhere, args).await;
@@ -2783,7 +2837,7 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
                 ),
             }]
         }
-        _ => return Ok(Vec::new()),
+        _ => return Ok(Card::of_arguments(Vec::new())),
     };
     if root {
         says.push(format!(
@@ -2791,7 +2845,7 @@ async fn launch_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec
             args["brief"].as_str().unwrap_or_default()
         ));
     }
-    Ok(says)
+    Ok(says.into())
 }
 
 /// What a launch in another project does, in words, for the user who decides it every time: the
@@ -2803,7 +2857,7 @@ async fn launch_elsewhere_says(
     grant: &Grant,
     elsewhere: &str,
     args: &Value,
-) -> Result<Vec<String>, Outcome> {
+) -> Result<Card, Outcome> {
     let project = projects::load_project(daemon, elsewhere).map_err(|failure| {
         Outcome::Refused(format!(
             "refused: {}: agent_launch starts a session in a registered project only",
@@ -2869,7 +2923,13 @@ async fn launch_elsewhere_says(
         }
         _ => "main, its project folder".to_owned(),
     };
-    says.insert(
+    says.push(format!(
+        "Its first message: {}",
+        args["brief"].as_str().unwrap_or_default()
+    ));
+    // The sentence that names who asks, by its title, says the call's arguments besides.
+    let mut card = Card::from(says);
+    card.says.insert(
         0,
         format!(
             "{}'s session {} asks to start a session in {}: \"{title}\", {whose}, in {place}, a \
@@ -2883,11 +2943,7 @@ async fn launch_elsewhere_says(
             project.name,
         ),
     );
-    says.push(format!(
-        "Its first message: {}",
-        args["brief"].as_str().unwrap_or_default()
-    ));
-    Ok(says)
+    Ok(card)
 }
 
 /// What `session_send` does, in words: the session written to and the text whole, or, for its

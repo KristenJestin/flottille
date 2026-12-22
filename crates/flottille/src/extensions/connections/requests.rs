@@ -1389,6 +1389,7 @@ pub(super) fn claimed(daemon: &Arc<Daemon>, number: u64) -> Result<approval::Req
         &request.agent,
         "connection",
         number,
+        crate::approvals::answered_again(&request),
         &crate::subscriptions::request_said(&request),
         "wrote values of their own instead",
     );

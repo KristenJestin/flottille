@@ -742,8 +742,8 @@ and an approval or a change request is refused, once allowed, when the pull requ
 
 **An approval or a change request is given on the head the user read.** The card says `Its head:
 <commit>` (GitHub's `headRefOid`; Bitbucket's page, Cloud `source.commit.hash`, Data Center
-`fromRef.latestCommit`), the answer reads it again and does nothing when it moved (`new commits
-since you were allowed; ask again`), and the state and the head are read again before the post.
+`fromRef.latestCommit`), the answer reads it again and does nothing when it moved (the
+request waits for the user again, on the new head), and the state and the head are read again before the post.
 A pull request whose state or head cannot be read is refused, before the card and after it: an
 approval is never given on one nobody could look at. On Bitbucket a review that stops half way
 says how many comments the forge took (`3 of 10 line comments`) and records them as the agent's.

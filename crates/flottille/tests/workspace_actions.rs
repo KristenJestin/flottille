@@ -1096,10 +1096,8 @@ fn an_approved_removal_keeps_a_workspace_whose_dirty_file_changed_after_the_card
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let body = answer_of(&user, number).body;
-    assert!(body.contains("was not executed"), "{body}");
-    assert!(body.contains("it changed since it was shown"), "{body}");
-    assert!(body.contains("nothing was touched"), "{body}");
+    let again = user.asked_again(number);
+    assert_eq!(again["says"].to_string(), says, "it reads the same");
     assert_eq!(
         std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
         "notes\nmore notes\n"

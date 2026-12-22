@@ -3684,7 +3684,7 @@ async fn played_through(
         // before the user is asked anything.
         match crate::actions::prepared(daemon, grant, tool, &args).await {
             Err(refused) => refused,
-            Ok(says) => {
+            Ok(crate::actions::Card { says, does }) => {
                 let (decided, first) = judged_off(daemon, grant, tool, &args).await;
                 // An exception's request covers what Flottille read when it was asked.
                 let decided = match &asking {
@@ -3852,8 +3852,9 @@ async fn played_through(
                             judged => {
                                 // What the call acts on is pinned with its request.
                                 let digest = digest.or_else(|| ask.pin.clone());
+                                let card = crate::actions::Card { says, does };
                                 let (outcome, number) = approvals::ask(
-                                    daemon, grant, tool, &args, key, ask, says, judged, digest,
+                                    daemon, grant, tool, &args, key, ask, card, judged, digest,
                                 );
                                 request = number;
                                 outcome
@@ -4025,7 +4026,7 @@ fn removes_a_workspace(tool: &str, args: &Value) -> bool {
 }
 
 /// A removal that would lose work: only the user discards it, in every mode, never a judge.
-fn losing(ask: &mut gate::Ask) {
+pub(crate) fn losing(ask: &mut gate::Ask) {
     ask.reasons.insert(
         0,
         "it would lose work (uncommitted, or on no remote): only the user discards it".into(),

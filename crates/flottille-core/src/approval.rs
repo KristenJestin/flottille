@@ -47,6 +47,11 @@ pub struct Request {
     /// `None` when it could not be read. An exception's ask: what it covers, as read when it was
     /// asked (`Scope`, in JSON). `None` for any other call.
     pub digest: Option<String>,
+    /// What the call does, as compared when it is performed: what of `says` a change of voids the
+    /// answer. A title, or how two sessions stand to each other, is only how the card names it.
+    /// `None` for a request stored before this was kept: its `says` are compared.
+    #[serde(default)]
+    pub does: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -430,6 +435,7 @@ mod tests {
             decided_at: None,
             place: None,
             digest: None,
+            does: None,
         };
         let shown = request.to_json();
         assert_eq!(shown["call"]["action"], "write");
