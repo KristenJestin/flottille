@@ -1,7 +1,10 @@
-//! A passage the user quoted from a message of the conversation, with their answer to it
-//! (`docs/protocol.md`, `agent.send`). The agent reads plain Markdown, each quote as a block quote
-//! followed by its answer, then the message: nothing of the window (where the passage was written)
-//! goes into its prompt. Where it was written is kept beside the message for the window alone.
+//! A passage the user quoted from a message of the conversation (`docs/protocol.md`,
+//! `agent.send`). A quote stands in the message's text where the user put it, as a picture does: a
+//! marker `[Quote 1]` (#2122), which the agent reads as the passage itself, a Markdown block quote,
+//! in the order the user wrote. A quote whose marker is not in the text (a message of an older
+//! window, which carried an answer per quote) is read before the text, followed by its answer.
+//! Nothing of the window (where the passage was written) goes into the prompt: it is kept beside
+//! the message for the window alone.
 
 pub use flottille_protocol::{Quote, QuoteSource as Source};
 
@@ -44,20 +47,93 @@ fn block_quote(text: &str) -> String {
         .join("\n")
 }
 
-/// The message as the agent reads it: each quote as a block quote, then its answer when it has
-/// one, in the order they were added, then the message's own text; a blank line between each.
+/// The marker of the quote `number` (from 1) in a message's text: where its chip stands.
+pub fn marker(number: usize) -> String {
+    format!("[Quote {number}]")
+}
+
+/// A marker found in a text by [`markers`]: where it is and its number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marker {
+    pub range: std::ops::Range<usize>,
+    pub number: usize,
+}
+
+/// The markers of `text` ([`marker`]), in their order.
+pub fn markers(text: &str) -> Vec<Marker> {
+    const OPEN: &str = "[Quote ";
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(OPEN).map(|at| from + at) {
+        from = at + OPEN.len();
+        let rest = &text[from..];
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if digits == 0 || !rest[digits..].starts_with(']') {
+            continue;
+        }
+        let Ok(number) = rest[..digits].parse() else {
+            continue;
+        };
+        found.push(Marker {
+            range: at..from + digits + 1,
+            number,
+        });
+    }
+    found
+}
+
+/// The markers of `text` that stand for one of `count` quotes: the first of each number.
+pub fn placed(text: &str, count: usize) -> Vec<Marker> {
+    let mut seen = Vec::new();
+    markers(text)
+        .into_iter()
+        .filter(|found| {
+            let new = (1..=count).contains(&found.number) && !seen.contains(&found.number);
+            seen.push(found.number);
+            new
+        })
+        .collect()
+}
+
+/// The message as the agent reads it: the text in the order it was written, each quote's marker
+/// the passage as a block quote on lines of its own. A quote whose marker is not in the text comes
+/// first, followed by its answer, as an older window sent it; a blank line between each.
 pub fn prompt(quotes: &[Quote], message: &str) -> String {
+    let placed = placed(message, quotes.len());
     let mut parts = Vec::new();
-    for quote in quotes {
+    for (at, quote) in quotes.iter().enumerate() {
+        if placed.iter().any(|found| found.number == at + 1) {
+            continue;
+        }
         parts.push(block_quote(&quote.text));
         let answer = quote.answer.trim();
         if !answer.is_empty() {
             parts.push(answer.to_owned());
         }
     }
-    let message = message.trim();
-    if !message.is_empty() {
-        parts.push(message.to_owned());
+    let mut body = String::new();
+    let mut at = 0;
+    for found in &placed {
+        body.push_str(message[at..found.range.start].trim_end_matches([' ', '\t']));
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        let quote = &quotes[found.number - 1];
+        body.push_str(&block_quote(&quote.text));
+        body.push('\n');
+        let answer = quote.answer.trim();
+        if !answer.is_empty() {
+            body.push_str(answer);
+            body.push('\n');
+        }
+        at = found.range.end;
+        let rest = &message[at..];
+        at += rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    }
+    body.push_str(&message[at..]);
+    let body = body.trim();
+    if !body.is_empty() {
+        parts.push(body.to_owned());
     }
     parts.join("\n\n")
 }
@@ -92,6 +168,41 @@ mod tests {
         assert_eq!(
             prompt(&quotes, "and restart it"),
             "> Which port?\n>\n> - 5173\n> - 8080\n\n8080\n\nand restart it"
+        );
+    }
+
+    #[test]
+    fn each_quote_is_read_where_its_marker_stands_in_the_order_written() {
+        let quotes = [quote("passage 1", ""), quote("passage 2", "")];
+        assert_eq!(
+            prompt(
+                &quotes,
+                "I agree with [Quote 1] but not with [Quote 2], because it is slow"
+            ),
+            "I agree with\n> passage 1\nbut not with\n> passage 2\n, because it is slow"
+        );
+    }
+
+    #[test]
+    fn a_quote_alone_in_its_text_is_its_block_quote() {
+        assert_eq!(prompt(&[quote("a\nb", "")], "[Quote 1]"), "> a\n> b");
+    }
+
+    #[test]
+    fn a_quote_without_its_marker_comes_first_with_its_answer_as_before() {
+        let quotes = [quote("old", "yes"), quote("new", "")];
+        assert_eq!(
+            prompt(&quotes, "see [Quote 2] then"),
+            "> old\n\nyes\n\nsee\n> new\nthen"
+        );
+    }
+
+    #[test]
+    fn a_marker_past_the_quotes_or_a_second_copy_stays_text() {
+        let quotes = [quote("q", "")];
+        assert_eq!(
+            prompt(&quotes, "[Quote 1] and [Quote 1] or [Quote 3]"),
+            "> q\nand [Quote 1] or [Quote 3]"
         );
     }
 

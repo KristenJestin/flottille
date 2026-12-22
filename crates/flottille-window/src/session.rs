@@ -2129,8 +2129,9 @@ impl SessionPage {
     }
 
     /// Quotes what is selected in the conversation into the session's composer (Quote, or
-    /// `Ctrl+Shift+Q`): its chip unfolds above the field, the selection is cleared and the field
-    /// keeps the caret (#1933). Nothing selected, nothing happens.
+    /// `Ctrl+Shift+Q`): its chip unfolds in the field where the caret was, the selection is
+    /// cleared and the caret goes right after the chip (#1933, #2122). Nothing selected, nothing
+    /// happens.
     pub fn quote_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.conversation.read(cx).selected_passage(cx);
         self.quote_passage = None;
@@ -7809,6 +7810,7 @@ impl Row {
                 text,
                 commands,
                 images,
+                quotes,
                 ..
             } => {
                 let names: &[String] = commands.as_ref().map_or(&[][..], |c| c.names.as_slice());
@@ -7833,6 +7835,8 @@ impl Row {
                 let pieces = crate::tokens::text_chips(pieces, |found| {
                     crate::tokens::shown_chip(found, sending)
                 });
+                // A quote is a chip where it was put (#2122).
+                let pieces = crate::quotes::Quotes::shown(pieces, quotes);
                 self.pieces = crate::tokens::has_tokens(&pieces).then_some(pieces);
                 self.set_markdown(&as_typed(text), false, false, cx);
             }
@@ -8108,11 +8112,13 @@ fn address(previous: Option<char>, ahead: &str) -> Option<usize> {
     Some(end)
 }
 
-/// The quotes of a message the user sent, each a block quote with their answer under it, above
-/// the message's own words (#1933). A click on a quote shows where it was written.
+/// The quotes of a message the user sent that do not stand in its words (an older window's), each
+/// a block quote with their answer under it, above the message's own words (#1933). A click on a
+/// quote shows where it was written. One that stands in the words is a chip there (#2122).
 fn quoted_blocks(
     id: &dyn Fn(&str) -> ElementId,
     quotes: &[flottille_protocol::Quote],
+    placed: &[bool],
     page: &WeakEntity<SessionPage>,
     quiet: f32,
     p: &Palette,
@@ -8120,6 +8126,7 @@ fn quoted_blocks(
     quotes
         .iter()
         .enumerate()
+        .filter(|(at, _)| !placed.get(*at).copied().unwrap_or(false))
         .map(|(at, quote)| {
             let mut block =
                 gpui_design_system::QuoteBlock::new(id(&format!("quote-{at}")), quote.text.clone());
@@ -8711,6 +8718,8 @@ impl Row {
                     let viewer = page.as_ref().map(|page| page.read(cx).viewer.clone());
                     let page_of_text = page.clone();
                     let pictures = pictures.clone();
+                    let sources: Vec<Option<QuoteSource>> =
+                        quotes.iter().map(|quote| quote.from.clone()).collect();
                     TokenText::new(
                         SharedString::from(match pending {
                             Some(key) => format!("pending-{key}-message-tokens"),
@@ -8718,7 +8727,16 @@ impl Row {
                         }),
                         pieces,
                     )
-                    .on_token_click(move |id, _, cx| {
+                    .on_token_click(move |id, window, cx| {
+                        // A quote's chip shows where it was written, as its block did.
+                        if let Some(from) = crate::quotes::shown_of(id)
+                            .and_then(|at| sources.get(at).cloned().flatten())
+                        {
+                            if let Some(page) = &page_of_text {
+                                page.update(cx, |page, cx| page.show_quoted(&from, window, cx));
+                            }
+                            return;
+                        }
                         // A pasted text opens read-only, from its file.
                         if let Some(file) = crate::tokens::sent_text_of(id) {
                             if let Some(page) = &page_of_text {
@@ -8785,7 +8803,14 @@ impl Row {
                                 )
                             })
                             .children(thumbs)
-                            .children(quoted_blocks(&id, quotes, &self.page, quiet, &p))
+                            .children(quoted_blocks(
+                                &id,
+                                quotes,
+                                &crate::quotes::Quotes::placed_in(text, quotes),
+                                &self.page,
+                                quiet,
+                                &p,
+                            ))
                             .when(worded, |d| {
                                 d.child(
                                     div()
@@ -14395,16 +14420,30 @@ impl Reply {
         self.keeping.unanswered()
     }
 
-    /// The composer as the daemon keeps it: its text, its pictures and its quotes, each with
-    /// what follows its chip as its answer.
+    /// The composer as the daemon keeps it: its text with each quote's marker where its chip is,
+    /// its pictures and its quotes.
     fn draft_now(&self, cx: &App) -> Draft {
-        let (marked, pictures) = self.attached.draft(cx);
-        let (text, quotes) = self.quotes.split(&marked);
+        let mut quotes = Vec::new();
+        let (text, pictures) = self.attached.draft_with(
+            &mut |id| crate::quotes::Quotes::mark(id, &mut quotes, cx),
+            cx,
+        );
         Draft {
             text,
             pictures,
-            quotes,
+            quotes: quotes.into_iter().map(|(_, quote)| quote).collect(),
         }
+    }
+
+    /// The message as it would be sent now: its text, each quote's chip as its marker (#2122),
+    /// and its quotes in that order.
+    fn message_now(&self, cx: &App) -> (String, Vec<flottille_protocol::Quote>) {
+        let mut quotes = Vec::new();
+        let text = self.attached.message_with(
+            &mut |id| crate::quotes::Quotes::mark(id, &mut quotes, cx),
+            cx,
+        );
+        (text, quotes.into_iter().map(|(_, quote)| quote).collect())
     }
 
     /// Quotes `quote` in the field, a chip where the caret is, and puts the caret right after it,
@@ -14427,9 +14466,14 @@ impl Reply {
         self.quotes.keys()
     }
 
-    /// The passages it quotes, as they would be sent now, each with its answer.
+    /// The passages it quotes, as they would be sent now.
     pub fn quoted(&self, cx: &App) -> Vec<flottille_protocol::Quote> {
-        self.quotes.split(&self.attached.message(cx)).1
+        self.message_now(cx).1
+    }
+
+    /// Its text as it would be sent now, each quote's chip as its marker.
+    pub fn message_text(&self, cx: &App) -> String {
+        self.message_now(cx).0
     }
 
     /// The field, its text and its chips, its edge lit while it has the caret.
@@ -15198,9 +15242,10 @@ impl Reply {
     /// a message being sent until the daemon records it.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Each picture's chip goes as its marker, where the agent finds it (#773), and each pasted
-        // text's as its marker with the text as a file (#848). Each quote's chip takes what follows
-        // it as its answer (#2122).
-        let (message, quotes) = self.quotes.split(&self.attached.message(cx));
+        // text's as its marker with the text as a file (#848), and each quote's as its marker
+        // (#2122): the agent reads what was written in its order.
+        let (message, quotes) = self.message_now(cx);
+        let message = message.trim().to_owned();
         if self.sending {
             return;
         }
@@ -15336,8 +15381,8 @@ impl Reply {
     }
 
     /// [`Reply::restore`], with the pasted texts the message carried: their markers become their
-    /// chips again. Each quote is a chip again on a line of its own after the text, its answer
-    /// after it.
+    /// chips again, each quote's too where it stood (one of an older window's goes after the text,
+    /// its answer after it).
     #[allow(clippy::too_many_arguments)]
     fn restore_all(
         &mut self,
@@ -15350,8 +15395,9 @@ impl Reply {
         cx: &mut Context<Self>,
     ) {
         // Its pictures' markers become their chips again, its commands once they are known.
-        let text = self.quotes.restore(text, quotes);
+        let (text, keys) = crate::quotes::Quotes::restore(text, quotes, cx);
         let restored = self.attached.restore_with(&text, pictures, pasted, cx);
+        let restored = crate::quotes::Quotes::chips(restored, &keys, cx);
         let mut pieces = self.tokens.read(cx).value(cx);
         if crate::tokens::sent_text(&pieces, |_| None)
             .trim()
@@ -15365,9 +15411,9 @@ impl Reply {
             pieces.push(Piece::Text("\n".into()));
             pieces.extend(restored);
         }
-        let pieces = self.quotes.chips(pieces);
         self.tokens
             .update(cx, |field, cx| field.set_value(pieces, window, cx).ok());
+        self.quotes.follow(&self.tokens, cx);
         let joined = self.field.read(cx).value().to_string();
         let end = joined.len();
         self.field

@@ -489,14 +489,14 @@ fn the_window_draws_no_frame_at_rest_on_the_session_page_with_quotes_and_a_quote
         })
     });
     settle(&shell, cx);
-    let answers = shell.read_with(cx, |s, cx| {
+    let text = shell.read_with(cx, |s, cx| {
         s.reply_of(&id)
-            .map(|reply| reply.read(cx).quoted(cx))
+            .map(|reply| reply.read(cx).message_text(cx))
             .unwrap_or_default()
     });
     assert_eq!(
-        answers[0].answer, "yes",
-        "its chip in the field, its answer after it"
+        text, "half a thought\n[Quote 1] yes\n[Quote 2]",
+        "its chips in the field, each answer after its chip"
     );
 
     assert_eq!(

@@ -2122,15 +2122,20 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   in the field as a chip where the caret is, as a picture's (#2122): `Quote 1`, its first words
   between guillemets, a × that removes it as Backspace over it does, an undo bringing it back;
   several are numbered in the order of the field. The selection is cleared and the caret goes
-  right after the chip, ready to answer. What is typed after a chip, up to the next one, is its
-  answer, which may stay empty; what comes before the first chip is the message's own text.
-  Several passages, of one message or several, can be quoted before sending. The agent receives
-  plain Markdown, each passage whole as a block quote followed by its answer, in the order of the
-  chips, then the text, and nothing of the window (`docs/protocol.md`, `agent.send`). The message sent shows each quote
-  as a block quote with its answer under it; a click on one glides the conversation to the
-  message it was written in and lights it briefly, reading the pages before when it is no longer
-  loaded. A draft keeps its quotes and their answers, and a message taken back brings them back:
-  the text, then each chip on a line of its own with its answer after it.
+  right after the chip, ready to answer. A quote is in the message as a picture is: its chip is
+  its marker where it stands (`[Quote 1]`), and the agent receives plain Markdown in the order the
+  user wrote, each marker the passage whole as a block quote on lines of its own (`I agree with` /
+  `> passage` / `but not with`), and nothing of the window (`docs/protocol.md`, `agent.send`).
+  What works in a message works after a chip: a command, a picture, a large paste. Several
+  passages, of one message or several, can be quoted before sending. A chip copied and pasted
+  in another session's composer, or in the same one after its message was sent, still quotes its
+  passage; pasted in the new-session composer, which takes no quotes, it is its words (`Quote 1`).
+  The message sent and a waiting one show each quote as its chip where it was put; a click on one
+  glides the conversation to the message it was written in and lights it briefly, reading the
+  pages before when it is no longer loaded. A message of an older window, whose quotes carried an
+  answer and no marker, is read and drawn as it was: each block quote with its answer under it,
+  above the text. A draft keeps its chips where they were, and a message taken back brings them
+  back there.
   A click on a picture, in a message or in the
   composer, opens it in the large modal: at its own size, scaled down to fit the window and never
   up (a diagram sized by its view box), with the arrows (keys and buttons, "2 of 3") through the
