@@ -12946,7 +12946,17 @@ impl Render for SessionRail {
                         .id(ElementId::Name(format!("rail-agent-more-{id}").into()))
                         .flex_none()
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(menu)
+                        .child(
+                            Button::icon(
+                                ElementId::Name(format!("rail-agent-more-{id}-button").into()),
+                                Icon::More,
+                                "Agent actions",
+                            )
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                menu.update(cx, |menu, cx| menu.open(window, cx));
+                            }),
+                        )
                         .test_support()
                 });
                 let drawn = selectable(row, id == self.selected, move |d, hover, chosen| {
@@ -14954,11 +14964,13 @@ fn agent_menu(
 fn bot_agent_menu(page: &WeakEntity<SessionPage>, agent: &str, cx: &mut Context<Menu>) -> Menu {
     let (opens, stops) = (page.clone(), page.clone());
     let (a, b) = (agent.to_owned(), agent.to_owned());
+    // Its list opens on a right click, and from the row's "⋯" button: no trigger of its own.
     Menu::new(
         ElementId::Name(format!("rail-agent-menu-{agent}").into()),
         "Agent actions",
         cx,
     )
+    .context()
     .entry(
         ElementId::Name(format!("rail-agent-menu-{agent}-open").into()),
         "Open its conversation",

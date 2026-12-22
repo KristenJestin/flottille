@@ -511,17 +511,12 @@ fn rail_session_row(
                     .test_support()
                 }),
         )
-        // Its mark fades in and out: none at rest, as the prototype's.
-        .child(presence(
+        // Its mark fades in and out in a box of its own: none at rest, as the prototype's.
+        .child(div().flex_none().w(px(MARK_BOX)).mt(px(3.)).child(presence(
             part("mark-shown"),
             working,
-            div()
-                .id(part("mark"))
-                .flex_none()
-                .mt(px(3.))
-                .child(mark)
-                .test_support(),
-        ))
+            div().id(part("mark")).child(mark).test_support(),
+        )))
         .on_click(move |_, window, cx| {
             shell
                 .update(cx, |shell, cx| {
