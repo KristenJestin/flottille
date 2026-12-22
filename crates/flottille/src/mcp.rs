@@ -1613,7 +1613,7 @@ const BOT_ON_DEMAND: [(&str, &str); 7] = [
         "bot_create",
         "Creates a bot of the user's: theirs, it does not report to you. Its scope and mode are \
          at most yours, and yours when left out. look: {\"face\": {\"head\": \"dome\", \
-         \"colour\": \"teal\"}}.",
+         \"colour\": \"teal\"}}. machine: one of project machines.",
     ),
 ];
 
