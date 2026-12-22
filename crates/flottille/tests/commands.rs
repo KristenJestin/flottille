@@ -89,7 +89,10 @@ fn command(user: &User, name: &str) {
 /// A call the gate holds, allowed by the user: the answer the agent is handed for it, an error
 /// when it was not done.
 fn allowed(user: &User, answer: Answer) -> Answer {
-    assert!(!answer.error, "{}", answer.text);
+    // Refused before the user is asked.
+    if answer.error {
+        return answer;
+    }
     let number: u64 = answer
         .text
         .strip_prefix("Waiting for the user's approval, request #")

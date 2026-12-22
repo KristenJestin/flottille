@@ -860,7 +860,7 @@ older than them is still edited, and so is one whose state cannot be read, the f
 saying) and the refusal says the pull request is `merged`, `closed` (GitHub), `declined` or
 `superseded` (Bitbucket), that nothing was written, and what to do (comment on it, or open a new
 pull request). Bitbucket would answer `Can only update an open pull request`. The refusal comes
-once the user allowed the call, like `close`'s.
+once the user allowed the call, like `close`'s, but for an `edit` of the base, refused before.
 
 `forge {action, …}` (`docs/tools.md`, "The forge"): `list` the pull requests of the place's
 repositories by state and branch, `show` a workspace's branch's or one by its number with its
@@ -891,15 +891,15 @@ that branch is merged and deleted, so the base moves, and only with what the for
   left and the one taken. A pull request that goes into the base asked for already (moved by hand
   on the forge) has nothing written on the forge, only the workspace's base follows, on Data
   Center too, where `bkt` moves no destination. A pull request that is not the workspace's own, a
-  refused edit and a failed one leave the base. So does a base out of the rule when the forge could
-  not be read before the gate: the answer says so, and that `merge` asks.
+  refused edit and a failed one leave the base.
 - **A base changed on the forge** (by hand, by another tool), when the `merge` is asked. Before the
-  gate, the open pull request of the workspace's branch is read (one listing); when it is the only
-  one and goes into another base than the workspace's, the move goes with the merge the same way:
-  a branch of the base rule is followed, any other makes the merge base, with the same reason. Once
-  let through, the pull request is read again: the base moves if it is still the one pinned,
-  **even when the merge is then refused** (checks still running), so that it is not asked twice;
-  a pull request moved again meanwhile is refused, and the base stays.
+  gate, the open pull request of the workspace's branch is read (one listing); when it is the
+  repository's only one and goes into another base than the workspace's, the move goes with the
+  merge the same way: a branch of the base rule is followed, any other makes the merge base, with
+  the same reason. Once let through, the pull request is read again: the base moves if it still
+  goes there, **even when the merge is then refused** (checks still running), so that it is not
+  asked twice, and the answer says it moved; a pull request moved again meanwhile is refused, and
+  the base stays.
 - **A base branch gone from the forge** (merged and deleted, most often). Before a `create` of
   any base, and before a `merge` of a base that is not one of the repository's base rule (a
   stacked one, started with `--base`), the forge is asked whether it still has the branch (`gh
@@ -919,10 +919,20 @@ that branch is merged and deleted, so the base moves, and only with what the for
   deleted); into any other branch, it is a base changed on the forge.
 - Nothing else: not text an agent gives, not a `forge create` with a `base`.
 
-A `merge` of a pull request into another base that none of these let through (an exception asked
-with it, several open pull requests of the branch, a base changed since the user answered) is
-refused, and the refusal names the way: `call forge edit with number 12 and base release from the
-workspace, then merge`.
+**A merge always says into which branch it goes**, on the card, to the judge and in the answer: `It
+merges #12 into main`, and when the workspace's base moves, both: `It merges #12 into main, which
+the base of the workspace login moves to, from chore/2-start`. The branch is pinned with the
+request, moved base or not: a merge that would go anywhere else once let through is refused, to be
+asked again.
+
+**What cannot succeed is refused before the user is asked**: a `merge` with no open pull request of
+the branch, or only a fork's, an `edit` onto a base the forge has not got, that `bkt` cannot write,
+or of a pull request that is not open, and either when the forge cannot be read. A `merge` into
+another base that none of the above lets through (an exception asked with it, several open pull
+requests of the branch) is refused so too, and the refusal names the way: `call forge edit with
+number 12 and base release from the workspace, then merge`. On Bitbucket, a pull request older than
+the newest 50 `bkt` lists is read by its number, on its own page: `edit` and `close` name it, and
+`merge` does with `number`.
 
 `create` takes an optional `base`, the branch the pull request goes into in place of the
 workspace's (`gh pr create --base`, `bkt pr create --target`), refused before anything is opened

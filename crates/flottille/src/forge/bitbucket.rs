@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::ending::{Ending, Rerun};
 use super::markdown::for_bitbucket;
+use super::stacked::{OpenPull, OpenPulls};
 use super::{
     Branch, Comment, Deletion, Forge, ForgeCall, Gh, MERGE_METHODS, Pull, Reviewer, Seen, after,
     blocks, commit_hash, gh_time, masked, masked_cut, method_refused, run, run_within,
@@ -1870,15 +1871,64 @@ pub(super) async fn merged_into(forge: &Forge, branch: &str) -> Result<Option<St
         .map(|pull| pull.base))
 }
 
-/// The base of each open pull request of `branch`, from the repository itself.
-pub(super) async fn open_into(forge: &Forge, branch: &str) -> Result<Vec<String>, String> {
+/// The open pull requests of `branch`, a fork's too, among the newest `LISTED`, and whether there
+/// may be older ones. When they hold none, the one numbered `number` is read by its own page.
+async fn open_of(
+    forge: &Forge,
+    context: &str,
+    branch: &str,
+    number: Option<u64>,
+) -> Result<(Vec<Listed>, bool), String> {
+    let open = pulls(forge, context, "OPEN").await?;
+    let cut = open.len() >= LISTED;
+    let mut found: Vec<Listed> = open.into_iter().filter(|p| p.branch == branch).collect();
+    if found.is_empty()
+        && cut
+        && let Some(number) = number
+    {
+        found = by_page(forge, context, number)
+            .await?
+            .filter(|pull| pull.state == "open" && pull.branch == branch)
+            .into_iter()
+            .collect();
+    }
+    Ok((found, cut))
+}
+
+/// The pull request `number` as its own page says it, for one older than the list; none when
+/// there is none.
+async fn by_page(forge: &Forge, context: &str, number: u64) -> Result<Option<Listed>, String> {
+    match json(&["api", &page_of(forge, number), "--context", context]).await {
+        Ok(page) => Ok(listed(forge, &page)),
+        Err(why) if super::not_found(&why) => Ok(None),
+        Err(why) => Err(why),
+    }
+}
+
+/// `open_of` as a merge picks from them.
+fn opened(open: &[Listed], cut: bool) -> OpenPulls {
+    OpenPulls {
+        pulls: open
+            .iter()
+            .map(|pull| OpenPull {
+                number: pull.id,
+                base: pull.base.clone(),
+                own: pull.own,
+            })
+            .collect(),
+        cut,
+    }
+}
+
+/// The open pull requests of `branch`, for `stacked::open_pulls`.
+pub(super) async fn open_pulls(
+    forge: &Forge,
+    branch: &str,
+    number: Option<u64>,
+) -> Result<OpenPulls, String> {
     let context = Contexts::default().of(forge).await?;
-    Ok(pulls(forge, &context, "OPEN")
-        .await?
-        .into_iter()
-        .filter(|pull| pull.own && pull.branch == branch)
-        .map(|pull| pull.base)
-        .collect())
+    let (open, cut) = open_of(forge, &context, branch, number).await?;
+    Ok(opened(&open, cut))
 }
 
 /// `forge` `create`, `merge` and `checks` for a Bitbucket repository, once the gate let it
@@ -1979,35 +2029,14 @@ pub(super) async fn write(
                      nothing was merged"
                 ));
             };
-            let open = match pulls(forge, context, "OPEN").await {
+            let (on_branch, cut) = match open_of(forge, context, branch, asked.number).await {
                 Ok(open) => open,
                 Err(why) => return Outcome::Failed(why),
             };
-            let on_branch: Vec<&Listed> = open.iter().filter(|p| p.branch == branch).collect();
             // The branch's name is also that of a branch in any fork of the repository.
-            let ours = |pull: &&&Listed| pull.own && pull.base == base;
+            let ours = |pull: &&Listed| pull.own && pull.base == base;
             let Some(pull) = on_branch.iter().find(ours) else {
-                let mut way = String::new();
-                let why = match on_branch.first() {
-                    None => format!("{branch} has no open pull request in {slug}: open it first"),
-                    Some(pull) if !pull.own => format!(
-                        "the open pull request #{} of a branch {branch} in {slug} comes from a \
-                         fork, not from the workspace's repository",
-                        pull.id
-                    ),
-                    Some(pull) => {
-                        way = super::stacked::way(pull.id, &pull.base);
-                        format!(
-                            "the open pull request #{} of {branch} in {slug} goes into {}, not \
-                             {base}, the workspace's base",
-                            pull.id, pull.base
-                        )
-                    }
-                };
-                return Outcome::Refused(format!(
-                    "refused: {why}: only the pull request of the workspace's own branch into \
-                     its base is merged{way}"
-                ));
+                return opened(&on_branch, cut).refusal(&slug, branch, base, None);
             };
             let number = pull.id.to_string();
             // Bitbucket has no bypass of its own: an exception lifts Flottille's refusal for the
@@ -2204,26 +2233,22 @@ pub(super) async fn write(
     }
 }
 
-/// The state, source branch and origin of the pull request `number`, for `forge close`: none when
-/// the newest pull requests `bkt` lists do not hold it and it may be older (an error then).
+/// The state, source branch, base and origin of the pull request `number`, for `forge edit` and
+/// `close`: one older than the newest `bkt` lists is read by its own page.
 pub(super) async fn seen(forge: &Forge, number: u64) -> Result<Option<Seen>, String> {
     let context = Contexts::default().of(forge).await?;
     let all = pulls(forge, &context, "all").await?;
     let cut = all.len() >= LISTED;
-    match all.into_iter().find(|pull| pull.id == number) {
-        Some(pull) => Ok(Some(Seen {
-            state: pull.state,
-            branch: pull.branch,
-            base: pull.base,
-            own: pull.own,
-        })),
-        None if cut => Err(format!(
-            "the pull request #{number} is not among the newest {LISTED} of {}, the most `bkt` \
-             lists: it may be older",
-            forge.slug()
-        )),
-        None => Ok(None),
-    }
+    let found = match all.into_iter().find(|pull| pull.id == number) {
+        None if cut => by_page(forge, &context, number).await?,
+        found => found,
+    };
+    Ok(found.map(|pull| Seen {
+        state: pull.state,
+        branch: pull.branch,
+        base: pull.base,
+        own: pull.own,
+    }))
 }
 
 /// The state of the pull request `number` from its own page, not from the list's newest: `open`,
@@ -2231,6 +2256,18 @@ pub(super) async fn seen(forge: &Forge, number: u64) -> Result<Option<Seen>, Str
 /// state not known), which `forge edit` takes for a pull request it may write to.
 pub(super) async fn state_now(forge: &Forge, number: u64) -> Option<&'static str> {
     page_now(forge, number).await.ok().map(|(state, _)| state)
+}
+
+/// The path of the page of the pull request `number` in the API.
+fn page_of(forge: &Forge, number: u64) -> String {
+    let id = number.to_string();
+    if cloud(forge) {
+        return cloud_page(forge, &id);
+    }
+    let Forge::Bitbucket { owner, name, .. } = forge else {
+        unreachable!()
+    };
+    format!("/rest/api/1.0/projects/{owner}/repos/{name}/pull-requests/{id}")
 }
 
 /// The state of the pull request `number` from its own page, and the commit its source branch is
@@ -2241,16 +2278,7 @@ pub(super) async fn page_now(
     number: u64,
 ) -> Result<(&'static str, Option<String>), String> {
     let context = Contexts::default().of(forge).await?;
-    let id = number.to_string();
-    let path = if cloud(forge) {
-        cloud_page(forge, &id)
-    } else {
-        let Forge::Bitbucket { owner, name, .. } = forge else {
-            unreachable!()
-        };
-        format!("/rest/api/1.0/projects/{owner}/repos/{name}/pull-requests/{id}")
-    };
-    let page = json(&["api", &path, "--context", &context]).await?;
+    let page = json(&["api", &page_of(forge, number), "--context", &context]).await?;
     let state = match page["state"].as_str() {
         Some("OPEN") => "open",
         Some("MERGED") => "merged",

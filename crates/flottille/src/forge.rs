@@ -76,7 +76,7 @@ pub(crate) use pipelines::{HIDDEN_EVERYWHERE, bitbucket_key, with_branch};
 /// What `forge review` posts: a comment, an approval or a request for changes.
 pub use review::VERDICTS as REVIEW_VERDICTS;
 pub(crate) use review::head_of as review_head;
-pub(crate) use stacked::rebased;
+pub(crate) use stacked::read_before;
 pub use threads::Thread;
 pub(crate) use threads::bitbucket_thread;
 
@@ -1483,9 +1483,9 @@ pub(crate) struct ForgeCall {
     /// (`posts::record_change`). Never an argument of the agent's.
     #[serde(skip)]
     pub(crate) agent: String,
-    /// edit, merge: the move of a workspace's base the gate let through with the call
-    /// (`stacked::rebased`): the repository, the base it leaves and the one it takes. Never an
-    /// argument of the agent's.
+    /// edit, merge: what the gate let through with the call (`stacked::read_before`): the
+    /// repository, the workspace's base and the branch the pull request goes into, the same
+    /// when no base moves. Never an argument of the agent's.
     #[serde(skip)]
     rebased: Option<[String; 3]>,
     /// merge: `squash` (the default), `merge` or `rebase`; the gate refused any other.
@@ -3076,10 +3076,7 @@ async fn forge_note(
             Forge::Bitbucket { .. } => bitbucket::state_now(&forge, number).await,
         };
         if let Some(state) = state.filter(|state| *state != "open") {
-            return Outcome::Refused(format!(
-                "refused: the pull request #{number} of {slug} is {state}, not open; nothing was \
-                 written: comment on it, or open a new pull request for the change"
-            ));
+            return not_open(number, &slug, state);
         }
         if let Some(title) = title {
             let at = crate::message_checks::Where {
@@ -3223,6 +3220,14 @@ async fn forge_note(
     }
 }
 
+/// The refusal of an `edit` of a pull request that is not open.
+fn not_open(number: u64, slug: &str, state: &str) -> Outcome {
+    Outcome::Refused(format!(
+        "refused: the pull request #{number} of {slug} is {state}, not open; nothing was written: \
+         comment on it, or open a new pull request for the change"
+    ))
+}
+
 /// A pull request of the workspace's own branch that the forge moved onto `to`.
 struct Retarget<'a> {
     place: &'a Place,
@@ -3236,8 +3241,7 @@ struct Retarget<'a> {
 /// The workspace's base follows a pull request of its own branch that the forge moved onto `to`
 /// (`forge edit` with a base): `to` is one of the branches of the repository's base rule, or where
 /// the workspace's own stacked base went once gone, or what the gate let through with the call
-/// (`stacked::rebased`). Else (the forge could not be read before the gate, or the workspace's
-/// base moved since) the base stays, which the answer says. The sentence to add to the answer,
+/// (`stacked::read_before`). Else (the workspace's base moved since) the base stays, which the answer says. The sentence to add to the answer,
 /// none when it is not the workspace's own pull request or the base was `to` already.
 async fn follow_retarget(daemon: &Arc<Daemon>, forge: &Forge, on: Retarget<'_>) -> String {
     let Retarget {
@@ -3735,9 +3739,31 @@ async fn on_remote(folder: &Path, remote: &str, branch: &str) -> Result<(), Stri
     }
 }
 
-/// `forge` `create`, `merge` and `checks`: one write to the forge of one repository of a
-/// workspace, for the workspace's branch only, through the user's own `gh` or `bkt`.
+/// `forge` `create`, `merge` and `checks` (`forge_written`), whose answer, a refusal or a failure
+/// too, says the base the workspace took from its pull request on the way.
 async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> Outcome {
+    let mut rebased = None;
+    let written = forge_written(daemon, place, asked, &mut rebased).await;
+    let Some(rebased) = rebased else {
+        return written;
+    };
+    match written {
+        Outcome::Done(said) => Outcome::Done(format!("{said} {rebased}")),
+        Outcome::Refused(why) => Outcome::Refused(format!("{why}. {rebased}")),
+        Outcome::Failed(why) => Outcome::Failed(format!("{why}. {rebased}")),
+        other => other,
+    }
+}
+
+/// One write to the forge of one repository of a workspace, for the workspace's branch only,
+/// through the user's own `gh` or `bkt`. `rebased` is given the sentence of a base moved whatever
+/// becomes of the write.
+async fn forge_written(
+    daemon: &Arc<Daemon>,
+    place: &Place,
+    asked: ForgeCall,
+    rebased: &mut Option<String>,
+) -> Outcome {
     if let Some(why) = asked.malformed() {
         return Outcome::Refused(why);
     }
@@ -3883,7 +3909,6 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
     let recorded = repository.base.branch.clone();
     let mut base = recorded.clone();
     let mut followed = None;
-    let mut rebased = None;
     match (asked.action.as_str(), asked.base.as_deref()) {
         ("create", Some(chosen)) => {
             if let Err(refusal) = base_checked(&forge, chosen).await {
@@ -3893,38 +3918,53 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
         }
         ("create" | "merge", _) => {
             let rule = &repository_rule(&project, &checkout.path);
-            // The base the pull request was moved onto on the forge, as the gate let it through:
-            // followed while it is still there, whatever becomes of the merge, so that the user
-            // is not asked for it again. Else only a stacked base that is gone moves for a `merge`;
-            // a `create` has to open somewhere, whichever base is gone.
-            if asked.action == "merge"
-                && let Some([_, _, to]) = &asked.rebased
-                && asked.rebases(&checkout.path, &recorded, to)
-                && stacked::elsewhere(&forge, branch, &recorded).await.as_ref() == Some(to)
-            {
-                rebased = workspaces::move_base(
-                    daemon,
-                    &workspace,
-                    &checkout.path,
-                    (&recorded, to),
-                    "its pull request was moved onto it on the forge",
-                );
-                base = to.clone();
-            } else if (asked.action == "create" || !rule.contains(&recorded))
+            // A `merge` goes into a branch of the rule or nowhere: only a stacked base that is gone
+            // moves for it. A `create` has to open somewhere, whichever base is gone.
+            if (asked.action == "create" || !rule.contains(&recorded))
                 && let Some(moved) = stacked::moved(&forge, &recorded, rule).await
             {
                 base = moved.to.clone();
                 followed = Some(moved);
+            }
+            // The branch the merge was let through into. The base the pull request was moved onto
+            // on the forge is followed while it is still there, whatever becomes of the merge, so
+            // that the user is not asked for it again.
+            if asked.action == "merge"
+                && let Some([_, _, to]) = &asked.rebased
+            {
+                if base != *to && asked.rebases(&checkout.path, &recorded, to) {
+                    match stacked::open_pulls(&forge, branch, asked.number).await {
+                        Ok(open) if open.going_into(to).is_some() => {
+                            *rebased = workspaces::move_base(
+                                daemon,
+                                &workspace,
+                                &checkout.path,
+                                (&recorded, to),
+                                "its pull request was moved onto it on the forge",
+                            );
+                            base = to.clone();
+                            followed = None;
+                        }
+                        Ok(_) => {}
+                        Err(why) => return Outcome::Failed(why),
+                    }
+                }
+                if base != *to {
+                    return Outcome::Refused(format!(
+                        "refused: this merge was let through into {}, where the pull request of \
+                         {} or the base of its workspace does not go any more: nothing was \
+                         merged; ask for the merge again, which says the branch it goes into now",
+                        masked(to),
+                        masked(branch)
+                    ));
+                }
             }
         }
         _ => {}
     }
     let settle = |forge_said: &str| -> String {
         let Some(followed) = &followed else {
-            return match &rebased {
-                Some(rebased) => format!("{forge_said} {rebased}"),
-                None => forge_said.to_owned(),
-            };
+            return forge_said.to_owned();
         };
         let taken = match followed.by {
             stacked::By::Merged => None,
@@ -4047,51 +4087,12 @@ async fn forge_write(daemon: &Arc<Daemon>, place: &Place, asked: ForgeCall) -> O
             }
         }
         "merge" => {
-            let listed = match gh_json(&[
-                "pr",
-                "list",
-                "-R",
-                &repo,
-                "--head",
-                branch,
-                "--state",
-                "open",
-                "--json",
-                "number,isCrossRepository,baseRefName",
-            ])
-            .await
-            {
-                Ok(listed) => listed.as_array().cloned().unwrap_or_default(),
+            let open = match stacked::open_pulls(&forge, branch, asked.number).await {
+                Ok(open) => open,
                 Err(why) => return Outcome::Failed(why),
             };
-            // `--head` names a branch, in this repository or in any fork of it.
-            let ours = |pull: &&Value| {
-                pull["isCrossRepository"] == false
-                    && pull["baseRefName"].as_str() == Some(base.as_str())
-            };
-            let Some(number) = listed.iter().find(ours).and_then(|p| p["number"].as_u64()) else {
-                let mut way = String::new();
-                let why = match listed.first() {
-                    None => format!("{branch} has no open pull request in {slug}: open it first"),
-                    Some(pull) if pull["isCrossRepository"] != false => format!(
-                        "the open pull request #{} of a branch {branch} in {slug} comes from a \
-                         fork, not from the workspace's repository",
-                        pull["number"]
-                    ),
-                    Some(pull) => {
-                        let into = masked(pull["baseRefName"].as_str().unwrap_or("its base"));
-                        let number = pull["number"].as_u64().unwrap_or_default();
-                        way = stacked::way(number, &into);
-                        format!(
-                            "the open pull request #{number} of {branch} in {slug} goes into \
-                             {into}, not {base}, the workspace's base"
-                        )
-                    }
-                };
-                return Outcome::Refused(format!(
-                    "refused: {why}: only the pull request of the workspace's own branch into \
-                     its base is merged{way}"
-                ));
+            let Some(number) = open.going_into(&base).map(|pull| pull.number) else {
+                return open.refusal(&slug, branch, &base, None);
             };
             // The session's exception is for one pull request: any other is merged as before.
             let held = asked.excepted.covers(&checkout.path, branch, number);
