@@ -181,6 +181,9 @@ const BATCH: usize = 25;
 /// How often a source's open items are compared with its open list, at most: what the search of
 /// what changed never shows again (an issue deleted or transferred) is found this way.
 const SWEEP_MS: u64 = 60 * 60_000;
+/// How many rounds read again a change that GitHub's page says and its detail does not yet: what
+/// never agrees is then left as it was read.
+const LATE_ROUNDS: u32 = 3;
 /// How long a subscription waits for a round running to store its live read: a tool call answers
 /// promptly, and that round stores a read of its own.
 const LIVE_WAIT: Duration = Duration::from_secs(3);
@@ -206,6 +209,8 @@ pub struct Items {
     rhythm: crate::locks::Lock<Option<Rhythm>>,
     /// When each source's open items were last compared with its open list (`SWEEP_MS`).
     swept: crate::locks::Lock<HashMap<String, u64>>,
+    /// What each source of GitHub said of its last change at its last complete round.
+    marks: crate::locks::Lock<HashMap<String, Mark>>,
     /// The pull requests whose checks could not be read again, said once each.
     unread_checks: crate::locks::Lock<std::collections::HashSet<String>>,
     /// Why a source cannot tell which of its items are the user's, by source (`source_key`), as
@@ -215,6 +220,22 @@ pub struct Items {
     /// changed with no event (a reviewer asked or withdrawn), which `blocked` reads again.
     pub stored: tokio::sync::Notify,
 }
+
+/// The last change of a source of GitHub that is stored.
+#[derive(Clone)]
+struct Mark {
+    /// Its page's (`forge::shared::Page`), when every change it says is stored.
+    etag: Option<String>,
+    /// The newest change under which all is stored.
+    newest: String,
+    /// Since when more changed than its page says, until GitHub's search surely lists it all.
+    behind: Option<u64>,
+    /// The changes its page says that were read as they were before, each with how many times.
+    late: HashMap<Change, u32>,
+}
+
+/// One that a page says changed: its number and when.
+type Change = (u64, Option<String>);
 
 /// A source of a project, as the maps of [`Items`] know it.
 fn source_key(project: &str, kind: &str, target: &str) -> String {
@@ -274,6 +295,11 @@ impl Source {
             Source::Tickets(ProjectTracker::Github { repository }) => repository.clone(),
             Source::Tickets(ProjectTracker::Jira { .. }) => String::new(),
         }
+    }
+
+    /// Whether it is read on GitHub, whose limit its rounds then keep to (`forge::budget`).
+    fn on_github(&self) -> bool {
+        self.name() == "github"
     }
 
     fn name(&self) -> &'static str {
@@ -415,6 +441,7 @@ pub fn poll(daemon: &Arc<Daemon>) {
             .unwrap_or_default();
         let due: Vec<Source> = sources
             .into_iter()
+            .filter(|source| !(source.on_github() && forge::budget::until().is_some()))
             .filter(|source| {
                 let cursor = cursors
                     .iter()
@@ -434,7 +461,7 @@ pub fn poll(daemon: &Arc<Daemon>) {
         *held += 1;
         let daemon = daemon.clone();
         tokio::spawn(async move {
-            round(&daemon, &project, &due).await;
+            round(&daemon, &project, &due, false).await;
             // Removed while its round wrote: what it wrote goes at the next sweep.
             if !projects::exists(&daemon, &project.name) {
                 *daemon.items.sources.lock().unwrap() = None;
@@ -457,10 +484,14 @@ fn lock_of(daemon: &Daemon, project: &str) -> Arc<tokio::sync::Mutex<u64>> {
 
 /// A round of each of `sources`, one after the other: one that fails stops none of the others.
 /// The agents its events are delivered to are rung once, at its end: one wake for the round.
-async fn round(daemon: &Arc<Daemon>, project: &Project, sources: &[Source]) {
+/// `now`, the user asked for it: everything is read, whatever the daemon keeps of GitHub.
+async fn round(daemon: &Arc<Daemon>, project: &Project, sources: &[Source], now: bool) {
     let _held = crate::subscriptions::Round::hold(daemon, &project.name);
+    if now {
+        forge::shared::wrote();
+    }
     for source in sources {
-        source_round(daemon, project, source).await;
+        source_round(daemon, project, source, now).await;
     }
 }
 
@@ -471,10 +502,28 @@ enum Reader {
 }
 
 impl Reader {
-    async fn open(project: &Project, source: &Source) -> Result<Reader, String> {
+    async fn open(project: &Project, source: &Source, now: bool) -> Result<Reader, String> {
         match source {
-            Source::Pulls(checkout) => forge::Pulls::open(checkout).await.map(Reader::Pulls),
-            Source::Tickets(_) => tickets::Tickets::open(project).await.map(Reader::Tickets),
+            Source::Pulls(checkout) => forge::Pulls::open(checkout, now).await.map(Reader::Pulls),
+            Source::Tickets(_) => tickets::Tickets::open(project, now)
+                .await
+                .map(Reader::Tickets),
+        }
+    }
+
+    /// What changed last in the source, asked for free while nothing did: GitHub's alone.
+    async fn page(&self, kind: &str) -> Result<Option<forge::shared::Page>, String> {
+        match self.history_forge() {
+            Some(found @ forge::Forge::GitHub { .. }) => forge::shared::page(found, kind).await,
+            _ => Ok(None),
+        }
+    }
+
+    /// One of GitHub's, which its page says changed at `updated_at`.
+    async fn one(&self, number: u64, updated_at: Option<&str>) -> Result<Option<Fetched>, String> {
+        match self {
+            Reader::Pulls(pulls) => pulls.one(number, updated_at).await,
+            Reader::Tickets(tickets) => tickets.one(number).await,
         }
     }
 
@@ -571,21 +620,29 @@ fn mine_of(item: &Item, me: &str) -> bool {
 /// The checks of an open pull request whose CI still runs, read again: they move without it.
 /// None when there is nothing to read, or when the read failed, which is said once for the pull
 /// request and tried again at the next round.
-async fn checks_now(daemon: &Daemon, reader: &Reader, item: &Item) -> Option<Vec<Check>> {
+/// What waits for GitHub's limit is an error: it is read later.
+async fn checks_now(
+    daemon: &Daemon,
+    reader: &Reader,
+    item: &Item,
+) -> Result<Option<Vec<Check>>, String> {
     let Reader::Pulls(pulls) = reader else {
-        return None;
+        return Ok(None);
     };
     let running = item.checks.iter().any(|c| c.state == "pending");
     if !running || !matches!(item.state.as_str(), "open" | "draft") {
-        return None;
+        return Ok(None);
     }
-    let number = item.key.parse::<u64>().ok()?;
+    let Ok(number) = item.key.parse::<u64>() else {
+        return Ok(None);
+    };
     let which = format!("{}\t{}\t{}", item.project, item.repository, item.key);
-    match pulls.checks(number).await {
+    match pulls.checks(number, item.updated_at.as_deref()).await {
         Ok(checks) => {
             daemon.items.unread_checks.lock().unwrap().remove(&which);
-            Some(checks)
+            Ok(Some(checks))
         }
+        Err(error) if forge::budget::waits(&error) => Err(error),
         Err(error) => {
             if daemon.items.unread_checks.lock().unwrap().insert(which) {
                 eprintln!(
@@ -594,9 +651,56 @@ async fn checks_now(daemon: &Daemon, reader: &Reader, item: &Item) -> Option<Vec
                     item.project, item.repository
                 );
             }
-            None
+            Ok(None)
         }
     }
+}
+
+/// What `page` says changed that is neither stored so nor just `listed`.
+fn changed_of(page: &forge::shared::Page, stored: &[Item], listed: &[Fetched]) -> Vec<Change> {
+    let holds = |item: &Item, number: &str, at: &Option<String>| {
+        let at = at.as_deref().map(normalized);
+        at.is_some() && item.key == number && item.updated_at.as_deref().map(normalized) == at
+    };
+    page.rows
+        .iter()
+        .filter(|(number, at)| {
+            let number = number.to_string();
+            !stored.iter().any(|item| holds(item, &number, at))
+                && !listed.iter().any(|one| holds(&one.item, &number, at))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Reads each of `changed` alone into `items`: one that is there no more is closed. Why some were
+/// not read, when some were not: they stop none of the others.
+async fn read_changed(
+    reader: &Reader,
+    changed: &[Change],
+    stored: &[Item],
+    items: &mut Vec<Fetched>,
+) -> Option<String> {
+    let mut unread = None;
+    for (number, at) in changed {
+        let key = number.to_string();
+        let read = match reader.one(*number, at.as_deref()).await {
+            Ok(Some(read)) => Some(read),
+            Ok(None) => stored
+                .iter()
+                .find(|item| item.key == key)
+                .map(|item| Fetched::removed(item.clone())),
+            Err(why) => {
+                unread = Some(why);
+                continue;
+            }
+        };
+        if let Some(read) = read {
+            items.retain(|one| one.item.key != key);
+            items.push(read);
+        }
+    }
+    unread
 }
 
 /// Whether an item needs its details read: one open, or one changed in a round after the first
@@ -880,7 +984,7 @@ pub fn as_of(at: u64) -> String {
     }
 }
 
-async fn source_round(daemon: &Arc<Daemon>, project: &Project, source: &Source) {
+async fn source_round(daemon: &Arc<Daemon>, project: &Project, source: &Source, now: bool) {
     let (kind, target) = (source.kind(), source.target());
     let mut cursor = daemon
         .read(|store| store.cursors(&project.name))
@@ -910,12 +1014,31 @@ async fn source_round(daemon: &Arc<Daemon>, project: &Project, source: &Source) 
         .into_iter()
         .filter(|item| kind == "ticket" || item.repository == target)
         .collect::<Vec<_>>();
-    let outcome = read_round(daemon, project, source, &cursor, &stored, started).await;
+    let who = match source {
+        Source::Pulls(_) => "pull requests",
+        Source::Tickets(_) => "tickets",
+    };
+    let outcome = forge::budget::counted(
+        who,
+        !now,
+        read_round(daemon, project, source, &cursor, &stored, (started, now)),
+    )
+    .await;
     // The runs agents follow in the repository, read with its pull requests, whatever they gave.
     if let Source::Pulls(checkout) = source {
-        forge::followed::round(daemon, &project.name, checkout).await;
+        forge::budget::counted(
+            "followed runs",
+            !now,
+            forge::followed::round(daemon, &project.name, checkout),
+        )
+        .await;
         // The workflow runs the project's routines wait for, read with them as well.
-        crate::routines::events::workflow_round(daemon, &project.name, checkout).await;
+        forge::budget::counted(
+            "routines",
+            !now,
+            crate::routines::events::workflow_round(daemon, &project.name, checkout),
+        )
+        .await;
     }
     match outcome {
         // The project went meanwhile: nothing of it is written back.
@@ -926,6 +1049,11 @@ async fn source_round(daemon: &Arc<Daemon>, project: &Project, source: &Source) 
             cursor.failures = 0;
             cursor.problem = None;
             cursor.note = note;
+        }
+        // What waits for GitHub's limit is no failure of the source's: it is read later, and the
+        // user is told once for all of them.
+        Err(problem) if forge::budget::waits(&problem) => {
+            cursor.problem = Some(problem).filter(|why| !forge::budget::is_slowed(why));
         }
         Err(problem) => {
             if previous.as_ref() != Some(&problem) {
@@ -961,17 +1089,10 @@ async fn read_round(
     source: &Source,
     cursor: &Cursor,
     stored: &[Item],
-    started: u64,
+    (started, now): (u64, bool),
 ) -> Result<Option<Option<String>>, String> {
-    let reader = Reader::open(project, source).await?;
+    let reader = Reader::open(project, source, now).await?;
     let since = cursor.cursor.map(|at| at.saturating_sub(OVERLAP_MS));
-    let mut listing = reader.list(since, started, stored).await?;
-    for line in std::mem::take(&mut listing.log) {
-        let mut line = line;
-        line["agent"] = Value::Null;
-        line["project"] = json!(project.name);
-        daemon.developer.write("items", line, &[]);
-    }
     let first = cursor.cursor.is_none();
     let swept_key = source_key(&project.name, source.kind(), &source.target());
     let sweep = !first
@@ -982,9 +1103,96 @@ async fn read_round(
             .unwrap()
             .get(&swept_key)
             .is_none_or(|at| started >= at + SWEEP_MS);
+    // Read before the list: what changes after it is the next round's.
+    let page = match now {
+        true => None,
+        false => reader.page(source.kind()).await?,
+    };
+    let known = daemon.items.marks.lock().unwrap().get(&swept_key).cloned();
+    // Why something was not read (it failed, or waits for GitHub's limit), once the rest is stored.
+    let mut unread = None;
+    let mark;
+    let mut listing = match &page {
+        Some(page) if !first => {
+            // Under the last complete round, less what may have been missed: all is stored.
+            let newest = match &known {
+                Some(mark) => mark.newest.clone(),
+                None => since
+                    .map(crate::session_read::shown_date)
+                    .unwrap_or_default(),
+            };
+            let behind = known.as_ref().and_then(|mark| mark.behind);
+            let same = known
+                .as_ref()
+                .is_some_and(|m| m.etag.as_ref() == Some(&page.etag));
+            // One stored whole says nothing new, even when all it says changed at one time, as a
+            // change made of many at once: nothing tells then whether more changed than it says.
+            let covered = same || page.covers(&newest);
+            let mut listing = match covered {
+                true => Listing {
+                    items: Vec::new(),
+                    note: cursor.note.clone(),
+                    details: true,
+                    log: Vec::new(),
+                },
+                // More changed than the page says: listed by GitHub's search, for as long as it
+                // may be behind.
+                false => reader.list(since, started, stored).await?,
+            };
+            let mut late = known.map(|mark| mark.late).unwrap_or_default();
+            if !same {
+                let mut changed = changed_of(page, stored, &listing.items);
+                changed.retain(|change| late.get(change).is_none_or(|n| *n < LATE_ROUNDS));
+                unread = read_changed(&reader, &changed, stored, &mut listing.items).await;
+                // The detail may be said as it was before the change the page says: it is not
+                // stored yet, and is read again at the next round.
+                let still = changed_of(page, stored, &listing.items);
+                late.retain(|change, _| still.contains(change));
+                for change in changed.into_iter().filter(|change| still.contains(change)) {
+                    *late.entry(change).or_default() += 1;
+                }
+            }
+            let whole = late.values().all(|n| *n >= LATE_ROUNDS);
+            let behind = (!covered).then(|| behind.unwrap_or(started));
+            mark = Some(match behind {
+                Some(at) if started < at + OVERLAP_MS => Mark {
+                    etag: None,
+                    newest,
+                    behind,
+                    late,
+                },
+                _ => Mark {
+                    etag: whole.then(|| page.etag.clone()),
+                    newest: page.newest.clone(),
+                    behind: None,
+                    late,
+                },
+            });
+            listing
+        }
+        _ => {
+            // The next round compares the page with what this one stores.
+            mark = page.as_ref().map(|page| Mark {
+                etag: None,
+                newest: page.newest.clone(),
+                behind: None,
+                late: HashMap::new(),
+            });
+            reader.list(since, started, stored).await?
+        }
+    };
+    for line in std::mem::take(&mut listing.log) {
+        let mut line = line;
+        line["agent"] = Value::Null;
+        line["project"] = json!(project.name);
+        daemon.developer.write("items", line, &[]);
+    }
     if sweep {
-        let swept = reader.swept(stored, &listing.items).await?;
-        listing.items.extend(swept);
+        match reader.swept(stored, &listing.items).await {
+            Ok(swept) => listing.items.extend(swept),
+            Err(why) if forge::budget::waits(&why) => unread = Some(why),
+            Err(why) => return Err(why),
+        }
     }
     // Unknown when the forge cannot say it, or did not this time: then what is stored is kept.
     let knows_me = reader.forge().is_some();
@@ -1047,6 +1255,11 @@ async fn read_round(
                     gone.item.checks = old.map(|o| o.checks.clone()).unwrap_or_default();
                     fetched = gone;
                 }
+                // Not stored: it still differs from what GitHub says at the next round.
+                Err(error) if forge::budget::waits(&error) => {
+                    unread = Some(error);
+                    continue;
+                }
                 Err(error) => {
                     flush(daemon, &project.name, &mut items, &mut events, &mut heard)?;
                     return Err(error);
@@ -1061,8 +1274,10 @@ async fn read_round(
             && !fetched.detailed
         {
             keep_details(old, &mut fetched.item);
-            if let Some(checks) = checks_now(daemon, &reader, &fetched.item).await {
-                fetched.item.checks = checks;
+            match checks_now(daemon, &reader, &fetched.item).await {
+                Ok(Some(checks)) => fetched.item.checks = checks,
+                Ok(None) => {}
+                Err(why) => unread = Some(why),
             }
         }
         if !first {
@@ -1127,10 +1342,14 @@ async fn read_round(
             item.mine = mine_of(old, me);
             changed = item.mine != old.mine;
         }
-        if let Some(checks) = checks_now(daemon, &reader, old).await {
-            item.checks = checks;
-            item.seen_at = started;
-            changed = true;
+        match checks_now(daemon, &reader, old).await {
+            Ok(Some(checks)) => {
+                item.checks = checks;
+                item.seen_at = started;
+                changed = true;
+            }
+            Ok(None) => {}
+            Err(why) => unread = Some(why),
         }
         if !changed {
             continue;
@@ -1158,7 +1377,15 @@ async fn read_round(
             .swept
             .lock()
             .unwrap()
-            .insert(swept_key, started);
+            .insert(swept_key.clone(), started);
+    }
+    // It is read at a next round, which starts from what was known before this one.
+    if let Some(why) = unread {
+        return Err(why);
+    }
+    if let Some(mark) = mark {
+        let mut marks = daemon.items.marks.lock().unwrap();
+        marks.insert(swept_key, mark);
     }
     Ok(Some(listing.note))
 }
@@ -1513,7 +1740,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             let lock = lock_of(&daemon, &project.name);
             let mut held = lock.lock().await;
             *held += 1;
-            round(&daemon, &project, &sources_of(&project)).await;
+            round(&daemon, &project, &sources_of(&project), true).await;
             drop(held);
             Ok(json!({"project": project.name,
                 "sources": sources_json(&daemon, &project.name)?}))

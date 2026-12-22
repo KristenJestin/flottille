@@ -464,7 +464,6 @@ pub async fn workflow_round(daemon: &Arc<Daemon>, project: &str, checkout: &Chec
         return;
     }
     let slug = forge.slug();
-    let path = format!("repos/{slug}/actions/runs");
     for routine in routines {
         let event = routine.event.clone().unwrap_or_default();
         if let Some(repository) = event["repository"].as_str()
@@ -473,25 +472,8 @@ pub async fn workflow_round(daemon: &Arc<Daemon>, project: &str, checkout: &Chec
         {
             continue;
         }
-        // The REST answer says each run's head repository, which `gh run list` does not.
-        let per_page = format!("per_page={RUNS}");
-        let mut args = vec![
-            "api",
-            &path,
-            "--method",
-            "GET",
-            "--hostname",
-            flottille_core::declared::GITHUB,
-            "-f",
-            &per_page,
-        ];
-        let branch = event["branch"]
-            .as_str()
-            .map(|branch| format!("branch={branch}"));
-        if let Some(branch) = &branch {
-            args.extend(["-f", branch]);
-        }
-        let Ok(listed) = crate::forge::gh_json(&args).await else {
+        let branch = event["branch"].as_str();
+        let Some(listed) = crate::forge::shared::runs_of(&forge, branch, RUNS).await else {
             continue;
         };
         let ended: Vec<&Value> = listed["workflow_runs"]

@@ -2015,7 +2015,9 @@ fn gh_host_in_the_daemon_s_environment_never_moves_a_github_call() {
         "{calls:?}"
     );
     for call in calls.iter().filter(|call| !call.starts_with("auth status")) {
-        assert!(call.contains(" -R github.com/acme/"), "{call}");
+        let named = call.contains(" -R github.com/acme/")
+            || (call.starts_with("api ") && call.contains(" --hostname github.com"));
+        assert!(named, "{call}");
     }
 }
 

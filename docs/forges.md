@@ -272,6 +272,87 @@ workspace with a GitHub repository and a Bitbucket one still shows the one that 
   watched. A subscription to a pull request reads nothing of its own: it hears the rounds'
   events ("Subscriptions" below), and `forge list` answers from what they stored.
 
+### One read for every reader
+
+GitHub counts what one account asks in an hour, whatever the program and the machine (5,000 for its
+REST API and as many for GraphQL, which every `gh pr` and `gh issue` uses). What the daemon reads
+of GitHub **on its own** is therefore read once for all who want it: the rounds of the items of
+every project, the watched workspaces, the followed runs and the routines share it, whatever their
+number, and nothing is read again that did not move:
+
+- **Whether something moved is a conditional request.** `gh api <path> -i` gives the answer's
+  `ETag`; the next request carries it (`-H 'If-None-Match: …'`), and GitHub answers `304 Not
+  Modified` while nothing changed, **which it does not count**. GraphQL has no such request: it is
+  asked once a REST answer changed. The answer is told by its status line, never by what `gh` says:
+  given a `--jq`, `gh` runs it on the empty body of a `304` and fails with `unexpected end of JSON
+  input`. An answer serves the other readers for 30 s with nothing asked, and those that wait for
+  one that fails are given its failure.
+- **One request says it for a whole repository**: its 30 pull requests changed last (`repos/<owner>/
+  <name>/pulls?state=all&sort=updated&direction=desc&per_page=30`; `…/issues?…` for a tracker). A
+  round compares that page with what is stored and reads alone each one that differs: GitHub's
+  search, which may list a change minutes late, is not asked. Only when more changed than the page
+  says is it, and then again at each round for 5 minutes. A detail still said as it was before the
+  change the page says is read again at the next rounds, three at most. A watched workspace finds in the page
+  whether its branch's pull request changed or a newer one was opened.
+- **One `gh pr view` a pull request**, whoever wants it, when it changed, or when its checks did
+  (they move without it): `repos/…/commits/<head>/check-runs` and `…/status` say it, asked for an
+  open one. An open pull request that does not move is read whole again every 15 minutes, and at
+  each read while GitHub has not computed whether it merges. With more than 100 check runs, they
+  are read with the pull request while one runs, as before.
+- **A followed run** that goes on is one conditional request of its state (`…/actions/runs/<run>`),
+  shared by the agents that follow it; its jobs are read once it ended.
+- **The sign-in** (`gh auth status`, a request too) is checked again for these reads after 10
+  minutes, or once a call failed.
+- A conditional request GitHub refuses (403, 404, 422) is not made again for 10 minutes, and the
+  read it would have saved is made as before.
+
+GitHub's events are not read in their place: a repository's events come from 30 s to 6 h late, by
+its documentation, and say nothing of the checks; a webhook needs an address GitHub can reach.
+
+**How late the window is**, then: what happens to a pull request (a push, a comment, a review, its
+checks) shows within about a minute while a window is connected; without one, a watched workspace
+(`flottille watch --forge`) is as quick, and what the rounds alone read within about 5 minutes. A
+conflict its **base** made shows within 15 minutes: it changes nothing GitHub says of the pull
+request. A merge reads the pull request at once, whatever is shown.
+
+What an **agent's tool** reads, and `items.refresh`, is read now, as said above: only the daemon's
+own reads are shared. A write through Flottille makes what is kept be asked again at once.
+
+### GitHub's limit
+
+- **Counted.** Each call of `gh` is counted by who asked (`pull requests`, `tickets`,
+  `workspaces`, `followed runs`, `routines`, `tools`, `other`), with those GitHub did not count.
+  `flottille status` says it (`docs/cli.md`), and `daemon.status` as `github`. A call of `gh` may be
+  more than one request (a long list, a run with its jobs).
+- **What is left** is read from the head of the answers to the conditional requests
+  (`X-RateLimit-Remaining`): GitHub was seen to keep more than one count of its REST API for one
+  account, of which `gh api rate_limit` says one alone. That command, which is free, says GraphQL's,
+  every 5 minutes at most and with the daemon's own reads only (a `gh pr` command shows no header
+  of its answers). The smallest share is what counts.
+- **Near it**, the free requests keep their rhythm; only what GitHub counts is spared. Under a
+  quarter left, a pull request that moves is read again by the daemon 4 minutes at least after the
+  last time. Under a twentieth, its reads that count wait for the reset, and the rest is for the
+  agents and the user, whose own reads are made. Nothing that waits is lost: it still differs from
+  what is stored at the next round.
+- **Reached**, nothing more is asked of GitHub before the reset, by anyone: a call of `forge` or
+  `tickets` that needs it is answered at once, without asking, `GitHub's limit is reached until
+  22:40: forge reads wait until then, and nothing more is asked of GitHub; try again after it`.
+- **What waits is said, never silent**: one notification (`forge.limited`; `GitHub's limit is reached
+  until 22:40`, or `GitHub's limit is nearly reached: some reads wait until 22:40` once a read does),
+  the same in `flottille status` and as the `problem` of each source that waits; it is no failure of
+  theirs, and what was read last stays shown. The notification is one row: it says the new time when
+  a longer limit takes over, it is shown again, unread, when one comes back within the hour, and it is
+  over (`forge.limit_over`) only once nothing waits.
+- **How long**: `Retry-After` when the refusal says it (GitHub's "secondary" limit, on what comes
+  too fast), else the reset of the count that is out. A refusal that says neither, as a `gh pr`
+  command's of the secondary limit, whose header it does not show, is waited a minute, then twice as
+  long each time it comes back within half an hour, 16 at most.
+- **By account**: a sign-in as another account (from the window, or by hand once the settings'
+  programs are checked again) starts clean, of the limit and of what was kept.
+
+Each machine asks and waits on its own account of the limit; two machines signed in as one account
+share it, and each reads what is left. Bitbucket's reads are not concerned.
+
 The state is kept in the daemon's memory, not in the store. When a read finds it different from the
 last one (its time aside), the daemon emits `workspace.forge` with the whole state
 (`docs/events.md`); a workspace with no forge to read says nothing.
@@ -1011,9 +1092,8 @@ waits for is read by the rounds of the items, as a subscription's is.
   changed in it as the round would, so that the round after it, which finds nothing new, loses
   nothing.
 - **A workflow run that ends** is read with the pull requests of its repository, by their round,
-  one request a routine waiting for one in the project and none while no routine waits: `gh api
-  repos/<owner>/<name>/actions/runs --method GET --hostname github.com -f per_page=50 [-f
-  branch=<branch>]`, the REST answer, which says each run's head repository (`gh run list` does
+  one conditional request a branch waited for ("One read for every reader") and none while no
+  routine waits: `gh api 'repos/<owner>/<name>/actions/runs?per_page=50[&branch=<branch>]'`, the REST answer, which says each run's head repository (`gh run list` does
   not). A run is the routine's event once it is `completed` and was not in the routine's last
   read: the first read is no event (what ended before is not news), and the runs read are kept in
   the store once what they said is held, so that a restart of the daemon neither misses one that

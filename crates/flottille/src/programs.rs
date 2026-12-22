@@ -223,7 +223,7 @@ enum SignIn {
 /// `gh`'s sign-in for `host`, and the account and scopes its status prints when it is signed in
 /// (never its token, which is not read).
 async fn gh_signed_in(host: &str) -> (Result<SignIn, String>, Option<Account>) {
-    let ran = forge::gh(&["auth", "status", "--hostname", host]).await;
+    let ran = forge::gh_status(host).await;
     let account = match &ran {
         Ok((true, stdout, stderr)) => Some(account_of(&format!("{stderr}\n{stdout}"))),
         _ => None,

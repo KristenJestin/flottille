@@ -1845,6 +1845,7 @@ fn status(daemon: &Daemon) -> flottille_core::Result<Value> {
             "failed": failed,
         },
         "sandbox": crate::mounts::sandbox(),
+        "github": forge::budget::status(),
     }))
 }
 

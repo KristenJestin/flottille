@@ -1170,6 +1170,27 @@ fn print_status(status: &Value) {
         count("waiting_for_user"),
         count("failed")
     );
+    let github = &status["github"];
+    let calls = |of: &Value, key: &str| of[key].as_u64().unwrap_or(0);
+    let (hour, day) = (&github["hour"], &github["day"]);
+    if calls(day, "asked") > 0 {
+        println!(
+            "GitHub: {} calls this hour ({} free), {} in a day",
+            calls(hour, "asked"),
+            calls(hour, "unchanged"),
+            calls(day, "asked")
+        );
+        for (who, count) in day["by"].as_object().into_iter().flatten() {
+            println!(
+                "  {who}: {} in a day ({} free)",
+                calls(count, "asked"),
+                calls(count, "unchanged")
+            );
+        }
+    }
+    if let Some(limit) = github["limit"].as_str() {
+        println!("{limit}");
+    }
 }
 
 fn duration(seconds: u64) -> String {

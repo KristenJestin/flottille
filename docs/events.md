@@ -825,6 +825,14 @@ lists one it did (`docs/tools.md`, "An outside service's incident"). `service` (
 `link`, its page. The notification centre makes a row of kind `incident` of the first and resolves
 it with the second. A page that does not answer changes nothing.
 
+### `forge.limited`, `forge.limit_over`
+
+Reads wait for GitHub's limit, and nothing waits for it any more (`docs/forges.md`, "GitHub's
+limit"): `forge` (`github`), `since` (when its notice was first shown, ms: the same for a limit that
+grows or comes back within the hour), `until` (the reset, ms) and `title` (`GitHub's limit is reached
+until 22:40`). The first is said again when what it says changes. The notification centre makes one
+row of kind `limit` of a `since`, which says the last `title`, and resolves it with the second.
+
 ### `tunnel.opened`, `tunnel.closed`
 
 A tunnel to a run's port of another machine opened, or ended (`docs/remote.md`, "Tunnels"). Said by
