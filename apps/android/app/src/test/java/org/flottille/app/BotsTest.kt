@@ -188,8 +188,11 @@ class BotsTest {
     }
 
     @Test
-    fun a_bot_whose_machine_is_off_names_it_once_in_its_header() {
+    fun a_bot_whose_machine_is_off_says_it_once_by_its_header_s_mark() {
         val phone = phone(bots = listOf(bea))
+        phone.state.value = phone.state.value.copy(
+            members = listOf(Member("laptop", "runner", "laptop", "blue", you = false, addedBy = "the hub")),
+        )
         phone.pages["b2"] = adaPage().copy(machine = "laptop", agent = "b2", title = "Bea")
         start(phone)
         rule.onNodeWithTag("tab:sessions").performClick()
@@ -199,8 +202,9 @@ class BotsTest {
 
         rule.onNodeWithTag("bot:laptop:b2").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("bot-state", useUnmergedTree = true).assertTextEquals("laptop is off")
-        assertEquals(1, count("bot-state"))
+        // The header's mark says it, its badge and its description: no words besides (#2101).
+        rule.onNodeWithTag("bot-page-machine", useUnmergedTree = true).assertContentDescriptionEquals("laptop, offline since 10:00")
+        assertEquals(0, count("bot-state"))
     }
 
     @Test

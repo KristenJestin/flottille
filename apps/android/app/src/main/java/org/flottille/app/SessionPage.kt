@@ -729,20 +729,9 @@ private fun Header(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (bot != null) {
-                // Its state is its face's or its row's to say (#2112): the header names its machine
-                // only while it is off, the line unfolding and folding away.
-                val off = bot.state == "offline"
-                var machine by remember { mutableStateOf(bot.machine) }
-                if (off) machine = bot.machine
-                AnimatedVisibility(
-                    visible = off,
-                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.PANEL)),
-                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-                ) {
-                    BasicText("$machine is off", Modifier.testTag("bot-state"), style = Type.Small.copy(color = palette.faint), maxLines = 1)
-                }
-            } else {
+            // A bot's state is its face's or its row's to say (#2112); its machine being off is its
+            // machine mark's badge (#2101), whose description keeps the words.
+            if (bot == null) {
                 BasicText(
                     listOfNotNull(key.machine, project).joinToString(" · "),
                     style = Type.Small.copy(color = palette.faint),
