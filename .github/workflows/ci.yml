@@ -1228,17 +1228,41 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ needs.build.outputs.tag }}
         run: |
-          # Read right before publishing: a push over this commit publishes itself, after it, and
-          # a deleted branch publishes nothing. A line's release tag must still name this commit.
+          # Read right before publishing: a deleted branch publishes nothing, and a line's release
+          # tag must still name this commit. A branch that moved on still has the pre-release of
+          # this commit (its suite takes longer than the next merge), when it still holds it: one
+          # rewritten since does not. Main and an alpha's branch publish their tip only.
           branch=${HEAD_REF:-$GITHUB_REF_NAME} sha=${HEAD_SHA:-$GITHUB_SHA}
           path="git/ref/heads/$branch" jq=.object.sha
           if [ "$GITHUB_REF_TYPE" = tag ]; then path="commits/$GITHUB_REF_NAME" jq=.sha; fi
           if tip=$(gh api "repos/$GH_REPO/$path" --jq "$jq" 2> "$RUNNER_TEMP/tip.err"); then
-            if [ "$tip" != "$sha" ]; then echo "::notice::$branch moved on to $tip: nothing is published."; exit 0; fi
+            if [ "$tip" != "$sha" ]; then
+              case "$CHANNEL" in
+                beta | rc | next)
+                  # The tip is `ahead` of a commit of its own history, and of no other.
+                  status=$(gh api "repos/$GH_REPO/compare/$sha...$tip" --jq .status)
+                  if [ "$status" != ahead ]; then echo "::notice::$branch no longer holds $sha: nothing is published."; exit 0; fi ;;
+                *) echo "::notice::$branch moved on to $tip: nothing is published."; exit 0 ;;
+              esac
+            fi
           elif grep -q 'HTTP 404' "$RUNNER_TEMP/tip.err"; then
             echo "::notice::$branch was deleted: nothing is published."; exit 0
           else
             cat "$RUNNER_TEMP/tip.err" >&2; exit 1
+          fi
+          # The pre-releases of a branch stay in order, as its channel takes the last one published:
+          # none is published under a higher one. The version counts from the commit, so a higher one
+          # is a later commit's. This job is alone on its branch (`concurrency`): none appears
+          # between this reading and the release. A line's are its own X.Y's, dev's are every beta.
+          case "$CHANNEL" in
+            beta) series='[0-9]+\.[0-9]+' ;;
+            rc | next) series=$(cut -d. -f1,2 <<< "$VERSION"); series=${series//./\\.} ;;
+            *) series= ;;
+          esac
+          if [ -n "$series" ]; then
+            published=$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')
+            highest=$( (grep -Ex "v$series\.[0-9]+-$CHANNEL\.[0-9]+" <<< "$published" || true; echo "$TAG") | sort -V | tail -n 1)
+            if [ "$highest" != "$TAG" ]; then echo "::notice::$highest is already out: $TAG is not published."; exit 0; fi
           fi
           title="Flottille v$VERSION"
           shopt -s nullglob
@@ -1297,7 +1321,7 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ needs.build.outputs.tag }}
         run: |
-          # Only a release that stands has its image: a branch that moved on publishes nothing.
+          # Only a release that stands has its image: `publish` may have published nothing.
           if ! draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null) || [ "$draft" = true ]; then
             echo "::notice::$TAG is not published: no image."
             exit 0
