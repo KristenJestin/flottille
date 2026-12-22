@@ -1140,7 +1140,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `share` | A vault entry or a connection the user shared, signed by their device ("Sharing"): `{"request", "entry", "secret"}`, the device's signed `vault.share` as the client wrote it, the entry's metadata, its secret; for a connection (`share_connection`), `{"request", "connection", "entries": [{"entry", "secret"}]}`, the signed `connection.share`, the declaration, and each entry the request names with its secret. |
 | `addresses` | Sent by a machine of before 2026-11-21, whose direct link was removed then: answered `{}` and ignored, so that it still links while the other machine is updated. No machine sends it since. |
 | `sessions` | A runner's live root sessions, light: each one's id, title, project, state, last exchange, and the session leading it there; 500 at most, a title 200 characters at most, no id twice and no cycle of pilots. Kept by the receiver, in place of the one before ("One list of every machine"). |
-| `routines` | What a runner's routines hold for the user (#1893): the ids of the sessions of its `sessions` that are routines' runs the user did not write to, and each project whose routines have runs under way or results with something to say not opened, by its name with the two counts; 500 sessions and as many projects as `projects` at most, every id 1 to 64 letters, digits, dashes or underscores, every name one a client shows as it is. Sent after the sessions and again when they change, kept by the receiver beside them: its windows make no row of those runs and say the counts in the project's Routines group, as the runner's own window does ("Machines are one"). A machine of before refuses it as a kind it does not know: there the runs stay rows. |
+| `routines` | What a runner's routines hold for the user (#1893): the ids of the sessions of its `sessions` that are routines' runs the user did not write to, and each project whose routines have runs under way or results with something to say not opened, by its name with the two counts; 500 sessions and as many projects as `projects` at most, every id 1 to 64 letters, digits, dashes or underscores, every name one a client shows as it is. Sent after the sessions and again when they change, kept by the receiver beside them: its windows make no row of those runs, as the runner's own window does ("Machines are one"), and its phone says the counts. A machine of before refuses it as a kind it does not know: there the runs stay rows. |
 | `pilots` | The pilots of another machine of a runner's led sessions: for each session of its `sessions` led by an agent of another machine, that machine's name and the agent's id there; 500 at most, each session once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the sessions and again when they change, kept by the receiver beside them ("One list of every machine"). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `words` | What is proper to each of a runner's projects that a global entry of the memory may not name (`memory.md`, "Global or project"): each project's name, its private words, its tracker's keys, its workspaces' branches, its repositories' base branches (never looked for) and its folder's name when it is not the project's; 1024 projects at most, 200 words of each kind of 256 characters at most each. Sent after the projects and again when they change (at once when the memory's settings change or a workspace is made or removed), kept by the receiver beside them for its clean check alone (and read only while that machine is among the user's), never shown to a client and never through the hub in plain text (the link is sealed end to end). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
@@ -2010,16 +2010,18 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   what changed), `bot_notebook` (`bot.notebook`), `bot_memory` (`memory.list` of its entries) and
   `remove_memory` (`memory.remove`), `remove_bot` (`bot.remove`).
 - **Sessions** starts with the **Bots** section, folded as a project is: a row per bot, its
-  avatar, its name and its state (`in a turn`, `at rest`, `offline`, and `· 1 waiting`); a tap
-  opens its page, an offline bot's too.
+  avatar, its name and its state said once, as in the window (`docs/bots.md`, "In the window",
+  #2112): a face says it alone, with the pulsing dot while it needs the user and the dashed ring
+  while its machine is off; another look by its mark (a spinner, the dot, the ring); no state in
+  words. A tap opens its page, an offline bot's too.
 - **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
   "Its face"), still in its row and alive in its page's header, its expression following its
   state (awake, thinking, asking, offline, loading). The phone's face and the window's are held
   to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
-- **The bot's page** is the session page with the bot's header (its avatar, its name, its state;
-  no mode, no tree), the light list of its open tasks above the messages (nothing when
+- **The bot's page** is the session page with the bot's header (its avatar, its name, and
+  `server is off` while its machine is; no mode, no tree), the light list of its open tasks above the messages (nothing when
   there is none; a tap on a task unfolds its sessions, each opening its page on its machine; a task
   that has not moved says `stuck for 4 days` under its line, as the window's does), its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
@@ -3691,7 +3693,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   any machine. An ended session leaves its project for the folded **Ended** group pinned at the
   bottom, grouped by project there. A routine's run is no row there, as in the window's sidebar,
   unless it needs the user or the user wrote to it; a project whose routines run or have a result
-  not opened ends its rows with the same words as the sidebar's group (`Routines · 1 running · 1
+  not opened ends its rows with what they hold (`Routines · 1 running · 1
   result`), which reads and opens nothing, the phone having no Routines tab (#1893). Tapping a session of an online machine opens its page (#826). The app connects
   to the hub only while it is on screen (the foreground service comes later); the core dials it
   again when it cannot be reached or its session ends, and the Machines tab's hub card says
