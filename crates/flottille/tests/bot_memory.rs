@@ -2,7 +2,7 @@
 //! memory"): three kinds of memory, each with one role. A bot's note about a project goes into
 //! that project's memory, tagged with the bot; its note about its own way of working into its own
 //! memory, which only it reads; the global entries are read by every bot and every session. Its
-//! note cap counts per day, and its digest is built again at each new session. The fake ACP agent
+//! notes are not counted, and its digest is built again at each new session. The fake ACP agent
 //! plays the bots, the sessions and the memory writer, by the prompt each is given; throwaway
 //! repositories and temporary XDG folders, never a real agent.
 
@@ -391,31 +391,48 @@ fn every_bot_and_every_session_recall_the_global_entries() {
 }
 
 #[test]
-fn a_bot_takes_20_notes_a_day_the_21st_is_refused_and_the_next_day_it_notes_again() {
+fn a_bots_own_notes_are_not_refused_by_the_session_cap() {
     let user = user(json!([]));
     let ada = bot(&user, "Ada", json!("all"));
     let opened = user.received_requests("session/new").len();
     tell(&user, &ada, "hello", "Hello from the bot.");
     let (url, authorization) = server_of(&user, opened);
     let mcp = Mcp::initialize(&url, &authorization);
-    let note = |n: usize| {
-        mcp.call(
+    for n in 1..=25 {
+        let taken = mcp.call(
             "memory",
             json!({"action": "note", "text": format!("Fact number {n} worth keeping")}),
-        )
-    };
-    for n in 1..=20 {
-        let taken = note(n);
+        );
         assert!(!taken.error, "{n}: {}", taken.text);
     }
-    let refused = note(21);
-    assert!(refused.error, "{}", refused.text);
-    assert!(refused.text.contains("20 things today"), "{}", refused.text);
+}
 
-    user.call("test.advance", json!({"ms": 24 * 3_600_000u64}))
-        .unwrap();
-    let taken = note(22);
-    assert!(!taken.error, "{}", taken.text);
+#[test]
+fn a_bot_past_20_notes_in_a_day_still_keeps_one_the_user_asked_for() {
+    let mut steps: Vec<Value> = (1..=20)
+        .map(|n| memory(json!({"action": "note", "text": format!("Fact number {n}")})))
+        .collect();
+    steps.push(memory(
+        json!({"action": "note", "text": "Reports are written in French",
+        "asked_by_user": "always write my reports in French"}),
+    ));
+    steps.push(json!({"say": "Kept."}));
+    let user = user(json!([
+        {"when": BATCH, "do": [{"say": "later"}]},
+        {"when": "always write my reports in French", "do": steps}
+    ]));
+    let ada = bot(&user, "Ada", json!("all"));
+    tell(
+        &user,
+        &ada,
+        "From now on, always write my reports in French.",
+        "Kept.",
+    );
+    let answers = answers(&user);
+    assert!(
+        answers.iter().any(|answer| answer.contains("noted (N-21)")),
+        "{answers:?}"
+    );
 }
 
 #[test]
