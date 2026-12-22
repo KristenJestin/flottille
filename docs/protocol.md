@@ -323,6 +323,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `items.refresh` | drive |
 | `run.list` | read |
 | `run.output` | read |
+| `run.check` | drive |
 | `run.start` | drive |
 | `run.stop` | drive |
 | `run.restart` | drive |
@@ -3203,15 +3204,25 @@ their session, and the daemon forgets them when the session is over for good (`d
 and as the program wrote it, and `earlier`, whether lines before them were left out. Of a
 command running, what it wrote so far. `not-found` when there is no such run.
 
+#### `run.check`
+
+`{"agent", "line"}`. What `run.start` would run for the same two, read by the same code, for the
+dialog that asks the user: `{"words", "folder", "project", "workspace", "machine", "refused"}`.
+`words` is the program then each argument as it is given (empty for a line that is not read),
+`folder` where it runs (`~/…` in the user's home), `project` and `workspace` its place (`null`
+for a bot, and in the project folder), `machine` this machine's name (`null` when it has none for
+the user's others), and `refused` why it does not run, in the user's words, `null` when it does. It
+starts nothing. `refused` as an error for an unknown agent.
+
 #### `run.start`
 
 `{"agent", "line"}`. `{"run": {...}}`, answered as it starts: the user runs a command of the
 conversation of `agent` (**Run** on a shell block, #2140). It is the user's word, so the gate is not
 asked, and the run is the agent's, with `by_user`: it is in its runs, `run_status` reads it, and its
-end is delivered to it (`command-ended`), as `docs/tools.md` says ("Tasks and runs"). It runs in the
-agent's place, in the user's home for an agent with no project (a bot), with the user's own
-environment. `refused` for a line with shell syntax (several lines included), one that shows a masked
-secret, a program that cannot be started, a session that ended, or an unknown agent. Emits `run.started`, then `run.ended` (`docs/events.md`).
+end is delivered to it (`command-ended`). How the line is read, what is refused, and what environment
+it has are in `docs/tools.md` ("Tasks and runs"); the run's `line` is the words read, written so that
+a shell reads them the same. `refused` with the reason `run.check` gives, or when the program cannot
+be started. Emits `run.started`, then `run.ended` (`docs/events.md`).
 
 #### `run.stop`
 

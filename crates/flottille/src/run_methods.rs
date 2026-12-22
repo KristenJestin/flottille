@@ -72,11 +72,15 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     match method {
         "run.list" => list(&daemon, serde_json::from_value(params)?),
         "run.output" => output(&daemon, serde_json::from_value(params)?),
+        "run.check" => {
+            let Line { agent, line } = serde_json::from_value(params)?;
+            check(&daemon, &agent, &line)
+        }
         "run.start" => {
             let Line { agent, line } = serde_json::from_value(params)?;
             let run = runs::run_line_for_user(&daemon, &agent, &line)
                 .await
-                .map_err(|why| Failure::refused(why.strip_prefix("refused: ").unwrap_or(&why)))?;
+                .map_err(Failure::refused)?;
             Ok(json!({"run": run_json(&daemon, &run)}))
         }
         "run.stop" => {
@@ -320,6 +324,27 @@ fn output(daemon: &Daemon, asked: Output) -> Answer {
     shown["output"] = lines[from..].join("\n").into();
     shown["earlier"] = (from > 0 || view.cut).into();
     Ok(shown)
+}
+
+/// What a command of a message would run, where, and why it would not: read by the very code that
+/// starts it.
+fn check(daemon: &Daemon, agent: &str, line: &str) -> Answer {
+    let read = runs::read_user_line(daemon, agent, line).map_err(Failure::refused)?;
+    let home = read.place.home.as_deref();
+    let in_home = home.and_then(|home| read.folder.strip_prefix(home).ok());
+    let folder = match in_home {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => read.folder.display().to_string(),
+    };
+    Ok(json!({
+        "words": read.words,
+        "folder": folder,
+        "project": Some(read.place.project).filter(|project| !project.is_empty()),
+        "workspace": read.place.workspace,
+        "machine": crate::across::own_name(daemon),
+        "refused": read.refused,
+    }))
 }
 
 /// Stops the run, all its process group, and answers once it ended. The agent that started it, if
