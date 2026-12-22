@@ -525,7 +525,8 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         }
         format!("{WAITS_FOR_THE_USER}\n{}", lines.join("\n"))
     });
-    let last = format!("Its last message:\n\n{}", cut_said(&last));
+    let mask = masked_of(daemon, session);
+    let last = format!("Its last message:\n\n{}", cut_said(&mask(&last)));
     // What its lead `pilot` wrote to it is that lead's alone: each is told what the report answers.
     let said_to = |pilot: Option<&str>| {
         let answers = pilot
@@ -534,7 +535,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         user_spoke
             .then(|| USER_SPOKE.to_owned())
             .into_iter()
-            .chain(reports_said(&reports))
+            .chain(reports_said(&reports, &mask))
             .chain(answers)
             .chain(asked.iter().cloned())
             .chain(waits.clone())
@@ -704,14 +705,15 @@ fn told_up_to(daemon: &Daemon, session: &str) -> u64 {
 const QUESTIONS_SAID: &str = "agent.questions_said";
 
 /// The agent event that says how far a session's reports were said to its leads.
-const REPORTS_SAID: &str = "agent.reports_said";
+pub(crate) const REPORTS_SAID: &str = "agent.reports_said";
 
 /// How many of the session's last reports, turns and messages are looked at to say a wake.
 const LOOKED_AT: usize = 200;
 
 /// The reports of `session` no wake said yet, oldest first. A turn that ended before the event
-/// `before` had its wake, but one cancelled or cut by the death of its process: a session led
-/// since, or one an older Flottille ran, does not say again what is long past.
+/// `before` had its wake, but one cancelled or cut by the death of its process, and those since
+/// its bot asked for its handoff: a session led since, or one an older Flottille ran, does not say
+/// again what is long past.
 fn reports_left(
     daemon: &Daemon,
     session: &str,
@@ -730,6 +732,7 @@ fn reports_left(
         .first()
         .and_then(|event| event.data["upto"].as_u64())
         .unwrap_or(0);
+    let before = crate::bot_handoff::asked_at(daemon, session).map_or(before, |at| at.min(before));
     let woken = last("agent.turn_ended", LOOKED_AT)
         .iter()
         .find(|event| {
@@ -747,20 +750,38 @@ fn reports_left(
 
 /// The reports as a wake says them, whole up to [`REPORTS_CHARS`] in all, the cut said; `None`
 /// when there is none. Their words are data: only the daemon names a ref commits came back into.
-fn reports_said(reports: &[flottille_core::protocol::Event]) -> Option<String> {
+/// Masked by `mask` before they are cut.
+fn reports_said(
+    reports: &[flottille_core::protocol::Event],
+    mask: &dyn Fn(&str) -> String,
+) -> Option<String> {
     let said: Vec<String> = reports
         .iter()
         .map(|report| {
-            let text = report.data["text"].as_str().unwrap_or_default();
-            format!("Its report:\n\n{}", flottille_core::prompt::unforged(text))
+            let text = mask(report.data["text"].as_str().unwrap_or_default());
+            format!("Its report:\n\n{}", flottille_core::prompt::unforged(&text))
         })
         .collect();
     (!said.is_empty()).then(|| cut_at(&said.join("\n\n"), REPORTS_CHARS, "session_read"))
 }
 
 /// The reports of `session`, which ends now, that no wake said: what its lead is told with its end.
-pub(crate) fn reports_at_end(daemon: &Daemon, session: &str) -> Option<String> {
-    reports_said(&reports_left(daemon, session, u64::MAX))
+pub(crate) fn reports_at_end(daemon: &Daemon, session: &Agent) -> Option<String> {
+    let reports = reports_left(daemon, &session.id, u64::MAX);
+    if reports.is_empty() {
+        return None;
+    }
+    reports_said(&reports, &masked_of(daemon, session))
+}
+
+/// What masks a text of `agent` told to its lead: of the daemon's secrets and of those of the
+/// agent's place (its `.env` files), as `session_read` does.
+pub(crate) fn masked_of(daemon: &Daemon, agent: &Agent) -> impl Fn(&str) -> String + use<> {
+    let values = crate::mcp::grant_of(daemon, agent)
+        .map(|grant| grant.place.secret_values())
+        .unwrap_or_default();
+    let env = std::env::vars_os().collect();
+    move |text| secrets::mask_also(text, &env, &values)
 }
 
 /// The messages of its lead a wake quotes at most, and how much of each, in characters.

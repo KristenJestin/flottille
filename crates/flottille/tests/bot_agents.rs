@@ -484,9 +484,14 @@ fn told_of_the_end(user: &User, bot: &str) -> Vec<String> {
 /// The bot launches an agent whose only message is `text`: the bot's MCP session, the agent's id
 /// and what the bot is told of its end.
 fn ended_saying(user: &User, text: &str) -> (Mcp, String, String) {
+    ended_after(user, json!([{"say": text}]))
+}
+
+/// The same of an agent whose only turn plays `steps`.
+fn ended_after(user: &User, steps: Value) -> (Mcp, String, String) {
     user.fake_script(json!({"models": ["fake-large", "fake-small"], "turns": [
         {"when": "hello", "do": [{"say": "Hello from the bot."}]},
-        {"when": "Read the export code", "times": 1, "do": [{"say": text}]}
+        {"when": "Read the export code", "times": 1, "do": steps}
     ]}));
     project(user);
     let id = bot(user, "auto");
@@ -513,6 +518,33 @@ fn the_last_message_of_a_bot_s_agent_is_whole() {
 
     assert!(
         told.ends_with(&format!("Its last message:\n\n{text}")),
+        "{told}"
+    );
+}
+
+#[test]
+fn the_last_message_of_a_bot_s_agent_streamed_in_many_pieces_is_whole() {
+    let user = user();
+    let pieces: Vec<String> = (1..=300)
+        .map(|n| format!("Place {n} was read.\n"))
+        .collect();
+    let steps: Vec<Value> = pieces
+        .iter()
+        .map(|piece| json!({"say": piece, "message": "m1"}))
+        .collect();
+
+    let (_, helper, told) = ended_after(&user, steps.into());
+
+    let stored = store(&user)
+        .last_agent_events(&helper, "agent.message", 1_000)
+        .unwrap()
+        .len();
+    assert!(stored > 200, "only {stored} pieces");
+    assert!(
+        told.contains(&format!(
+            "Its last message:\n\n{}",
+            pieces.concat().trim_end()
+        )),
         "{told}"
     );
 }

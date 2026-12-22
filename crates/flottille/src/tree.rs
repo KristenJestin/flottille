@@ -1731,12 +1731,9 @@ pub fn last_messages(daemon: &Daemon, agent: &str) -> Vec<String> {
     last_messages_after(daemon, agent, 0)
 }
 
-/// [`last_messages`], of those after the event `after` only.
+/// [`last_messages`], of those after the event `after` only. The last one is whole, whatever the
+/// number of pieces it was streamed in.
 pub fn last_messages_after(daemon: &Daemon, agent: &str, after: u64) -> Vec<String> {
-    let mut events = daemon
-        .read(|store| store.last_agent_events(agent, "agent.message", 200))
-        .unwrap_or_default();
-    events.retain(|event| event.seq > after);
     // Pieces of one message share its id: an event the daemon recorded between them does not
     // split it. Without an id, the pieces of one follow each other among the agent's own events:
     // another of its events between them starts another message. The numbers of the store are
@@ -1747,21 +1744,37 @@ pub fn last_messages_after(daemon: &Daemon, agent: &str, after: u64) -> Vec<Stri
             .read(|store| store.agent_events(agent, last, 1))
             .is_ok_and(|next| next.first().is_some_and(|next| next.seq == seq))
     };
-    let mut messages: Vec<(u64, Option<&str>, String)> = Vec::new();
-    for event in events.iter().rev() {
-        let text = event.data["text"].as_str().unwrap_or_default();
-        let id = message_id(&event.data);
-        match messages.last_mut() {
-            Some((last, current, message))
-                if id == *current
-                    && (id.is_some() || event.seq == *last + 1 || follows(*last, event.seq)) =>
-            {
-                message.push_str(text);
-                *last = event.seq;
+    let mut limit = 200;
+    let messages = loop {
+        let mut events = daemon
+            .read(|store| store.last_agent_events(agent, "agent.message", limit))
+            .unwrap_or_default();
+        let all = events.len() < limit;
+        let read = events.len();
+        events.retain(|event| event.seq > after);
+        let mut messages: Vec<(u64, Option<String>, String)> = Vec::new();
+        for event in events.iter().rev() {
+            let text = event.data["text"].as_str().unwrap_or_default();
+            let id = message_id(&event.data);
+            match messages.last_mut() {
+                Some((last, current, message))
+                    if id == current.as_deref()
+                        && (id.is_some()
+                            || event.seq == *last + 1
+                            || follows(*last, event.seq)) =>
+                {
+                    message.push_str(text);
+                    *last = event.seq;
+                }
+                _ => messages.push((event.seq, id.map(str::to_owned), text.to_owned())),
             }
-            _ => messages.push((event.seq, id, text.to_owned())),
         }
-    }
+        // Every piece read is the last message's: its start may be before them.
+        if all || events.len() < read || messages.len() > 1 {
+            break messages;
+        }
+        limit *= 4;
+    };
     let skip = messages.len().saturating_sub(LAST_MESSAGES);
     // A reply is stored masked whole (`agents::Recorder`); masked again for one stored before.
     let env = std::env::vars_os().collect();
@@ -3184,7 +3197,7 @@ fn end(daemon: &Arc<Daemon>, id: &str, state: AgentState, reason: &str) -> bool 
     };
     let reports = agent
         .led
-        .then(|| crate::subscriptions::reports_at_end(daemon, id))
+        .then(|| crate::subscriptions::reports_at_end(daemon, &agent))
         .flatten();
     crate::subscriptions::followed_ended(daemon, &agent, &why, reports.as_deref());
     // Its pilot on another machine is told, as one here is, unless it ended with its pilot.
@@ -3416,6 +3429,7 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
             .pop()
             .map(|m| {
                 let reader = format!("session_read {{\"session\": \"{id}\"}}");
+                let m = crate::subscriptions::masked_of(daemon, &agent)(&m);
                 let said = crate::subscriptions::cut_at(&m, LAST_WORDS_CHARS, &reader);
                 format!(" Its last message:\n\n{said}")
             })

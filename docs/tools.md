@@ -2306,7 +2306,7 @@ followed the user's own message to the session, and holds the session's last mes
 cut at 2,000 characters, the cut said (`[cut: N more characters; session_read reads the rest]`).
 **Its reports come first, whole** (#2218): each one no wake said yet (`Its report:`, 10,000
 characters at most each, as `report` takes them), 40,000 characters of them at most in all, the cut
-said the same way, also when the turn asked or failed, and also with the end of a session stopped
+said the same way, masked of the secrets of the session's place too, also when the turn asked or failed, and also with the end of a session stopped
 in the turn of its report. A report of a turn that ends without a wake (one cancelled to take a
 delivery) is said by the next one, `agent.reports_said` marking how far they were said. When the
 session had not read all its lead wrote to it with `session_send` as it reported, the wake says

@@ -532,6 +532,25 @@ fn a_report_given_before_the_last_messages_were_read_says_which_it_answers() {
 }
 
 #[test]
+fn a_last_message_streamed_in_many_pieces_is_said_from_its_start() {
+    let user = User::with_fake_agent();
+    let steps: Vec<Value> = (1..=300)
+        .map(|n| json!({"say": format!("Point {n} was checked.\n"), "message": "m1"}))
+        .collect();
+    user.fake_script(json!({"turns": [{"when": "Fix the login.", "do": steps}]}));
+    let (lead, mcp) = lead(&user);
+
+    led(&user, &mcp, "Fix the login.");
+
+    eventually("the wake", || !wakes(&user, &lead).is_empty());
+    let woken = wakes(&user, &lead).remove(0);
+    assert!(
+        woken.contains("Its last message:\n\nPoint 1 was checked."),
+        "{woken}"
+    );
+}
+
+#[test]
 fn a_session_ended_in_the_turn_of_its_report_still_gives_it_to_its_pilot() {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
