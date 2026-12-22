@@ -308,6 +308,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let (waiting, decided): (Vec<Request>, Vec<Request>) = requests
                 .into_iter()
                 .partition(|request| request.state == RequestState::Pending);
+            let count = waiting.len();
             let mut requests: Vec<Value> = waiting.iter().map(Request::to_json).collect();
             let mut more = crate::fits::fit(&mut requests, 0, crate::fits::Keep::First);
             let mut room = crate::fits::PAGE_BYTES
@@ -324,7 +325,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 after.push(said);
             }
             requests.extend(after.into_iter().rev());
-            Ok(json!({"requests": requests, "more": more}))
+            Ok(json!({"requests": requests, "waiting": count, "more": more}))
         }
         "approval.approve" => {
             let asked: Approve = serde_json::from_value(params)?;

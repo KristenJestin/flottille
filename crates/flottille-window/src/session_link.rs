@@ -541,7 +541,7 @@ pub enum SessionUpdate {
     },
     /// What of the page its machine could not answer, each with why; empty once everything was read
     /// (#2217). The rest is followed as ever.
-    Unread(Vec<(&'static str, String)>),
+    Unread(Unread),
     /// The history could not be read, with why: the link goes on trying.
     HistoryFailed(String),
     /// The page's follow broke and could not start again while Flottille answers, with why: the
@@ -608,7 +608,7 @@ impl SessionUpdate {
             SessionUpdate::Ghost(_) => "ghost".into(),
             SessionUpdate::Tree(_) => "tree".into(),
             SessionUpdate::History { events, .. } => format!("history of {} events", events.len()),
-            SessionUpdate::Unread(parts) => format!("{} parts unread", parts.len()),
+            SessionUpdate::Unread(unread) => format!("{} parts unread", unread.parts.len()),
             SessionUpdate::HistoryFailed(_) => "history failed".into(),
             SessionUpdate::Behind(_) => "behind".into(),
             SessionUpdate::Earlier { .. } => "earlier".into(),
@@ -631,6 +631,15 @@ impl SessionUpdate {
             SessionUpdate::BrowserLive(_) => "browser live view".into(),
         }
     }
+}
+
+/// What of a page its machine could not answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Unread {
+    /// Each part that could not be read, with why.
+    pub parts: Vec<(&'static str, String)>,
+    /// How many requests wait for the user that the page could not be given.
+    pub waiting: usize,
 }
 
 /// Where the session works.
@@ -928,6 +937,7 @@ pub fn spawn(
         requests_only: false,
         bot: Arc::new(AtomicBool::new(false)),
         unread: Mutex::default(),
+        asking: Mutex::default(),
     };
     start(link, connect, updates, shown)
 }
@@ -968,6 +978,7 @@ pub fn spawn_conversation(
         requests_only: false,
         bot: Arc::new(AtomicBool::new(false)),
         unread: Mutex::default(),
+        asking: Mutex::default(),
     };
     start(link, connect, updates, agent)
 }
@@ -1010,6 +1021,7 @@ pub fn spawn_requests(
         requests_only: true,
         bot: Arc::new(AtomicBool::new(false)),
         unread: Mutex::default(),
+        asking: Mutex::default(),
     };
     start(link, connect, updates, agent)
 }
@@ -1069,7 +1081,9 @@ struct Link {
     /// The page is a bot's: its tasks are read too ([`SessionLink::for_bot`]).
     bot: Arc<AtomicBool>,
     /// What its machine could not answer when it was last read ([`SessionUpdate::Unread`]).
-    unread: Mutex<Vec<(&'static str, String)>>,
+    unread: Mutex<Unread>,
+    /// The agents its tree says a request of theirs waits for the user, as last read.
+    asking: Mutex<HashSet<String>>,
 }
 
 /// What outlives a connection: the last event seen, to resume after it, whether the
@@ -1159,16 +1173,23 @@ impl Link {
 
     /// Says on the page that `what` could not be read, with why, or that it is again.
     fn said_of(&self, what: &'static str, refused: Option<String>) {
+        self.tell_unread(|unread| {
+            let parts = &mut unread.parts;
+            match (parts.iter().position(|(part, _)| *part == what), refused) {
+                (Some(at), Some(why)) => parts[at].1 = why,
+                (Some(at), None) => {
+                    parts.remove(at);
+                }
+                (None, Some(why)) => parts.push((what, why)),
+                (None, None) => {}
+            }
+        });
+    }
+
+    fn tell_unread(&self, change: impl FnOnce(&mut Unread)) {
         let mut unread = self.unread.lock().unwrap();
         let before = unread.clone();
-        match (unread.iter().position(|(part, _)| *part == what), refused) {
-            (Some(at), Some(why)) => unread[at].1 = why,
-            (Some(at), None) => {
-                unread.remove(at);
-            }
-            (None, Some(why)) => unread.push((what, why)),
-            (None, None) => {}
-        }
+        change(&mut unread);
         if *unread != before {
             self.send(SessionUpdate::Unread(unread.clone()));
         }
@@ -1772,6 +1793,15 @@ impl Link {
         let Some(answer) = self.part(conn, "agents", "agent.tree", asked)? else {
             return Ok(None);
         };
+        // An agent carries the most urgent mark under it, with the agent it is of.
+        *self.asking.lock().unwrap() = answer["agents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| &entry["attention"])
+            .filter(|attention| attention["why"] == "a request")
+            .filter_map(|attention| attention["agent"].as_str().map(str::to_owned))
+            .collect();
         let agents = tree_of(&answer["agents"]);
         let ids = agents.iter().map(|a| a.id.clone()).collect();
         self.send(SessionUpdate::Tree(agents));
@@ -1780,7 +1810,10 @@ impl Link {
 
     fn read_requests(&self, conn: &mut Conn, tree: &HashSet<String>) -> Result<(), String> {
         let asked = json!({"tree": self.root});
-        if let Some(answer) = self.part(conn, "requests", "approval.list", asked)? {
+        let answer = self.part(conn, "requests", "approval.list", asked)?;
+        let unshown = self.unshown(answer.as_ref());
+        self.tell_unread(|unread| unread.waiting = unshown);
+        if let Some(answer) = answer {
             let requests = answer["requests"]
                 .as_array()
                 .into_iter()
@@ -1805,6 +1838,28 @@ impl Link {
             self.send(SessionUpdate::VaultAsks(asks));
         }
         Ok(())
+    }
+
+    /// How many requests wait for the user that `answer`, the list of the tree's, does not hold:
+    /// none for a list given whole. A machine of before may leave one out for those decided
+    /// before it, or refuse the list: its tree still says which agents ask (#2217).
+    fn unshown(&self, answer: Option<&Value>) -> usize {
+        let mut asking = self.asking.lock().unwrap().clone();
+        let mut held = 0;
+        if let Some(answer) = answer {
+            if answer["more"] != true {
+                return 0;
+            }
+            let listed = answer["requests"].as_array().into_iter().flatten();
+            for request in listed.filter(|request| request["state"] == "pending") {
+                held += 1;
+                asking.remove(request["agent"].as_str().unwrap_or_default());
+            }
+            if let Some(waiting) = answer["waiting"].as_u64() {
+                return (waiting as usize).saturating_sub(held);
+            }
+        }
+        asking.len()
     }
 
     /// The commands of the session's tree, sent.

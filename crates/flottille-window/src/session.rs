@@ -688,7 +688,7 @@ pub struct SessionPage {
     behind: Option<SharedString>,
     /// What of the page could not be read, by the link that read it: the page's own (`None`), or
     /// that of a launch of its tree on another machine (#2217).
-    unread: BTreeMap<Option<String>, Vec<(&'static str, String)>>,
+    unread: BTreeMap<Option<String>, session_link::Unread>,
     /// A reload of the root's tools was asked and not answered yet.
     reloading: bool,
     /// It was opened by a switch to its machine: its sections enter, one after the other.
@@ -2899,21 +2899,37 @@ impl SessionPage {
         self.unread.remove(&None);
     }
 
-    /// The line that says what of the page could not be read, and why.
+    /// The line that says what of the page could not be read, and why; first, that a request
+    /// waits for the user which the page could not show, and where it is answered.
     pub fn unread_line(&self) -> Option<SharedString> {
-        let parts: Vec<_> = self
+        let unread: Vec<_> = self
             .unread
             .iter()
             .filter(|(key, _)| {
                 key.as_ref()
                     .is_none_or(|key| self.watches.contains_key(key))
             })
-            .flat_map(|(_, parts)| parts)
             .collect();
-        let (_, why) = parts.first()?;
-        let mut names: Vec<&str> = parts.iter().map(|(part, _)| *part).collect();
-        names.dedup();
-        Some(format!("Not read here: {} ({why})", names.join(", ")).into())
+        let mut said = Vec::new();
+        for (key, unread) in unread.iter().filter(|(_, unread)| unread.waiting > 0) {
+            let machine = match key {
+                Some(key) => self.watches[key].machine.as_deref(),
+                None => self.machine.as_deref(),
+            };
+            let waits = match unread.waiting {
+                1 => "1 request waits for you and could not be shown".to_owned(),
+                n => format!("{n} requests wait for you and could not be shown"),
+            };
+            let on = machine.map_or(String::new(), |machine| format!(" on {machine}"));
+            said.push(format!("{waits}: answer with `flottille approvals`{on}."));
+        }
+        let parts: Vec<_> = unread.iter().flat_map(|(_, u)| &u.parts).collect();
+        if let Some((_, why)) = parts.first() {
+            let mut names: Vec<&str> = parts.iter().map(|(part, _)| *part).collect();
+            names.dedup();
+            said.push(format!("Not read here: {} ({why})", names.join(", ")));
+        }
+        (!said.is_empty()).then(|| said.join(" ").into())
     }
 
     /// What could not be read is asked again, the conversation shown staying as it is.
@@ -3121,8 +3137,8 @@ impl SessionPage {
                     cx.notify();
                 }
             }
-            SessionUpdate::Unread(parts) => {
-                self.unread.insert(None, parts);
+            SessionUpdate::Unread(unread) => {
+                self.unread.insert(None, unread);
                 cx.notify();
             }
             SessionUpdate::HistoryFailed(why) => {
@@ -3238,8 +3254,8 @@ impl SessionPage {
                 }
                 return;
             }
-            SessionUpdate::Unread(parts) => {
-                self.unread.insert(Some(key.to_owned()), parts);
+            SessionUpdate::Unread(unread) => {
+                self.unread.insert(Some(key.to_owned()), unread);
                 cx.notify();
                 return;
             }

@@ -621,6 +621,40 @@ fn a_part_that_cannot_be_read_leaves_the_conversation(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_waiting_request_that_cannot_be_shown_is_said(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
+             sensitive, identity, held_by, forwards, state, created_at) VALUES (?1, 'held', \
+             'fs_read', '{\"path\":\".env\"}', '{\"path\":\".env\"}', '[]', 1, 'held', 'user', \
+             '[]', 'pending', 1790000000000)",
+            [&lead],
+        )
+        .unwrap();
+    let proxy = Proxy::new(History::Through);
+    *proxy.refused.lock().unwrap() = Some("approval.list");
+    let (shell, cx) = opened(&user, &lead, &proxy, cx);
+    until(&shell, cx, "the page says it", |cx| {
+        label(cx, "session-unread").is_some_and(|said| {
+            said.starts_with("1 request waits for you and could not be shown: ")
+                && said.contains("flottille approvals")
+        })
+    });
+
+    *proxy.refused.lock().unwrap() = None;
+    settle(cx);
+    cx.update(|window, cx| window.click("session-unread-again", cx));
+    until(&shell, cx, "its card, and the line gone", |cx| {
+        !present(cx, "session-unread")
+            && session_page(&shell, cx)
+                .is_some_and(|page| page.read_with(cx, |page, _| page.shown_card(1).is_some()))
+    });
+}
+
+#[gpui_kit::test]
 fn a_session_opened_again_shows_what_the_window_holds_at_once(cx: &mut TestAppContext) {
     let user = user();
     let lead = lead(&user);
