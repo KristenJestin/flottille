@@ -1401,9 +1401,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   "For 1 hour" and "Until tomorrow" beside it, and a line that says until when (`Until 14:30`); the
   line cross-fades when it changes, and the panel keeps what arrived meanwhile. Settings has a
   **Notifications** tab (the desktop's status, then **What rings** with each kind's Ring / Centre
-  only / Off and its sound, **Sound** with its switch and volume, **Quiet hours** with the range
-  and the days), and a project's Settings a **Notifications** tab with each kind's level
-  ("As Settings: …", the general level, or Ring, Centre only, Off) for that project only;
+  only / Off, its sound and, under it while it is heard, which one, **Sound** with its switch, its
+  default sound and its volume, **Quiet hours** with the range and the days), and a project's
+  Settings a **Notifications** tab with each kind's level ("As Settings: …", the general level, or
+  Ring, Centre only, Off) for that project only;
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
   click on the field opens it over the page (the modal layer, near the top), its own text field
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
@@ -2388,14 +2389,25 @@ window is closed.
   focus not said again for 75 seconds (a window that hangs) counts as away.
 - **Sound.** Each notification that rings plays, unless the sound is off (for all, or for its
   kind), a short sound at the volume the user set (0 to 100), in the window or out of it, once
-  for a notification: one for what needs the user (a request, a question), another for the rest.
-  They are Flottille's own, made from sine waves by a script and committed under `assets/sounds/`,
-  under the repository's licence, and the daemon plays them through the sound server (PulseAudio's
-  protocol, which PipeWire answers too), never by running `paplay` or `aplay`. The system
-  notification carries no sound hint, so the desktop plays no second one. No sound server: the
-  daemon says it once in its log, plays nothing and goes on. One client of the sound server serves
-  every sound; a sound that rings while another plays is dropped, not queued, and one that does
-  not end within 5 seconds is given up.
+  for a notification. The user chooses which: **Soft chime** (the default), **Glass**, **Pop**,
+  **Bell**, **Tick**, **The desktop's own**, or **None** (seen, not heard); a kind, or a bot's
+  message, may have its own in place of the default. One chosen in the window is heard once, at the
+  volume set, whatever the quiet hours. **The desktop's own** is offered where the notification
+  server says it plays sounds (`sound`): the notification then carries the hint `sound-name:
+  message-new-instant`, the desktop's volume and theme are what is heard, and the daemon plays
+  nothing; its preview is a `transient` notification. It is taken to last 2 seconds, during which no
+  other sound plays, and the window says the desktop's volume in place of its own. Where the desktop
+  shows nothing (a window is focused) or plays no sound, Soft chime stands in.
+  The choices are in `notification-sounds.toml` of the configuration folder, a file of their own
+  written once one is chosen: 0.7.1 refuses the whole of `notifications.toml` for a key it does not
+  know. A sound a file names and this version does not know is read as the default.
+  Flottille's sounds are its own, made from sine waves by a script and committed under
+  `assets/sounds/`, under the repository's licence, and the daemon plays them through the sound
+  server (PulseAudio's protocol, which PipeWire answers too), never by running `paplay` or `aplay`.
+  With a sound of Flottille's the system notification carries no sound hint, so the desktop plays no
+  second one. No sound server: the daemon says it once in its log, plays nothing and goes on. One
+  client of the sound server serves every sound; a sound that rings while another plays is dropped,
+  not queued, and one that does not end within 5 seconds is given up.
 - **Content.** The title (`Request #3 waits for you`), the project and the session, the excerpt:
   masked with the daemon's secrets too, never a secret. For a request whose call can be said
   whole, the call and why the gate held it instead (`notification::whole`), on lines of their
