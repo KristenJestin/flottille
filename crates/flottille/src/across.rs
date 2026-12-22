@@ -478,7 +478,7 @@ pub(crate) fn asks_parent(daemon: &Arc<Daemon>, request: &Request) -> bool {
          The call: {} {}\nHeld because: {}.",
         request.number,
         request.tool,
-        request.shown,
+        request.to_json()["call"],
         request.reasons.join("; ")
     );
     for forward in &request.forwards {

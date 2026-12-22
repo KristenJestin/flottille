@@ -248,9 +248,25 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         askAnswers += AskAnswered(machine, agent, asked, replies)
     }
 
-    override suspend fun answer(machine: String, number: Long, allow: Boolean) {
+    override suspend fun answer(machine: String, number: Long, allow: Boolean, words: String?) {
         refuse("answer")
         allowed += Triple(machine, number, allow)
+    }
+
+    /** Each removal allowed with what it would lose, and the words its card said. */
+    val discarded = mutableListOf<Triple<String, Long, String>>()
+
+    override suspend fun allowDiscarding(machine: String, number: Long, words: String) {
+        refuse("answer")
+        discarded += Triple(machine, number, words)
+    }
+
+    /** What [wholeRequest] answers. */
+    var whole = ""
+
+    override suspend fun wholeRequest(machine: String, number: Long, words: String): String {
+        refuse("wholeRequest")
+        return whole
     }
 
     override suspend fun setMode(machine: String, agent: String, mode: String) {

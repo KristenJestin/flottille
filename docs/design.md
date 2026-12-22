@@ -526,7 +526,9 @@ closed`, `until closed` for a ticket, or the deadline the agent gave; when a wak
 title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
 and how many are open; a click unfolds it, kept with the page as the rail's other folds are; every
 section of the rail folds so by its heading, each heading's chevron and name at the same edge, the
-others open at first, #1690), and
+others open at first, #1690; a bot's rail has Tasks and Agents alone, both open at first and
+sharing its height so that every heading is in sight, what the user folds kept for the bot, #2251,
+`docs/bots.md`, "Its rail"), and
 its list stops at about six lines and scrolls inside, with a thin bar, so the sections under it
 stay in sight. The following of a session an agent started, `Following <title>`, since
 when, what that session waits for the user, said once in a faint line (`Waits for you: request #345,
@@ -2229,7 +2231,14 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   as many lines as it takes, its class
   and the judge's reason, or the first reason it was held, on one line, "Details" unfolding the
   rest (why it was held, one sentence for each reason, and for a base card the sentence that says
-  why it always comes back), and Deny and Allow; an agent's request for a vault entry is a card
+  why it always comes back), and Deny and Allow; a card its machine cut says how much is missing,
+  in the one control that opens it whole (`Show 3 more`); the removal of a workspace that would lose something lists
+  the first lines of it by cause, short (**Lost for good**: not committed, in no repository,
+  repositories and commits on no branch; **Kept on this machine**: the commits that stay on their
+  branch), only the first heading in red, and has **Remove…** in place of Allow: its confirmation lists them all, and its **Remove and discard**
+  answers the words it shows, waiting for the new ones when the card is reworded meanwhile, and for
+  Show all when its machine cut the list; the click on a bot whose dot says it waits brings its
+  first card in sight; an agent's request for a vault entry is a card
   of the same section (its entry, where the secret goes, its project and its reason on lines,
   "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in
   the place of Deny and Allow), counted in the section's number, marking its session's row and

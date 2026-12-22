@@ -152,10 +152,11 @@ private sealed interface Line {
 /**
  * What the tab has folded, kept on the phone as the window keeps its sidebar's: each project, each
  * launcher, the "Ended" group. A node that was never folded or unfolded keeps its default: a project
- * open, a launcher and "Ended" folded.
+ * open, a launcher and "Ended" folded. The sections of the bots' rails are kept so under a [name] of
+ * their own (`Bots.kt`).
  */
-private class Folds(context: Context) {
-    private val prefs = context.getSharedPreferences("sessions-folds", Context.MODE_PRIVATE)
+internal class Folds(context: Context, name: String = "sessions-folds") {
+    private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
     private val open = mutableStateMapOf<String, Boolean>().apply {
         prefs.all.forEach { (key, value) -> if (value is Boolean) put(key, value) }
     }
@@ -166,6 +167,12 @@ private class Folds(context: Context) {
         val now = !isOpen(key, default)
         open[key] = now
         prefs.edit().putBoolean(key, now).apply()
+    }
+
+    fun forget(gone: (String) -> Boolean) {
+        val keys = open.keys.filter(gone)
+        prefs.edit().apply { keys.forEach { remove(it) } }.apply()
+        keys.forEach { open.remove(it) }
     }
 
     companion object {

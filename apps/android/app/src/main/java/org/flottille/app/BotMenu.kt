@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -131,6 +132,7 @@ internal fun BotMenus(
     onRemoved: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var shown by remember(bot.bot) { mutableStateOf<Shown?>(null) }
     var removing by remember(bot.bot) { mutableStateOf(false) }
     // The switch moves at once; the machine keeps the choice, or it moves back with why.
@@ -183,6 +185,7 @@ internal fun BotMenus(
             scope.launch {
                 try {
                     phone.removeBot(bot.machine, bot.bot)
+                    forgetRail(context, bot.bot)
                     onToast("Bot removed")
                     onRemoved()
                 } catch (cancelled: CancellationException) {
