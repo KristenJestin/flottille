@@ -330,13 +330,38 @@ fn an_answer_to_an_ask_is_recorded() {
 }
 
 #[test]
+fn an_ask_closed_by_its_cross_is_not_recorded() {
+    let user = user();
+    project(&user, "app");
+    let id = root(&user, "app", "ASK-USER now");
+    eventually("the question", || question_of(&user, &id).is_some());
+
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": question_of(&user, &id).unwrap(),
+            "answers": [{"text": flottille_core::question::CLOSED}]}),
+    )
+    .unwrap();
+
+    eventually("closed", || question_of(&user, &id).is_none());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(of_type(&user, "answer").is_empty());
+}
+
+#[test]
 fn an_ask_answered_by_a_message_is_recorded() {
     let user = user();
     project(&user, "app");
     let id = root(&user, "app", "ASK-USER now");
     eventually("the question", || question_of(&user, &id).is_some());
 
-    send(&user, &id, "Yes, keep it until March");
+    // Its card in front of the user as they wrote it.
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "Yes, keep it until March",
+            "seen": [question_of(&user, &id).unwrap()]}),
+    )
+    .unwrap();
 
     let answer = entry_once(&user, "answer", |_| true);
     assert_eq!(answer["title"], "Keep the old endpoint?", "{answer}");
@@ -950,7 +975,12 @@ fn a_secret_in_a_message_that_answers_is_masked_in_its_entry() {
     let id = root(&user, "app", "ASK-USER now");
     eventually("the question", || question_of(&user, &id).is_some());
 
-    send(&user, &id, &format!("Keep it, the key is {SECRET}"));
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": format!("Keep it, the key is {SECRET}"),
+            "seen": [question_of(&user, &id).unwrap()]}),
+    )
+    .unwrap();
 
     let answer = entry_once(&user, "answer", |_| true);
     no_secret_in(&answer);

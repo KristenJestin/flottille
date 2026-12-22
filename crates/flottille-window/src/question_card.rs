@@ -478,6 +478,24 @@ impl QuestionCard {
         self.answered = answered;
     }
 
+    /// Closes the ask with no answer, from its cross: the agent is told so, as the answer of each
+    /// question.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.sending || self.is_sent(cx) {
+            return;
+        }
+        self.sending = true;
+        let answer = Answer {
+            text: flottille_core::question::CLOSED.to_owned(),
+            ..Answer::default()
+        };
+        let (seq, answers) = (self.seq, vec![answer; self.questions.len()]);
+        self.page
+            .update(cx, |page, cx| page.answer_question(seq, answers, cx))
+            .ok();
+        cx.notify();
+    }
+
     /// Sends the answers to the root, once every question has one.
     pub fn send(&mut self, cx: &mut Context<Self>) {
         if !self.is_ready(cx) || self.sending || self.is_sent(cx) {
@@ -772,6 +790,21 @@ impl QuestionCard {
             .child(tipped(frame, tip, 28., window, cx))
     }
 
+    /// The cross before the fold: it closes the question with no answer, until one was sent.
+    fn close_control(&self, sent: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = ElementId::Name(format!("{}-question-close", self.prefix()).into());
+        // As tall as the header's line, as the fold beside it.
+        div().flex_none().h(px(20.)).flex().items_center().child(
+            Button::icon(id, Icon::Close, "Close without an answer")
+                .disabled(sent || self.sending)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    // The header around it folds on a click.
+                    cx.stop_propagation();
+                    this.close(cx);
+                })),
+        )
+    }
+
     /// "n of m answered", faint: it fades back in when the count changes.
     fn count(&self, cx: &App) -> impl IntoElement {
         let p = palette(cx);
@@ -804,13 +837,15 @@ impl Render for QuestionCard {
         let id = |part: &str| ElementId::Name(format!("{prefix}-{part}").into());
         let sent = self.is_sent(cx);
         let ready = self.is_ready(cx);
+        let narrow = window.viewport_size().width < px(crate::shell::NARROW);
         let trailing = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(space::SM)
             .child(self.count(cx))
-            .child(
+            // A narrow header has no room for the time beside its two controls.
+            .children((!narrow).then(|| {
                 div()
                     .id(id("question-when"))
                     .flex_none()
@@ -819,8 +854,9 @@ impl Render for QuestionCard {
                     .font_weight(FontWeight::NORMAL)
                     .text_color(p.faint)
                     .child(self.meta(cx))
-                    .test_support(),
-            )
+                    .test_support()
+            }))
+            .child(self.close_control(sent, cx))
             .child(self.fold_control(window, cx))
             .into_any_element();
         // The time is the header's, before the fold that ends it; a click on what is left of the

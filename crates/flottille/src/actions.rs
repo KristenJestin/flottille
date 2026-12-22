@@ -2926,11 +2926,15 @@ fn session_says(daemon: &Daemon, grant: &Grant, args: &Value) -> Result<Vec<Stri
             ]);
         }
     };
-    Ok(vec![format!(
+    let mut says = vec![format!(
         "Send to the session {}, {whose}: {}",
         crate::tree::named(&session),
         asked.text
-    )])
+    )];
+    if let Some(seq) = asked.answers {
+        says.push(format!("It answers its question #{seq} to you"));
+    }
+    Ok(says)
 }
 
 /// The project's workspaces, a line each.

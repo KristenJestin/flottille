@@ -545,9 +545,12 @@ fn a_root_s_question_waits_for_the_user_until_the_user_writes() {
     assert_eq!(show(&user, &lead_id)["agent"]["waiting_on_answer"], true);
     assert!(approvals(&user).is_empty(), "a question is not a request");
 
+    // Written with its card in front of the user (#2219).
+    let tree = user.call("agent.tree", json!({"agent": lead_id})).unwrap();
+    let asked = tree["agents"][0]["questions"][0]["seq"].clone();
     user.call(
         "agent.send",
-        json!({"agent": lead_id, "message": "postgres"}),
+        json!({"agent": lead_id, "message": "postgres", "seen": [asked]}),
     )
     .unwrap();
     prompted(&user, &["postgres"]);
