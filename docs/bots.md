@@ -209,17 +209,19 @@ launch names a model or a provider.
   something that will end and wake it**.
   - What ends: what it follows (a pull request, a ticket, a run, its own `wake`), watched here or by
     another machine for it; the answer to its question, to a request held or to a vault ask; a task
-    of its running; its agents and the sessions it leads that go on by this same rule.
+    of its running, for six hours at most; its agents and the sessions it leads that go on by this same rule.
   - What never ends is no wait: a server (a task with `serve`, a run that is ready and stays). A
     free line, whose end nobody knows, counts for ten minutes from its start, the longest a call may
     wait for one. The bot is told what still runs: `went idle without reporting (its server `web`
     still running)`.
   - A child at rest that waits for nothing, or for its own parent's answer, is no wait for that
     parent. Two agents that wait on each other wait for nothing.
-  - What can no longer come is no wait: when what it follows cannot be read (signed out, twice in a
-    row; its repository no longer declared; the item removed), it is told once, and it counts again
+  - What can no longer come is no wait: when what it follows cannot be read (its source failing for
+    30 minutes, signed out for one; its repository no longer declared; the item removed), it is told once, and it counts again
     once it is read. When what it followed ends without a word to it (the user cancels the
-    subscription), it is reminded as any that waits for nothing.
+    subscription), it is reminded as any that waits for nothing. Nor is anything of a machine that
+    left the user's, or that no longer runs agents; one that is off is still waited for.
+  - A notice queued for its next turn (its mode, its tools) wakes nobody, and is no wait.
   - The bot reads it on the session's line of `sessions` (`waiting for #12: checks`), whatever
     machine runs it. The waits of a quiet session are looked at once a minute.
 - **It may be done and wait for the bot's own act** (a merge): it says so with its report,

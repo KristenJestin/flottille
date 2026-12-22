@@ -2701,9 +2701,34 @@ fn started_elsewhere_by(daemon: &Daemon, caller: &str) -> Vec<(Launch, String)> 
         .collect()
 }
 
+/// How long an agent started on another machine counts as starting there while no ghost of it came.
+const STARTING_MS: u64 = 10 * 60 * 1000;
+
+/// Whether the machine of key `machine` is still one of the user's runners: one that left, or that
+/// may only view, runs and watches nothing for this one, and nothing of it is waited for. One that
+/// is off is one still.
+pub(crate) fn runs_still(daemon: &Daemon, machine: &str) -> bool {
+    crate::link::remote_of(daemon)
+        .ok()
+        .zip(key_of(machine))
+        .is_some_and(|(remote, key)| remote.role_of(&key) == Some(flottille_link::Role::Runner))
+}
+
+/// Whether the machine of key `machine` takes a watch held here for its session `session`
+/// (`bot_tasks::OF_A_SESSION`): one that says `goes_on_until` of its sessions does. 0.7.1 would
+/// give it to the session as a message, so that a machine that did not say it yet is not told.
+pub(crate) fn takes_session_watches(daemon: &Daemon, machine: &str, session: &str) -> bool {
+    daemon
+        .read(|store| store.ghost_line(machine, session))
+        .ok()
+        .flatten()
+        .is_some_and(|line| line.get("goes_on_until").is_some())
+}
+
 /// The agents `caller` of this machine started on other machines, its children and the sessions it
 /// leads and still hears of, that go on (`going_on`): their titles, and until when. Their
-/// machine says it (`goes_on_until`), kept here with their ghost; one with no ghost yet starts.
+/// machine says it (`goes_on_until`), kept here with their ghost; one with no ghost yet starts, for
+/// a time. None of a machine that left.
 pub(crate) fn going_elsewhere(daemon: &Daemon, caller: &str) -> Vec<(String, u64)> {
     let heard = |launch: &Launch| {
         launch.kind == "child"
@@ -2714,7 +2739,7 @@ pub(crate) fn going_elsewhere(daemon: &Daemon, caller: &str) -> Vec<(String, u64
     let now = now_ms();
     started_elsewhere_by(daemon, caller)
         .into_iter()
-        .filter(|(launch, _)| heard(launch))
+        .filter(|(launch, _)| heard(launch) && runs_still(daemon, &launch.machine))
         .filter_map(|(launch, name)| {
             let line = daemon
                 .read(|store| {
@@ -2723,7 +2748,7 @@ pub(crate) fn going_elsewhere(daemon: &Daemon, caller: &str) -> Vec<(String, u64
                 .ok()
                 .flatten();
             let until = match line {
-                None => flottille_core::subscription::NO_DEADLINE,
+                None => launch.at + STARTING_MS,
                 Some(line) if matches!(line["state"].as_str(), Some("starting" | "working")) => {
                     flottille_core::subscription::NO_DEADLINE
                 }

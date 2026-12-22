@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::daemon::Daemon;
 use crate::deliveries;
-use crate::going_on;
+use crate::going_on::{self, Asks};
 
 /// How long a session a bot leads sits idle after a turn that neither reported nor asked, before
 /// it is reminded to end with `report` or `ask`.
@@ -59,12 +59,13 @@ static LOOKED: crate::locks::Lock<BTreeMap<String, (u64, bool)>> =
 
 /// Whether `session`, quiet long enough, waits for nothing: looked at once a minute, and twice
 /// once it waited, since the news that ends a wait may be on its way to it.
-fn waits_no_more(daemon: &Daemon, session: &Agent, now: u64) -> bool {
+fn waits_no_more(daemon: &Daemon, session: &Agent, now: u64, asks: &Asks) -> bool {
     let before = LOOKED.lock().unwrap().get(&session.id).copied();
     if before.is_some_and(|(at, _)| now.saturating_sub(at) < LOOKED_AT_MS) {
         return false;
     }
-    let waits = queued(daemon, &session.id) || waits_for(daemon, session).is_some();
+    let waits =
+        deliveries::wakes_soon(daemon, &session.id) || waits_for(daemon, session, asks).is_some();
     LOOKED
         .lock()
         .unwrap()
@@ -168,10 +169,10 @@ fn act_awaited(daemon: &Daemon, session: &str) -> Option<String> {
 /// What `session`, one a bot leads, waits for at the end of a turn, in a few words (`waiting for
 /// #12: checks`, `waiting for its agents: Tests`): its row for the bot says it. `None` when it
 /// waits for nothing: it is idle.
-pub fn waits_for(daemon: &Daemon, session: &Agent) -> Option<String> {
-    let mut waits = going_on::asked(daemon, session, true);
+pub fn waits_for(daemon: &Daemon, session: &Agent, asks: &Asks) -> Option<String> {
+    let mut waits = going_on::asked(daemon, session, true, asks);
     waits.extend(
-        going_on::left_going(daemon, session)
+        going_on::left_going(daemon, session, asks)
             .into_iter()
             .map(|wait| wait.what),
     );
@@ -182,12 +183,6 @@ pub fn waits_for(daemon: &Daemon, session: &Agent) -> Option<String> {
         waits.push(format!("its bot: {act}"));
     }
     (!waits.is_empty()).then(|| format!("waiting for {}", waits.join("; ")))
-}
-
-fn queued(daemon: &Daemon, session: &str) -> bool {
-    daemon
-        .read(|store| store.deliveries(session, "queued"))
-        .is_ok_and(|queued| !queued.is_empty())
 }
 
 /// A turn of a session ended: for one a bot leads, a report or a question starts the count of
@@ -210,11 +205,12 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
     if stop_reason != "end_turn" {
         return;
     }
-    if queued(daemon, &session.id) {
+    if deliveries::wakes_soon(daemon, &session.id) {
         return;
     }
     // What it asked is always answered by a delivery: nothing counts until then.
-    if !going_on::asked(daemon, session, true).is_empty() {
+    let asks = Asks::new();
+    if !going_on::asked(daemon, session, true, &asks).is_empty() {
         if matches!(session.quiet_turns, 1 | 2) {
             quiet(daemon, &session.id, 0);
         }
@@ -222,7 +218,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
     }
     // What it follows may end without a word to it (the user cancels it): the count stays where
     // the sweep reminds it once nothing is left to wait for.
-    if session.quiet_turns == 2 && !going_on::left_going(daemon, session).is_empty() {
+    if session.quiet_turns == 2 && !going_on::left_going(daemon, session, &asks).is_empty() {
         quiet(daemon, &session.id, 1);
         return;
     }
@@ -299,6 +295,7 @@ pub fn remind_idle(daemon: &Arc<Daemon>) {
         .lock()
         .unwrap()
         .retain(|id, _| sessions.iter().any(|session| session.id == *id));
+    let asks = Asks::new();
     for session in sessions {
         if !led_by_bot(daemon, &session) {
             continue;
@@ -308,7 +305,7 @@ pub fn remind_idle(daemon: &Arc<Daemon>) {
             .ok()
             .and_then(|events| events.first().map(|event| event.at))
             .unwrap_or(session.updated_at);
-        if now.saturating_sub(ended) < IDLE_MS || !waits_no_more(daemon, &session, now) {
+        if now.saturating_sub(ended) < IDLE_MS || !waits_no_more(daemon, &session, now, &asks) {
             continue;
         }
         quiet(daemon, &session.id, 2);

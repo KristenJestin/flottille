@@ -157,6 +157,10 @@ pub fn source_read(
         {
             continue;
         }
+        let subscription = Subscription {
+            seen,
+            ..subscription
+        };
         crate::bot_tasks::watch_changed(daemon, &subscription);
         if let Some(why) = why {
             tell(

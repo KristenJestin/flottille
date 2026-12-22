@@ -359,8 +359,8 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
         Err(why) => {
             seen_now["unread"] = json!(true);
             // A following cancelled while it was read is not written back nor said.
-            if !unread && keep(daemon, subscription, seen_now) {
-                crate::bot_tasks::watch_changed(daemon, subscription);
+            if !unread && keep(daemon, subscription, seen_now.clone()) {
+                changed(daemon, subscription, seen_now);
                 subscriptions::tell(
                     daemon,
                     subscription,
@@ -408,15 +408,15 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
                     ),
                 );
             } else if unread {
-                keep(daemon, subscription, seen_now);
-                crate::bot_tasks::watch_changed(daemon, subscription);
+                keep(daemon, subscription, seen_now.clone());
+                changed(daemon, subscription, seen_now);
             }
         }
         Seen::Running => {
             if unread || seen_now.get("waiting").is_some() {
                 seen_now.as_object_mut().map(|seen| seen.remove("waiting"));
-                keep(daemon, subscription, seen_now);
-                crate::bot_tasks::watch_changed(daemon, subscription);
+                keep(daemon, subscription, seen_now.clone());
+                changed(daemon, subscription, seen_now);
             }
         }
     }
@@ -466,6 +466,16 @@ fn ended(result: &str, seconds: Option<u64>, failed: &[String]) -> String {
         ));
     }
     body
+}
+
+/// What the following saw last changed whether it can be read: told where its agent is, when that is
+/// another machine.
+fn changed(daemon: &Daemon, subscription: &Subscription, seen: Value) {
+    let now = Subscription {
+        seen,
+        ..subscription.clone()
+    };
+    crate::bot_tasks::watch_changed(daemon, &now);
 }
 
 /// What the following saw last, stored with it; false when it ended meanwhile (the user's

@@ -1282,3 +1282,43 @@ fn a_session_waits_for_its_agent_on_another_machine_while_it_goes_on_and_no_long
         pc.agent(&session)["state"] == "idle" && !row(&mcp, &session).contains("waiting for")
     });
 }
+
+#[test]
+fn an_agent_on_a_machine_that_left_is_not_waited_for() {
+    let (_hub, pc, server) = clocked();
+    script(
+        &pc,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child", "machine": "server",
+                "title": "Its tests", "brief": "Run the export tests."}}},
+            {"say": "My agent runs the tests."}]}]),
+    );
+    script(
+        &server,
+        json!([{"when": "Run the export tests.", "times": 1, "do": [{"hold": "release"}]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (_, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Finish the export");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "project": "app", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&server, "Run the export tests.");
+    eventually("the session waits for its agent there", || {
+        row(&mcp, &session).contains("waiting for its agents: Its tests")
+    });
+
+    let removed = pc.user.run(&["remote", "remove", "server"]);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+
+    eventually("nothing waited for there", || {
+        !row(&mcp, &session).contains("waiting for")
+    });
+}

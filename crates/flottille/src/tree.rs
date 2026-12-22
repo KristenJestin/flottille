@@ -3658,6 +3658,8 @@ pub(crate) struct Known {
     requests: HashMap<String, Vec<Request>>,
     usage: HashMap<String, flottille_core::protocol::Event>,
     facts: HashMap<String, Value>,
+    /// The vault asks open, once one of them needs them.
+    asks: crate::going_on::Asks,
 }
 
 impl Known {
@@ -3818,10 +3820,10 @@ pub(crate) fn summary_known(
         // (`going_on`), which that agent's machine counts on; `null` when it does not.
         "goes_on_until": (agent.state == AgentState::Idle
             && crate::launches::launched_from_of(known.launches.get(&agent.id)) != Value::Null)
-            .then(|| crate::going_on::until(daemon, agent)),
+            .then(|| crate::going_on::until(daemon, agent, &known.asks)),
         // At rest, what a session a bot leads waits for, in words; `null` when it is idle.
         "waits_for": (agent.state == AgentState::Idle && bot.is_some())
-            .then(|| crate::bot_sessions::waits_for(daemon, agent)),
+            .then(|| crate::bot_sessions::waits_for(daemon, agent, &known.asks)),
         "gate_mode": known.mode(daemon, agent),
         "resumable": agent.state.is_final() && resume_refusal(daemon, agent).is_none(),
         "stopping": agent.state.is_final() && agents::stopping(daemon, &agent.id),

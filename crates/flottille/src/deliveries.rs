@@ -262,8 +262,10 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
         quiet_turns: taken
             .iter()
             .any(|(k, id)| {
-                // What a compaction asks and gives again is no new work, nor that nothing happened.
+                // What a compaction asks and gives again is no new work, nor that nothing happened,
+                // nor a notice read with the reminder itself.
                 k != "reminder"
+                    && !RING_NOBODY.contains(&k.as_str())
                     && k != "children-status"
                     && k != crate::compaction::HANDOFF_KIND
                     && !flottille_core::prompt::is_replay(id)
@@ -319,6 +321,29 @@ pub fn deliver_message(
     let id = store(daemon, agent, kind, id, message, urgency, images)?;
     ring(daemon, agent);
     Some(id)
+}
+
+/// The kinds queued without a ring ([`queue`]): read with what wakes the agent next, they wake
+/// nobody themselves.
+const RING_NOBODY: [&str; 7] = [
+    crate::memory::digest::KIND,
+    "mode",
+    "tools",
+    "browser",
+    crate::subscriptions::REQUEST_ANSWERED,
+    crate::bots::NOTEBOOK_KIND,
+    crate::extensions::automatic::EXTENSION.name,
+];
+
+/// Whether a delivery that wakes the agent is queued for it: it will take a turn.
+pub fn wakes_soon(daemon: &Daemon, agent: &str) -> bool {
+    daemon
+        .read(|store| store.deliveries(agent, "queued"))
+        .is_ok_and(|queued| {
+            queued
+                .iter()
+                .any(|delivery| !RING_NOBODY.contains(&delivery.kind.as_str()))
+        })
 }
 
 /// Stores a delivery between turns without ringing: the agent reads it with what wakes it next.

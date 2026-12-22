@@ -5,6 +5,7 @@
 //! cannot be read: it was told so, `subscriptions::source_read`).
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use flottille_core::agent::{Agent, AgentState};
 use flottille_core::approval;
@@ -12,6 +13,9 @@ use flottille_core::store::now_ms;
 use flottille_core::subscription::NO_DEADLINE;
 
 use crate::daemon::Daemon;
+
+/// The vault asks open, read once for all the agents looked at together, when one needs them.
+pub(crate) type Asks = OnceLock<Vec<crate::vault::OpenAsk>>;
 
 /// Something an agent waits for: what, in a few words, and until when it counts
 /// ([`NO_DEADLINE`] for what ends by itself).
@@ -23,7 +27,7 @@ pub struct Wait {
 /// What `agent` asked and nobody answered yet: its requests held, its vault asks, its question.
 /// The answer is delivered to it, whoever gives it. Not what it asked of its launcher unless
 /// `of_launcher`: seen from the launcher, that is the launcher's to do, and waits for nothing.
-pub fn asked(daemon: &Daemon, agent: &Agent, of_launcher: bool) -> Vec<String> {
+pub fn asked(daemon: &Daemon, agent: &Agent, of_launcher: bool, asks: &Asks) -> Vec<String> {
     let mut waits: Vec<String> = daemon
         .read(|store| store.pending_requests_of(&agent.id))
         .unwrap_or_default()
@@ -32,9 +36,7 @@ pub fn asked(daemon: &Daemon, agent: &Agent, of_launcher: bool) -> Vec<String> {
         .map(|request| format!("approval #{}", request.number))
         .collect();
     waits.extend(
-        daemon
-            .read(crate::vault::open_asks)
-            .unwrap_or_default()
+        asks.get_or_init(|| daemon.read(crate::vault::open_asks).unwrap_or_default())
             .iter()
             .filter(|ask| ask.agent == agent.id)
             .map(|ask| format!("the vault entry {}", ask.name)),
@@ -55,11 +57,11 @@ pub fn asked(daemon: &Daemon, agent: &Agent, of_launcher: bool) -> Vec<String> {
 /// What `agent` left going, whose end wakes it: what it follows (a pull request, a ticket, a run,
 /// its own wake), here or on another machine that watches it for it, its commands that end, and its
 /// agents that go on, here or on another machine.
-pub fn left_going(daemon: &Daemon, agent: &Agent) -> Vec<Wait> {
-    left(daemon, agent, &mut HashSet::from([agent.id.clone()]))
+pub fn left_going(daemon: &Daemon, agent: &Agent, asks: &Asks) -> Vec<Wait> {
+    left(daemon, agent, asks, &mut HashSet::from([agent.id.clone()]))
 }
 
-fn left(daemon: &Daemon, agent: &Agent, met: &mut HashSet<String>) -> Vec<Wait> {
+fn left(daemon: &Daemon, agent: &Agent, asks: &Asks, met: &mut HashSet<String>) -> Vec<Wait> {
     let lasting = |what: String| Wait {
         what,
         until: NO_DEADLINE,
@@ -75,6 +77,8 @@ fn left(daemon: &Daemon, agent: &Agent, met: &mut HashSet<String>) -> Vec<Wait> 
             .read(|store| store.task_watches(&agent.id, crate::bot_tasks::OF_A_SESSION))
             .unwrap_or_default()
             .into_iter()
+            // A machine that left watches nothing for it any more.
+            .filter(|watch| crate::across::runs_still(daemon, &watch.machine))
             .map(|watch| lasting(watch.named)),
     );
     let now = now_ms();
@@ -92,7 +96,7 @@ fn left(daemon: &Daemon, agent: &Agent, met: &mut HashSet<String>) -> Vec<Wait> 
         .into_iter()
         .chain(crate::subscriptions::led_here(daemon, &agent.id))
         .filter_map(|below| {
-            let until = until_met(daemon, &below, met)?;
+            let until = until_met(daemon, &below, asks, met)?;
             Some((below.title.unwrap_or(below.id), until))
         })
         .collect();
@@ -108,27 +112,27 @@ fn left(daemon: &Daemon, agent: &Agent, met: &mut HashSet<String>) -> Vec<Wait> 
 }
 
 /// Until when `agent` goes on, seen from the agent that launched it: `None` when it does not.
-pub fn until(daemon: &Daemon, agent: &Agent) -> Option<u64> {
-    until_met(daemon, agent, &mut HashSet::new())
+pub fn until(daemon: &Daemon, agent: &Agent, asks: &Asks) -> Option<u64> {
+    until_met(daemon, agent, asks, &mut HashSet::new())
 }
 
 /// [`until`], each agent of `met` looked at once: two that wait on each other wait for nothing.
-fn until_met(daemon: &Daemon, agent: &Agent, met: &mut HashSet<String>) -> Option<u64> {
+fn until_met(
+    daemon: &Daemon,
+    agent: &Agent,
+    asks: &Asks,
+    met: &mut HashSet<String>,
+) -> Option<u64> {
     if agent.state.is_final() || !met.insert(agent.id.clone()) {
         return None;
     }
-    let taken_soon = || {
-        daemon
-            .read(|store| store.deliveries(&agent.id, "queued"))
-            .is_ok_and(|queued| !queued.is_empty())
-    };
     if matches!(agent.state, AgentState::Working | AgentState::Starting)
-        || taken_soon()
-        || !asked(daemon, agent, false).is_empty()
+        || crate::deliveries::wakes_soon(daemon, &agent.id)
+        || !asked(daemon, agent, false, asks).is_empty()
     {
         return Some(NO_DEADLINE);
     }
-    left(daemon, agent, met)
+    left(daemon, agent, asks, met)
         .into_iter()
         .map(|wait| wait.until)
         .max()

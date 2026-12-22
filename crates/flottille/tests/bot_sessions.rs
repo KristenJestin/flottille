@@ -798,6 +798,51 @@ fn a_line_whose_end_is_not_known_counts_for_a_time_only() {
 }
 
 #[test]
+fn a_task_that_never_ends_is_waited_for_six_hours() {
+    let user = user();
+    with_tasks(&user);
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, there) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    there.call("run", json!({"task": "build", "timeout": 1}));
+    eleven_minutes(&user);
+    assert!(wakes(&user, &bot).is_empty());
+
+    user.call("test.advance", json!({"ms": 6 * 60 * 60 * 1000}))
+        .unwrap();
+    settle();
+    eleven_minutes(&user);
+
+    eventually("the bot woken", || !wakes(&user, &bot).is_empty());
+    let woken = wakes(&user, &bot).remove(0);
+    assert!(
+        woken.contains("(its command `build` still running)"),
+        "{woken}"
+    );
+}
+
+#[test]
+fn a_notice_queued_that_wakes_nobody_is_no_wait() {
+    let user = user();
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    user.call("agent.mode", json!({"agent": session, "mode": "ask"}))
+        .unwrap();
+    let queued = store(&user).deliveries(&session, "queued").unwrap();
+    assert!(
+        queued.iter().any(|notice| notice.kind == "mode"),
+        "{queued:?}"
+    );
+
+    eleven_minutes(&user);
+
+    eventually("the bot woken", || !wakes(&user, &bot).is_empty());
+    assert_eq!(delivered(&user, &session, "reminder").len(), 1);
+}
+
+#[test]
 fn a_session_whose_agent_sits_idle_is_told_idle() {
     let user = user();
     user.fake_script(json!({"turns": [
@@ -911,9 +956,7 @@ fn unreadable(user: &User, on: bool) {
         false => drop(script.as_object_mut().unwrap().remove("fail")),
     }
     user.gh_script(script);
-    for _ in 0..3 {
-        let _ = user.call("items.refresh", json!({"project": "app"}));
-    }
+    let _ = user.call("items.refresh", json!({"project": "app"}));
 }
 
 #[test]
@@ -922,9 +965,17 @@ fn a_followed_pull_request_that_can_no_longer_be_read_is_told_once_and_is_no_wai
         following(json!({"action": "subscribe", "number": 12, "events": ["checks"]}));
     assert!(row(&mcp, &session).contains("waiting for #12: checks"));
 
+    let told = || delivered(&user, &session, "subscription");
+    unreadable(&user, true);
+    user.call("test.advance", json!({"ms": 29 * 60 * 1000}))
+        .unwrap();
+    unreadable(&user, true);
+    settle();
+    assert!(told().is_empty(), "a blip is no news: {:?}", told());
+    user.call("test.advance", json!({"ms": 60 * 1000})).unwrap();
+    unreadable(&user, true);
     unreadable(&user, true);
 
-    let told = || delivered(&user, &session, "subscription");
     eventually("the session told", || !told().is_empty());
     assert_eq!(told().len(), 1, "{:?}", told());
     assert!(told()[0].contains("It cannot be read now"), "{:?}", told());
