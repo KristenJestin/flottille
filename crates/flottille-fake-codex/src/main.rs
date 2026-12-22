@@ -24,9 +24,10 @@
 //! ```
 //!
 //! `catalogue`, when given, is what `codex debug models` prints, as the server's (`"broken"`: it
-//! fails, `--bundled` too); without it, `--bundled` and it print the same, made of the models
+//! fails, `--bundled` too), after `catalogue_ms` milliseconds; without it, `--bundled` and it print the same, made of the models
 //! (`catalogue`). `unknown` lists the settings this Codex does not know: on its command line one
-//! stops it, in its `config.toml` it is ignored and named in a `configWarning`.
+//! stops it, in its `config.toml` it is ignored and named in a `configWarning`, the
+//! first three by name.
 //!
 //! `account`, when given, replaces the account `account/read` answers (`null`: not signed in);
 //! `models` the models `model/list` answers (`MODELS`). A prompt plays the first turn whose
@@ -117,6 +118,12 @@ fn debug_models(script: &Value, args: &[String], record: &Record) -> Option<i32>
     record.write(json!({"debug": {"argv": args,
         "codex_home": std::env::var("CODEX_HOME").unwrap_or_default()}}));
     let served = script.get("catalogue");
+    // The server's is slow to come; the one it ships is not.
+    if let Some(ms) = script["catalogue_ms"].as_u64()
+        && !args.contains(&"--bundled".to_owned())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     if served.is_some_and(|served| served == "broken") {
         eprintln!("Error: failed to load the model catalog");
         return Some(1);
@@ -145,14 +152,20 @@ fn ignored(script: &Value, configuration: &toml::Table) -> Option<Value> {
         }
         at.is_some()
     };
-    let lines: Vec<String> = unknown(script)
+    let mut lines: Vec<String> = unknown(script)
         .filter(|key| known_there(key))
         .map(|key| format!("\n  user (config.toml): `{key}` is ignored."))
         .collect();
-    (!lines.is_empty()).then(|| {
+    let count = lines.len();
+    // It names three.
+    if count > 3 {
+        lines.truncate(3);
+        lines.push(format!("\n  ... and {} more ignored settings.", count - 3));
+    }
+    (count > 0).then(|| {
         json!({"details": null, "summary": format!("Codex is ignoring {} unrecognized \
             configuration settings. Check for typos or deprecated settings.{}",
-            lines.len(), lines.concat())})
+            count, lines.concat())})
     })
 }
 

@@ -1115,3 +1115,106 @@ fn a_codex_whose_catalogue_was_never_read_opens_no_session() {
     assert!(why.contains("cannot read Codex's model catalogue"), "{why}");
     assert!(starts(&user).is_empty());
 }
+
+/// The answer to a session opened by a bridge of its own.
+fn opened(user: &User) -> Result<Value, Value> {
+    let mut bridge = Bridge::start(user);
+    bridge
+        .request(
+            "session/new",
+            new_session(user, &["mcp__flottille__report"]),
+        )
+        .0
+}
+
+#[test]
+fn a_catalogue_read_signed_out_is_read_again_once_a_login_appears_or_changes() {
+    let user = User::with_fake_codex();
+    let login = user.path("data/flottille/agents/codex/codex/auth.json");
+    open_and_close(&user);
+    assert!(catalogue(&user).contains(&"gpt-fake".to_owned()));
+
+    // Signed in: the server's catalogue is there to be read. The login is never opened, only
+    // looked at: this one cannot be.
+    user.codex_script(json!({"catalogue": served("gpt-first-account")}));
+    std::fs::write(&login, "invented").unwrap();
+    std::fs::set_permissions(&login, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-first-account"]);
+    open_and_close(&user);
+    assert_eq!(catalogue_reads(&user), 2, "the login is the same");
+
+    // Another account.
+    user.codex_script(json!({"catalogue": served("gpt-second-account")}));
+    std::fs::remove_file(&login).unwrap();
+    std::fs::write(&login, "invented too").unwrap();
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-second-account"]);
+}
+
+#[test]
+fn a_session_is_refused_when_codex_ignores_its_catalogue_or_does_not_name_what_it_ignores() {
+    for (unknown, said) in [
+        (json!(["model_catalog_json"]), "model_catalog_json"),
+        (
+            json!([
+                "features.goals",
+                "features.apps",
+                "features.hooks",
+                "features.memories",
+                "model_catalog_json"
+            ]),
+            "and 2 more it does not name",
+        ),
+    ] {
+        let user = User::with_fake_codex();
+        user.codex_script(json!({"unknown": unknown}));
+
+        let why = opened(&user).unwrap_err()["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        assert!(why.contains(said), "{why}");
+        assert!(why.contains("its sessions are refused"), "{why}");
+        assert!(sent(&user, "thread/start").is_empty());
+    }
+}
+
+#[test]
+fn two_sessions_opened_at_once_read_the_catalogue_once() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"catalogue": served("gpt-served"), "catalogue_ms": 500}));
+
+    std::thread::scope(|scope| {
+        let both = [(); 2].map(|()| scope.spawn(|| opened(&user)));
+        for session in both {
+            session.join().unwrap().unwrap();
+        }
+    });
+
+    assert_eq!(starts(&user).len(), 2);
+    assert_eq!(catalogue_reads(&user), 1);
+}
+
+#[test]
+fn a_bridge_stopped_while_it_reads_the_catalogue_ends_at_once() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"catalogue_ms": 8000}));
+    let mut bridge = Bridge::start(&user);
+    bridge.send(json!({"jsonrpc": "2.0", "id": 99, "method": "session/new",
+        "params": new_session(&user, &["mcp__flottille__report"])}));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while catalogue_reads(&user) == 0 {
+        assert!(std::time::Instant::now() < deadline, "no catalogue read");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let stopped = std::time::Instant::now();
+    // SAFETY: a signal to the test's own child, not waited for yet.
+    unsafe { libc::kill(bridge.child.id() as i32, libc::SIGTERM) };
+
+    assert_eq!(bridge.child.wait().unwrap().code(), Some(0));
+    assert!(stopped.elapsed() < Duration::from_secs(3));
+    assert!(starts(&user).is_empty());
+}

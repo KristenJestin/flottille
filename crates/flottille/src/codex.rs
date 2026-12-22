@@ -296,27 +296,81 @@ pub fn replace(file: &Path, text: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
 
-/// The switches a `configWarning` of Codex says it ignores. Codex names the table of one whose
-/// table it does not know.
-pub fn ignored(warning: &Value) -> Vec<String> {
-    let text = ["summary", "details"].map(|part| warning[part].as_str().unwrap_or_default());
-    let text = text.join("\n");
-    if !text.contains("ignor") {
-        return Vec::new();
+/// The switches of its bare mode that Codex says it ignores.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ignored {
+    pub switches: Vec<String>,
+    /// Those it only counts: it names three.
+    pub unnamed: u64,
+}
+
+impl Ignored {
+    /// What a `configWarning` says. Codex names the table of a switch whose table it does not know.
+    pub fn of(warning: &Value) -> Ignored {
+        let text = ["summary", "details"].map(|part| warning[part].as_str().unwrap_or_default());
+        let text = text.join("\n");
+        if !text.contains("ignor") {
+            return Ignored::default();
+        }
+        let ours = |name: &str| {
+            SWITCHES.iter().chain([&CATALOGUE]).any(|switch| {
+                let key = switch.split('=').next().unwrap_or_default();
+                key.strip_prefix(name)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+        };
+        let count = |before: &str| -> Option<u64> {
+            let (_, after) = text.split_once(before)?;
+            after.split_whitespace().next()?.parse().ok()
+        };
+        let named = text.matches("` is ignored").count() as u64;
+        // "Codex is ignoring 5 unrecognized …", three of them named, "... and 2 more …".
+        let unnamed = count("ignoring ").map_or(0, |all| all.saturating_sub(named));
+        Ignored {
+            switches: text
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .filter(|name| !name.is_empty() && ours(name))
+                .map(str::to_owned)
+                .collect(),
+            unnamed: unnamed.max(count("... and ").unwrap_or(0)),
+        }
     }
-    let ours = |name: &str| {
-        SWITCHES.iter().chain([&CATALOGUE]).any(|switch| {
-            let key = switch.split('=').next().unwrap_or_default();
-            key.strip_prefix(name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        })
-    };
-    text.split('`')
-        .skip(1)
-        .step_by(2)
-        .filter(|name| !name.is_empty() && ours(name))
-        .map(str::to_owned)
-        .collect()
+
+    pub fn is_empty(&self) -> bool {
+        self.switches.is_empty() && self.unnamed == 0
+    }
+
+    pub fn add(&mut self, more: Ignored) {
+        self.switches.extend(more.switches);
+        self.unnamed += more.unnamed;
+    }
+
+    fn words(&self) -> String {
+        let mut names = self.switches.join(", ");
+        if self.unnamed > 0 {
+            let and = if names.is_empty() { "" } else { ", and " };
+            names.push_str(&format!("{and}{} more it does not name", self.unnamed));
+        }
+        format!("Codex ignores these switches of its bare mode, which it does not know: {names}")
+    }
+
+    /// Why no session opens: without its catalogue Codex offers tools of its own, and what it does
+    /// not name may be the catalogue.
+    pub fn refusal(&self) -> Option<String> {
+        let why = if self.switches.iter().any(|switch| switch == CATALOGUE) {
+            format!("without `{CATALOGUE}` it offers the model tools of its own")
+        } else if self.unnamed > 0 {
+            "what it does not name may be what keeps its own tools from the model".to_owned()
+        } else {
+            return None;
+        };
+        Some(format!(
+            "{}; {why}, so its sessions are refused",
+            self.words()
+        ))
+    }
 }
 
 fn ignored_file(paths: &Paths) -> PathBuf {
@@ -324,32 +378,26 @@ fn ignored_file(paths: &Paths) -> PathBuf {
 }
 
 /// Keeps the switches `program` said it ignores, for `flottille doctor`, and says them in the log.
-pub fn keep_ignored(paths: &Paths, program: &Path, ignored: &[String]) {
+pub fn keep_ignored(paths: &Paths, program: &Path, ignored: &Ignored) {
     let file = ignored_file(paths);
     if ignored.is_empty() {
         let _ = std::fs::remove_file(file);
         return;
     }
-    eprintln!("flottille: {}", ignored_words(ignored));
-    let kept = json!({"program": crate::codex_catalogue::identity(program), "switches": ignored});
+    let said = ignored.refusal().unwrap_or_else(|| ignored.words());
+    eprintln!("flottille: {said}");
+    let kept = json!({"program": crate::codex_catalogue::identity(program), "said": said});
     if let Err(error) = replace(&file, &kept.to_string()) {
         eprintln!("flottille: {error}");
     }
-}
-
-fn ignored_words(switches: &[String]) -> String {
-    format!(
-        "Codex ignores these switches of its bare mode, which it does not know: {}",
-        switches.join(", ")
-    )
 }
 
 /// The warning of the switches `program` ignored at its last start.
 pub fn ignored_warning(paths: &Paths, program: &Path) -> Option<String> {
     let kept: Value =
         serde_json::from_str(&std::fs::read_to_string(ignored_file(paths)).ok()?).ok()?;
-    let switches: Vec<String> = serde_json::from_value(kept["switches"].clone()).ok()?;
-    (kept["program"] == crate::codex_catalogue::identity(program)).then(|| ignored_words(&switches))
+    (kept["program"] == crate::codex_catalogue::identity(program))
+        .then(|| kept["said"].as_str().map(str::to_owned))?
 }
 
 /// Takes what `withheld` names out of a command's environment.
@@ -542,19 +590,32 @@ mod tests {
 
     #[test]
     fn the_switches_codex_ignores_are_read_from_its_warning() {
-        // As Codex 0.179.0 says it; the last two are none of Flottille's.
-        let warning = json!({"details": null, "summary": "Codex is ignoring 4 unrecognized \
-            configuration settings. Check for typos or deprecated settings.\n  \
-            user (/d/config.toml): `features.goals` is ignored.\n  \
-            user (/d/config.toml): `tools.experimental_request_user_input` is ignored.\n  \
-            user (/d/config.toml): `feat` is ignored.\n  \
-            user (/d/config.toml): `invented` is ignored."});
-        assert_eq!(
-            ignored(&warning),
-            ["features.goals", "tools.experimental_request_user_input"]
-        );
+        // As Codex 0.179.0 says it: three are named, the others counted.
+        let warning = |all: u64, names: &[&str], more: &str| {
+            let lines: String = names
+                .iter()
+                .map(|name| format!("\n  user (/d/config.toml): `{name}` is ignored."))
+                .collect();
+            json!({"details": null, "summary": format!("Codex is ignoring {all} unrecognized \
+                configuration settings. Check for typos or deprecated settings.{lines}{more}")})
+        };
+        let table = "tools.experimental_request_user_input";
+        let three = Ignored::of(&warning(3, &["features.goals", table, "feat"], ""));
+        assert_eq!(three.switches, ["features.goals", table]);
+        assert_eq!(three.unnamed, 0);
+        assert_eq!(three.refusal(), None);
+
+        let names = ["features.goals", "features.apps", "features.hooks"];
+        let five = Ignored::of(&warning(5, &names, "\n  ... and 2 more ignored settings."));
+        assert_eq!((five.switches.len(), five.unnamed), (3, 2));
+        let why = five.refusal().unwrap();
+        assert!(why.contains("and 2 more it does not name"), "{why}");
+
+        let catalogue = Ignored::of(&warning(1, &["model_catalog_json"], ""));
+        assert!(catalogue.refusal().unwrap().contains("model_catalog_json"));
+
         let other = json!({"summary": "`features.goals` is deprecated.", "details": null});
-        assert!(ignored(&other).is_empty());
+        assert!(Ignored::of(&other).is_empty());
     }
 
     #[test]

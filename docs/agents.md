@@ -692,7 +692,10 @@ user allows it (`allow_unqualified_version`), and why the bridge watches every t
 Codex wrote there since. Nothing goes on the command line: a `-c` key that Codex does not know
 stops 0.179.0 at its start, where the same key in `config.toml` is ignored and named in a
 `configWarning`. A switch Codex says it ignores is said in the log, and by `flottille doctor` and
-the provider's row in Settings, until a start ignores none or the program changes. A project's
+the provider's row in Settings, until a start ignores none or the program changes. Codex names
+three and counts the others ("... and 2 more ignored settings"): the count is said too. **The
+session is refused** when what it ignores is `model_catalog_json`, or is in what it does not name,
+since bare mode is not left to a warning. A project's
 `.codex/config.toml` comes after this file, but Codex loads it only in a project it was told to
 trust, and it is never told so (below):
 
@@ -725,13 +728,18 @@ Codex reads a copy of its own catalogue (`codex debug models`) in which every mo
 | `supports_search_tool` | `false` | The search for tools. |
 
 Given a catalogue, Codex fetches none, so Flottille reads the copy again, before a start of Codex:
-when the `codex` program is another file, and when the copy is 6 hours old. It asks in a
+when the `codex` program or the login is another file (their metadata, the login never opened),
+when a sign-in variable comes or goes, and when the copy is 6 hours old. It asks in a
 `CODEX_HOME` of its own (`<data>/agents/codex/catalogue`, the same switches, its `auth.json` a link
 to the agents' one), since the agents' would answer with the edited copy. **A reading that fails
 keeps the last copy**, and is tried again after 10 minutes. `codex debug models` does not say that
 it failed to reach the server: it gives the catalogue it ships (`--bundled`) and succeeds. So a
 catalogue equal to that one never replaces a copy the server gave, unless the program changed. With
 no copy at all and none to read, the session is refused: Codex would offer its own tools.
+One process reads at a time, under a file lock (`models.lock`): the sessions opened meanwhile wait
+and use what it read. A reading takes about a tenth of a second, 5 s when the server does not
+answer (Codex's own limit), and 30 s at most (each of its two commands is ended after 15 s). The
+bridge reads off its loop: a session stopped meanwhile ends at once.
 
 **The environment** (`codex::environment`, table-tested), set on `codex` by the bridge:
 
