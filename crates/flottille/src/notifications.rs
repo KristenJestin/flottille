@@ -115,12 +115,13 @@ fn status(daemon: &Daemon) -> Value {
 }
 
 fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
-    let (mut rows, (needs_you, new)) = daemon.read(|store| {
+    let (rows, (needs_you, new)) = daemon.read(|store| {
         Ok((
             store.notifications(asked.after, asked.limit.unwrap_or(LAST), asked.unread)?,
             store.unread_notifications()?,
         ))
     })?;
+    let mut rows: Vec<Value> = rows.iter().map(|row| json!(row)).collect();
     // As many as fit in one answer (`fits`): the first after `after`, else the newest.
     let keep = match asked.after {
         Some(_) => crate::fits::Keep::First,

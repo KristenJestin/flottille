@@ -380,6 +380,8 @@ pub struct Daemon {
     /// Those of `preparing` held by a removal: nothing starts in them until they are gone, and a
     /// refusal says they are being removed.
     pub removing_workspaces: Lock<HashSet<i64>>,
+    /// The removals that waited when the daemon started have their cards in its own words.
+    pub removals_reworded: tokio::sync::OnceCell<()>,
     /// Held while a removal decides which branches to delete and deletes them, one removal at a
     /// time: two removals each counting its branch as kept in the other's would delete both.
     pub landing: tokio::sync::Mutex<()>,
@@ -618,6 +620,7 @@ impl Daemon {
             projects: Lock::named("projects", projects),
             preparing: Lock::named("preparing", HashSet::new()),
             removing_workspaces: Lock::named("removing_workspaces", HashSet::new()),
+            removals_reworded: tokio::sync::OnceCell::new(),
             landing: tokio::sync::Mutex::new(()),
             making_projects: tokio::sync::Mutex::new(()),
             notifying: std::sync::Mutex::new(()),
@@ -1023,6 +1026,10 @@ async fn serve(
     tree::brief_at_start(&daemon);
     crate::subscriptions::resume_at_start(&daemon);
     approvals::settle_at_start(&daemon);
+    {
+        let daemon = daemon.clone();
+        tokio::spawn(async move { approvals::removals_reworded(&daemon).await });
+    }
     projects::migrate_files(&daemon);
     // The drafts whose session or project went while no daemon ran, and their pictures.
     let sweeping = daemon.clone();

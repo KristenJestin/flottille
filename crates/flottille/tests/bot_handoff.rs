@@ -29,6 +29,10 @@ fn user_with(user: User, handoff: Value) -> User {
         ]},
         {"when": "Take the login up again.", "do": [{"say": "Going on."}]},
         {"when": "Work long.", "do": [{"hang": true}]},
+        {"when": "Report and stay.", "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "The form is fixed."}}},
+            {"hang": true}
+        ]},
         {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}}]}
     ]}));
     fixture(&user);
@@ -281,6 +285,52 @@ fn a_stopped_led_session_writes_a_handoff_kept_on_its_task() {
         ended["agent"]["state_reason"], "ended by the bot Ada, its handoff kept on its task",
         "{ended}"
     );
+}
+
+#[test]
+fn a_report_of_the_turn_its_bot_stops_the_session_in_reaches_the_bot() {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "title": "Login", "brief": "Report and stay.", "project": "app",
+            "workspace": "login", "task": id}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+    let session = user.call("agent.list", json!({})).unwrap()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["title"] == "Login")
+        .map(|agent| agent["id"].as_str().unwrap().to_owned())
+        .unwrap();
+    eventually("its report", || {
+        !store(&user)
+            .last_agent_events(&session, "agent.reported", 1)
+            .unwrap()
+            .is_empty()
+    });
+
+    stopped(&user, &mcp, &session);
+
+    let told = || -> Vec<String> {
+        store(&user)
+            .last_deliveries(&bot, 64)
+            .unwrap()
+            .into_iter()
+            .filter(|delivery| delivery.kind == "session-turn-ended")
+            .map(|delivery| delivery.body)
+            .collect()
+    };
+    eventually("the bot told of the end", || !told().is_empty());
+    let told = told();
+    assert!(
+        told.iter()
+            .any(|told| told.contains("Its report:\n\nThe form is fixed.")),
+        "{told:?}"
+    );
+    assert_eq!(task(&user, &bot, id)["handoff"]["text"], HANDOFF);
 }
 
 #[test]

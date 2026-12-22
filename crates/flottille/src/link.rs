@@ -3432,8 +3432,8 @@ impl Drop for Serving {
 
 /// A line of the answer to `method` as it crosses the link: one that does not fit a frame (a
 /// single event or agent past what a page holds, `fits`) is its request's error, which says so,
-/// so that the read fails alone; an event of a watch that does not fit is left out, said in the
-/// log.
+/// so that the read fails alone; an event of a watch that does not fit is sent cut, with how much
+/// is left out (#2217).
 fn fitting(line: String, method: &str) -> Option<String> {
     if line.len() < flottille_link::FRAME_LIMIT {
         return Some(line);
@@ -3452,9 +3452,20 @@ fn fitting(line: String, method: &str) -> Option<String> {
             );
             String::from_utf8(message_bytes(&refused)).ok()
         }
-        _ => {
+        Ok(mut message) => {
+            let event = message.event.as_mut()?;
+            if !crate::fits::cut(event, crate::fits::PAGE_BYTES) {
+                eprintln!(
+                    "flottille daemon: an event of {size} bytes of {method} does not fit a link: \
+                     left out"
+                );
+                return None;
+            }
+            String::from_utf8(message_bytes(&message)).ok()
+        }
+        Err(_) => {
             eprintln!(
-                "flottille daemon: an event of {size} bytes of {method} does not fit a link: left out"
+                "flottille daemon: a line of {size} bytes of {method} does not fit a link: left out"
             );
             None
         }

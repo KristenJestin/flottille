@@ -3191,8 +3191,8 @@ impl Store {
 
     /// The latest sign of activity of these agents, from what is recorded: their events (but
     /// those the daemon says on its own, `agent.tools_outdated`, `agent.tools_reload`,
-    /// `agent.released`, `agent.requests_said` and `agent.questions_said`, and the user's pin,
-    /// `agent.pinned`), their
+    /// `agent.released`, `agent.requests_said`, `agent.questions_said` and `agent.reports_said`,
+    /// and the user's pin, `agent.pinned`), their
     /// deliveries made and sent, their runs started and ended, their requests asked and decided,
     /// and the agents' own `created_at`, `active_at` and `exchanged_at`. `None` for no agent.
     /// Of each agent's events, the last one written is read: a conversation of any length is
@@ -3207,7 +3207,7 @@ impl Store {
                  WHERE a.agent = tree.id \
                  AND a.name NOT IN ('agent.tools_outdated', 'agent.tools_reload', \
                    'agent.released', 'agent.requests_said', 'agent.questions_said', \
-                   'agent.pinned') \
+                   'agent.reports_said', 'agent.pinned') \
                  ORDER BY a.seq DESC LIMIT 1) FROM tree \
                UNION ALL SELECT max(created_at, coalesce(sent_at, 0)) FROM deliveries \
                  WHERE agent IN tree \
@@ -3912,6 +3912,31 @@ impl Store {
             .request(number)?
             .ok_or_else(|| Error::Refused(format!("there is no request #{number}")))?;
         Ok(Some((request, event)))
+    }
+
+    /// What a pending request says is said again, in other words: its `approval.reworded` event;
+    /// `None` when it waits no more.
+    pub fn reword_request(&mut self, number: u64, says: &[String]) -> Result<Option<Event>> {
+        let transaction = self.connection.transaction()?;
+        let agent: Option<String> = transaction
+            .query_row(
+                "UPDATE approval_requests SET says = ?2 WHERE number = ?1 AND state = 'pending' \
+                 RETURNING agent",
+                params![number, serde_json::to_string(says)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(agent) = agent else {
+            return Ok(None);
+        };
+        let event = append_agent_event(
+            &transaction,
+            &agent,
+            "approval.reworded",
+            json!({"number": number, "agent": agent}),
+        )?;
+        transaction.commit()?;
+        Ok(Some(event))
     }
 
     /// The pending requests the agent made or holds are cancelled: it ended, and nobody is left
@@ -7318,13 +7343,18 @@ impl Store {
         Ok(found)
     }
 
-    /// Forgets the notifications older than 30 days and those read older than a day, then all but
+    /// Forgets the notifications older than 30 days and those read older than a day, but one that
+    /// still waits for the user's answer (#2217), then all but
     /// the newest 1,000: how many went.
     pub fn prune_notifications(&self, now: u64) -> Result<usize> {
         let oldest = now.saturating_sub(notification::KEPT_DAYS * 24 * 3_600_000);
         let read = now.saturating_sub(notification::READ_KEPT_MS);
         let old = self.connection.execute(
-            "DELETE FROM notifications WHERE at < ?1 OR (read_at IS NOT NULL AND at < ?2)",
+            &format!(
+                "DELETE FROM notifications WHERE at < ?1 \
+                 OR (read_at IS NOT NULL AND at < ?2 AND NOT ({}))",
+                still_waits()
+            ),
             [oldest, read],
         )?;
         let many = self.connection.execute(
@@ -7510,9 +7540,12 @@ impl Store {
         let oldest = now.saturating_sub(notification::KEPT_DAYS * 24 * 3_600_000);
         let read = now.saturating_sub(notification::READ_KEPT_MS);
         Ok(self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM notifications WHERE at < ?1 \
-             OR (read_at IS NOT NULL AND at < ?3)) \
-             OR (SELECT count(*) FROM notifications) > ?2",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM notifications WHERE at < ?1 \
+                 OR (read_at IS NOT NULL AND at < ?3 AND NOT ({}))) \
+                 OR (SELECT count(*) FROM notifications) > ?2",
+                still_waits()
+            ),
             params![oldest, notification::KEPT_ROWS as i64, read],
             |row| row.get(0),
         )?)
@@ -7932,6 +7965,15 @@ fn exception_row(agent: &str, row: &rusqlite::Row) -> rusqlite::Result<Exception
             blocks: row.get(8)?,
         },
     })
+}
+
+/// The condition of a notification that still waits for the user's answer.
+fn still_waits() -> String {
+    let kinds: Vec<String> = notification::NEEDS_YOU
+        .iter()
+        .map(|kind| format!("'{kind}'"))
+        .collect();
+    format!("resolved = 0 AND kind IN ({})", kinds.join(", "))
 }
 
 fn notification_row(row: &rusqlite::Row) -> rusqlite::Result<Notification> {
@@ -8508,6 +8550,23 @@ mod tests {
         );
         assert_eq!(store.unread_notifications().unwrap(), (0, 0));
         assert!(store.notifications(None, 10, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_still_waits_is_kept_though_read_a_day_ago() {
+        let store = Store::open_in_memory().unwrap();
+        let waits = noted(&store, "request:1", 10, "s1", "request");
+        noted(&store, "event:2", 11, "s1", "failure");
+        store
+            .read_notifications(notification::Which::All, 20)
+            .unwrap();
+        let later = notification::READ_KEPT_MS + 1_000;
+        store.prune_notifications(later).unwrap();
+        let kept = store.notifications(None, 10, false).unwrap();
+        assert_eq!(kept.iter().map(|n| n.id).collect::<Vec<_>>(), [waits]);
+        store.resolve_notification("request:1", 30).unwrap();
+        store.prune_notifications(later).unwrap();
+        assert!(store.notifications(None, 10, false).unwrap().is_empty());
     }
 
     #[test]

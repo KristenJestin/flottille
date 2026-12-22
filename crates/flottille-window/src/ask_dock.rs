@@ -9,7 +9,7 @@
 
 use flottille_core::question::Question;
 use gpui_design_system::motion::{Motion, PANEL};
-use gpui_design_system::{changing, fade, palette, presence_of, sliding, space};
+use gpui_design_system::{Button, changing, fade, palette, presence_of, sliding, space};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
@@ -358,6 +358,8 @@ pub struct Says {
     pub quote_at: Option<gpui_kit::Point<Pixels>>,
     /// Why what is shown is behind, when it is.
     pub behind: Option<SharedString>,
+    /// What of it could not be read.
+    pub unread: Option<SharedString>,
     /// What a review waits for.
     pub checks: Option<SharedString>,
     pub narrow: bool,
@@ -384,11 +386,7 @@ impl Talk {
         said: Option<SharedString>,
         ink: Hsla,
     ) -> impl IntoElement + use<> {
-        let beside = if self.says.narrow {
-            space::LG
-        } else {
-            space::XXL
-        };
+        let beside = self.beside();
         presence_of(format!("{id}-line"), said, move |said| {
             div()
                 .id(id)
@@ -408,6 +406,59 @@ impl Talk {
                 .test_support()
                 .into_any_element()
         })
+    }
+}
+
+impl Talk {
+    /// What could not be read is said once, the rest of the page there, and is asked again from
+    /// here (#2217).
+    fn unread(&self, ink: Hsla) -> impl IntoElement + use<> {
+        let page = self.page.clone();
+        let beside = self.beside();
+        presence_of(
+            "session-unread-line",
+            self.says.unread.clone(),
+            move |said| {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .max_w(WIDEST)
+                    .mx_auto()
+                    .px(beside)
+                    .pb(space::SM)
+                    .flex()
+                    .items_center()
+                    .gap(space::MD)
+                    .text_size(px(12.5))
+                    .text_color(ink)
+                    .child(
+                        div()
+                            .id("session-unread")
+                            .flex_1()
+                            .min_w_0()
+                            .reads(said.clone())
+                            .child(changing("session-unread-said", said, |said| {
+                                div().child(said).into_any_element()
+                            }))
+                            .test_support(),
+                    )
+                    .child(Button::quiet("session-unread-again", "Try again").on_click(
+                        move |_, _, cx| {
+                            page.update(cx, |page, _| page.read_parts_again()).ok();
+                        },
+                    ))
+                    .into_any_element()
+            },
+        )
+    }
+
+    /// The space on each side of a line, as the composer's.
+    fn beside(&self) -> Pixels {
+        if self.says.narrow {
+            space::LG
+        } else {
+            space::XXL
+        }
     }
 }
 
@@ -432,6 +483,7 @@ impl Render for Talk {
             // A follow that cannot start again says so once, and the line folds away when it
             // follows again (#2143).
             .child(self.line("session-behind", self.says.behind.clone(), p.fail))
+            .child(self.unread(p.fail))
             // A review says what it waits for under its steps, and the line folds away with it.
             .child(self.line("session-waiting-checks", self.says.checks.clone(), p.faint));
         // The conversation gives up its room to the dock first, down to what it keeps: past that

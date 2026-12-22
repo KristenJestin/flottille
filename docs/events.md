@@ -1373,6 +1373,16 @@ The agent that held the request passed it up, with one sentence of why.
 | `why` | Its sentence. |
 | `held_by` | Who holds it now: `user`, or the agent's parent. |
 
+#### `approval.reworded`
+
+A request that waits says what it does in other words: a workspace's removal whose card an older
+Flottille made (`docs/workspaces.md`, "What a removal says it would lose"). A client reads it again.
+
+| Field | Meaning |
+|---|---|
+| `number` | The request's number. |
+| `agent` | The agent that asked. |
+
 #### `approval.cancelled`
 
 The request was never answered: the agent that asked, or the one that held it, ended, or the
@@ -1438,6 +1448,17 @@ after, whatever ended the turns between. No sign of activity.
 |---|---|
 | `agent` | |
 | `upto` | The `seq` of the last `agent.asked` event the wake said: the questions past the wake's character budget, shown only as `[N more]`, count as said too, as requests do. |
+
+#### `agent.reports_said`
+
+The session's reports (`agent.reported`) were said to its leads in a wake, up to `upto`
+(`docs/tools.md`, "Following a session"): the next wake says only those that came after, so that a
+report of a turn that ended without a wake is said once. No sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `upto` | The `seq` of the last `agent.reported` event the wake said. |
 
 #### `agent.went_quiet`
 

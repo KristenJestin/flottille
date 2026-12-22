@@ -302,10 +302,30 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     daemon.read(|store| store.requests_reaching(approval::USER, &ids))?
                 }
             };
-            // The oldest that fit in one answer (`fits`): a tool's input is said whole.
-            let mut requests: Vec<Value> = requests.iter().map(Request::to_json).collect();
-            let more = crate::fits::fit(&mut requests, 0, crate::fits::Keep::First);
-            Ok(json!({"requests": requests, "more": more}))
+            // Those that wait first, the oldest that fit in one answer (`fits`); then, of the
+            // decided ones, the latest that fit in what is left: they never push out one that
+            // waits (#2217).
+            let (waiting, decided): (Vec<Request>, Vec<Request>) = requests
+                .into_iter()
+                .partition(|request| request.state == RequestState::Pending);
+            let count = waiting.len();
+            let mut requests: Vec<Value> = waiting.iter().map(Request::to_json).collect();
+            let mut more = crate::fits::fit(&mut requests, 0, crate::fits::Keep::First);
+            let mut room = crate::fits::PAGE_BYTES
+                .saturating_sub(requests.iter().map(|r| r.to_string().len() + 1).sum());
+            let mut after = Vec::new();
+            for request in decided.iter().rev() {
+                let said = request.to_json();
+                let size = said.to_string().len() + 1;
+                if more || size > room {
+                    more = true;
+                    break;
+                }
+                room -= size;
+                after.push(said);
+            }
+            requests.extend(after.into_iter().rev());
+            Ok(json!({"requests": requests, "waiting": count, "more": more}))
         }
         "approval.approve" => {
             let asked: Approve = serde_json::from_value(params)?;
@@ -394,6 +414,17 @@ async fn decide(
     }
     if request.state != RequestState::Pending {
         return Err(already(&request));
+    }
+    // A removal is allowed as this Flottille says it, never as an older one did.
+    if decision != Decision::Deny && removes_a_workspace(&request) {
+        removals_reworded(daemon).await;
+        let now = daemon.read(|store| store.request(number))?;
+        if now.is_some_and(|now| now.says != request.says) {
+            return Err(Failure::refused(format!(
+                "what request #{number} would lose is said again, in other words: read its card, \
+                 then answer it"
+            )));
+        }
     }
     // Accept waits, the request held, until the vault entries it names exist.
     if decision != Decision::Deny
@@ -572,6 +603,68 @@ fn still_to_perform(daemon: &Daemon, request: &Request) -> Result<Agent, String>
     Ok(agent)
 }
 
+/// The grant the call of `request` is played with: its agent's, or for a caller of another machine
+/// the one its call was played with.
+fn grant_for(daemon: &Arc<Daemon>, agent: &Agent, request: &Request) -> Result<mcp::Grant, String> {
+    match crate::across::is_stand_in(&agent.id) {
+        true => Ok(crate::across::stand_in_grant_for(
+            daemon,
+            agent,
+            crate::across::removal_launch(request.call_key.as_deref()),
+            &request.tool,
+            &request.arguments,
+        )),
+        false => mcp::grant_of(daemon, agent),
+    }
+}
+
+/// Says again, once since the daemon started, the cards of the removals that waited: a card an
+/// older Flottille worded otherwise would be refused as changed once allowed, though its workspace
+/// is as it was (#2217). One whose state is no longer the one it was asked in is left as it is.
+pub async fn removals_reworded(daemon: &Arc<Daemon>) {
+    daemon
+        .removals_reworded
+        .get_or_init(|| async {
+            let waiting = daemon
+                .read(|store| store.pending_requests(approval::USER))
+                .unwrap_or_default();
+            for request in waiting.iter().filter(|r| removes_a_workspace(r)) {
+                if let Some(says) = reworded(daemon, request).await
+                    && let Err(error) = daemon.write(|store| {
+                        let event = store.reword_request(request.number, &says)?;
+                        Ok(((), event))
+                    })
+                {
+                    eprintln!("flottille daemon: request #{}: {error}", request.number);
+                }
+            }
+        })
+        .await;
+}
+
+/// What the removal `request` asks would say now, when it is of the state it was asked in and says
+/// otherwise.
+async fn reworded(daemon: &Arc<Daemon>, request: &Request) -> Option<Vec<String>> {
+    let agent = still_to_perform(daemon, request).ok()?;
+    let grant = Arc::new(grant_for(daemon, &agent, request).ok()?);
+    let (grant, arguments) =
+        match crate::bots::placed(daemon, &grant, &request.tool, &request.arguments) {
+            Some((placed, arguments)) => (Arc::new(placed), arguments),
+            None => (grant, request.arguments.clone()),
+        };
+    let digest = actions::removal_digest(daemon, &grant, &arguments).await;
+    if digest.is_none() || digest != request.digest {
+        return None;
+    }
+    let says: Vec<String> = actions::prepared(daemon, &grant, &request.tool, &arguments)
+        .await
+        .ok()?
+        .iter()
+        .map(|said| mcp::masked(said, &grant.place))
+        .collect();
+    (says != request.says).then_some(says)
+}
+
 /// What became of an allowed request: its outcome's word, the answer's text, masked, and the
 /// pictures the answer carries (files of the agent's folder of images).
 async fn performed(
@@ -591,18 +684,7 @@ async fn performed(
         Ok(agent) => agent,
         Err(why) => return not_executed(why),
     };
-    // A caller of another machine is given the grant its call was played with.
-    let grant = match crate::across::is_stand_in(&agent.id) {
-        true => Ok(crate::across::stand_in_grant_for(
-            daemon,
-            &agent,
-            crate::across::removal_launch(request.call_key.as_deref()),
-            tool,
-            &request.arguments,
-        )),
-        false => mcp::grant_of(daemon, &agent),
-    };
-    let grant = match grant {
+    let grant = match grant_for(daemon, &agent, request) {
         Ok(grant) => Arc::new(grant),
         Err(why) => return not_executed(format!("{why}.")),
     };

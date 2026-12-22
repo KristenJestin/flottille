@@ -8,6 +8,7 @@ pub mod all_machines;
 pub mod ansi;
 pub mod approval;
 pub mod bot;
+pub mod bounded;
 pub mod claude_folder;
 pub mod command;
 pub mod commands;

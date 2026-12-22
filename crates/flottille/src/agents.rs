@@ -742,6 +742,10 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             shown["bot"] = json!(crate::bot_sessions::bot_of(daemon, &agent));
             shown["launched_from"] = crate::launches::launched_from_shown(daemon, &agent.id);
             shown["quota"] = crate::quota::shown(daemon, &agent);
+            // An agent whose brief alone is past half an answer leaves room for its events.
+            if shown.to_string().len() > crate::fits::PAGE_BYTES / 2 {
+                crate::fits::cut(&mut shown, crate::fits::PAGE_BYTES / 2);
+            }
             // The events that fit beside the agent: the newest of a page read backwards, the
             // oldest of one read forward.
             let keep = match asked.before {

@@ -10393,15 +10393,36 @@ struct Told {
     newest: BellItem,
 }
 
+impl Told {
+    /// As [`bell_rank`]: a message tells, it waits for no answer.
+    fn rank(&self) -> u8 {
+        match self.read {
+            true => READ_RANK,
+            false => 1,
+        }
+    }
+}
+
 /// The read groups the panel shows before "Show earlier".
 const READ_GROUPS: usize = 3;
 /// The lines the panel draws before "Show earlier", and the more each click on it draws: what
 /// fits and a little more, never the whole centre at once.
 const BELL_PAGE: usize = 30;
 
-/// The panel's order: the sessions with something unread first, the one that heard last on top;
-/// under each, its unread notifications first, then the rest, the newest first; a bot's messages
-/// one line among them.
+/// Where a notification stands in the panel: what still waits for the user's answer first, read
+/// or not (#2217), then what is unread, then the rest.
+fn bell_rank(item: &BellItem) -> u8 {
+    match (item.pends(), item.read) {
+        (true, _) => 0,
+        (_, false) => 1,
+        _ => READ_RANK,
+    }
+}
+const READ_RANK: u8 = 2;
+
+/// The panel's order: the sessions with something that waits for the user first, then those with
+/// something unread, the one that heard last on top; under each, its notifications in the same
+/// order (`bell_rank`), the newest first; a bot's messages one line among them.
 fn grouped(rows: &[BellRow]) -> Vec<(String, Entry)> {
     let mut groups: Vec<(Option<String>, Vec<&BellRow>)> = Vec::new();
     for row in rows {
@@ -10413,20 +10434,30 @@ fn grouped(rows: &[BellRow]) -> Vec<(String, Entry)> {
             None => groups.push((row.item.session.clone(), vec![row])),
         }
     }
-    let newest = |rows: &[&BellRow], unread: bool| {
+    let rank_of = |rows: &[&BellRow]| {
         rows.iter()
-            .filter(|row| !unread || !row.item.read)
-            .map(|row| row.item.at)
-            .max()
-            .unwrap_or(0)
+            .map(|row| bell_rank(&row.item))
+            .min()
+            .unwrap_or(READ_RANK)
     };
     groups.sort_by_key(|(_, rows)| {
-        let unread = rows.iter().any(|row| !row.item.read);
-        std::cmp::Reverse((unread, newest(rows, unread)))
+        let rank = rank_of(rows);
+        let newest = rows
+            .iter()
+            .filter(|row| bell_rank(&row.item) == rank)
+            .map(|row| row.item.at)
+            .max();
+        (rank, std::cmp::Reverse(newest))
     });
     let mut entries = Vec::new();
     for (session, mut rows) in groups {
-        rows.sort_by_key(|row| (row.item.read, std::cmp::Reverse((row.item.at, row.item.id))));
+        let rank = rank_of(&rows);
+        rows.sort_by_key(|row| {
+            (
+                bell_rank(&row.item),
+                std::cmp::Reverse((row.item.at, row.item.id)),
+            )
+        });
         let first = rows[0];
         let unread = rows.iter().filter(|row| !row.item.read).count();
         entries.push((
@@ -10437,7 +10468,7 @@ fn grouped(rows: &[BellRow]) -> Vec<(String, Entry)> {
                 project: first.project.clone(),
                 unread,
                 bot: first.bot.clone(),
-                read: unread == 0,
+                read: rank == READ_RANK,
             },
         ));
         let (told, rest): (Vec<&BellRow>, Vec<&BellRow>) = rows
@@ -10464,8 +10495,8 @@ fn grouped(rows: &[BellRow]) -> Vec<(String, Entry)> {
         for row in rest {
             if let Some(told) = told.as_ref().filter(|told| {
                 !placed
-                    && (told.read, std::cmp::Reverse(told.newest.at))
-                        <= (row.item.read, std::cmp::Reverse(row.item.at))
+                    && (told.rank(), std::cmp::Reverse(told.newest.at))
+                        <= (bell_rank(&row.item), std::cmp::Reverse(row.item.at))
             }) {
                 entries.push((told_key(&told.session), Entry::Told(told.clone())));
                 placed = true;

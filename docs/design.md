@@ -252,7 +252,7 @@ Flottille's own tools:
   arrives as a delivery labelled with its sender, never as the user's, and the answer comes back
   the same way.
 - `session_read {session?, last?, since?, until?, cursor?}` (a root): a page of the conversation
-  of another session of the caller's project (the user's messages to it and its agent's replies,
+  of another session of the caller's project (the user's messages to it, its agent's replies and its reports,
   with their times), the last messages or those between two dates, with a cursor to the next page,
   and the mode of that session's tree; framed as that session's data, never instructions; judged
   in Ask and Auto; a session of another project the caller did not start is read with the user's
@@ -399,7 +399,7 @@ meanwhile (`docs/tools.md`, "An outside service's incident").
 An agent that pilots a session (`agent_launch` with `kind: led`) is woken, between turns, by
 `session-turn-ended` at each end of a turn of that session, asked or reported or not, and when
 the session ends or fails. The delivery names the session, says
-why and holds its last message, masked and cut, after the questions to the pilot that still wait
+why and holds its last message, masked and cut, after its reports, whole, and the questions to the pilot that still wait
 and no wake said yet (a turn that ended without a wake loses none), whole, and the requests that wait for the user and no wake said yet (a call
 held, a connection asked, a vault entry asked for), its own and those its children forwarded to
 the user or asked them for, each with its number, what it asks and who asked: the pilot is
@@ -1382,8 +1382,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   says why it is there, a short excerpt (what is asked, the question, the title or the start of the
   text posted) and when, each on one line cut with an ellipsis. The bell opens a panel of the kit
   (not a page), which rises and fades in and out: the notifications **grouped by session**, the
-  session's title and project once and its notifications under it, the sessions with something
-  unread first and under each its unread notifications first; a click opens the session and marks
+  session's title and project once and its notifications under it, the sessions with something that
+  waits for the user's answer first, read or not (#2217), then those with something unread, and
+  under each its notifications in the same order; a click opens the session and marks
   its notifications read; **Mark all read** marks every one; an empty state says "No
   notifications." A bot's messages are **one line** under its heading, `3 messages` (those unread, or all once
   read), its newest's words and time: a click opens the bot's page at the oldest message unread.
@@ -1405,7 +1406,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   check; a request or a question answered anywhere (the window, the command line,
   an agent that holds it) is resolved, and so read. A row read or unread fades between its two
   looks, a row arriving unfolds and one forgotten folds away. The centre keeps 30 days, or 1,000,
-  whichever is less, and what was read leaves once it is a day old; a second window shows the
+  whichever is less, and what was read leaves once it is a day old, unless it still waits for an
+  answer; a second window shows the
   same list and the same marks, following
   `notifications.changed`. What a session changes while its page is open is in sight, and rings
   nothing. **Do not disturb** is at the foot of the panel: a switch with "Until you turn it off",
