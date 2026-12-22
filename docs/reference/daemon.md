@@ -54,7 +54,8 @@ with `flottille daemon: watchdog:`:
 When it answers again, it says so, and it would report the next time it is stuck.
 
 A request that waits 30 s while the runtime runs waits for its own client, which does not read what
-it was written before: the daemon is not stuck. The watchdog says it once, naming the client (its
+it was written before: the daemon is not stuck. The watchdog says it once, and only when the runtime
+ran since its last look (a request may else wait for the runtime itself), naming the client (its
 kind and pid, or the device of another machine) and the method (`a client does not read its
 answers: …`).
 
@@ -73,9 +74,7 @@ then taken for "pushed", the safer class.
 What is written to a client, an answer or an event, waits for it to read once its socket is full. A
 client that took nothing for 20 s (`CLIENT_WAIT`) is let go, alone: its connection closes, with its
 subscriptions, and the log says which client it was and what it last asked. A slow client that
-still reads is waited for, however long its line takes. The 20 s are the monotonic clock's, which a
-suspend does not advance: a machine that slept lets no client go for the time it slept, and one its
-sleep froze goes 20 s after the wake. A client that lost its connection so resumes its watch after
+still reads is waited for, however long its line takes. A client that lost its connection so resumes its watch after
 its last event, as after any other loss: the window does, and `flottille watch` and the commands
 that follow a turn, whose terminal or pager may be held.
 

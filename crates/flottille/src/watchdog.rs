@@ -170,17 +170,29 @@ fn limit_of(ms: Option<String>) -> Duration {
 
 impl Watch {
     /// Hands the runtime a probe unless one waits already: the runtime runs it at once when it
-    /// runs at all.
-    fn probe(self: &Arc<Watch>, runtime: &tokio::runtime::Handle) {
+    /// runs at all. Whether the one before ran.
+    fn probe(self: &Arc<Watch>, runtime: &tokio::runtime::Handle) -> bool {
         let sent = self.now() + 1;
-        if self
+        let ran = self
             .probe
             .compare_exchange(0, sent, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
+            .is_ok();
+        if ran {
             let watch = self.clone();
             runtime.spawn(async move { watch.probe.store(0, Ordering::SeqCst) });
         }
+        ran
+    }
+
+    /// One look of the watchdog: the clients that do not read (`unread`), `None` while the runtime
+    /// has not run since the look before. A request may then wait for the runtime itself, and its
+    /// client is not to blame.
+    fn look(
+        self: &Arc<Watch>,
+        runtime: &tokio::runtime::Handle,
+        limit: Duration,
+    ) -> Option<Vec<(u64, String)>> {
+        self.probe(runtime).then(|| self.unread(limit))
     }
 }
 
@@ -197,10 +209,7 @@ pub fn start(watch: &Arc<Watch>, sessions: PathBuf) -> std::io::Result<()> {
             let mut unread_said = HashSet::new();
             loop {
                 std::thread::sleep(limit / 4);
-                watch.probe(&runtime);
-                let stuck = watch.stuck(limit);
-                if stuck.is_none() {
-                    let unread = watch.unread(limit);
+                if let Some(unread) = watch.look(&runtime, limit) {
                     for (number, why) in &unread {
                         if !unread_said.contains(number) {
                             eprintln!("flottille daemon: watchdog: {why}");
@@ -208,7 +217,7 @@ pub fn start(watch: &Arc<Watch>, sessions: PathBuf) -> std::io::Result<()> {
                     }
                     unread_said = unread.into_iter().map(|(number, _)| number).collect();
                 }
-                match stuck {
+                match watch.stuck(limit) {
                     Some(why) if !said => {
                         said = true;
                         eprint!("{}", report(&why, &runtime));
@@ -299,6 +308,45 @@ mod tests {
 
         drop(asked);
         assert!(watch.unread(limit).is_empty());
+    }
+
+    /// The runtime blocked by the very request it serves: its client reads, and is not named.
+    #[test]
+    fn a_client_whose_request_blocks_the_runtime_is_not_said_to_stop_reading() {
+        let watch = Arc::new(Watch::default());
+        let limit = Duration::from_millis(100);
+        let client = Arc::new(Client {
+            pid: None,
+            device: Some("laptop".into()),
+        });
+        let (handle, runtime) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let served = watch.clone();
+        let serving = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let asked = served.asked("agent.list", &client);
+                handle.send(runtime.handle().clone()).unwrap();
+                released.recv().unwrap();
+                drop(asked);
+                while served.probe.load(Ordering::SeqCst) != 0 {
+                    tokio::task::yield_now().await;
+                }
+            });
+        });
+        let runtime = runtime.recv().unwrap();
+
+        assert_eq!(watch.look(&runtime, limit), Some(Vec::new()));
+        std::thread::sleep(limit * 2);
+        assert_eq!(watch.look(&runtime, limit), None);
+        let why = watch.stuck(limit).expect("the runtime does not run");
+        assert!(why.contains("agent.list of a client of laptop"), "{why}");
+
+        release.send(()).unwrap();
+        serving.join().unwrap();
+        assert_eq!(watch.look(&runtime, limit), Some(Vec::new()));
     }
 
     #[test]

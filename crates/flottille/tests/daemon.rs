@@ -627,7 +627,7 @@ fn a_watch_whose_events_cannot_be_read_ends_its_connection() {
 }
 
 /// A client that asks again and again and reads none of its answers, until the daemon, whose
-/// answers no longer go, reads nothing more of it: as a client the machine's sleep froze.
+/// answers no longer go, reads nothing more of it.
 fn stalled_client(user: &User) -> std::os::unix::net::UnixStream {
     let mut stream =
         std::os::unix::net::UnixStream::connect(user.path("runtime/flottille/daemon.sock"))
@@ -697,10 +697,10 @@ fn a_client_that_stops_reading_is_dropped_and_the_others_answered() {
     );
 }
 
-/// The machine sleeps while the client does not read: its clock is eight hours further when it
-/// wakes. The client that reads is kept, the other one is dropped.
+/// The daemon's clock goes eight hours further while the client does not read: the client that
+/// reads is kept, the other one is dropped.
 #[test]
-fn a_client_that_stops_reading_across_a_sleep_is_dropped_and_the_others_answered() {
+fn a_client_that_stops_reading_while_the_clock_jumps_is_dropped_and_the_others_answered() {
     let user = User::with_fake_agent()
         .with_env("FLOTTILLE_TEST_CLOCK", "1")
         .with_env("FLOTTILLE_TEST_CLIENT_WAIT_MS", "3000");
