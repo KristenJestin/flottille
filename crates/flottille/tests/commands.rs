@@ -3060,12 +3060,27 @@ fn a_merge_that_times_out_is_read_back() {
         answer.text
     );
 
-    // It did not: said so, with the timeout.
+    // It is still open: Bitbucket may merge it yet, so it is said merging, with the timeout.
     let answer = merging(json!({"id": 12, "state": "OPEN"}));
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("did not answer within 2 s"),
+        "{}",
+        answer.text
+    );
+    assert!(answer.text.contains("is merging"), "{}", answer.text);
+    assert!(answer.text.contains("still says open"), "{}", answer.text);
+    assert!(!answer.text.contains("was merged"), "{}", answer.text);
+
+    // It was declined meanwhile: no merge goes on.
+    let answer = merging(json!({"id": 12, "state": "DECLINED"}));
     assert!(answer.error, "{}", answer.text);
     assert!(answer.text.contains(timeout), "{}", answer.text);
-    assert!(answer.text.contains("still open"), "{}", answer.text);
-    assert!(answer.text.contains("not merged"), "{}", answer.text);
+    assert!(
+        answer.text.contains("is declined, so it was not merged"),
+        "{}",
+        answer.text
+    );
 
     // The read back fails too: neither merged nor not merged is claimed.
     let answer = merging(json!("500 Internal Server Error"));
@@ -3079,6 +3094,112 @@ fn a_merge_that_times_out_is_read_back() {
     assert!(!answer.text.contains("still open"), "{}", answer.text);
     assert!(!answer.text.contains("not merged"), "{}", answer.text);
     assert!(!answer.text.contains("was merged"), "{}", answer.text);
+}
+
+/// What `bkt` v0.37.0 says of a merge Bitbucket Cloud goes on with in the background.
+const UNREAD_TASK: &str =
+    "json: cannot unmarshal string into Go value of type bbcloud.mergeTaskStatus";
+
+/// The page `bkt` reads back once the merge was asked.
+fn after_merge(state: &str) -> Value {
+    json!({"/repositories/acme/app/pullrequests/12": {"id": 12, "state": state}})
+}
+
+/// What the agents of the user were told of a merge that went on.
+fn merge_told(user: &User) -> String {
+    let store = || Store::open_read_only(&user.path("state/flottille/flottille.db")).unwrap();
+    let told = || {
+        let store = store();
+        let agents = store.agents().unwrap();
+        agents.iter().find_map(|agent| {
+            let last = store.last_deliveries(&agent.id, 20).unwrap();
+            last.into_iter().find(|delivery| delivery.kind == "forge")
+        })
+    };
+    eventually("how the merge ended", || told().is_some());
+    told().unwrap().body
+}
+
+#[test]
+fn a_merge_whose_task_bkt_cannot_read_is_read_back_merged() {
+    let user = User::with_fake_agent().with_fake_bkt();
+    let answer = cloud_merge(
+        &user,
+        cloud_page(&["approved"]),
+        json!({"refuses": {"acme/app": UNREAD_TASK}, "after_merge": after_merge("MERGED")}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("was merged into main"),
+        "{}",
+        answer.text
+    );
+}
+
+#[test]
+fn a_merge_that_goes_on_is_said_merging_then_told_merged() {
+    // An error of `bkt` that leaves the merge going, and a newer `bkt` that says it is queued.
+    for went_on in [
+        json!({"refuses": {"acme/app": UNREAD_TASK}}),
+        json!({"queued": true}),
+    ] {
+        let user = User::with_fake_agent()
+            .with_fake_bkt()
+            .with_env("FLOTTILLE_MERGE_WAIT_MS", "500");
+        let mut script = went_on;
+        script["after_merge"] = after_merge("OPEN");
+        let answer = cloud_merge(&user, cloud_page(&["approved"]), script);
+
+        assert!(!answer.error, "{}", answer.text);
+        assert!(
+            answer
+                .text
+                .contains("#12 of app/login is merging into main"),
+            "{}",
+            answer.text
+        );
+        assert!(!answer.text.contains("was merged"), "{}", answer.text);
+
+        user.bkt_script(json!({"after_merge": after_merge("MERGED")}));
+        let told = merge_told(&user);
+        assert!(told.contains("was merged by squash into main"), "{told}");
+    }
+}
+
+#[test]
+fn a_merge_still_open_at_the_end_of_its_bound_is_told_not_merged() {
+    let user = User::with_fake_agent()
+        .with_fake_bkt()
+        .with_env("FLOTTILLE_MERGE_WAIT_MS", "10");
+    let answer = cloud_merge(
+        &user,
+        cloud_page(&["approved"]),
+        json!({"refuses": {"acme/app": UNREAD_TASK}, "after_merge": after_merge("OPEN")}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(answer.text.contains("is merging"), "{}", answer.text);
+    let told = merge_told(&user);
+    assert!(told.contains("is still open 5 min after"), "{told}");
+    assert!(told.contains("it was not merged"), "{told}");
+}
+
+#[test]
+fn a_refused_merge_whose_page_says_merged_was_merged() {
+    let user = User::with_fake_agent().with_fake_bkt();
+    let answer = cloud_merge(
+        &user,
+        cloud_page(&["approved"]),
+        json!({"refuses": {"acme/app": "502 Bad Gateway"}, "after_merge": after_merge("MERGED")}),
+    );
+
+    assert!(!answer.error, "{}", answer.text);
+    assert!(
+        answer.text.contains("was merged into main"),
+        "{}",
+        answer.text
+    );
 }
 
 /// A root agent started in `login` with no command: its id and MCP session.

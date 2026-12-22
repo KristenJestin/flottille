@@ -1432,16 +1432,22 @@ pub fn fs_write(cx: &Context, args: Value) -> Outcome {
     };
     // From the check to the end of the write: a second call sees this one's change.
     let _held = cx.daemon.mcp.kept.writing(&path.path);
-    let existed = match fresh(cx, &path) {
-        Ok(existed) => existed,
+    let found = match fresh(cx, &path) {
+        Ok(found) => found,
         Err(refusal) => return refusal,
     };
     match write(cx, &path, args.content) {
-        Ok(size) => Outcome::Done(format!(
-            "{} {} ({size} bytes)",
-            if existed { "wrote" } else { "made" },
-            path.shown
-        )),
+        Ok(size) => {
+            let (did, note) = match found {
+                Found::AsKnown => ("wrote", ""),
+                Found::Nothing => ("made", ""),
+                Found::Removed => (
+                    "made",
+                    "; the file this session knew there had been removed",
+                ),
+            };
+            Outcome::Done(format!("{did} {} ({size} bytes){note}", path.shown))
+        }
         Err(outcome) => outcome,
     }
 }
@@ -1539,9 +1545,19 @@ fn occurrences(text: &str, anchor: &str) -> (usize, Option<usize>) {
     (count, first)
 }
 
-/// Whether the session may write the file as it is now: it read it as it is, or there is none
-/// and it never read one. Whether the file exists.
-fn fresh(cx: &Context, path: &Resolved) -> Result<bool, Outcome> {
+/// What a session may write over.
+#[derive(Debug)]
+enum Found {
+    /// The file, as the session knows it.
+    AsKnown,
+    /// No file, and the session never knew one there.
+    Nothing,
+    /// No file, where the session knew one: nothing is left to protect.
+    Removed,
+}
+
+/// Whether the session may write the file as it is now: it knows it as it is, or there is none.
+fn fresh(cx: &Context, path: &Resolved) -> Result<Found, Outcome> {
     let known = cx.fingerprint(&path.path)?;
     let kept = cx.daemon.mcp.kept.text(cx.agent, &path.path);
     fresh_against(cx.place, path, known, kept)
@@ -1555,18 +1571,15 @@ fn fresh_against(
     path: &Resolved,
     known: Option<String>,
     kept: Option<String>,
-) -> Result<bool, Outcome> {
+) -> Result<Found, Outcome> {
     let file = match open_regular(&path.path) {
         Ok(file) => Some(file),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(failed(path, error)),
     };
     match (file, known) {
-        (None, None) => Ok(false),
-        (None, Some(_)) => Err(Outcome::Refused(format!(
-            "refused: {} was removed since this session read it; nothing was written",
-            path.shown
-        ))),
+        (None, None) => Ok(Found::Nothing),
+        (None, Some(_)) => Ok(Found::Removed),
         (Some(_), None) => Err(Outcome::Refused(format!(
             "refused: {} exists and this session has not read it: read it with fs_read first",
             path.shown
@@ -1574,7 +1587,7 @@ fn fresh_against(
         (Some(mut file), Some(known)) => {
             let now = sha256_of(&mut file).map_err(|e| failed(path, e))?;
             if now == known {
-                return Ok(true);
+                return Ok(Found::AsKnown);
             }
             let after = file
                 .seek(SeekFrom::Start(0))

@@ -638,13 +638,48 @@ fn a_file_changed_since_read_is_refused_with_a_diff() {
         std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
         "one\nTWO\nthree\n"
     );
+}
 
-    std::fs::remove_file(folder.join("notes.txt")).unwrap();
-    let text = refused(mcp.call("fs_write", json!({"path": "notes.txt", "content": "x"})));
+#[test]
+fn a_removed_file_is_written_again_and_said() {
+    let user = User::with_fake_agent();
+    let (mcp, folder) = session(&user);
+    let notes = folder.join("old/notes.txt");
+    let write = |content: &str| {
+        mcp.call(
+            "fs_write",
+            json!({"path": "old/notes.txt", "content": content}),
+        )
+    };
+    std::fs::create_dir_all(folder.join("old")).unwrap();
+    std::fs::write(&notes, "one\n").unwrap();
+    ok(mcp.call("fs_read", json!({"path": "old/notes.txt"})));
+
+    // Removed with its folder: an edit has nothing to change, a write makes both again.
+    std::fs::remove_dir_all(folder.join("old")).unwrap();
+    let text = refused(mcp.call(
+        "fs_edit",
+        json!({"path": "old/notes.txt", "edits": [{"old": "one", "new": "1"}]}),
+    ));
+    assert!(text.contains("does not exist"), "{text}");
     assert_eq!(
-        text,
-        "refused: notes.txt was removed since this session read it; nothing was written"
+        ok(write("two\n")),
+        "made old/notes.txt (4 bytes); the file this session knew there had been removed"
     );
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "two\n");
+
+    // Said once: the session knows the file it made.
+    assert_eq!(ok(write("three\n")), "wrote old/notes.txt (6 bytes)");
+
+    // Removed, then made again by someone else: changed, so still refused.
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::write(&notes, "theirs\n").unwrap();
+    let text = refused(write("mine\n"));
+    assert!(
+        text.contains("changed since this session read it"),
+        "{text}"
+    );
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "theirs\n");
 }
 
 #[test]
