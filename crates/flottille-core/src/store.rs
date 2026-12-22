@@ -1597,6 +1597,11 @@ const MIGRATIONS: &[&str] = &[
     -- picture is not refused until one of them starts again.
     UPDATE agents SET images = NULL WHERE provider = 'codex' AND images = 0;
 ",
+    "
+    -- A line of the conversation the user ran, as a run of its agent (`docs/protocol.md`,
+    -- `run.start`).
+    ALTER TABLE runs ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -1913,13 +1918,13 @@ const REQUEST_COLUMNS: &str = "number, agent, call_key, tool, arguments, shown, 
     identity, held_by, forwards, state, decision, created_at, decided_at, kind, says, judgement, place, digest";
 
 const RUN_COLUMNS: &str = "id, agent, name, line, folder, state, exit_code, signal, started_at, \
-    ended_at, output, dismissed, project, ready, url, url_error, workspace";
+    ended_at, output, dismissed, project, ready, url, url_error, workspace, by_user";
 
 /// A run's row as what is said of a task's runs needs it, in the order of `RUN_COLUMNS`: its line,
 /// folder and what it printed are left unread (an output is up to 80 KiB a row). `?1` is the
 /// project the query filters on.
 const TASK_RUN_COLUMNS: &str = "id, agent, name, '', '', state, exit_code, signal, started_at, \
-    ended_at, '', 0, ?1, NULL, NULL, NULL, workspace";
+    ended_at, '', 0, ?1, NULL, NULL, NULL, workspace, by_user";
 
 const AGENT_COLUMNS: &str = "id, provider, role, project, workspace, folder, state, state_reason, \
     created_at, updated_at, active_at, ended_at, chosen_model, chosen_effort, chosen_mode, \
@@ -3205,7 +3210,7 @@ impl Store {
         transaction.execute(
             &format!(
                 "INSERT INTO runs ({RUN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
-                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
+                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
             ),
             params![
                 run.id,
@@ -3225,6 +3230,7 @@ impl Store {
                 run.url,
                 run.url_error,
                 run.workspace,
+                run.by_user,
             ],
         )?;
         let event = append_event(&transaction, event.0, event.1)?;
@@ -3415,7 +3421,8 @@ impl Store {
     pub fn ended_runs_of(&self, agents: &[String], limit: usize, tail: usize) -> Result<Vec<Run>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT id, agent, name, line, folder, state, exit_code, signal, started_at, \
-             ended_at, substr(output, -{tail}), dismissed, project, ready, url, url_error, workspace \
+             ended_at, substr(output, -{tail}), dismissed, project, ready, url, url_error, workspace, \
+             by_user \
              FROM runs \
              WHERE agent = ?1 AND state != 'running' AND dismissed = 0 \
              ORDER BY ended_at DESC, id DESC LIMIT ?2"
@@ -3443,7 +3450,8 @@ impl Store {
     ) -> Result<Vec<Run>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT id, agent, name, line, folder, state, exit_code, signal, started_at, \
-             ended_at, substr(output, -{tail}), dismissed, project, ready, url, url_error, workspace \
+             ended_at, substr(output, -{tail}), dismissed, project, ready, url, url_error, workspace, \
+             by_user \
              FROM runs \
              WHERE id IN (SELECT id FROM runs \
              WHERE agent IS NOT NULL AND agent NOT LIKE '%@%' AND (?1 IS NULL OR project = ?1) \
@@ -3462,7 +3470,8 @@ impl Store {
     pub fn user_runs_of(&self, project: &str, limit: usize, tail: usize) -> Result<Vec<Run>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT id, agent, name, line, folder, state, exit_code, signal, started_at, \
-             ended_at, substr(output, -{tail}), dismissed, project, ready, url, url_error, workspace \
+             ended_at, substr(output, -{tail}), dismissed, project, ready, url, url_error, workspace, \
+             by_user \
              FROM runs \
              WHERE agent IS NULL AND project = ?1 AND (state = 'running' OR (dismissed = 0 \
              AND id IN (SELECT id FROM runs WHERE agent IS NULL AND project = ?1 \
@@ -7784,6 +7793,7 @@ fn run_row(row: &rusqlite::Row) -> rusqlite::Result<Result<Run>> {
         url: row.get(14)?,
         url_error: row.get(15)?,
         workspace: row.get(16)?,
+        by_user: row.get(17)?,
     }))
 }
 
@@ -10576,6 +10586,7 @@ mod tests {
             url: None,
             url_error: None,
             workspace: None,
+            by_user: false,
         };
         for (id, project, at) in [("r1", "app", 5), ("r2", "app", 6), ("r3", "other", 7)] {
             store
@@ -11630,6 +11641,7 @@ mod tests {
             url: None,
             url_error: None,
             workspace: None,
+            by_user: false,
         };
         store.create_run(&run, ("run.started", json!({}))).unwrap();
         assert_eq!(store.run("r1").unwrap().unwrap(), run);
@@ -11697,6 +11709,7 @@ mod tests {
             url: Some("https://w.app.localhost".into()),
             url_error: None,
             workspace: None,
+            by_user: false,
         };
         for id in ["r1", "r2"] {
             store
@@ -11761,6 +11774,7 @@ mod tests {
             url: None,
             url_error: None,
             workspace: None,
+            by_user: false,
         };
         store.create_run(&run, ("run.started", json!({}))).unwrap();
         let down = |store: &mut Store| store.down_run("r1", ("run.down", json!({}))).unwrap();
@@ -11820,6 +11834,7 @@ mod tests {
                 url: None,
                 url_error: None,
                 workspace: None,
+                by_user: false,
             };
             store.create_run(&run, ("run.started", json!({}))).unwrap();
         }
@@ -11882,6 +11897,7 @@ mod tests {
                 url: None,
                 url_error: None,
                 workspace: None,
+                by_user: false,
             };
             store.create_run(&run, ("run.started", json!({}))).unwrap();
         }

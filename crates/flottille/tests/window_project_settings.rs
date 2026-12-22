@@ -178,11 +178,7 @@ fn left(cx: &mut VisualTestContext, id: &str) -> f32 {
 
 /// How far an element that carries its fade says it is (0 to 1).
 fn faded_by(cx: &mut VisualTestContext, id: &str) -> Option<f32> {
-    cx.update(|window, _| {
-        window
-            .try_find(id.to_owned())
-            .and_then(|found| found.value().and_then(|value| value.parse().ok()))
-    })
+    cx.update(|_, _| gpui_design_system::seen::seen(id.to_owned()))
 }
 
 /// The window's clock and frames going on for `by`, with no wait for the daemon.
