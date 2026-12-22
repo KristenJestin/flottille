@@ -120,7 +120,8 @@ GitHub: 61 calls this hour (54 free), 940 in a day
 
 Prints the daemon's events (`docs/events.md`), one JSON object per line, until it is interrupted.
 `--after <n>` prints the stored events numbered after `n` first: a client that lost its connection
-resumes with the number of the last event it saw. `--forge <project> <workspace>` watches that
+resumes with the number of the last event it saw. A watch whose output is held (a pager, a paused
+terminal) loses its connection after 20 s, and goes on after the last event it printed. `--forge <project> <workspace>` watches that
 workspace too: while it runs, the daemon reads its pull requests again about once a minute, and
 `workspace.forge` says when they changed ([`forges.md`](forges.md)). With `--machine`, a link
 that drops or a machine that goes off does not end it: it says so once, and resumes after the

@@ -110,6 +110,10 @@ fn held(answer: &Answer) -> u64 {
 /// A call the gate holds, allowed by the user: the answer the agent is handed for it, an error
 /// when it was not done.
 fn allowed(user: &User, answer: Answer) -> Answer {
+    // Refused before the user is asked.
+    if answer.error {
+        return answer;
+    }
     let number = held(&answer);
     user.call("approval.approve", json!({"number": number}))
         .unwrap();

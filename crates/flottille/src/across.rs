@@ -2851,6 +2851,68 @@ fn started_elsewhere_by(daemon: &Daemon, caller: &str) -> Vec<(Launch, String)> 
         .collect()
 }
 
+/// How long an agent started on another machine counts as starting there while no ghost of it came.
+const STARTING_MS: u64 = 10 * 60 * 1000;
+
+/// Whether the machine of key `machine` is still one of the user's runners: one that left, or that
+/// may only view, runs and watches nothing for this one, and nothing of it is waited for. One that
+/// is off is one still.
+pub(crate) fn runs_still(daemon: &Daemon, machine: &str) -> bool {
+    crate::link::remote_of(daemon)
+        .ok()
+        .zip(key_of(machine))
+        .is_some_and(|(remote, key)| remote.role_of(&key) == Some(flottille_link::Role::Runner))
+}
+
+/// Whether the machine of key `machine` takes a watch held here for its session `session`
+/// (`bot_tasks::OF_A_SESSION`): one that says `goes_on_until` of its sessions does. 0.7.1 would
+/// give it to the session as a message, so that a machine that did not say it yet is not told.
+pub(crate) fn takes_session_watches(daemon: &Daemon, machine: &str, session: &str) -> bool {
+    daemon
+        .read(|store| store.ghost_line(machine, session))
+        .ok()
+        .flatten()
+        .is_some_and(|line| line.get("goes_on_until").is_some())
+}
+
+/// The agents `caller` of this machine started on other machines, its children and the sessions it
+/// leads and still hears of, that go on (`going_on`): their titles, and until when. Their
+/// machine says it (`goes_on_until`), kept here with their ghost; one with no ghost yet starts, for
+/// a time. None of a machine that left.
+pub(crate) fn going_elsewhere(daemon: &Daemon, caller: &str) -> Vec<(String, u64)> {
+    let heard = |launch: &Launch| {
+        launch.kind == "child"
+            || crate::subscriptions::following(daemon, caller, launch.agent.as_deref())
+                .iter()
+                .any(|following| following.seen["paused"] != true)
+    };
+    let now = now_ms();
+    started_elsewhere_by(daemon, caller)
+        .into_iter()
+        .filter(|(launch, _)| heard(launch) && runs_still(daemon, &launch.machine))
+        .filter_map(|(launch, name)| {
+            let line = daemon
+                .read(|store| {
+                    store.ghost_line(&launch.machine, launch.agent.as_deref().unwrap_or_default())
+                })
+                .ok()
+                .flatten();
+            let until = match line {
+                None => launch.at + STARTING_MS,
+                Some(line) if matches!(line["state"].as_str(), Some("starting" | "working")) => {
+                    flottille_core::subscription::NO_DEADLINE
+                }
+                Some(line) => line["goes_on_until"].as_u64()?,
+            };
+            let title = launch.asked["asked"]["title"]
+                .as_str()
+                .or(launch.asked["title"].as_str())
+                .map_or(format!("an agent on {name}"), str::to_owned);
+            (until > now).then_some((title, until))
+        })
+        .collect()
+}
+
 /// The agent `agent` of this machine ended for good, or `failed`: each child it started on another
 /// machine stops there, as its children here do, and, unless it failed (it can be resumed), each
 /// session it leads there ends with it, the stop kept until that machine takes it
@@ -5269,7 +5331,11 @@ pub(crate) fn tell_watch(
         .read(|store| store.subscriptions())
         .unwrap_or_default()
         .iter()
-        .any(|kept| kept.id == watch.id);
+        .any(|kept| {
+            // One that can no longer be read is no wait for its session.
+            kept.id == watch.id
+                && (task != crate::bot_tasks::OF_A_SESSION || !crate::subscriptions::unread(kept))
+        });
     let body = json!({"id": watch.id, "task": task, "source": watch.source,
         "named": crate::subscriptions::named(watch), "open": open});
     deliveries::deliver(
@@ -5639,7 +5705,42 @@ pub(crate) async fn forward_in_project(
     if let Some(args) = args.as_object_mut() {
         args.remove("machine");
     }
+    // A review runs on its bot's provider: that machine knows none of it.
+    if tool == REVIEW
+        && let Ok(Some(caller)) = daemon.read(|store| store.agent(&grant.agent))
+    {
+        args["provider"] = json!(caller.provider);
+    }
     older_project(forward_to(daemon, grant, tool, &args, aim).await, name)
+}
+
+/// What `agent` is told of a run of its in the project `project` of this machine, `text`: a bot of
+/// another machine reads it here, so each `run_status` it is told names both.
+pub(crate) fn run_said(daemon: &Daemon, agent: &str, project: &str, text: String) -> String {
+    match own_name(daemon) {
+        Some(own) if is_stand_in(agent) && !project.is_empty() => run_there(&text, project, &own),
+        _ => text,
+    }
+}
+
+/// What is said of a run on the machine `name`, in its project `project`, each `run_status` it
+/// says how to call naming both; a cut result, kept on its bot's machine, is read there.
+fn run_there(text: &str, project: &str, name: &str) -> String {
+    const CALL: &str = "run_status {\"run\": \"";
+    let mut said = String::new();
+    for (at, part) in text.split(CALL).enumerate() {
+        match (at, part.starts_with("res_")) {
+            (0, _) => {}
+            (_, true) => said.push_str(CALL),
+            (_, false) => said.push_str(&format!(
+                "run_status {{\"project\": {}, \"machine\": {}, \"run\": \"",
+                json!(project),
+                json!(name)
+            )),
+        }
+        said.push_str(part);
+    }
+    said
 }
 
 /// What `outcome`, the answer of `name` to a call in a project of its own, says to the bot: a
@@ -5648,6 +5749,7 @@ fn older_project(outcome: Outcome, name: &str) -> Outcome {
     match outcome {
         Outcome::Refused(text) | Outcome::Failed(text)
             if text.contains("unknown field `project`")
+                || text.contains("unknown field `provider`")
                 || text.contains("unknown field `launch`")
                 || text.contains("unknown field `in_project`")
                 // 0.7.1 starts no agent of a bot's, and sends it to a tool that is gone.

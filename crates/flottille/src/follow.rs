@@ -40,11 +40,13 @@ pub fn follow(
 ) -> Result<ExitCode> {
     let mut tree = ids_of_tree(client, agent)?;
     let mut events = Client::connect_or_start(paths)?;
-    events.watch(WatchParams {
+    let watch = WatchParams {
         after,
         client: None,
         forge: None,
-    })?;
+    };
+    events.watch(watch.clone())?;
+    let mut events = events.resuming(paths, watch);
     let mut shown_requests = HashSet::new();
     let (awaited, mut playing) = match turn {
         Turn::First => (None, true),

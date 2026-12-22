@@ -64,6 +64,7 @@ mod forge_scopes;
 mod gate;
 mod ghost;
 mod git;
+mod going_on;
 mod hub_session;
 mod import_command;
 mod inactive;
@@ -1074,8 +1075,16 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     serde_json::json!({"project": project, "name": name, "watch": true}),
                 )?;
             }
+            let mut events = client.resuming(
+                &paths,
+                WatchParams {
+                    after,
+                    client: None,
+                    forge: <[String; 2]>::try_from(forge).ok(),
+                },
+            );
             let mut stdout = std::io::stdout().lock();
-            while let Some(event) = client.next_event()? {
+            while let Some(event) = events.next_event()? {
                 // A closed pipe (`watch | head`) ends the watch quietly.
                 if writeln!(stdout, "{}", serde_json::to_string(&event)?).is_err() {
                     return Ok(ExitCode::SUCCESS);

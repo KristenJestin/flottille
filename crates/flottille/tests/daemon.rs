@@ -622,6 +622,188 @@ fn a_watch_whose_events_cannot_be_read_ends_its_connection() {
     );
 }
 
+/// A client that asks again and again and reads none of its answers, until the daemon, whose
+/// answers no longer go, reads nothing more of it.
+fn stalled_client(user: &User) -> std::os::unix::net::UnixStream {
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(user.path("runtime/flottille/daemon.sock"))
+            .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let request = json!({"id": "again", "method": "daemon.status"});
+    let request = format!("{request}\n");
+    let full =
+        (0..100_000).any(|_| std::io::Write::write_all(&mut stream, request.as_bytes()).is_err());
+    assert!(full, "the daemon reads this client for ever");
+    stream
+}
+
+/// Whether the daemon ends this connection, what it wrote before read and left aside.
+fn ends(stream: &mut std::os::unix::net::UnixStream) -> bool {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    match std::io::copy(stream, &mut std::io::sink()) {
+        Ok(_) => true,
+        // Requests it sent and the daemon never read.
+        Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
+    }
+}
+
+const DROPPED: &str = "a client stopped reading";
+
+/// 800 KB of stored events, more than a socket and a pipe hold together: their numbers.
+fn many_events(user: &User) -> Vec<u64> {
+    let store =
+        flottille_core::store::Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+    (0..100)
+        .map(|n| {
+            let data = json!({"n": n, "text": "x".repeat(8 * 1024)});
+            store.append_event("invented.piece", data).unwrap().seq
+        })
+        .collect()
+}
+
+#[test]
+fn a_client_that_stops_reading_is_dropped_and_the_others_answered() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLIENT_WAIT_MS", "2000");
+    let pid = user.status()["pid"].as_u64().unwrap();
+    let reading = user.watch(&["--after", "0"]);
+    assert_eq!(reading.next_event()["name"], "daemon.started");
+
+    let mut stalled = stalled_client(&user);
+
+    // While it holds its connection, then once it is dropped.
+    assert_eq!(user.status()["pid"], pid);
+    within(10, "the client is dropped", || {
+        log_of(&user).contains(DROPPED)
+    });
+    assert!(ends(&mut stalled), "its connection stays open");
+    app(&user);
+    reading.until(|event| event["name"] == "project.added");
+    assert_eq!(user.status()["pid"], pid);
+    let log = log_of(&user);
+    // It alone, named with what it asked.
+    assert_eq!(log.matches(DROPPED).count(), 1, "{log}");
+    let line = log.lines().find(|line| line.contains(DROPPED)).unwrap();
+    assert!(
+        line.contains(&format!("(pid {})", std::process::id())) && line.contains("daemon.status"),
+        "{line}"
+    );
+}
+
+/// The daemon's clock goes eight hours further while the client does not read: the client that
+/// reads is kept, the other one is dropped.
+#[test]
+fn a_client_that_stops_reading_while_the_clock_jumps_is_dropped_and_the_others_answered() {
+    let user = User::with_fake_agent()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1")
+        .with_env("FLOTTILLE_TEST_CLIENT_WAIT_MS", "3000");
+    let pid = user.status()["pid"].as_u64().unwrap();
+    let reading = user.watch(&["--after", "0"]);
+    assert_eq!(reading.next_event()["name"], "daemon.started");
+    let mut stalled = stalled_client(&user);
+
+    user.call("test.advance", json!({"ms": 8 * 60 * 60 * 1000}))
+        .unwrap();
+
+    within(10, "the client is dropped", || {
+        log_of(&user).contains(DROPPED)
+    });
+    assert!(ends(&mut stalled), "its connection stays open");
+    app(&user);
+    reading.until(|event| event["name"] == "project.added");
+    assert_eq!(user.status()["pid"], pid);
+    let log = log_of(&user);
+    assert_eq!(log.matches(DROPPED).count(), 1, "{log}");
+}
+
+/// The write of an event is bounded as an answer's: a watch that asks nothing more is dropped too.
+#[test]
+fn a_watch_that_stops_reading_its_events_is_dropped() {
+    let user = User::new().with_env("FLOTTILLE_TEST_CLIENT_WAIT_MS", "1000");
+    user.status();
+    many_events(&user);
+
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(user.path("runtime/flottille/daemon.sock"))
+            .unwrap();
+    let watch = json!({"id": "watch", "method": "events.watch", "params": {"after": 0}});
+    std::io::Write::write_all(&mut stream, format!("{watch}\n").as_bytes()).unwrap();
+
+    within(10, "the watch is dropped", || {
+        log_of(&user).contains(DROPPED)
+    });
+    assert!(ends(&mut stream), "its connection stays open");
+    assert!(log_of(&user).contains("events.watch"));
+}
+
+/// `flottille watch` in a held terminal or a pager reads nothing for a while: dropped, it goes on
+/// after the last event it printed, none missing and none twice.
+#[test]
+fn a_watch_dropped_while_its_output_was_held_goes_on_after_its_last_event() {
+    use std::io::BufRead;
+    let user = User::new().with_env("FLOTTILLE_TEST_CLIENT_WAIT_MS", "1000");
+    user.status();
+    let written = many_events(&user);
+    let mut watch = user
+        .command(&["watch", "--after", "0"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    within(15, "the watch is dropped", || {
+        log_of(&user).contains(DROPPED)
+    });
+
+    let (send, printed) = std::sync::mpsc::channel();
+    let stdout = std::io::BufReader::new(watch.stdout.take().unwrap());
+    std::thread::spawn(move || {
+        for line in stdout.lines().map_while(std::result::Result::ok) {
+            let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if event["name"] == "invented.piece" && send.send(event["seq"].as_u64()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut seen = Vec::new();
+    while seen.len() < written.len() {
+        match printed.recv_timeout(Duration::from_secs(10)) {
+            Ok(seq) => seen.push(seq.unwrap()),
+            Err(_) => break,
+        }
+    }
+    let _ = watch.kill();
+    let _ = watch.wait();
+    assert_eq!(seen, written);
+}
+
+/// One connection whose answers wait is no stuck daemon: the watchdog says which client, and what
+/// it asked.
+#[test]
+fn the_watchdog_names_the_client_that_does_not_read_and_not_a_stuck_daemon() {
+    let user = User::new().with_env("FLOTTILLE_WATCHDOG_MS", "500");
+    user.status();
+
+    let _stalled = stalled_client(&user);
+
+    let said = "watchdog: a client does not read its answers";
+    within(10, "the watchdog names the client", || {
+        log_of(&user).contains(said)
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let log = log_of(&user);
+    let lines: Vec<&str> = log.lines().filter(|line| line.contains(said)).collect();
+    assert_eq!(lines.len(), 1, "said once: {log}");
+    assert!(
+        lines[0].contains(&format!("(pid {})", std::process::id()))
+            && lines[0].contains("daemon.status"),
+        "{}",
+        lines[0]
+    );
+    assert!(!log.contains("the daemon is stuck"), "{log}");
+}
+
 /// A handler that panics still answers its client, an error, and the connection goes on; the log
 /// names the method, never what it was asked (#2143).
 #[test]
