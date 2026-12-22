@@ -337,6 +337,76 @@ fn a_kind_given_its_own_sound_in_the_tab_rings_with_it(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_kind_s_own_sound_is_right_under_its_switch_and_names_it_once(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_tab(&shell, cx);
+
+    let switch = rect("notify-kind-request-sound", cx);
+    let own = rect("notify-own-request", cx);
+    assert!(own.top() >= switch.bottom(), "under it: {switch:?} {own:?}");
+    assert!(
+        own.top() - switch.bottom() < px(48.),
+        "right under it: {switch:?} {own:?}"
+    );
+    assert_eq!(own.left(), switch.left(), "{switch:?} {own:?}");
+    assert!(own.bottom() <= rect("notify-kind-question-field", cx).top());
+    // The switch says whose sound it is; what unfolds under it does not say it again.
+    assert_eq!(
+        label("notify-kind-request-sound-label", cx).as_deref(),
+        Some("Request sound")
+    );
+    assert_eq!(
+        label("notify-own-request-field-label", cx).as_deref(),
+        Some("Plays")
+    );
+    // A bot's message rings with the reports: its sound is under theirs.
+    assert!(rect("notify-own-told", cx).top() >= rect("notify-own-report", cx).bottom());
+    assert!(rect("notify-own-told", cx).bottom() <= rect("notify-kind-failure-field", cx).top());
+    assert_eq!(
+        label("notify-own-told-field-label", cx).as_deref(),
+        Some("A bot's message plays")
+    );
+}
+
+#[gpui_kit::test]
+fn with_the_desktop_s_own_sound_the_volume_folds_into_a_line(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_tab(&shell, cx);
+    let open = rect("notify-volume-block", cx).size.height;
+    assert!(!has("notify-desktop-volume", cx));
+
+    user.call(
+        "notifications.set_settings",
+        json!({"sound": {"choice": "desktop"}}),
+    )
+    .unwrap();
+    until(&shell, cx, "it starts to fold", |cx| {
+        cx.executor().advance_clock(PANEL / 6);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        !has("notify-volume-block", cx) || rect("notify-volume-block", cx).size.height < open
+    });
+    assert!(has("notify-volume-block", cx), "part of the way");
+    settle(cx);
+    assert!(!has("notify-volume", cx), "folded away");
+    let line = label("notify-desktop-volume", cx).unwrap_or_default();
+    assert!(line.contains("the desktop's volume"), "{line}");
+
+    // A kind with a sound of Flottille's still has a volume to choose.
+    user.call(
+        "notifications.set_settings",
+        json!({"sound": {"own": {"request": "bell"}}}),
+    )
+    .unwrap();
+    until(&shell, cx, "the volume is back", |cx| {
+        has("notify-volume", cx)
+    });
+    assert!(has("notify-desktop-volume", cx));
+}
+
+#[gpui_kit::test]
 fn a_kind_s_own_sound_folds_away_with_its_switch(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);

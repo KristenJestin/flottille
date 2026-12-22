@@ -12,8 +12,8 @@
 use std::collections::BTreeMap;
 
 use flottille_core::notification_settings::{
-    DAYS, DEFAULT_SOUND, DESKTOP_SOUND, KINDS, NO_SOUND, SOUND_KINDS, SOUNDS, kind_of, label,
-    may_be_off, next_morning, sound_label,
+    DAYS, DEFAULT_SOUND, DESKTOP_SOUND, KINDS, NO_SOUND, SOUNDS, kind_of, label, may_be_off,
+    next_morning, sound_label,
 };
 use gpui_design_system::{
     CheckState, Checkbox, Field, Section, Segmented, Select, SelectOption, Skeleton, Switch, Toast,
@@ -39,6 +39,18 @@ pub const SOUND_HINT: &str =
 
 /// What a kind's own sound is until one is chosen.
 pub const SAME_SOUND: &str = "Same as the default";
+
+/// What a kind's own sound is called, read after its switch's label ("Request sound", "Plays").
+pub const OWN_SOUND: &str = "Plays";
+
+/// The same for a bot's message, which is under the reports.
+pub const TOLD_SOUND: &str = "A bot's message plays";
+
+/// What is said where the desktop plays its own sound.
+pub const DESKTOP_VOLUME: &str = "Your desktop plays its own sound, at the desktop's volume.";
+
+/// The column of the kinds' switches and of the sounds under them.
+const SOUND_COLUMN: gpui_kit::Pixels = px(220.);
 
 /// What the Quiet hours say they do.
 pub const QUIET_HINT: &str = "Inside the range nothing rings: everything goes to the bell, and \
@@ -161,6 +173,14 @@ impl Shown {
                 .values()
                 .any(|own| own.get(kind).is_some_and(|level| level == "ring"));
         self.sound_on && self.sounds(kind) && rings
+    }
+
+    /// Whether a kind rings with a sound of its own that is Flottille's, which the volume is for
+    /// even when the others have the desktop's.
+    fn has_own_volume(&self) -> bool {
+        self.sound_own
+            .iter()
+            .any(|(kind, sound)| sound != DESKTOP_SOUND && self.heard(kind))
     }
 
     /// The sounds to choose from: Flottille's, and the desktop's own where it has one, or where
@@ -462,17 +482,65 @@ pub fn kinds_section(
                 label(kind),
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .justify_between()
                     .gap(space::LG)
                     .child(level)
-                    .child(sound),
+                    .child(
+                        div()
+                            .w(SOUND_COLUMN)
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .child(sound)
+                            .child(own_sound(shown, this.clone(), kind, OWN_SOUND))
+                            // A bot's message rings with the reports, and may sound apart.
+                            .children(
+                                (*kind == "report")
+                                    .then(|| own_sound(shown, this.clone(), "told", TOLD_SOUND)),
+                            ),
+                    ),
             ));
         }
     }
     Section::new("notifications-kinds", "What rings")
         .sentence(KINDS_SENTENCE)
         .child(waiting("kinds", view, card("kinds", cx).child(rows), cx))
+}
+
+/// A line that explains, fainter than what it is about.
+fn hint_line(name: &str, line: &'static str, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id(id(name))
+        .aria_label(line)
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(palette(cx).faint)
+        .child(line)
+        .test_support()
+}
+
+/// The own sound of `kind`, under the switch of the kind it rings with: it folds away while the
+/// kind is never heard.
+fn own_sound(
+    shown: &Shown,
+    this: WeakEntity<NotificationSettings>,
+    kind: &'static str,
+    words: &'static str,
+) -> impl IntoElement + use<> {
+    let own = shown.sound_own.get(kind).map(String::as_str);
+    let mut keys = vec!["default"];
+    keys.extend(shown.sounds_for(own));
+    let select = sound_select(format!("own-{kind}"), keys, own, move |sound, cx| {
+        this.update(cx, |this, cx| this.set_own_sound(kind, sound, cx))
+            .ok();
+    });
+    presence(
+        id(format!("own-{kind}-block")),
+        shown.heard(kind),
+        Field::new(id(format!("own-{kind}-field")), words, select),
+    )
+    .space(space::SM)
 }
 
 /// A select of sounds: `keys`, of which `chosen` is the one now, each said by its label.
@@ -495,8 +563,8 @@ fn sound_select(
     Select::new(id(name), options, at).on_choose(move |index, _, cx| on_choose(keys[index], cx))
 }
 
-/// The sound for every kind: on or off, which one and how loud; then each kind's own, which folds
-/// away while the kind is never heard.
+/// The sound for every kind: on or off, which one, and how loud where that is
+/// Flottille's to say.
 pub fn sound_section(
     view: &NotificationSettings,
     this: WeakEntity<NotificationSettings>,
@@ -552,34 +620,25 @@ pub fn sound_section(
                     }),
             )
             .child(Field::new(id("sound-choice-field"), "Default sound", sound));
-        // The volume and what may fold away under it: a column without a gap, each with its own.
-        let mut last =
-            div()
-                .flex()
-                .flex_col()
-                .child(Field::new(id("volume-field"), "Volume", select));
-        for kind in SOUND_KINDS {
-            let own = shown.sound_own.get(*kind).map(String::as_str);
-            let mut keys = vec!["default"];
-            keys.extend(shown.sounds_for(own));
-            let this = this.clone();
-            let select = sound_select(format!("own-{kind}"), keys, own, move |sound, cx| {
-                this.update(cx, |this, cx| this.set_own_sound(kind, sound, cx))
-                    .ok();
-            });
-            last = last.child(
+        // The volume, or the line that says whose it is: a column without a gap, each folding.
+        let desktops = shown.choice == DESKTOP_SOUND;
+        let volume = !desktops || shown.has_own_volume();
+        let last = div()
+            .flex()
+            .flex_col()
+            .child(presence(
+                id("volume-block"),
+                volume,
+                Field::new(id("volume-field"), "Volume", select),
+            ))
+            .child(
                 presence(
-                    id(format!("own-{kind}-block")),
-                    shown.heard(kind),
-                    Field::new(
-                        id(format!("own-{kind}-field")),
-                        format!("{} sound", label(kind)),
-                        select,
-                    ),
+                    id("desktop-volume-block"),
+                    desktops,
+                    hint_line("desktop-volume", DESKTOP_VOLUME, cx),
                 )
-                .space(space::MD),
+                .space(if volume { space::SM } else { px(0.) }),
             );
-        }
         body = body.child(last);
     }
     Section::new("notifications-sound", "Sound").child(waiting("sound", view, body, cx))
