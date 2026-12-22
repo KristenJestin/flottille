@@ -70,6 +70,12 @@ pub struct Provider {
     pub overridden: bool,
     /// `None` until a session of its agent said them.
     pub models: Option<Vec<Model>>,
+    /// Its start check runs now (Codex's): what it offers a model is being looked at.
+    pub checking: bool,
+    /// What its start check found is known: the user can have it made again.
+    pub checked: bool,
+    /// The lines of the configuration that accept what its start check refused, by name.
+    pub consent: Option<String>,
     /// The models were said by another version of its program: shown, but they refuse nothing.
     pub models_outdated: bool,
     /// The daemon is listing its models now: efforts not known yet may come.
@@ -199,6 +205,12 @@ impl Provider {
                     })
                     .collect()
             }),
+            checking: entry["checking"] == true,
+            checked: entry["check"].is_object(),
+            consent: entry["check"]["consent"]
+                .as_array()
+                .map(|lines| lines.iter().filter_map(text).collect::<Vec<_>>().join("\n"))
+                .filter(|lines| !lines.is_empty()),
             models_outdated: entry["models_outdated"] == true,
             models_learning: entry["models_learning"] == true,
             images: entry["images"].as_bool(),
@@ -238,6 +250,9 @@ impl Provider {
         if self.program_path.is_none() {
             return "Not found on this machine".into();
         }
+        if self.checking {
+            return "Checking…".into();
+        }
         if let Some(why) = &self.why {
             // The daemon's clause may end with how to change a file: the line stops before it.
             let why = why.strip_prefix("is not ready: ").unwrap_or(why);
@@ -260,6 +275,18 @@ impl Provider {
             && self.why.is_none()
             && !self.login_present
             && self.api_key.is_none()
+    }
+
+    /// Whether the row offers its start check again, on its own line: one was made, and none runs.
+    pub fn offers_check(&self) -> bool {
+        self.enabled && self.checked && !self.checking
+    }
+
+    /// What the row gives to copy for a user who accepts what its start check refused.
+    pub fn offered_consent(&self) -> Option<String> {
+        self.consent
+            .clone()
+            .filter(|_| self.enabled && !self.checking)
     }
 
     /// Whether the row links to how to install its program: it was not found.

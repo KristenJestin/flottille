@@ -172,8 +172,9 @@ OpenCode, set in its environment: every tool denied but Flottille's, its own age
 its prompt the agent's instructions, and no configuration of the user's or the project's. For
 Codex, set by the bridge on `codex app-server`: its own folder, a list of switches that turn its
 tools off, a model catalogue that gives no model any, no environment in any thread, the agent's instructions in place of Codex's, and
-Flottille's server alone; Codex has no allowlist, so the bridge also fails a turn in which a tool
-of Codex's own starts.
+Flottille's server alone; Codex has no allowlist, so the installed one is checked by what it offers a
+model, whatever its version (`docs/agents.md`, "The start check"), and the bridge also fails a turn in
+which a tool of Codex's own starts.
 
 Nor does it reach the web but through Flottille: no fetch or search tool of its provider's, only
 `web`, which the daemon performs under the gate, never to this machine nor a private network,

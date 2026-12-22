@@ -21,7 +21,8 @@ use serde_json::json;
 fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
-        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+        {"when": "Fix the login.", "do": [{"say": "On it."}]},
+        {"when": "Keep at it.", "do": [{"hold": "release"}, {"say": "Done."}]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
@@ -45,12 +46,15 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 /// The bot Ada, in Full, once it answered its first message: its id and its MCP
 /// session.
 fn bot(user: &User) -> (String, Mcp) {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
-        )
-        .unwrap();
+    bot_made(
+        user,
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+    )
+}
+
+/// The bot `made` asks for, once it answered its first message: its id and its MCP session.
+fn bot_made(user: &User, made: serde_json::Value) -> (String, Mcp) {
+    let made = user.call("bot.create", made).unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
@@ -218,6 +222,101 @@ fn the_bots_row_says_only_how_many_sessions_it_launched_are_open(cx: &mut TestAp
         "it folds away: {heights:?}"
     );
     assert!(!present(cx, line), "none open");
+}
+
+#[gpui_kit::test]
+fn a_bot_whose_request_waits_after_its_turn_asks_in_its_row_header_bell_and_switcher(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (bot, mcp) = bot_made(
+        &user,
+        json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "teal"}},
+            "mode": "ask", "default": true}),
+    );
+    let (shell, cx) = window(&user, cx);
+    let faces = [
+        flottille_window::bots::row_face_id(&bot),
+        flottille_window::bots::page_face_id(&bot),
+    ];
+    let both = |cx: &mut VisualTestContext, said: &str| {
+        faces
+            .iter()
+            .all(|face| label(cx, face.clone()).as_deref() == Some(said))
+    };
+    until(&shell, cx, "its faces awake", |cx| both(cx, "Awake"));
+
+    // In Ask, its launch is held for the user, its turn long over: its faces ask.
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let held = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    until(&shell, cx, "its faces asking", |cx| {
+        both(cx, "Asking a question")
+    });
+    // The bell's and the switcher's avatars draw the bot as the daemon says it: asking.
+    let said = shell.read_with(cx, |shell, _| {
+        shell
+            .snapshot()
+            .bot(&bot)
+            .and_then(|bot| bot.expression.clone())
+    });
+    assert_eq!(said.as_deref(), Some("asking"));
+    assert_eq!(
+        user.call("bot.show", json!({"bot": bot})).unwrap()["bot"]["state"],
+        "at_rest"
+    );
+}
+
+#[gpui_kit::test]
+fn a_bot_at_rest_while_a_session_it_launched_works_shows_busy(cx: &mut TestAppContext) {
+    let user = user();
+    let (bot, mcp) = bot(&user);
+    user.call(
+        "bot.set",
+        json!({"bot": bot, "look": {"face": {"head": "dome", "colour": "teal"}},
+            "default": true}),
+    )
+    .unwrap();
+    let session = launched(&user, &mcp);
+    let (shell, cx) = window(&user, cx);
+    // Its row's face and its page's, which opens at start.
+    let faces = [
+        flottille_window::bots::row_face_id(&bot),
+        flottille_window::bots::page_face_id(&bot),
+    ];
+    let both = |cx: &mut VisualTestContext, said: &str| {
+        faces
+            .iter()
+            .all(|face| label(cx, face.clone()).as_deref() == Some(said))
+    };
+    until(&shell, cx, "its faces awake", |cx| both(cx, "Awake"));
+
+    // The session it launched works, the bot at rest: its faces are busy, as its row says
+    // working, and as the daemon says it to every client.
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Keep at it."}),
+    )
+    .unwrap();
+    until(&shell, cx, "its faces busy", |cx| both(cx, "Busy"));
+    let shown = user.call("bot.show", json!({"bot": bot})).unwrap();
+    assert_eq!(shown["bot"]["state"], "at_rest");
+    assert_eq!(shown["bot"]["expression"], "busy");
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    until(&shell, cx, "its faces awake again", |cx| both(cx, "Awake"));
 }
 
 #[gpui_kit::test]

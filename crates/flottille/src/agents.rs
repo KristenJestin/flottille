@@ -2616,6 +2616,8 @@ pub fn change(
     reason: Option<String>,
     event: Option<(&str, Value)>,
 ) {
+    // A turn starts or ends: what a bot thought is behind it, before its state is said.
+    crate::bots::turn_bound(daemon, id);
     let result = daemon.write(|store| {
         let event = event.map(|(name, mut data)| {
             data["agent"] = id.into();
@@ -2970,6 +2972,7 @@ impl acp::Events for Recorder {
             providers::limited(&self.daemon, self.provider, &data["limits"]);
             return;
         }
+        crate::bots::heard(&self.daemon, &self.agent, name);
         {
             let mut waiting = self.daemon.waiting_provider.lock().unwrap();
             if name == "agent.provider_wait" {
