@@ -105,6 +105,8 @@ struct Set {
     #[serde(default)]
     ceiling: Option<u64>,
     #[serde(default)]
+    apart: Option<bool>,
+    #[serde(default)]
     default: Option<bool>,
 }
 
@@ -560,7 +562,8 @@ fn own_folder(daemon: &Daemon, id: &str) -> Result<(), Failure> {
 }
 
 /// Puts each bot's agent record in its own folder, its instructions as they are now: a bot of
-/// before ran in its home project's checkout, and its next process starts in its own folder.
+/// before ran in its home project's checkout, and its next process starts in its own folder; one
+/// made before bots wrote to each other learns when it may (`docs/bots.md`, "Bots between them").
 pub fn settle(daemon: &Arc<Daemon>) {
     for bot in daemon.read(|store| store.bots()).unwrap_or_default() {
         let place = own_place(daemon, &bot.id);
@@ -568,7 +571,9 @@ pub fn settle(daemon: &Arc<Daemon>) {
             continue;
         };
         if own_folder(daemon, &bot.id).is_err()
-            || (record.project.is_empty() && record.folder == place.folder)
+            || (record.project.is_empty()
+                && record.folder == place.folder
+                && record.instructions.contains(crate::bot_talk::SEND))
         {
             continue;
         }
@@ -708,6 +713,8 @@ fn with_bot_tools(
         (true, crate::bot_tasks::TOOL),
         (true, crate::bot_history::TOOL),
         (true, CREATE),
+        (true, crate::bot_talk::LIST),
+        (true, crate::bot_talk::SEND),
     ] {
         let named = format!("{}{tool}", provider.tool_prefix);
         if given && !tools.contains(&named) {
@@ -1410,6 +1417,7 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         stale_days: bot::STALE_DAYS,
         show_work: false,
         ceiling: bot::CEILING,
+        apart: false,
         created_at: now,
         updated_at: now,
     };
@@ -1505,6 +1513,9 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
             return Err(Failure::new("invalid-params", why));
         }
         bot.ceiling = tokens;
+    }
+    if let Some(apart) = asked.apart {
+        bot.apart = apart;
     }
     if let Some(default) = asked.default {
         bot.default = default;
@@ -2180,8 +2191,8 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
         }
     }
     said.push_str(
-        " It does not report to you, and you have no tool on it: the user talks to it, changes it \
-         or removes it.",
+        " It does not report to you: the user talks to it, changes it or removes it, and \
+         bot_send writes to it as to any bot.",
     );
     Outcome::Done(said)
 }
@@ -2199,8 +2210,10 @@ mod tests {
         // characters a token); since, the tools a bot uses at the margin or now and then are read
         // on demand, and the gate's lists on a command or a write are in their guides: 11,500 and
         // 47,219, 72,719 in all. On 2026-12-22 the whole text was read again, and the tools a bot
-        // can never use are no longer listed to it (#2173): 10,747 and 35,942, 60,689 in all. A change that grows them past the bound is
-        // seen here: weigh what it adds against what every call of every bot pays for it.
+        // can never use are no longer listed to it (#2173): 10,747 and 35,942, 60,689 in all. With
+        // `bots` and `bot_send` (#2238), its own shorter `session_send` and `agent_stop` made the
+        // room. A change that grows them past the bound is seen here: weigh what it adds against
+        // what every call of every bot pays for it.
         const BOUND: usize = 62_000;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);

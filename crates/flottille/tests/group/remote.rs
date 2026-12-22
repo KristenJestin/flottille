@@ -41,6 +41,8 @@ mod remote_bot_scope;
 mod remote_bot_sessions;
 #[path = "../remote_bot_shows.rs"]
 mod remote_bot_shows;
+#[path = "../remote_bot_talk.rs"]
+mod remote_bot_talk;
 #[path = "../remote_bot_writes.rs"]
 mod remote_bot_writes;
 #[path = "../remote_bots.rs"]

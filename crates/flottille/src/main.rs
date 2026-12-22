@@ -20,6 +20,7 @@ mod bot_command;
 mod bot_handoff;
 mod bot_history;
 mod bot_sessions;
+mod bot_talk;
 mod bot_tasks;
 mod bot_tell;
 mod bots;

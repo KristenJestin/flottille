@@ -83,6 +83,14 @@ fn set_owed(daemon: &Daemon, bot: &str, reminder: Option<Reminder>) {
     }
 }
 
+/// The bot owes the user a word: where its exchange with another bot stopped (`bot_talk`). One it
+/// owes already is that one.
+pub fn owe(daemon: &Daemon, bot: &str) {
+    if owed(daemon, bot).is_none() {
+        set_owed(daemon, bot, Some(Reminder::None));
+    }
+}
+
 /// `tell {text}`: the text becomes a message of the bot's to the user, masked.
 pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     let call: Call = match crate::mcp::arguments(TOOL, args) {
@@ -119,9 +127,11 @@ fn told(daemon: &Daemon, bot: &str, text: &str, fallback: bool) {
 /// What a bot taking deliveries changes: a message of the user's is owed an answer, and the
 /// reminder read makes this turn the last before its text is told for it.
 pub fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
-    let user = taken
-        .iter()
-        .any(|(kind, id)| kind == approval::USER && !flottille_core::prompt::is_replay(id));
+    let user = taken.iter().any(|(kind, id)| {
+        kind == approval::USER && !flottille_core::prompt::is_replay(id)
+                // Where an exchange with another bot stopped is owed to them too.
+                || crate::bot_talk::owes_the_user(kind, id)
+    });
     let reminded = taken.iter().any(|(kind, _)| kind == REMINDER);
     if !(user || reminded) || !crate::bots::is_bot(daemon, agent) {
         return;

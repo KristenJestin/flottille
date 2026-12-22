@@ -1461,7 +1461,12 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     retry(daemon, machine);
                     return;
                 }
-                Ok(_) => forget(daemon, &outgoing.id),
+                Ok(answer) => {
+                    forget(daemon, &outgoing.id);
+                    if between_bots(&outgoing) && !bot_took(&answer) {
+                        tell_unsent(daemon, &name, &outgoing, &bots_older(&name));
+                    }
+                }
                 // Never taken there, whatever the times it is sent: dropped, and said.
                 Err(LinkError::Declined { reason, .. }) => {
                     eprintln!(
@@ -1473,6 +1478,10 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                         continue;
                     }
                     tell_unsent(daemon, &name, &outgoing, &reason);
+                    // The bot that wrote it is told: nothing of it needs the user.
+                    if between_bots(&outgoing) {
+                        continue;
+                    }
                     let _ = daemon.emit(
                         "remote.delivery_dropped",
                         dropped(daemon, &outgoing, Some(&reason), None),
@@ -1495,16 +1504,28 @@ fn tell_unsent(daemon: &Arc<Daemon>, name: &str, outgoing: &Outgoing, reason: &s
     let read = match call.tool.as_str() {
         "session_send" => "session_read",
         "agent_send" => "agent_status",
+        crate::bot_talk::SEND => "",
         _ => return,
     };
     let Ok(Some(caller)) = daemon.read(|store| store.agent(&call.caller)) else {
         return;
     };
-    let body = format!(
-        "Your message to agent {} on {name}, which you were told was sent, may not have reached \
-         it: {name} did not take it ({reason}). Read it with {read} before you send it again.",
-        call.agent
-    );
+    let body = match call.tool == crate::bot_talk::SEND {
+        true => {
+            let said: Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+            format!(
+                "Your message to the bot {} on {name}, kept while {name} was off, was not taken: \
+                 {reason}.",
+                said["to"].as_str().unwrap_or(&call.agent)
+            )
+        }
+        false => format!(
+            "Your message to agent {} on {name}, which you were told was sent, may not have \
+             reached it: {name} did not take it ({reason}). Read it with {read} before you send it \
+             again.",
+            call.agent
+        ),
+    };
     deliveries::deliver(
         daemon,
         &caller.id,
@@ -1653,6 +1674,7 @@ pub(crate) fn dropped_text(data: &Value) -> String {
         kind => {
             let what = match kind {
                 "" => "A message".to_owned(),
+                crate::bot_talk::SEND => "A bot's message".to_owned(),
                 kind => format!("A {kind}"),
             };
             format!("{what} for agent {agent}")
@@ -2005,6 +2027,10 @@ pub(crate) async fn serve_call(
         Ok(daemon) if call.tool == PATHS => session_call(&daemon, &remote, &from, *call).await,
         Ok(daemon) if call.tool == STATE => states_here(&daemon, &from, &call),
         Ok(daemon) if call.tool == TASK_ENDED => task_ended_there(&daemon, &from, &call),
+        // A bot there wrote to a bot here, kept there until it is taken, and taken once.
+        Ok(daemon) if call.tool == crate::bot_talk::SEND => {
+            written_to_bot(&daemon, &remote, &from, &call).await
+        }
         Ok(daemon) => {
             if cutting("before") {
                 cut(&remote, &from);
@@ -2584,6 +2610,130 @@ async fn taken_here(
     crate::bots::stood_in(daemon, &stand_in, Some(bot));
     crate::bot_sessions::take(daemon, &session, &stand_in, task);
     Ok(json!({"text": format!("{} works for the bot now.", named(&session))}))
+}
+
+/// What became of a bot's message to a bot of another machine.
+pub(crate) enum Written {
+    Taken,
+    /// That machine is off, or cannot take it now: kept, and sent once it is back.
+    Kept,
+    Refused(String),
+    Failed(String),
+}
+
+/// The bot `writer` of this machine writes `said` to the bot `bot` of the machine `(key, name)`:
+/// sent now, or kept until that machine takes it, which takes it once however often it is sent.
+pub(crate) async fn write_to_bot(
+    daemon: &Arc<Daemon>,
+    writer: &str,
+    (machine, name): (&str, &str),
+    bot: &str,
+    said: &crate::bot_talk::Said,
+) -> Written {
+    let writer = match daemon.read(|store| store.agent(writer)) {
+        Ok(Some(writer)) => writer,
+        Ok(None) => return Written::Failed(format!("there is no agent {writer}")),
+        Err(error) => return Written::Failed(error.to_string()),
+    };
+    let id = format!("call-{}", said.message);
+    let call = call_of(
+        daemon,
+        &writer,
+        Vec::new(),
+        id.clone(),
+        ("", bot),
+        crate::bot_talk::SEND,
+        &json!(said),
+    );
+    let message = MachineMessage::Call(Box::new(call));
+    let kept = || match keep(daemon, machine, "", name, id, &message, false, false) {
+        Ok(()) => Written::Kept,
+        Err(why) => Written::Failed(format!("the message was not kept for {name}: {why}")),
+    };
+    // What was kept for that machine before goes first.
+    before_live(daemon, machine).await;
+    let Ok(remote) = crate::link::remote_of(daemon) else {
+        return kept();
+    };
+    let Ok((link, _)) = remote.link_to(name) else {
+        return kept();
+    };
+    match remote.send(&link, &Message::Machine(message.clone())).await {
+        Ok(answer) if answer["later"].is_string() => kept(),
+        Ok(answer) if bot_took(&answer) => Written::Taken,
+        Ok(_) => Written::Refused(bots_older(name)),
+        Err(LinkError::Declined { reason, .. }) => Written::Refused(reason),
+        // Cut: that machine may have taken it, and takes it once.
+        Err(_) => kept(),
+    }
+}
+
+/// Whether `answer` is that of a machine whose bot took the message.
+fn bot_took(answer: &Value) -> bool {
+    answer["taken"] == true
+}
+
+/// What a bot is told of a machine of before, which plays its message as a call of a tool it does
+/// not know.
+fn bots_older(name: &str) -> String {
+    format!("{name} needs updating before its bots take a message of another bot: tell the user")
+}
+
+/// Whether what is kept is a bot's message to a bot.
+fn between_bots(outgoing: &Outgoing) -> bool {
+    outgoing.message["call"]["tool"] == crate::bot_talk::SEND
+}
+
+/// A bot of the machine of `from` wrote to the bot `call.agent` of this one: given to it by the
+/// code a bot of this machine's message is (`bot_talk::receive`). Only a runner runs a bot.
+async fn written_to_bot(
+    daemon: &Arc<Daemon>,
+    remote: &Arc<Remote>,
+    from: &PublicKey,
+    call: &Call,
+) -> Result<Value, Refused> {
+    let name = remote
+        .name_of(from)
+        .ok_or_else(|| "it is no machine of the user's".to_owned())?;
+    if !agent_word(&call.caller) || !agent_word(&call.agent) {
+        return Err("two bots are named by their ids".to_owned().into());
+    }
+    let members = {
+        let remote = remote.clone();
+        crate::timings::spawn_blocking(move || remote.members())
+            .await
+            .map_err(|_| Refused::Now("the member list could not be read".to_owned()))?
+            .map_err(Refused::Now)?
+            .0
+    };
+    let runner = members
+        .by_machine(from)
+        .is_some_and(|member| member.role == flottille_link::Role::Runner);
+    if !runner || call.bot.is_none() {
+        return Err("only a bot of a runner writes to a bot".to_owned().into());
+    }
+    let mut said: crate::bot_talk::Said = serde_json::from_str(&call.arguments)
+        .map_err(|_| "this is no message between two bots".to_owned())?;
+    said.check(&call.caller, &call.agent)?;
+    let to = daemon
+        .read(|store| store.bot(&call.agent))
+        .map_err(|error| Refused::Now(error.to_string()))?
+        .ok_or_else(|| {
+            format!(
+                "{} is no bot of {}",
+                said.to,
+                own_name(daemon).unwrap_or_default()
+            )
+        })?;
+    if let Some(record) = agent_here(daemon, &to.id)? {
+        said.text = masked_for(daemon, &record, &said.text, false);
+    }
+    use crate::bot_talk::NotTaken;
+    match crate::bot_talk::receive(daemon, &to, &call.caller, Some(&name), &said) {
+        Ok(()) => Ok(json!({"taken": true})),
+        Err(NotTaken::Refused(why)) => Err(Refused::Never(why)),
+        Err(NotTaken::Failed(why)) => Err(Refused::Now(why)),
+    }
 }
 
 /// The bot `bot` of this machine is removed: each machine that runs a session it leads is told,

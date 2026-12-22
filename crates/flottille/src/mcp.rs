@@ -113,7 +113,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 42] = [
+const SERVED: [Definition; 44] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -878,8 +878,8 @@ const SERVED: [Definition; 42] = [
         description: "Stops one of your children with its own children; what was queued for them \
             is dropped. Use it once its report is acted on, or to end a child going in circles. A \
             session you lead is yours to end too, once its report is acted on and its work \
-            integrated. For any other session of your project, the user decides every time (a \
-            bot's scope is its leave), and the result comes later. Workspaces stay.",
+            integrated. For any other session of your project, the user decides every time, and \
+            the result comes later. Workspaces stay.",
         read_only: false,
         idempotent: true,
         destructive: true,
@@ -1008,7 +1008,7 @@ const SERVED: [Definition; 42] = [
         name: "bot_create",
         title: "Create a bot",
         description: "Creates a bot of the user's, as New bot does: theirs to talk to, change or \
-            remove; it does not report to you and you have no tool on it. Its scope and mode are \
+            remove; it does not report to you. Its scope and mode are \
             at most yours, and yours when left out.",
         read_only: false,
         idempotent: false,
@@ -1021,14 +1021,35 @@ const SERVED: [Definition; 42] = [
                 "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
                 "model": {"type": "string", "description": "Of the provider it runs on; its default when left out."},
                 "effort": {"type": "string"},
-                "look": {"type": "object", "description": format!(
-                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {} or \"#rrggbb\"; \"mouth\": true for a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
-                    flottille_core::bot::FACE_HEADS.join(", "),
-                    flottille_core::bot::FACE_COLOURS.join(", ")
-                )},
+                "look": {"type": "object", "description": "{\"face\": {\"head\": \"dome\", \"colour\": \"teal\", \"mouth\": true}}, {\"colour\": \"#rrggbb\"} or {\"icon\": \"<name>\"}; a refusal lists the heads and the colours."},
                 "first_message": {"type": "string", "description": "Sent to it as from the user: what it is for."},
                 "machine": {"type": "string", "description": "Another machine to create it on, as project machines names it."}
             }, "required": ["name", "instructions"], "additionalProperties": false})
+        },
+    },
+    Definition {
+        name: crate::bot_talk::LIST,
+        title: "The other bots",
+        description: "The user's other bots, on every machine: name, machine, state, projects, \
+            role.",
+        read_only: true,
+        idempotent: true,
+        destructive: false,
+        schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+    },
+    Definition {
+        name: crate::bot_talk::SEND,
+        title: "Write to a bot",
+        description: "Writes to another bot, by its name: it wakes it, and its answer comes as a \
+            [flottille:bot] message. One that asks for nothing needs no answer.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "bot": {"type": "string"},
+                "text": {"type": "string"}
+            }, "required": ["bot", "text"], "additionalProperties": false})
         },
     },
     Definition {
@@ -1369,6 +1390,42 @@ const BOT_PROJECT: Definition = Definition {
     },
 };
 
+/// `session_send` as a bot has it: its scope is its leave, and what it writes to answers by its own
+/// ways, never by writing back.
+const BOT_SESSION_SEND: Definition = Definition {
+    name: "session_send",
+    title: "Write to a session",
+    description: "Writes to a session of your scope, in your name, without waiting. It never writes \
+        back: its ask and its report wake you when you lead it; else read its answer with \
+        session_read.",
+    read_only: false,
+    idempotent: false,
+    destructive: false,
+    schema: || {
+        json!({"type": "object", "properties": {
+            "session": {"type": "string", "description": "Its id, or its title, whole."},
+            "project": {"type": "string", "description": "With a title: its project."},
+            "text": {"type": "string"}
+        }, "required": ["session", "text"], "additionalProperties": false})
+    },
+};
+
+/// `agent_stop` as a bot has it.
+const BOT_STOP: Definition = Definition {
+    name: "agent_stop",
+    title: "End a session or an agent",
+    description: "Ends a session of your scope, or stops an agent of yours, once its report is \
+        acted on and its work integrated, or when it goes in circles. Workspaces stay.",
+    read_only: false,
+    idempotent: true,
+    destructive: true,
+    schema: || {
+        json!({"type": "object", "properties": {
+            "agent_id": {"type": "string", "description": "Its id, or a session's title, whole."}
+        }, "required": ["agent_id"], "additionalProperties": false})
+    },
+};
+
 /// The whole description of `agent_launch` for a bot, its guide.
 const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user's that you \
     pilot: a root of its project, in the sidebar, that the user may talk to, which asks you its \
@@ -1614,9 +1671,10 @@ fn bot_on_demand(name: &str) -> Option<(&'static str, &'static str)> {
         .copied()
 }
 
-/// The tool `name` as a bot has it: its own `agent_launch` and `project`, else the served one.
+/// The tool `name` as a bot has it: its own `agent_launch`, `project`, `session_send` and
+/// `agent_stop`, else the served one.
 fn bot_definition(name: &str) -> Option<&'static Definition> {
-    [&BOT_LAUNCH, &BOT_PROJECT]
+    [&BOT_LAUNCH, &BOT_PROJECT, &BOT_SESSION_SEND, &BOT_STOP]
         .into_iter()
         .find(|own| own.name == name)
         .or_else(|| definition(name))
@@ -5120,6 +5178,8 @@ async fn performed_once(
         crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
         crate::bot_tasks::TOOL => crate::bot_tasks::tool(daemon, grant, args),
         crate::bot_history::TOOL => crate::bot_history::tool(daemon, grant, args),
+        crate::bot_talk::LIST => crate::bot_talk::list(daemon, grant),
+        crate::bot_talk::SEND => crate::bot_talk::send(daemon, grant, args).await,
         crate::bots::CREATE => Box::pin(crate::bots::create_tool(daemon, grant, args)).await,
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
         tool if crate::extensions::gives(tool) => {
@@ -5452,6 +5512,8 @@ mod tests {
                         | "bot_task"
                         | "history"
                         | "bot_create"
+                        | "bots"
+                        | "bot_send"
                 ) || claude::PROVIDER
                     .tools(true, false, true, true, true)
                     .contains(&name)
@@ -6010,8 +6072,9 @@ mod tests {
 
     #[test]
     fn a_bot_is_told_it_asks_no_leave_to_stop_a_session_of_its_scope() {
-        let stop = definition("agent_stop").unwrap().description;
-        assert!(stop.contains("(a bot's scope is its leave)"), "{stop}");
+        let stop = bot_definition("agent_stop").unwrap().description;
+        assert!(stop.starts_with("Ends a session of your scope"), "{stop}");
+        assert!(!stop.contains("the user decides"), "{stop}");
         let sessions = definition("sessions").unwrap().description;
         assert!(
             sessions.contains("with no leave of the user's to ask"),

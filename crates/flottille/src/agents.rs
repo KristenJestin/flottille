@@ -3526,6 +3526,7 @@ mod tests {
             stale_days: flottille_core::bot::STALE_DAYS,
             show_work: false,
             ceiling: flottille_core::bot::CEILING,
+            apart: false,
             created_at: 1,
             updated_at: 1,
         };

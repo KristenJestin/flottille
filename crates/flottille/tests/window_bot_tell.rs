@@ -28,7 +28,7 @@ const TOLD: &str = "## Where things stand\n\n| Task | State |\n|---|---|\n| Expo
 /// The text it ends that turn with: its work.
 const WORK: &str = "Told the user where things stand.";
 
-fn user() -> User {
+pub(crate) fn user() -> User {
     let user = telling();
     add_app(&user);
     user
@@ -56,7 +56,7 @@ fn add_app(user: &User) {
         .unwrap();
 }
 
-fn eventually(what: &str, check: impl Fn() -> bool) {
+pub(crate) fn eventually(what: &str, check: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !check() {
         assert!(Instant::now() < deadline, "{what} never happened");
@@ -88,7 +88,7 @@ fn told(user: &User) -> String {
     id
 }
 
-fn window<'a>(
+pub(crate) fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
@@ -103,7 +103,7 @@ fn window<'a>(
     (shell, cx)
 }
 
-fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(crate) fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
     cx.executor().advance_clock(Duration::from_millis(16));
     cx.run_until_parked();
@@ -111,7 +111,7 @@ fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn until(
+pub(crate) fn until(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -128,18 +128,18 @@ fn until(
     }
 }
 
-fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(crate) fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     for _ in 0..40 {
         step(shell, cx);
     }
 }
 
-fn present(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> bool {
+pub(crate) fn present(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> bool {
     let id = id.into();
     cx.update(|window, _| window.try_find(id).is_some())
 }
 
-fn height(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> f32 {
+pub(crate) fn height(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> f32 {
     let id = id.into();
     cx.update(|window, _| {
         window
@@ -148,7 +148,10 @@ fn height(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> f32
     })
 }
 
-fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
+pub(crate) fn label(
+    cx: &mut VisualTestContext,
+    id: impl Into<gpui_kit::ElementId>,
+) -> Option<String> {
     let id = id.into();
     cx.update(|window, _| {
         window
@@ -157,7 +160,11 @@ fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Opti
     })
 }
 
-fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) {
+pub(crate) fn click(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    id: impl Into<gpui_kit::ElementId>,
+) {
     let id = id.into();
     cx.update(|window, cx| window.click(id, cx));
     settle(shell, cx);
@@ -174,7 +181,7 @@ fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Session
     page
 }
 
-fn blocks(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<Block> {
+pub(crate) fn blocks(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<Block> {
     page.read_with(cx, |page, cx| {
         page.conversation().read(cx).blocks().to_vec()
     })

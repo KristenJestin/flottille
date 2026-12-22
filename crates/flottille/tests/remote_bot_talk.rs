@@ -1,0 +1,189 @@
+//! Bots between them across machines (#2238, `docs/bots.md`, "Bots between them"): machines are
+//! one, so a bot sees and writes to a bot of another machine as to one of its own, and a message for
+//! a machine that is off reaches its bot once it is back. A hub served in the test on 127.0.0.1
+//! and two daemons, each with its own temporary HOME and XDG folders and fake agents.
+
+use crate::common;
+use crate::remote_asks::offline;
+use crate::remote_bot_reads::machines;
+use crate::remote_bot_scope::{bot, passed};
+use crate::remote_deliveries::{off, on, prompts_with, script};
+use crate::remote_launch::{Machine, a_while, eventually, prompted, refused};
+
+use common::mcp::{Mcp, server_of};
+use serde_json::{Value, json};
+
+/// The bot Grace of `server`, once it answered its first message: its id and its MCP session.
+fn grace(server: &Machine) -> (String, Mcp) {
+    script(
+        server,
+        json!([{"when": "Is the login merged?", "do": [
+            {"mcp": {"tool": "bot_send", "arguments": {"bot": "Ada", "text": "Yes: #12 is in."}}},
+            {"say": "Answered Ada."}]}]),
+    );
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Grace", "look": {"colour": "#3b82f6"}, "mode": "ask",
+                "role": "Grace keeps the login. It asks before a release.", "scope": ["site"]}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = server.user.received_requests("session/new").len();
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&server.user, opened);
+    eventually("the bot's answer", || server.agent(&id)["state"] == "idle");
+    (id, Mcp::initialize(&url, &authorization))
+}
+
+/// Waits until `mcp`'s bot is listed `said` of another bot.
+fn lists(mcp: &Mcp, said: &str) {
+    eventually(&format!("a bot listed as {said}"), || {
+        mcp.call("bots", json!({})).text.contains(said)
+    });
+}
+
+/// The messages between bots the conversation of `id` holds, in their order.
+fn talked(machine: &Machine, id: &str) -> Vec<(u64, String)> {
+    let shown = machine
+        .user
+        .call("agent.show", json!({"agent": id}))
+        .unwrap();
+    let mut talked: Vec<(u64, String)> = shown["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["name"] == "bot.talked")
+        .map(|event| {
+            let said = &event["data"];
+            (
+                said["n"].as_u64().unwrap(),
+                format!(
+                    "{}: {}",
+                    said["from"].as_str().unwrap(),
+                    said["text"].as_str().unwrap()
+                ),
+            )
+        })
+        .collect();
+    talked.sort();
+    talked
+}
+
+fn ask(mcp: &Mcp) -> common::mcp::Answer {
+    mcp.call(
+        "bot_send",
+        json!({"bot": "Grace", "text": "Is the login merged?"}),
+    )
+}
+
+#[test]
+fn a_bot_writes_to_another_machine_s_bot_and_gets_its_answer() {
+    let (_hub, pc, server) = machines();
+    let (ada, mcp) = bot(&pc, "ask", json!("all"));
+    let (id, hers) = grace(&server);
+    lists(
+        &mcp,
+        "Grace · server · at rest · site · Grace keeps the login.",
+    );
+    lists(&hers, "Ada · pc · at rest · all projects");
+
+    passed(&ask(&mcp));
+
+    prompted(&server, "From the bot Ada");
+    prompted(&pc, "Yes: #12 is in.");
+    let both = [
+        (1, "Ada: Is the login merged?".to_owned()),
+        (2, "Grace: Yes: #12 is in.".to_owned()),
+    ];
+    eventually("both conversations hold it", || {
+        talked(&pc, &ada) == both && talked(&server, &id) == both
+    });
+    assert!(server.requests().is_empty() && pc.requests().is_empty());
+}
+
+#[test]
+fn a_message_waits_for_a_machine_that_is_off() {
+    let (_hub, pc, server) = machines();
+    let (ada, mcp) = bot(&pc, "full", json!("all"));
+    let (id, _) = grace(&server);
+    lists(&mcp, "Grace · server · at rest");
+    off(&server);
+    offline(&pc, "server");
+    lists(&mcp, "Grace · server · off");
+
+    let sent = ask(&mcp);
+
+    assert!(passed(&sent).contains("once it is back"), "{}", sent.text);
+    on(&server);
+    prompted(&pc, "Yes: #12 is in.");
+    a_while();
+    // Once, whatever the times it was sent.
+    assert_eq!(prompts_with(&server, "Is the login merged?"), 1);
+    assert_eq!(talked(&server, &id).len(), 2);
+    assert_eq!(talked(&pc, &ada).len(), 2);
+}
+
+#[test]
+fn a_bot_of_another_machine_set_apart_says_it() {
+    let (_hub, pc, server) = machines();
+    let (_, mcp) = bot(&pc, "full", json!("all"));
+    let (id, _) = grace(&server);
+    lists(&mcp, "Grace · server");
+    let set = |apart: bool| -> Value {
+        server
+            .user
+            .call("bot.set", json!({"bot": id, "apart": apart}))
+            .unwrap()
+    };
+    set(true);
+
+    let sent = ask(&mcp);
+
+    assert!(
+        refused(&sent).contains("Grace takes no message of other bots"),
+        "{}",
+        sent.text
+    );
+    a_while();
+    assert_eq!(prompts_with(&server, "Is the login merged?"), 0);
+}
+
+#[test]
+fn a_message_refused_once_its_machine_is_back_is_said_to_the_bot() {
+    let (_hub, pc, server) = machines();
+    let (_, mcp) = bot(&pc, "full", json!("all"));
+    let (id, _) = grace(&server);
+    lists(&mcp, "Grace · server · at rest");
+    off(&pc);
+    server
+        .user
+        .call("bot.set", json!({"bot": id, "apart": true}))
+        .unwrap();
+    off(&server);
+    on(&pc);
+    script(
+        &pc,
+        json!([{"when": "ask Grace", "do": [
+            {"mcp": {"tool": "bot_send", "arguments": {"bot": "Grace", "text": "Is it merged?"}}},
+            {"say": "Asked Grace."}]}]),
+    );
+    pc.user
+        .call("bot.send", json!({"bot": "Ada", "message": "ask Grace"}))
+        .unwrap();
+    eventually("the message kept", || {
+        pc.user.received().iter().any(|record| {
+            record["mcp"]["body"]
+                .to_string()
+                .contains("once it is back")
+        })
+    });
+
+    on(&server);
+
+    prompted(&pc, "Grace takes no message of other bots");
+}
