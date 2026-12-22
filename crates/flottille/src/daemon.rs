@@ -14,6 +14,7 @@ use flottille_core::store::Store;
 use flottille_protocol::{PROTOCOL, code};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::broadcast::error::RecvError;
@@ -64,6 +65,9 @@ const REFUSED_CLIENT: &str =
     "refused: this client was started by an agent; agents act only through their tools";
 /// How long the start waits for the vault's values to be read (`vault::load`).
 const VAULT_LOAD: Duration = Duration::from_secs(5);
+/// How long a client may take nothing of what is written to it before it is let go: below the
+/// watchdog's limit.
+const CLIENT_WAIT: Duration = Duration::from_secs(20);
 /// How long a refused client is answered before it is let go.
 const REFUSED_FOR: Duration = Duration::from_secs(10);
 
@@ -1216,6 +1220,24 @@ pub(crate) fn served_for(
     Box::pin(ASKED_BY.scope(Arc::new(asked), connection(daemon, stream)))
 }
 
+/// Writes `line` to a client, `TimedOut` once it took nothing for `wait`: a slow client that still
+/// reads is waited for, one that reads no more is not.
+async fn write_line(
+    write: &mut OwnedWriteHalf,
+    line: &[u8],
+    wait: Duration,
+) -> std::io::Result<()> {
+    let mut left = line;
+    while !left.is_empty() {
+        let written = tokio::time::timeout(wait, write.write(left)).await??;
+        if written == 0 {
+            return Err(ErrorKind::WriteZero.into());
+        }
+        left = &left[written..];
+    }
+    Ok(())
+}
+
 async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let asked_by = ASKED_BY.try_with(Arc::clone).ok();
     // Which client this is, read once timings are recorded (`timings::client_of`).
@@ -1225,6 +1247,12 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         .and_then(|credentials| credentials.pid())
         .and_then(|pid| u32::try_from(pid).ok());
     let mut client: Option<&'static str> = None;
+    let named = Arc::new(watchdog::Client {
+        pid: peer,
+        device: asked_by.as_ref().map(|asked| asked.device.clone()),
+    });
+    // The last method it asked: the log says it when the client is let go.
+    let mut last_asked = String::new();
     daemon.timings.connections.fetch_add(1, Ordering::Relaxed);
     // A watch carried to another machine whose link dropped ends the connection: its client
     // resumes it after the last event it saw.
@@ -1232,6 +1260,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let (read, mut write) = stream.into_split();
     let (out, mut outgoing) = mpsc::channel::<Message>(256);
     let timed = daemon.clone();
+    let wait = crate::test_time::tuned("FLOTTILLE_TEST_CLIENT_WAIT_MS", CLIENT_WAIT);
+    // Whether it ended because the client stopped reading.
     let writer = tokio::spawn(async move {
         while let Some(message) = outgoing.recv().await {
             let mut line = serde_json::to_vec(&message).expect("a message is always JSON");
@@ -1241,10 +1271,11 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             {
                 timed.timings.event(&event.name, line.len());
             }
-            if write.write_all(&line).await.is_err() {
-                break;
+            if let Err(error) = write_line(&mut write, &line, wait).await {
+                return error.kind() == ErrorKind::TimedOut;
             }
         }
+        false
     });
 
     let mut lines = BufReader::new(read).lines();
@@ -1267,6 +1298,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             line = lines.next_line() => line,
             _ = stopping.wait_for(|stopping| *stopping) => break false,
             _ = watch_dropped.recv() => break true,
+            // Nothing can be written to it any more: it stopped reading, or it left.
+            _ = out.closed() => break true,
             Some(_) = carried.join_next(), if !carried.is_empty() => continue,
             // A watch that ended while its client stays (its events could not be read) ends the
             // connection: a client never waits on a watch that sends nothing more, it watches
@@ -1283,6 +1316,11 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             && request.contains_key("machine")
         {
             let request = Value::Object(request);
+            if let Some(method) = request["signed"]["method"].as_str()
+                && flottille_protocol::class(method).is_some()
+            {
+                method.clone_into(&mut last_asked);
+            }
             let timed = (daemon.timings.on() && request["signed"]["method"] != "events.watch")
                 .then(|| {
                     let method = request["signed"]["method"].as_str().unwrap_or_default();
@@ -1323,6 +1361,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             let _ = out.send(unknown).await;
             continue;
         }
+        request.method.clone_into(&mut last_asked);
         // A window's presence belongs to the connection that tells it: it goes with it.
         if request.method == "presence.set" {
             let answer = match serde_json::from_value::<crate::presence::Presence>(request.params) {
@@ -1537,7 +1576,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         }
         // Only these count for the watchdog: one answered by a task of its own may wait on work
         // outside (git, a setup step, an agent) for as long as it takes.
-        let waiting = daemon.watch.asked();
+        let waiting = daemon.watch.asked(&request.method, &named);
         let (answer, subscription) =
             crate::timings::Request::sync_scope(timed.as_ref(), || handle(&daemon, request));
         if let Some(timed) = timed {
@@ -1563,7 +1602,13 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     drop(window);
     drop(presence);
     drop(out);
-    let _ = writer.await;
+    if writer.await.unwrap_or(false) {
+        eprintln!(
+            "flottille daemon: a client stopped reading for {}, its connection is closed: {named}, \
+             which last asked {last_asked}",
+            crate::locks::seconds(wait)
+        );
+    }
     daemon.timings.connections.fetch_sub(1, Ordering::Relaxed);
 }
 

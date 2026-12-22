@@ -421,6 +421,15 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets the watches other machines hold for the session `agent` itself, for no task.
+    pub fn forget_session_watches(&mut self, agent: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM task_watches WHERE bot = ?1 AND task = 0",
+            params![agent],
+        )?;
+        Ok(())
+    }
+
     /// The watches other machines hold for the task `task` of `bot`.
     pub fn task_watches(&self, bot: &str, task: u64) -> Result<Vec<WatchElsewhere>> {
         let mut statement = self.connection.prepare_cached(

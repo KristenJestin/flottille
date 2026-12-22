@@ -160,14 +160,6 @@ fn asks(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<u64> {
         .collect()
 }
 
-/// The row of the conversation that holds the ask `ask`.
-fn question_row(shell: &Entity<Shell>, ask: u64, cx: &mut VisualTestContext) -> usize {
-    blocks(shell, cx)
-        .iter()
-        .position(|block| matches!(block, Block::Question { seq, .. } if *seq == ask))
-        .expect("the ask's row")
-}
-
 /// Sends `text` from the composer of the bot's page.
 fn send(shell: &Entity<Shell>, id: &str, text: &str, cx: &mut VisualTestContext) {
     let reply = shell
@@ -276,18 +268,17 @@ fn answering_the_bots_card_gives_it_one_message_and_folds_the_card(cx: &mut Test
             .iter()
             .any(|b| matches!(b, Block::Text { text } if text == "Merging."))
     });
-    let at = question_row(&shell, ask, cx);
     until(&shell, cx, "the card folded to its answered form", |cx| {
         !has(cx, format!("ask-{ask}-question-text"))
-            && has(cx, format!("row-{at}-answered-0"))
+            && has(cx, format!("ask-{ask}-answered-0"))
             && bell_unresolved(&shell, &id, cx) == 0
     });
     assert_eq!(
-        label(cx, format!("row-{at}-answered-0-answer")).as_deref(),
+        label(cx, format!("ask-{ask}-answered-0-answer")).as_deref(),
         Some("Merge")
     );
     assert_eq!(
-        label(cx, format!("row-{at}-answered-1-answer")).as_deref(),
+        label(cx, format!("ask-{ask}-answered-1-answer")).as_deref(),
         Some("CSV")
     );
     let prompts: Vec<String> = user
