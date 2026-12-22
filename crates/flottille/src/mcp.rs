@@ -1685,10 +1685,34 @@ fn on_demand_for(daemon: &Daemon, agent: &str, name: &str) -> Option<&'static st
 
 /// The tool `definition` as a bot is listed it: short when it reads it on demand.
 pub fn bot_tool(definition: &Definition) -> Tool {
-    match bot_on_demand(definition.name) {
+    let mut tool = match bot_on_demand(definition.name) {
         Some((_, short)) => tool_with(definition, Some(short), true),
         None => tool_of(definition, true),
+    };
+    // The project it names may be another one of the same name on another machine.
+    if crate::bots::in_a_project(definition.name) {
+        let mut schema = Value::Object((*tool.input_schema).clone());
+        if let Some(fields) = schema
+            .pointer_mut("/properties")
+            .and_then(Value::as_object_mut)
+        {
+            let said = match definition.name {
+                "workspace" => {
+                    "With project: its machine. remove: that \
+                     of a session you started."
+                }
+                _ => "With project: its machine.",
+            };
+            fields.insert(
+                "machine".into(),
+                json!({"type": "string", "description": said}),
+            );
+        }
+        if let Value::Object(schema) = schema {
+            tool.input_schema = Arc::new(schema);
+        }
     }
+    tool
 }
 
 /// The guide `whole` of `definition`, then a line for each argument that has a sentence.
@@ -3440,8 +3464,12 @@ async fn played_whole(
         .contains(&tool)
         .then(|| crate::bots::refusal(daemon, &grant.agent, tool, &args))
         .flatten();
-    let (placed, args) = match scoped_out
-        .is_none()
+    // One that names a project of another machine is played there, by the same code.
+    let holder =
+        (grant.tools.contains(&tool) && !replaced && removed.is_none() && scoped_out.is_none())
+            .then(|| crate::bots::placed_there(daemon, &grant.agent, tool, &args))
+            .flatten();
+    let (placed, args) = match (scoped_out.is_none() && holder.is_none())
         .then(|| crate::bots::placed(daemon, grant, tool, &args))
         .flatten()
     {
@@ -3449,11 +3477,6 @@ async fn played_whole(
         None => (None, args),
     };
     let grant = placed.as_ref().unwrap_or(grant);
-    // One that names a project only another machine has is played there, by the same code.
-    let holder =
-        (grant.tools.contains(&tool) && !replaced && removed.is_none() && scoped_out.is_none())
-            .then(|| crate::bots::placed_there(daemon, &grant.agent, tool, &args))
-            .flatten();
     // A line that only prints part of a file is the read it is, served and recorded as such, once
     // nothing refuses the call as the run it was sent as.
     let read = if replaced || removed.is_some() || !matches!(asking, Ok(None)) {
@@ -3514,17 +3537,14 @@ async fn played_whole(
         _ => None,
     };
     // The removal of the workspace of a session or child this agent started there: done there.
-    let removal_there = match grant.tools.contains(&tool) && !replaced && removed.is_none() {
-        true => crate::across::removal_aimed(daemon, &grant.agent, tool, &args),
-        false => None,
-    };
+    let removal_there =
+        match grant.tools.contains(&tool) && !replaced && removed.is_none() && holder.is_none() {
+            true => crate::across::removal_aimed(daemon, &grant.agent, tool, &args),
+            false => None,
+        };
     // Its answer comes as that machine shaped it: masked, escaped and cut there; masked here too.
     let shaped =
         away.is_some() || launch_read.is_some() || removal_there.is_some() || holder.is_some();
-    // But a long answer of a call in a project comes whole, and is cut and kept on the machine of
-    // its caller, which reads the rest there with `run_status`.
-    let cut_there =
-        shaped && holder.is_none() || placed.is_some() && crate::across::is_stand_in(&grant.agent);
     let recorded = record_of(&args, &grant.place);
     let reads_a_result = reads_a_result(tool, &args);
     let mut verdict = None;
@@ -3785,6 +3805,11 @@ async fn played_whole(
         (Outcome::Done(text), Some(said)) => Outcome::Done(format!("{said}\n{text}")),
         (outcome, _) => outcome,
     };
+    // That of a call in a project is cut here too when that machine's limit let through more.
+    let cut_there = shaped
+        && (holder.is_none()
+            || matches!(&outcome, Outcome::Done(text)
+                if crate::results::named_in(text).is_some()));
     let (outcome, cut) = match cut_there {
         true => (outcome, None),
         false => cut_long(daemon, grant, tool, reads_a_result, outcome),

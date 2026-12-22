@@ -7,9 +7,10 @@
 
 use crate::remote_asks::offline;
 use crate::remote_bot_scope::{DOCS, bot, machines_with, no_request, passed};
+use crate::remote_bot_sessions::task_for;
 use crate::remote_deliveries::{off, prompts_with};
 use crate::remote_launch::{
-    Machine, TestHub, a_while, allowing, done, eventually, pc_and_server, prompted, refusal,
+    Machine, TestHub, a_while, allowing, done, eventually, pair, pc_and_server, prompted, refusal,
     refused, sent_with, server_user,
 };
 use crate::remote_session_tools::tools_of;
@@ -18,17 +19,17 @@ use flottille_link::{BotScope, Call, MachineMessage};
 use serde_json::{Value, json};
 
 /// `pc` and `server` linked, both with `app`, `site` on the server alone.
-fn machines() -> (TestHub, Machine, Machine) {
+pub(crate) fn machines() -> (TestHub, Machine, Machine) {
     let (hub, pc, server, _, _) = machines_with(server_user(allowing()).with_fake_gh());
     (hub, pc, server)
 }
 
-fn site(server: &Machine) -> std::path::PathBuf {
+pub(crate) fn site(server: &Machine) -> std::path::PathBuf {
     server.user.path("work/site")
 }
 
 /// How many calls of `tool` the server says it played for an agent of pc.
-fn played(server: &Machine, tool: &str) -> usize {
+pub(crate) fn played(server: &Machine, tool: &str) -> usize {
     server
         .log()
         .matches(&format!("flottille daemon: {tool} of agent "))
@@ -179,15 +180,263 @@ fn a_session_of_a_project_only_another_machine_has_is_read_by_its_title() {
     assert_eq!(played(&server, "session_read"), 1, "{}", server.log());
 }
 
+/// `folder`'s one remote, on `machine`.
+fn remote_of(machine: &Machine, folder: &std::path::Path, url: &str) {
+    machine.git(folder, &["remote", "add", "origin", url]);
+}
+
 #[test]
 fn a_project_of_both_machines_is_read_here() {
     let (_hub, pc, server) = machines();
+    // The same one: their repositories have the same remote.
+    remote_of(&pc, &pc.folder(), "git@github.com:acme/app.git");
+    remote_of(&server, &server.folder(), "https://github.com/acme/app.git");
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    let read = || mcp.call("fs_read", json!({"project": "app", "path": "a.txt"}));
+    eventually("the remotes known", || !read().error);
+
+    assert!(passed(&read()).contains("a, changed"), "{}", read().text);
+    assert_eq!(played(&server, "fs_read"), 0, "{}", server.log());
+}
+
+#[test]
+fn another_project_of_the_same_name_here_is_told_apart_by_its_machine() {
+    let (_hub, pc, server) = machines();
+    remote_of(&pc, &pc.folder(), "git@github.com:acme/app.git");
+    remote_of(&server, &server.folder(), "git@github.com:other/app.git");
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+
+    let written = mcp.call(
+        "workspace",
+        json!({"action": "create", "project": "app", "name": "login"}),
+    );
+    let text = refused(&written);
+    assert!(text.contains("pc, server"), "{text}");
+    assert!(text.contains("machine"), "{text}");
+    assert_eq!(played(&server, "workspace"), 0, "{}", server.log());
+
+    let here = mcp.call(
+        "fs_read",
+        json!({"project": "app", "path": "a.txt", "machine": "pc"}),
+    );
+    assert!(passed(&here).contains("a, changed"), "{}", here.text);
+    let there = mcp.call(
+        "fs_read",
+        json!({"project": "app", "path": "README.md", "machine": "server"}),
+    );
+    assert!(passed(&there).contains("app"), "{}", there.text);
+    assert_eq!(played(&server, "fs_read"), 1, "{}", server.log());
+}
+
+#[test]
+fn a_project_of_two_other_machines_is_read_only_when_they_are_the_same() {
+    let (hub, pc, server) = machines();
+    let laptop = Machine::of(server_user(allowing()));
+    pair(&hub, &laptop, "laptop", "runner");
+    pc.wait_for("laptop");
+    let folder = laptop.user.path("work/site");
+    laptop.user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "the site of the laptop\n").unwrap();
+    laptop
+        .user
+        .call("project.add", json!({"folder": folder, "name": "site"}))
+        .unwrap();
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    let read = || mcp.call("fs_read", json!({"project": "site", "path": "README.md"}));
+
+    // Neither says a remote: nothing tells they are one.
+    eventually("both listed", || {
+        let answer = read();
+        answer.text.starts_with("refused: site is not known")
+            && answer.text.contains("server")
+            && answer.text.contains("laptop")
+    });
+    let chosen = mcp.call(
+        "fs_read",
+        json!({"project": "site", "path": "README.md", "machine": "laptop"}),
+    );
+    assert!(
+        passed(&chosen).contains("the site of the laptop"),
+        "{}",
+        chosen.text
+    );
+    let elsewhere = mcp.call(
+        "fs_read",
+        json!({"project": "site", "path": "README.md", "machine": "tablet"}),
+    );
+    assert!(
+        refused(&elsewhere).contains("tablet has no project site"),
+        "{}",
+        elsewhere.text
+    );
+
+    remote_of(&laptop, &folder, "git@github.com:acme/site.git");
+    remote_of(&server, &site(&server), "git@github.com:acme/site.git");
+    eventually("the same project on both", || !read().error);
+}
+
+#[test]
+fn machine_with_project_keeps_what_workspace_says_of_it() {
+    let (_hub, pc, _server) = machines();
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+
+    let listed = mcp.call(
+        "workspace",
+        json!({"action": "list", "project": "site", "machine": "tablet"}),
+    );
+
+    assert!(
+        refused(&listed).starts_with("refused: with machine, workspace only removes"),
+        "{}",
+        listed.text
+    );
+}
+
+#[test]
+fn a_launch_and_a_helper_in_a_project_of_another_machine_say_what_works() {
+    let (_hub, pc, _server) = machines();
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let task = task_for(&mcp, "Publish the docs");
+
+    for machine in [json!(null), json!("server")] {
+        let launched = mcp.call(
+            "agent_launch",
+            json!({"kind": "led", "project": "site", "task": task, "machine": machine,
+                "title": "Publish the docs", "brief": "Publish the docs."}),
+        );
+        let text = refused(&launched);
+        assert!(text.contains("site is on server"), "{text}");
+        assert!(text.contains("session_send"), "{text}");
+        assert!(!text.contains("no project named"), "{text}");
+    }
+    let helped = mcp.call(
+        "helper",
+        json!({"project": "site", "brief": "Read the README."}),
+    );
+    let text = refused(&helped);
+    assert!(text.contains("site is on server"), "{text}");
+    assert!(text.contains("fs_read"), "{text}");
+}
+
+/// A PNG of `side` by `side` pixels, each its own colour so that it does not compress to nothing.
+fn png(side: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut seed = 7_u32;
+    image::RgbImage::from_fn(side, side, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [red, green, blue, _] = seed.to_be_bytes();
+        image::Rgb([red, green, blue])
+    })
+    .write_to(&mut out, image::ImageFormat::Png)
+    .unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn a_picture_of_another_machine_is_shown_to_the_bot() {
+    use base64::Engine as _;
+    let (_hub, pc, server) = machines();
+    // More than one answer of a link carries.
+    let picture = png(700);
+    assert!(picture.len() > 1 << 20, "{}", picture.len());
+    std::fs::write(site(&server).join("login.png"), &picture).unwrap();
     let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
 
-    let read = mcp.call("fs_read", json!({"project": "app", "path": "a.txt"}));
+    let (answer, images) =
+        mcp.call_with_images("fs_read", json!({"project": "site", "path": "login.png"}));
 
-    assert!(passed(&read).contains("a, changed"), "{}", read.text);
-    assert_eq!(played(&server, "fs_read"), 0, "{}", server.log());
+    assert!(passed(&answer).contains("login.png"), "{}", answer.text);
+    assert_eq!(images.len(), 1, "{}", answer.text);
+    assert_eq!(images[0].0, "image/png");
+    assert!(
+        images[0].1 == base64::engine::general_purpose::STANDARD.encode(&picture),
+        "another picture"
+    );
+}
+
+#[test]
+fn a_picture_held_there_is_shown_to_the_bot_once_allowed() {
+    use base64::Engine as _;
+    let (_hub, pc, server) = machines();
+    let picture = png(24);
+    let outside = server.user.path("Pictures/login.png");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, &picture).unwrap();
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+
+    let held = mcp.call(
+        "fs_read",
+        json!({"project": "site", "path": outside.to_str().unwrap()}),
+    );
+    assert!(done(&held).contains("request #"), "{}", held.text);
+    let number = server.requests()[0]["number"].clone();
+    server
+        .user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+
+    prompted(
+        &pc,
+        &base64::engine::general_purpose::STANDARD.encode(&picture),
+    );
+}
+
+#[test]
+fn an_answer_past_what_one_result_holds_is_read_whole() {
+    let (_hub, pc, server) = machines();
+    remote_of(&server, &site(&server), "git@github.com:acme/site.git");
+    server
+        .user
+        .call(
+            "project.set_settings",
+            json!({"name": "site",
+                "repositories": [{"path": ".", "forge": {"kind": "github", "repository": "acme/site"}}],
+                "tracker": {"kind": "github", "repository": "."}}),
+        )
+        .unwrap();
+    let comments: Vec<Value> = (1..=15)
+        .map(|n| {
+            json!({"id": format!("c{n}"), "author": {"login": "ada"},
+                "createdAt": "2026-10-01T10:00:00Z",
+                "url": format!("https://github.com/acme/site/issues/1#issuecomment-{n}"),
+                "body": format!("Comment {n}.\n{}", "It still fails here.\n".repeat(180))})
+        })
+        .collect();
+    server.user.gh_script(json!({"issues": {"acme/site": {
+        "1": {"number": 1, "title": "The docs are out of date", "state": "OPEN",
+            "body": "About it", "url": "https://github.com/acme/site/issues/1",
+            "labels": [], "assignees": [], "comments": comments}}}}));
+    // The harness turns the cut of long results off: the server gives as much as it ever does.
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+
+    let shown = mcp.call(
+        "tickets",
+        json!({"action": "show", "in_project": "site", "ticket": "#1", "detail": "full"}),
+    );
+    let text = passed(&shown);
+    let at = text
+        .find("res_")
+        .unwrap_or_else(|| panic!("not cut: {} characters", text.chars().count()));
+    let result: String = text[at..].chars().take_while(|c| *c != '"').collect();
+    off(&server);
+
+    // Kept here: read with the server off, each of its comments in it.
+    let mut whole = String::new();
+    let mut from = 1;
+    while from < 3_000 {
+        let page = mcp.call(
+            "run_status",
+            json!({"run": result, "start": from, "tail": 300}),
+        );
+        if page.error {
+            break;
+        }
+        whole.push_str(&page.text);
+        from += 300;
+    }
+    for n in 1..=15 {
+        assert!(whole.contains(&format!("Comment {n}.")), "comment {n}");
+    }
 }
 
 #[test]

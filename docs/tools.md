@@ -2680,8 +2680,9 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   is refused as unknown, and a project file that cannot be used as such.
 - **A project only another machine has** (#2171): each of these calls that names it is played by
   that machine, in that project's main checkout, and answered as one played here (`docs/bots.md`,
-  "Its scope"). A long result is cut and kept on the bot's own machine, where `run_status` reads
-  the rest. `session_read` and `session_send` find a session by its title in such a project too.
+  "Its scope"). `machine`, beside `project`, says which one when several machines have different
+  projects of that name. A long result is kept on the bot's own machine too, held call or not,
+  where `run_status` reads the rest, and a picture reaches the bot. `session_read` and `session_send` find a session by its title in such a project too.
 - **Outside the scope, refused before anything is asked**, nothing of that project read or listed
   and no request made: `refused: kit is not in this bot's scope (app, site): the user changes it
   in the bot's settings`.

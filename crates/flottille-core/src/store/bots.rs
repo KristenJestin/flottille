@@ -8,6 +8,19 @@ use crate::Result;
 use crate::agent::GateMode;
 use crate::bot::{Bot, BotTask, Look, Models, Scope, TaskHandoff, TaskState};
 
+/// A watch another machine holds for a task of a bot of this one (`docs/bots.md`, "Its tasks").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchElsewhere {
+    /// The key of the machine that holds it, as hex, and its id there.
+    pub machine: String,
+    pub id: String,
+    pub bot: String,
+    pub task: u64,
+    /// Its source and what it watches, as that machine names it.
+    pub source: String,
+    pub named: String,
+}
+
 const TASK: &str = "id, bot, title, state, sessions, pull, ticket, proof, reason, carded, \
     created_at, updated_at, woken_at, seen, handoff";
 
@@ -375,12 +388,67 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps `watch`, which another machine holds for a task of a bot of this one.
+    pub fn keep_task_watch(&mut self, watch: &WatchElsewhere) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO task_watches (machine, id, bot, task, source, named) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                watch.machine,
+                watch.id,
+                watch.bot,
+                watch.task as i64,
+                watch.source,
+                watch.named
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the watch `id` of the machine of key `machine`.
+    pub fn forget_task_watch(&mut self, machine: &str, id: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM task_watches WHERE machine = ?1 AND id = ?2",
+            params![machine, id],
+        )?;
+        Ok(())
+    }
+
+    /// The watches other machines hold for the task `task` of `bot`.
+    pub fn task_watches(&self, bot: &str, task: u64) -> Result<Vec<WatchElsewhere>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT machine, id, source, named FROM task_watches \
+             WHERE bot = ?1 AND task = ?2 ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(params![bot, task as i64], |row| {
+            Ok(WatchElsewhere {
+                machine: row.get(0)?,
+                id: row.get(1)?,
+                bot: bot.to_owned(),
+                task,
+                source: row.get(2)?,
+                named: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The routines `bot` owned, a bot of another machine that is gone, are owned by nobody.
+    pub fn release_routines(&mut self, bot: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE routines SET bot = NULL WHERE bot = ?1",
+            params![bot],
+        )?;
+        Ok(())
+    }
+
     /// Removes the bot, its settings, its agent record and everything kept of it, its
     /// conversation included, in one transaction. Whether there was one.
     pub fn remove_bot(&mut self, id: &str) -> Result<bool> {
         let transaction = self.connection.transaction()?;
         let removed = transaction.execute("DELETE FROM bots WHERE id = ?1", params![id])?;
         transaction.execute("DELETE FROM bot_tasks WHERE bot = ?1", params![id])?;
+        transaction.execute("DELETE FROM task_watches WHERE bot = ?1", params![id])?;
         // Its own memory, which nobody else reads; what it noted in a project's stays there.
         transaction.execute("DELETE FROM memory_entries WHERE bot = ?1", params![id])?;
         // Its helpers, its agent record's children, go with it, before it.

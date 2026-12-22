@@ -56,7 +56,7 @@ fn named_project(
         return Ok(None);
     };
     if !crate::projects::exists(daemon, project)
-        && crate::link::holder_of(daemon, project).is_none()
+        && crate::link::holders_of(daemon, project).is_empty()
     {
         let mut names: Vec<String> = crate::projects::all(daemon)
             .into_iter()

@@ -1472,10 +1472,23 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
 - **A project of another machine** (#2171): a bot's call that names a project of its scope this
   machine has not is sent to the machine whose list holds it (one linked now before one that is
   off) as a `call` whose `agent` is the caller, and played there in that project's main checkout
-  through the code that plays that machine's own bots' calls (`docs/bots.md`, "Its scope"). Its
-  answer is not cut there but on the caller's machine, which keeps the whole for `run_status`. A
-  machine of before (0.7.1) does not know a project in such a call: it refuses the call, and the
-  bot is told that machine needs updating.
+  through the code that plays that machine's own bots' calls (`docs/bots.md`, "Its scope").
+  Machines that list different projects of that name ("The same project"), this one included, are
+  the bot's to tell apart, with `machine`. A machine of before (0.7.1) does not know a project in
+  such a call: it refuses the call, and the bot is told that machine needs updating. A routine
+  such a call makes is owned by the bot's stand-in, whose wake goes to the bot; a watch it makes
+  for a task of the bot is told to the bot's machine as it opens and ends (`watch-told`), which
+  ends it with the task (`task-ended`, a kept call).
+- **A call whose answer is lost** (the link cut once it was sent) may have been done. The caller's
+  machine keeps it (`outbox`) and sends it again under its own id once that machine links
+  (`call-again`, the call whole in it). A machine keeps what it answered each call that writes for
+  a day, in its store, and answers that again: a write is done once, a held call is one card. The
+  agent waits 20 s for it, then goes on and is handed the answer as a message (`call-answered`).
+  What cannot be asked (a machine of before, a day gone by, a daemon that stopped in the middle of
+  the call) is said: it may have been done, check before you call again.
+- **What an answer leaves there is brought here**, held or not: its pictures and the whole text of
+  a result that was cut, read back in parts (`call-kept`, only by the caller's own machine) and
+  kept with the agent, as if the call had been played here.
 - **The mode** is the caller's tree's, Full included, as a launch's ("Starting a session on
   another machine").
 - **Only two differences, said in one machine's terms.** A machine that cannot be reached: its

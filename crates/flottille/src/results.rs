@@ -41,6 +41,18 @@ pub fn is_id(run: &str) -> bool {
     run.starts_with(PREFIX)
 }
 
+/// The id of the cut result `text` says how to read, as the line of `shorten` names it.
+pub(crate) fn named_in(text: &str) -> Option<String> {
+    let marker = format!("read them with run_status {{\"run\": \"{PREFIX}");
+    let rest = &text[text.find(&marker)? + marker.len()..];
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .take(64)
+        .collect();
+    (!id.is_empty()).then(|| format!("{PREFIX}{id}"))
+}
+
 /// `$XDG_CONFIG_HOME/flottille/tool-results.toml`.
 pub(crate) fn config(paths: &Paths) -> PathBuf {
     paths.config.join("tool-results.toml")
@@ -409,7 +421,11 @@ fn lines_of(text: &str) -> Vec<String> {
 /// or the cut is off, else its beginning and its end, with the whole text, masked, kept for the
 /// agent under an id.
 pub fn cut_done(daemon: &Daemon, grant: &Grant, tool: &str, text: String) -> (String, Option<Cut>) {
-    let Some(limit) = limit(&daemon.paths) else {
+    // With the cut off, what goes to another machine is still cut where the server would drop the
+    // rest: kept, the caller's machine reads it whole.
+    let limit = limit(&daemon.paths)
+        .or_else(|| crate::across::is_stand_in(&grant.agent).then_some(crate::mcp::RESULT_LIMIT));
+    let Some(limit) = limit else {
         return (text, None);
     };
     if text.chars().count() <= limit {

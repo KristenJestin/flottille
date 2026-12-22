@@ -1150,6 +1150,7 @@ impl Remote {
                 Ok(((), None::<flottille_core::protocol::Event>))
             })
             .map_err(|error| error.to_string())?;
+        crate::across::bots_listed(&daemon, &hex_of(key), &list.bots);
         let _ = daemon.emit("bot.updated", json!({"machine": member.name}));
         Ok(json!({}))
     }
@@ -2820,27 +2821,29 @@ impl Remote {
             .collect()
     }
 
-    /// The machine whose list holds the project `project`: its key, as hex, and its name, one
-    /// linked now before one that is off.
-    pub(crate) fn holder_of(&self, daemon: &Daemon, project: &str) -> Option<(String, String)> {
+    /// The other machines whose list holds a project named `project`.
+    pub(crate) fn holders_of(&self, daemon: &Daemon, project: &str) -> Vec<Holder> {
         let kept = daemon
             .read(|store| store.machine_sessions())
             .unwrap_or_default();
-        let mut holders: Vec<(String, String)> = self
-            .peers()
+        self.peers()
             .machines
             .into_iter()
-            .map(|peer| (hex_of(&peer.key), peer.name))
-            .filter(|(key, _)| {
-                kept.iter()
-                    .any(|(machine, _, list, _)| machine == key && lists_project(list, project))
+            .filter_map(|peer| {
+                let key = hex_of(&peer.key);
+                let (_, _, list, _) = kept.iter().find(|(machine, ..)| *machine == key)?;
+                let listed = list["projects"]
+                    .as_array()?
+                    .iter()
+                    .find(|listed| listed["name"] == project)?;
+                Some(Holder {
+                    linked: self.link_to(&peer.name).is_ok(),
+                    key,
+                    name: peer.name,
+                    remotes: serde_json::from_value(listed["remotes"].clone()).unwrap_or_default(),
+                })
             })
-            .collect();
-        let linked = holders
-            .iter()
-            .position(|(_, name)| self.link_to(name).is_ok())
-            .unwrap_or(0);
-        (!holders.is_empty()).then(|| holders.swap_remove(linked))
+            .collect()
     }
 
     /// `remote.sessions`: this machine's live root sessions, and each other machine's as it last
@@ -4145,17 +4148,37 @@ pub(crate) fn lists_elsewhere(daemon: &Daemon) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Whether `list`, what another machine last told of itself, holds the project `project`.
-fn lists_project(list: &Value, project: &str) -> bool {
-    list["projects"]
-        .as_array()
-        .is_some_and(|projects| projects.iter().any(|listed| listed["name"] == project))
+/// A machine whose list holds a project of a given name.
+pub(crate) struct Holder {
+    /// Its key, as hex.
+    pub(crate) key: String,
+    pub(crate) name: String,
+    /// The remotes the project is told apart by ([`flottille_link::LightProject`]).
+    pub(crate) remotes: Vec<String>,
+    pub(crate) linked: bool,
 }
 
-/// The machine whose list holds the project `project` ([`Remote::holder_of`]); none while remote
-/// is off or its link is not up.
-pub(crate) fn holder_of(daemon: &Daemon, project: &str) -> Option<(String, String)> {
-    remote_of(daemon).ok()?.holder_of(daemon, project)
+/// The other machines whose list holds a project named `project`; none while remote is off or its
+/// link is not up.
+pub(crate) fn holders_of(daemon: &Daemon, project: &str) -> Vec<Holder> {
+    remote_of(daemon)
+        .map(|remote| remote.holders_of(daemon, project))
+        .unwrap_or_default()
+}
+
+/// The remotes this machine lists its project `project` by to the others; none when it says
+/// nothing it could be told by.
+pub(crate) fn remotes_here(daemon: &Daemon, project: &str) -> Vec<String> {
+    let Ok(remote) = remote_of(daemon) else {
+        return Vec::new();
+    };
+    let listed = remote.projects.borrow();
+    listed
+        .iter()
+        .flat_map(|list| &list.projects)
+        .find(|listed| listed.name == project)
+        .map(|listed| listed.remotes.clone())
+        .unwrap_or_default()
 }
 
 pub(crate) fn remote_of(daemon: &Daemon) -> Result<Arc<Remote>, Failure> {

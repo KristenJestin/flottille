@@ -63,6 +63,7 @@ use bots::NOT_A_BOT;
 mod memory;
 mod memory_corrections;
 mod routines;
+pub use bots::WatchElsewhere;
 pub use memory::{
     Global, HubCopy, TYPE_PREFIX, WAITS_FOR_ITS_TYPE, WriterState, global_plain, written_plain,
 };
@@ -1864,6 +1865,32 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     -- A stopped task's handoff (#2077): a JSON object, what the last session its bot stopped
     -- before its work was done wrote in its last turn, or why it wrote none.
     ALTER TABLE bot_tasks ADD COLUMN handoff TEXT;
+"#,
+    ),
+    (
+        "calls_across",
+        r#"
+    -- The calls that write another machine's agents made here (#2171), each by its caller stood in
+    -- for here and the id its machine gave it, with what it was answered (none while it is played,
+    -- or when the daemon stopped before it was): a call sent again is answered, never played twice.
+    CREATE TABLE served_calls (
+        caller TEXT NOT NULL,
+        id     TEXT NOT NULL,
+        answer TEXT,
+        at     INTEGER NOT NULL,
+        PRIMARY KEY (caller, id)
+    ) STRICT;
+    -- The watches of this machine's bots that another machine holds for one of their tasks, as that
+    -- machine said them.
+    CREATE TABLE task_watches (
+        machine TEXT NOT NULL,
+        id      TEXT NOT NULL,
+        bot     TEXT NOT NULL,
+        task    INTEGER NOT NULL,
+        source  TEXT NOT NULL,
+        named   TEXT NOT NULL,
+        PRIMARY KEY (machine, id)
+    ) STRICT;
 "#,
     ),
 ];
@@ -4319,6 +4346,62 @@ impl Store {
             "INSERT OR REPLACE INTO awaited_answers (machine, request, agent, at) \
              VALUES (?1, ?2, ?3, ?4)",
             params![machine, request as i64, agent, now_ms() as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `agent` waits for the answer of request `request` of the machine of key `machine`.
+    pub fn awaits(&self, machine: &str, request: u64, agent: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM awaited_answers \
+             WHERE machine = ?1 AND request = ?2 AND agent = ?3)",
+            params![machine, request as i64, agent],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Records that the call `id` of `caller`, an agent of another machine stood in for here, is
+    /// played now: `None` when it is new, otherwise what it was answered, if it was.
+    pub fn serve_call(&mut self, caller: &str, id: &str) -> Result<Option<Option<String>>> {
+        let transaction = self.connection.transaction()?;
+        let known = transaction
+            .query_row(
+                "SELECT answer FROM served_calls WHERE caller = ?1 AND id = ?2",
+                params![caller, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if known.is_none() {
+            transaction.execute(
+                "INSERT INTO served_calls (caller, id, at) VALUES (?1, ?2, ?3)",
+                params![caller, id, now_ms() as i64],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(known)
+    }
+
+    /// Keeps what a call was answered ([`Store::serve_call`]); `None` for one that was not played
+    /// after all, forgotten.
+    pub fn served_call(&mut self, caller: &str, id: &str, answer: Option<&str>) -> Result<()> {
+        match answer {
+            Some(answer) => self.connection.execute(
+                "UPDATE served_calls SET answer = ?3 WHERE caller = ?1 AND id = ?2",
+                params![caller, id, answer],
+            )?,
+            None => self.connection.execute(
+                "DELETE FROM served_calls WHERE caller = ?1 AND id = ?2",
+                params![caller, id],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// Forgets the calls served before `before`.
+    pub fn forget_served_calls(&mut self, before: u64) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM served_calls WHERE at < ?1",
+            params![before as i64],
         )?;
         Ok(())
     }

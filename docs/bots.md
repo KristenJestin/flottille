@@ -154,12 +154,21 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   `in_project`, and acts in its main checkout, with no list of its own for another machine) goes
   to the machine that lists it and is played there as it is here, in that project's main
   checkout, judged by that machine's gate in the bot's scope and mode; its answer comes back as a
-  local one, and a call held there is a card of the user's as any, played once allowed. A project
-  of both machines is the one here. While its machine is off the call is refused, saying so
+  local one (its pictures too, and a long result kept here for `run_status`), and a call held
+  there is a card of the user's as any, played once allowed. A project that several machines have,
+  this one included, is one when its repositories have the same remotes (`docs/remote.md`, "The
+  same project"): the one here is read here. Otherwise they are different projects of one name,
+  and the call is refused, naming the machines, until the bot says which with `machine`, which
+  every one of these tools takes beside `project`. While its machine is off the call is refused, saying so
   (`refused: server is offline since 22:14: the project site runs there, and cannot be reached
   now; call again once server is back`). A bot has `forge` and `tickets` as soon as its scope
   covers a project of another machine: whether that project declares a forge or a tracker, its
-  machine alone knows, and answers.
+  machine alone knows, and answers. A routine it makes there is its own and wakes it, and a watch
+  made there for one of its tasks is listed by the task and ends with it.
+  **A session or a helper in such a project is not started from here yet** (#2185): the refusal
+  says what does it today (`refused: site is on server, and a bot starts a session only in a
+  project of its own machine: the user starts it there (…), then you write to it with
+  session_send`; a helper: `read it yourself, with fs_read, fs_list and search`).
 - **The gate's requests stay the user's**: a bot has no `approval_answer`, and what the gate holds
   for the user (a session's own requests, every base call) reaches the user as ever.
 
