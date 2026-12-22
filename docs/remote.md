@@ -1512,8 +1512,9 @@ For each repository of the caller's place, before the session starts:
   travels to the other machine with the rest of the uncommitted work, as it would in a commit:
   nothing refuses it nor warns.
 - On the receiving machine the workspace is created from those commits, on the same branch name
-  (with `-2`, `-3` when that name is taken there), prepared by the project's setup, and the
-  uncommitted commit is laid on it as uncommitted changes. A repository the project has there but
+  (with `-2`, `-3` when that name is taken there; a workspace is never named `main`, which names
+  the project folder: a launch from `main` works in `main-2`), prepared by the project's setup, and
+  the uncommitted commit is laid on it as uncommitted changes. A repository the project has there but
   never received, and every repository of a project made for the launch, is cloned from the
   bundle, never from its remote: it has no remote there.
 
@@ -3554,9 +3555,10 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   only while the launch has no workspace there (its sending failed part way and is tried again).
   Workspaces are made one at a time; a branch made meanwhile on the name found free is refused,
   never reused. The workspace is made offline (no fetch of the receiver's own remote), its branch
-  the sender's name or the first of `-2`, `-3`… that no repository of the place has, its name the
-  branch's with every other character a dash, and its base, in each repository, the commit the
-  sender's branch was on (`started from what pc sent`); the snapshot is laid on each worktree as
+  the sender's name or the first of `-2`, `-3`… that no repository of the place has nor is on (one
+  just cloned is on a branch with no commit, which git gives no worktree), its name the
+  branch's with every other character a dash (`-2`, `-3`… when it is taken or is `main`), and its
+  base, in each repository, the commit the sender's branch was on (`started from what pc sent`); the snapshot is laid on each worktree as
   soon as it is made. A worktree that fails fails the place, which its sender may send again.
   Made for a launch, it takes the project's setup, which runs at once when the gate accepted the
   launch and waits, from its first step after the worktrees, while it is held for the user, a start
