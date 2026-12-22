@@ -4521,6 +4521,67 @@ pub(crate) struct Holder {
     pub(crate) linked: bool,
 }
 
+/// Another of the user's machines that runs agents, as it last listed what it has: what `done` asks
+/// for its part.
+pub(crate) struct Elsewhere {
+    pub(crate) name: String,
+    /// Why it cannot be reached now; none while it is linked.
+    pub(crate) off: Option<String>,
+    /// Its projects, each with the remotes it is told apart by.
+    pub(crate) projects: Vec<(String, Vec<String>)>,
+    pub(crate) has_bots: bool,
+}
+
+/// The other machines that run agents, with their projects; none while remote is off or its link
+/// is not up. It reads the store.
+pub(crate) fn projects_elsewhere(daemon: &Daemon) -> Vec<Elsewhere> {
+    let Ok(remote) = remote_of(daemon) else {
+        return Vec::new();
+    };
+    let kept = daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default();
+    remote
+        .runners()
+        .into_iter()
+        .map(|(key, name)| {
+            let key = hex_of(&key);
+            let list = kept
+                .iter()
+                .find(|(machine, ..)| *machine == key)
+                .map(|(_, _, list, _)| list);
+            let listed = list.and_then(|list| list["projects"].as_array());
+            Elsewhere {
+                off: remote.link_to(&name).err(),
+                projects: listed
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|project| {
+                        Some((
+                            project["name"].as_str()?.to_owned(),
+                            serde_json::from_value(project["remotes"].clone()).unwrap_or_default(),
+                        ))
+                    })
+                    .collect(),
+                has_bots: list
+                    .and_then(|list| list["bots"].as_array())
+                    .is_some_and(|bots| !bots.is_empty()),
+                name,
+            }
+        })
+        .collect()
+}
+
+/// The remotes `project` is told apart by, as this machine lists it to the others. It runs git:
+/// called on a blocking thread.
+pub(crate) fn remotes_here(project: &flottille_core::project::Project) -> Vec<String> {
+    projects_of(vec![project.clone()], &Addresses::default())
+        .projects
+        .pop()
+        .map(|listed| listed.remotes)
+        .unwrap_or_default()
+}
+
 /// The other machines whose list holds a project named `project`; none while remote is off or its
 /// link is not up.
 pub(crate) fn holders_of(daemon: &Daemon, project: &str) -> Vec<Holder> {

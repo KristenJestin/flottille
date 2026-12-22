@@ -238,7 +238,7 @@ pub fn is_bot(daemon: &Daemon, id: &str) -> bool {
 }
 
 /// The bot of this id, or of this name.
-fn find(daemon: &Daemon, id: &str) -> Result<Bot, Failure> {
+pub(crate) fn find(daemon: &Daemon, id: &str) -> Result<Bot, Failure> {
     if let Some(bot) = daemon.read(|store| store.bot(id))? {
         return Ok(bot);
     }
@@ -2234,12 +2234,15 @@ mod tests {
         for tool in ["tasks", "setup", "skills", "commands", "skill_read"] {
             assert!(!names.contains(&tool), "{tool} is listed to a bot");
         }
-        // Of `project`, it reads the user's machines alone.
+        // Of `project`, it reads the user's machines and what was done in its scope alone.
         assert!(names.contains(&"project"));
         let project = crate::mcp::bot_listed("project");
         assert_eq!(
             project["inputSchema"]["properties"],
-            json!({"action": {"type": "string", "enum": ["machines"]}})
+            json!({"action": {"type": "string", "enum": ["machines", "done"]},
+                "project": {"type": "string"}, "from": {"type": "string"},
+                "to": {"type": "string"}, "by": {"type": "string"},
+                "by_ticket": {"type": "boolean"}})
         );
         let said = project["description"].as_str().unwrap();
         assert!(!said.contains("guide"), "{said}");

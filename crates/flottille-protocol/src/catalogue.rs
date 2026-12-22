@@ -324,6 +324,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("routine.remove", Drive),
     ("routine.open", Drive),
     ("usage.stats", Read),
+    ("done.show", Read),
     ("memory.list", Read),
     ("memory.show", Read),
     ("memory.settings", Read),

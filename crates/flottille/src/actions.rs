@@ -125,6 +125,13 @@ struct ProjectCall {
     /// set_about: the values of all machines (`about.share`), which the user's device signs on
     /// Allow, rather than this machine's own.
     all: Option<bool>,
+    /// done: its days, whose, and whether the lines of a ticket come together.
+    from: Option<String>,
+    to: Option<String>,
+    by: Option<String>,
+    by_ticket: Option<bool>,
+    /// done, a bot's: one project of its scope.
+    project: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -558,7 +565,7 @@ pub async fn prepared(
     if !TOOLS.contains(&tool) {
         return Ok(Vec::new());
     }
-    if lists_machines(tool, args) {
+    if lists_machines(tool, args) || says_done(tool, args) {
         return Ok(Vec::new());
     }
     let project = own(daemon, grant)?;
@@ -1841,6 +1848,17 @@ async fn performed(
     if lists_machines(tool, &args) {
         return machines_text(daemon).await;
     }
+    if says_done(tool, &args) {
+        let call: ProjectCall = arguments(tool, args)?;
+        let told = crate::done::Told {
+            project: call.project,
+            from: call.from,
+            to: call.to,
+            by: call.by,
+            by_ticket: call.by_ticket == Some(true),
+        };
+        return crate::done::tool(daemon, grant, told).await;
+    }
     let project = own(daemon, grant)?;
     let name = project.name.clone();
     match tool {
@@ -3025,12 +3043,18 @@ fn workspace_text(workspace: &Workspace, ready_at: Option<u64>) -> String {
 }
 
 const PROJECT_ACTIONS: &str =
-    "settings, set_settings, rules, set_rules, about, set_about and machines";
+    "settings, set_settings, rules, set_rules, about, set_about, machines and done";
 
 /// Whether a call lists the user's machines: it is of no project, and a bot, which has none, makes
 /// it too.
 fn lists_machines(tool: &str, args: &Value) -> bool {
     tool == "project" && args["action"] == "machines"
+}
+
+/// Whether a call reads what was done between two dates (`done`): a bot, which has no project,
+/// makes it of its scope.
+fn says_done(tool: &str, args: &Value) -> bool {
+    tool == "project" && args["action"] == "done"
 }
 
 /// The user's machines as `remote.machines` says them to the window: each one's name, role, state
@@ -3744,6 +3768,7 @@ mod tests {
             ("commands", "show"),
             ("project", "settings"),
             ("project", "machines"),
+            ("project", "done"),
         ] {
             assert_eq!(call(tool, action), None, "{tool} {action}");
         }

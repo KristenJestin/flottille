@@ -409,6 +409,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `routine.remove` | drive |
 | `routine.open` | drive |
 | `usage.stats` | read |
+| `done.show` | read |
 | `memory.list` | read |
 | `memory.show` | read |
 | `memory.settings` | read |
@@ -2378,7 +2379,10 @@ no such project.
 
 #### `items.list`
 
-`{"project", "kind"?, "state"?, "repository"?, "mine"?}`: `kind` is `pull` or `ticket`, `state`
+`{"project", "kind"?, "state"?, "repository"?, "mine"?, "author"?, "merged_since"?,
+"merged_until"?}`: `author` keeps those of one author, as its source names them, whatever the case;
+`merged_since` and `merged_until` (milliseconds, the end excluded) the pull requests merged then;
+`kind` is `pull` or `ticket`, `state`
 one of an item's states (`open`, `draft`, `merged`, `closed`), `repository` a path of the
 project's (a Jira work item has none), `mine` true for the user's own. Answers `{project, items,
 sources}`, the items most recently changed first, from the store: nothing is read. Each source
@@ -4346,6 +4350,45 @@ compactor's turns in it), `tool_output_share` (the part of `weighted` that files
 outputs filled, `null` when none of its turns recorded what filled its context), `filled` (as
 above), and `session`, the session that cost it the most, which a client opens. The cost in US
 dollars is never in it.
+
+### `done.show`
+
+`{"project"?, "bot"?, "from"?, "to"?, "by"?, "by_ticket"?, "zone"?}`: what was done between two days
+([`done.md`](done.md)). `from` and `to` are days (`2026-12-14`), both included, in `zone` (the
+machine's without); the last seven days when left out; 366 at most. `project` keeps one project,
+`bot` (its id or its name) reads those of its scope with its own tasks and decisions, every project
+without either. `by` keeps one person: `me`, a login, an e-mail or a name. `by_ticket` groups by
+ticket rather than by day. It reads the forge, the tracker and the other machines: it answers in
+seconds, not at once. `refused` for a period, a zone or a person that is none or several,
+`not-found` for no such project or bot. It answers:
+
+```json
+{
+  "from": "2026-12-14", "to": "2026-12-20", "zone": "Europe/Paris",
+  "project": "app", "bot": null, "projects": ["app"], "by": null, "by_ticket": false,
+  "totals": {"pulls": 1, "tickets_closed": 1, "tickets_moved": 0, "seconds": 5400,
+    "commits": 0, "sessions": 0, "tasks": 0, "decisions": 0},
+  "said": "1 pull request merged, 1 ticket closed, 1h30 logged",
+  "groups": [{"key": "2026-12-15", "name": "2026-12-15", "url": null, "lines": [
+    {"id": "pull:https://github.com/acme/app/pull/12", "kind": "pull", "at": 1797328800000,
+      "day": "2026-12-15", "who": {"id": "maya", "name": "Maya Lind"},
+      "by": {"id": "kim", "name": "Kim Doe (you)"}, "what": "#12 Add the export", "detail": null,
+      "ticket": "ABC-1", "url": "https://github.com/acme/app/pull/12", "project": "app",
+      "repository": ".", "seconds": null, "agent": null, "machine": null}]}],
+  "people": [{"id": "maya", "name": "Maya Lind", "you": false, "emails": ["maya@example.com"],
+    "logins": ["maya"], "sources": ["GitHub", "Jira", "git"]}],
+  "apart": [], "not_read": [{"project": "app", "source": "Time logged", "machine": null,
+    "why": "…", "key": "time"}],
+  "markdown": "# What was done, …"
+}
+```
+
+A line's `kind` is `pull`, `ticket_closed`, `ticket_moved`, `time`, `commit`, `session`, `task` or
+`decision`; `who` is `null` when no source names anyone, `by` is who merged a pull request, `agent`
+the session that reported or the bot, `machine` the other machine a session, a task or a decision is
+on. A group's `key` is a day, or `<project>/<ticket>` with `by_ticket` (empty for the lines of no
+ticket, the last group). `people` are those seen in the period, whoever `by` keeps. `not_read` says
+what could not be read, and `apart` who could not be matched. `markdown` is the whole, in words.
 
 ### The memory methods
 

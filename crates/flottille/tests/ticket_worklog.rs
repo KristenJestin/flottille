@@ -27,16 +27,16 @@ const BASE: &str = "FLOTTILLE_TEST_JIRA_BASE";
 
 /// What the fake Jira received of one request.
 #[derive(Clone, Debug)]
-struct Received {
+pub struct Received {
     method: String,
-    path: String,
+    pub path: String,
     authorization: String,
     body: Value,
 }
 
 /// A Jira that answers every request with `status` and `body`, and remembers what it was asked.
-struct Jira {
-    base: String,
+pub struct Jira {
+    pub base: String,
     received: Arc<Mutex<Vec<Received>>>,
 }
 
@@ -46,7 +46,7 @@ impl Jira {
     }
 
     /// A Jira that answers each request with a status and a body of its own choosing.
-    fn reply(answer: impl Fn(&Received) -> (&'static str, String) + Send + 'static) -> Jira {
+    pub fn reply(answer: impl Fn(&Received) -> (&'static str, String) + Send + 'static) -> Jira {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let received = Arc::new(Mutex::new(Vec::new()));

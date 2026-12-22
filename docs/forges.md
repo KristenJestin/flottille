@@ -863,7 +863,9 @@ pull request). Bitbucket would answer `Can only update an open pull request`. Th
 once the user allowed the call, like `close`'s.
 
 `forge {action, …}` (`docs/tools.md`, "The forge"): `list` the pull requests of the place's
-repositories by state and branch, `show` a workspace's branch's or one by its number with its
+repositories by state and branch, each with its author and, merged, when and by whom (what the forge
+says of it), kept by `author`, or by the days they were merged (`since`, `until`: read on the forge
+now, as `done` reads a period, [`done.md`](done.md)), `show` a workspace's branch's or one by its number with its
 checks, reviews, comments and review threads; `create`, `merge`, `checks`, `comment`, `reply`,
 `resolve`, `review` and `edit`, each to judge (a merge that waives the checks base, and a `review` that approves or requests changes).
 The same `gh` (or `bkt`, for a Bitbucket repository) and the

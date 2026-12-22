@@ -11,11 +11,14 @@ use serde_json::{Value, json};
 
 use super::ending::{Ending, Rerun};
 use super::markdown::for_bitbucket;
+use super::merged::Merged;
 use super::{
     Branch, Comment, Deletion, Forge, ForgeCall, Gh, MERGE_METHODS, Pull, Reviewer, Seen, after,
     blocks, commit_hash, gh_time, masked, masked_cut, method_refused, run, run_within,
 };
 use crate::daemon::Daemon;
+use crate::done::at_once;
+use crate::done::people::Who;
 use crate::mcp::Outcome;
 
 /// The size of every page asked of Bitbucket: its pull request list takes 50 at most (`bkt` v0.37.0
@@ -298,6 +301,9 @@ struct Listed {
     updated: Option<u64>,
     /// Data Center says its reviewers in the list; Cloud does not.
     reviewers: Vec<Reviewer>,
+    author: Option<String>,
+    /// When it was merged, in milliseconds: Data Center's list says it, Cloud's does not.
+    merged_at: Option<u64>,
 }
 
 fn listed(forge: &Forge, pull: &Value) -> Option<Listed> {
@@ -330,6 +336,8 @@ fn listed(forge: &Forge, pull: &Value) -> Option<Listed> {
                 .as_str()
                 .and_then(crate::session_read::form),
             reviewers: Vec::new(),
+            author: said_person(&pull["author"], &["display_name", "nickname"]),
+            merged_at: None,
         });
     }
     let repository = |side: &Value| {
@@ -376,7 +384,14 @@ fn listed(forge: &Forge, pull: &Value) -> Option<Listed> {
                 )
             })
             .collect(),
+        author: said_person(&pull["author"]["user"], &["displayName", "name"]),
+        merged_at: pull["closedDate"].as_u64().filter(|_| state == "merged"),
     })
+}
+
+/// `person`, none when Bitbucket names no one.
+fn said_person(user: &Value, keys: &[&str]) -> Option<String> {
+    user.is_object().then(|| person(user, keys))
 }
 
 /// What a person is named by besides their display name, masked: the first of `keys` that says
@@ -541,6 +556,9 @@ pub(super) async fn pulls_in(
             branch: pull.branch,
             base: pull.base,
             url: pull.url,
+            author: pull.author,
+            merged_at: pull.merged_at,
+            merged_by: None,
         })
         .collect();
     Ok((listed, cut))
@@ -695,6 +713,7 @@ const ALL: usize = 1000;
 
 /// A listed pull request as an item, its cheap fields alone.
 fn cheap(forge: &Forge, path: &str, found: Listed) -> crate::items::Fetched {
+    let merged_at = found.merged_at;
     let pull = Pull {
         number: found.id,
         title: found.title,
@@ -723,6 +742,9 @@ fn cheap(forge: &Forge, path: &str, found: Listed) -> crate::items::Fetched {
     if !cloud(forge) {
         // Data Center says its reviewers in the list: their verdicts are its review.
         fetched.item.details["review"] = serde_json::json!(decision(&pull.reviewers));
+    }
+    if let Some(at) = merged_at {
+        fetched.item.details["merged_at"] = json!(crate::session_read::shown_date(at));
     }
     fetched
 }
@@ -773,6 +795,12 @@ pub(super) async fn list_pulls(
             };
             let mut fetched = cheap(forge, path, found);
             fetched.item.author = value["author"]["display_name"].as_str().map(masked);
+            // Cloud's list says who merged it and never when: its date is read with a period.
+            if fetched.item.state == "merged"
+                && let Some(by) = said_person(&value["closed_by"], &["display_name", "nickname"])
+            {
+                fetched.item.details["merged_by"] = json!(by);
+            }
             fetched.item.updated_at = value["updated_on"].as_str().map(masked);
             fetched.created_at = value["created_on"]
                 .as_str()
@@ -871,6 +899,8 @@ fn listed_of(item: &flottille_core::item::Item) -> Option<Listed> {
                 )
             })
             .collect(),
+        author: item.author.clone(),
+        merged_at: super::merged_at(item),
     })
 }
 
@@ -914,11 +944,15 @@ pub(super) async fn detail(
         }
         Err(error) => return Err(error),
     };
-    let version = fetched.item.details["version"].take();
+    // What the list says and the page read here does not.
+    let listed: Vec<(&str, Value)> = ["version", "merged_at", "merged_by"]
+        .into_iter()
+        .map(|key| (key, fetched.item.details[key].take()))
+        .collect();
     let read = super::fetched_pull(&fetched.item.repository, "bitbucket", &pull, true);
     fetched.item.details = read.item.details;
-    if !version.is_null() {
-        fetched.item.details["version"] = version;
+    for (key, value) in listed.into_iter().filter(|(_, value)| !value.is_null()) {
+        fetched.item.details[key] = value;
     }
     fetched.item.checks = checks_of_statuses(&statuses);
     fetched.comments = read.comments;
@@ -1699,6 +1733,152 @@ pub(crate) async fn history(forge: &Forge, id: &str) -> Result<Vec<Value>, Strin
         .collect())
 }
 
+/// An account of Bitbucket as `done` matches it: Cloud's by its Atlassian account, the one its
+/// Jira knows too, Data Center's by its login and its e-mail. A Cloud nickname is no login: two
+/// people may have the same.
+fn who(forge: &Forge, user: &Value) -> Option<Who> {
+    let text = |key: &str| masked(user[key].as_str().unwrap_or_default());
+    let known = |text: String| (!text.is_empty()).then_some(text).into_iter().collect();
+    let who = match cloud(forge) {
+        true => Who {
+            name: text("display_name"),
+            source: "Bitbucket".into(),
+            ids: known(text("account_id")),
+            ..Who::default()
+        },
+        false => Who {
+            name: text("displayName"),
+            source: "Bitbucket".into(),
+            emails: known(text("emailAddress")),
+            logins: known(text("name")),
+            ..Who::default()
+        },
+    };
+    who.is_said().then_some(who)
+}
+
+/// Who merged a Cloud pull request and when, among its activity: its last update to `MERGED`.
+fn cloud_merge(activity: &[Value]) -> Option<(&Value, u64)> {
+    activity
+        .iter()
+        .map(|entry| &entry["update"])
+        .filter(|update| update["state"] == "MERGED")
+        .filter_map(|update| {
+            let at = crate::session_read::form(update["date"].as_str()?)?;
+            Some((&update["author"], at))
+        })
+        // An update to a merged pull request says its state again: the first one merged it.
+        .min_by_key(|(_, at)| *at)
+}
+
+/// The merged pull request `value` lists, with who merged it and when; none for one that says no
+/// number.
+async fn one_merged(forge: &Forge, context: &str, value: &Value) -> Result<Option<Merged>, String> {
+    let Some(found) = listed(forge, value) else {
+        return Ok(None);
+    };
+    let id = found.id.to_string();
+    let (author, by, at) = if cloud(forge) {
+        let path = format!("{}/activity", cloud_page(forge, &id));
+        let (activity, _) = cloud_values(context, &path, COMMENTS).await?;
+        let (by, at) =
+            cloud_merge(&activity).ok_or_else(|| format!("the activity of #{id} says no merge"))?;
+        (&value["author"], who(forge, by), at)
+    } else {
+        let path = format!("{}/pull-requests/{id}/activities", dc_repository(forge));
+        let activities = dc_values(context, &path, COMMENTS, &[]).await?;
+        let merge = activities.iter().find(|a| a["action"] == "MERGED");
+        (
+            &value["author"]["user"],
+            merge.and_then(|merge| who(forge, &merge["user"])),
+            value["closedDate"].as_u64().unwrap_or_default(),
+        )
+    };
+    Ok(Some(Merged {
+        number: found.id,
+        title: found.title,
+        url: found.url,
+        head: found.branch,
+        base: found.base,
+        body: found.description,
+        author: who(forge, author).unwrap_or_else(|| Who::unnamed("Bitbucket")),
+        by,
+        at,
+        commit: found.merge_commit,
+    }))
+}
+
+/// The pull requests merged since `from`, and what of them could not be read. Cloud's list says
+/// when each last changed, never when it was merged: its activity does, read for each that changed
+/// since. Data Center says when each was closed, and its activities by whom.
+pub(super) async fn merged(
+    forge: &Forge,
+    context: &str,
+    from: u64,
+) -> Result<(Vec<Merged>, Option<String>), String> {
+    let Forge::Bitbucket { owner, name, .. } = forge else {
+        unreachable!("a Bitbucket repository")
+    };
+    let (values, cut) = if cloud(forge) {
+        let since = format!(
+            "q=state=\"MERGED\" AND updated_on>=\"{}\"",
+            crate::session_read::shown_date(from)
+        );
+        cloud_values_with(
+            context,
+            &format!("/repositories/{owner}/{name}/pullrequests"),
+            ALL,
+            &["sort=-updated_on", "state=MERGED", &since],
+        )
+        .await?
+    } else {
+        let path = format!("{}/pull-requests", dc_repository(forge));
+        let (mut values, cut) = dc_values_cut(context, &path, ALL, &["state=MERGED"]).await?;
+        values.retain(|pull| pull["closedDate"].as_u64().is_some_and(|at| at >= from));
+        (values, cut)
+    };
+    let read = at_once(values.iter().map(|value| one_merged(forge, context, value))).await;
+    let mut notes = Vec::new();
+    if cut {
+        notes.push(format!(
+            "only {ALL} of its pull requests are read: take a shorter period"
+        ));
+    }
+    let failed: Vec<&String> = read.iter().filter_map(|read| read.as_ref().err()).collect();
+    if let Some(why) = failed.first() {
+        notes.push(format!(
+            "when {} of its pull requests {} merged could not be read ({why})",
+            failed.len(),
+            if failed.len() == 1 { "was" } else { "were" }
+        ));
+    }
+    let note = (!notes.is_empty()).then(|| notes.join("; "));
+    Ok((
+        read.into_iter().filter_map(Result::ok).flatten().collect(),
+        note,
+    ))
+}
+
+/// Whether the commit `sha` came with a pull request: asked of the server, which Cloud answers
+/// once it has indexed the repository's commits.
+pub(super) async fn came_with_a_pull(forge: &Forge, sha: &str) -> Result<bool, String> {
+    let context = Contexts::default().of(forge).await?;
+    let Forge::Bitbucket { owner, name, .. } = forge else {
+        unreachable!("a Bitbucket repository")
+    };
+    let found = match cloud(forge) {
+        true => {
+            let path = format!("/repositories/{owner}/{name}/commit/{sha}/pullrequests");
+            cloud_values(&context, &path, 1).await?.0
+        }
+        false => {
+            let path = format!("{}/commits/{sha}/pull-requests", dc_repository(forge));
+            dc_values(&context, &path, 1, &[]).await?
+        }
+    };
+    Ok(!found.is_empty())
+}
+
 /// The comments among a Data Center pull request's activities, replies after what they answer.
 fn dc_comments(activities: &[Value]) -> Vec<Comment> {
     fn walk(comment: &Value, out: &mut Vec<Comment>) {
@@ -2294,6 +2474,33 @@ mod tests {
             owner: "acme".into(),
             name: "app".into(),
         }
+    }
+
+    #[test]
+    fn a_cloud_pull_request_was_merged_when_its_activity_first_says_so() {
+        let activity = [
+            json!({"update": {"state": "MERGED", "date": "2026-12-09T08:00:00+00:00",
+                "author": {"display_name": "Someone"}}}),
+            json!({"approval": {"date": "2026-12-02T09:00:00+00:00"}}),
+            json!({"update": {"state": "MERGED", "date": "2026-12-02T10:00:00+00:00",
+                "author": {"display_name": "Maya Lind", "account_id": "5b10a2844c20165700ede21a"}}}),
+            json!({"update": {"state": "OPEN", "date": "2026-12-01T10:00:00+00:00"}}),
+        ];
+        let (author, at) = cloud_merge(&activity).unwrap();
+        assert_eq!(crate::session_read::shown_date(at), "2026-12-02T10:00:00Z");
+        let maya = who(&forge("bitbucket.org"), author).unwrap();
+        assert_eq!(maya.ids, ["5b10a2844c20165700ede21a"]);
+        assert!(cloud_merge(&activity[3..]).is_none());
+    }
+
+    #[test]
+    fn a_data_center_account_is_its_login_and_its_e_mail() {
+        let user = json!({"displayName": "Maya Lind", "name": "mlind",
+            "emailAddress": "maya@example.com"});
+        let maya = who(&forge("git.example.com"), &user).unwrap();
+        assert_eq!(maya.logins, ["mlind"]);
+        assert_eq!(maya.emails, ["maya@example.com"]);
+        assert!(who(&forge("git.example.com"), &Value::Null).is_none());
     }
 
     #[test]

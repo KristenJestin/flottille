@@ -48,6 +48,8 @@ mod deliveries;
 mod desktop;
 mod developer;
 mod display;
+mod done;
+mod done_command;
 mod drafts;
 mod exception_command;
 mod exceptions;
@@ -375,6 +377,30 @@ enum Command {
         /// by a comma (purpose,effort) split each part of the first by the second
         #[arg(long, value_name = "B", default_value = "day")]
         by: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What was done between two dates: pull requests merged, tickets closed or moved, time logged,
+    /// commits with no pull request, sessions that reported, bots' tasks done, decisions noted
+    Done {
+        /// The first day (2026-12-14); six days before the last without
+        #[arg(long, value_name = "DAY")]
+        from: Option<String>,
+        /// The last day, included; today without
+        #[arg(long, value_name = "DAY")]
+        to: Option<String>,
+        /// Only this project's
+        #[arg(long, value_name = "P", conflicts_with = "bot")]
+        project: Option<String>,
+        /// The projects of this bot's scope, with its own tasks and decisions
+        #[arg(long, value_name = "B")]
+        bot: Option<String>,
+        /// Only one person's: me, a login, an e-mail or a name
+        #[arg(long, value_name = "WHO")]
+        by: Option<String>,
+        /// The lines of one ticket together, instead of those of one day
+        #[arg(long)]
+        by_ticket: bool,
         #[arg(long)]
         json: bool,
     },
@@ -946,6 +972,20 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             by,
             json,
         } => usage_command::run(&paths, project, since, by, json)?,
+        Command::Done {
+            from,
+            to,
+            project,
+            bot,
+            by,
+            by_ticket,
+            json,
+        } => done_command::run(
+            &paths,
+            serde_json::json!({"from": from, "to": to, "project": project, "bot": bot, "by": by,
+                "by_ticket": by_ticket}),
+            json,
+        )?,
         Command::Mcp => pilot::run(&paths)?,
         Command::Extensions(command) => return extensions::run(&paths, command),
         Command::Changes { since, json } => changes_command::run(&paths, since, json)?,

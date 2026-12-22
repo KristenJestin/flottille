@@ -1392,7 +1392,7 @@ pub fn reads(tool: &str, args: &Value) -> bool {
         }
         "setup" | "vault" => action == "list",
         crate::routine_tool::TOOL => crate::routine_tool::reads(args),
-        "project" => matches!(action, "settings" | "rules" | "machines"),
+        "project" => matches!(action, "settings" | "rules" | "machines" | "done"),
         // A note is a write; recall, show and types read (`docs/memory.md`, "The gate").
         crate::memory_tool::TOOL => matches!(action, "recall" | "show" | "types"),
         // A bodiless GET of no one's: headers can make it another method
@@ -1588,6 +1588,7 @@ mod tests {
             ("forge", json!({"action": "runs"})),
             ("web", json!({"url": "https://example.com"})),
             ("project", json!({"action": "machines"})),
+            ("project", json!({"action": "done"})),
             (TOOL, json!({"summary": "x"})),
         ] {
             assert!(reads(tool, &args), "{tool} {args}");

@@ -2067,6 +2067,32 @@ By purpose, effort:
     high  603,190 (cache reads 40%)
 ```
 
+### `flottille done [--from <day>] [--to <day>] [--project <P> | --bot <B>] [--by <who>] [--by-ticket] [--json]`
+
+What was done between two days, both included ([`done.md`](done.md)): the pull requests merged, the
+tickets closed or moved, the time logged, the commits that came with no pull request, the sessions
+that reported, the bots' tasks done with their proof and the decisions noted; the totals first, then
+what could not be read, then each line by day. The last seven days without `--from` and `--to`.
+`--project` keeps one project; `--bot` reads those of a bot's scope, with its own tasks and
+decisions; `--by` keeps one person: `me`, a login, an e-mail or a name; `--by-ticket` puts the
+lines of a ticket together. It prints Markdown, `--json` prints `done.show` (`docs/protocol.md`).
+The window's **Done** tab of a project, and **What was done** in a bot's "⋯", show the same.
+
+```
+$ flottille done --from 2026-12-14 --to 2026-12-20 --project app
+# What was done, 2026-12-14 to 2026-12-20
+
+Project app · everyone · the days in Europe/Paris
+
+**Totals:** 1 pull request merged, 1 ticket closed, 1h30 logged.
+
+## 2026-12-15
+
+- Pull request merged: [#12 Add the export](https://github.com/acme/app/pull/12) (maya, merged by kim (you), ABC-1)
+- Ticket closed: [ABC-1 Export the invoices](https://example.atlassian.net/browse/ABC-1) (maya) — In Review → Done
+- Time logged: [ABC-1 Export the invoices](https://example.atlassian.net/browse/ABC-1) (1h30, maya)
+```
+
 ### `flottille runs list [project]`
 
 The commands running now, of a project or of all of them: the run, the agent that started it

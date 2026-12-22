@@ -268,7 +268,7 @@ fn day_of(key: &str, text: Option<&str>) -> Result<Date, String> {
 }
 
 /// A time as Jira writes it (`2026-11-06T09:12:00.000+0100`), as an instant.
-fn started_of(text: &str) -> Option<Timestamp> {
+pub(super) fn started_of(text: &str) -> Option<Timestamp> {
     let (head, offset) = text.split_at_checked(text.len().checked_sub(5)?)?;
     let digits = offset.get(1..)?;
     let rfc = match offset.chars().next()? {
@@ -281,7 +281,7 @@ fn started_of(text: &str) -> Option<Timestamp> {
 }
 
 /// A span as the user reads it: `1h30`, `2h`, `45m`.
-fn span(seconds: u64) -> String {
+pub(crate) fn span(seconds: u64) -> String {
     let minutes = seconds / 60;
     match (minutes / 60, minutes % 60) {
         (0, 0) if seconds > 0 => "<1m".into(),
@@ -298,7 +298,7 @@ fn zone_said(zone: &TimeZone, at: Timestamp) -> String {
 }
 
 /// `tickets worklogs {from, to?, ticket?, author?}`.
-pub async fn worklogs(daemon: &Daemon, project: &Project, asked: &TicketsCall) -> Outcome {
+pub(super) async fn worklogs(daemon: &Daemon, project: &Project, asked: &TicketsCall) -> Outcome {
     let site = match &project.tracker {
         Some(ProjectTracker::Jira { site, .. }) => site,
         Some(ProjectTracker::Github { .. }) => {
@@ -381,7 +381,7 @@ pub(super) async fn signed_in<'a>(
 }
 
 /// A worklog's comment as one line, masked and cut.
-fn comment_line(comment: &Value) -> String {
+pub(super) fn comment_line(comment: &Value) -> String {
     let text = crate::adf::to_markdown(comment);
     masked(text.split_whitespace().collect::<Vec<_>>().join(" ").trim())
         .chars()
@@ -527,6 +527,38 @@ pub(super) async fn own_account_named(
     Ok((account, name))
 }
 
+/// The worklogs of the work item `key` the site gives between two instants (`startedAfter`,
+/// `startedBefore`, in milliseconds), whoever logged them, page after page; and whether it has
+/// more than was read.
+pub(super) async fn item_worklogs(
+    jira: &Site<'_>,
+    key: &str,
+    (after, before): (&str, &str),
+) -> Result<(Vec<Value>, bool), String> {
+    let mut worklogs = Vec::new();
+    for _ in 0..PAGES {
+        let at = worklogs.len().to_string();
+        let answer = jira
+            .get(
+                &format!("issue/{key}/worklog"),
+                &[
+                    ("startAt", &at),
+                    ("maxResults", "100"),
+                    ("startedAfter", after),
+                    ("startedBefore", before),
+                ],
+            )
+            .await?;
+        let page = answer["worklogs"].as_array().cloned().unwrap_or_default();
+        let last = page.is_empty();
+        worklogs.extend(page);
+        if last || worklogs.len() >= answer["total"].as_u64().unwrap_or(0) as usize {
+            return Ok((worklogs, false));
+        }
+    }
+    Ok((worklogs, true))
+}
+
 async fn read(
     project: &Project,
     jira: &Site<'_>,
@@ -619,56 +651,36 @@ async fn read(
     let mut days: BTreeMap<Date, Vec<Entry>> = BTreeMap::new();
     let mut name_seen = None;
     for (key, title) in &items {
-        let mut start = 0usize;
-        for page in 0.. {
-            if page == PAGES {
-                notes.push(format!(
-                    "{key} has more worklogs than the {PAGES} pages read: the rest is not counted"
-                ));
-                break;
+        let (worklogs, cut) = item_worklogs(jira, key, (&asked_after, &asked_before))
+            .await
+            .map_err(failed)?;
+        if cut {
+            notes.push(format!(
+                "{key} has more worklogs than the {PAGES} pages read: the rest is not counted"
+            ));
+        }
+        for worklog in &worklogs {
+            if worklog["author"]["accountId"].as_str() != Some(account.as_str()) {
+                continue;
             }
-            let at = start.to_string();
-            let answer = jira
-                .get(
-                    &format!("issue/{key}/worklog"),
-                    &[
-                        ("startAt", &at),
-                        ("maxResults", "100"),
-                        ("startedAfter", &asked_after),
-                        ("startedBefore", &asked_before),
-                    ],
-                )
-                .await
-                .map_err(failed)?;
-            let worklogs = answer["worklogs"].as_array().cloned().unwrap_or_default();
-            for worklog in &worklogs {
-                if worklog["author"]["accountId"].as_str() != Some(account.as_str()) {
-                    continue;
-                }
-                let Some(at) = worklog["started"].as_str().and_then(started_of) else {
-                    continue;
-                };
-                let started = at.to_zoned(zone.clone());
-                if !(from..=to).contains(&started.date()) {
-                    continue;
-                }
-                name_seen = name_seen
-                    .or_else(|| worklog["author"]["displayName"].as_str().map(str::to_owned));
-                let comment = comment_line(&worklog["comment"]);
-                days.entry(started.date()).or_default().push(Entry {
-                    id: worklog["id"].as_str().map(masked).unwrap_or_default(),
-                    started,
-                    key: key.clone(),
-                    title: title.clone(),
-                    seconds: worklog["timeSpentSeconds"].as_u64().unwrap_or(0),
-                    comment,
-                });
+            let Some(at) = worklog["started"].as_str().and_then(started_of) else {
+                continue;
+            };
+            let started = at.to_zoned(zone.clone());
+            if !(from..=to).contains(&started.date()) {
+                continue;
             }
-            start += worklogs.len();
-            let total = answer["total"].as_u64().unwrap_or(0) as usize;
-            if worklogs.is_empty() || start >= total {
-                break;
-            }
+            name_seen =
+                name_seen.or_else(|| worklog["author"]["displayName"].as_str().map(str::to_owned));
+            let comment = comment_line(&worklog["comment"]);
+            days.entry(started.date()).or_default().push(Entry {
+                id: worklog["id"].as_str().map(masked).unwrap_or_default(),
+                started,
+                key: key.clone(),
+                title: title.clone(),
+                seconds: worklog["timeSpentSeconds"].as_u64().unwrap_or(0),
+                comment,
+            });
         }
     }
 

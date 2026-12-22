@@ -292,6 +292,20 @@ async fn history(forge: &Forge, number: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// Who closed the issue `number` at `at` (milliseconds), by the login its history says: the actor
+/// of its last `closed` event no later than that, to the minute; none when it names no one.
+pub(crate) async fn closer(forge: &Forge, number: &str, at: u64) -> Result<Option<String>, String> {
+    Ok(history(forge, number)
+        .await?
+        .iter()
+        .rev()
+        .find(|event| {
+            event["event"] == "closed" && time_of(event).is_some_and(|said| said <= at + 60_000)
+        })
+        .and_then(login_of)
+        .map(forge::masked))
+}
+
 /// The login of the actor of an event of the history.
 fn login_of(event: &Value) -> Option<&str> {
     event["actor"]["login"].as_str()

@@ -216,6 +216,9 @@ pub struct Items {
     /// Why a source cannot tell which of its items are the user's, by source (`source_key`), as
     /// its last round found: `items.list` says it of each source.
     mine_unknown: crate::locks::Lock<HashMap<String, String>>,
+    /// The sources of GitHub whose merged pull requests stored without their date were listed again
+    /// for it, once a daemon.
+    dated: crate::locks::Lock<std::collections::HashSet<String>>,
     /// Rung when items were stored or the user was learned: what blocks a session may have
     /// changed with no event (a reviewer asked or withdrawn), which `blocked` reads again.
     pub stored: tokio::sync::Notify,
@@ -571,7 +574,7 @@ impl Reader {
 }
 
 /// Whom `found` says the user is, asked again while it has not said it.
-async fn me_of(daemon: &Daemon, found: &forge::Forge) -> Option<String> {
+pub(crate) async fn me_of(daemon: &Daemon, found: &forge::Forge) -> Option<String> {
     let host = match found {
         forge::Forge::GitHub { .. } => flottille_core::declared::GITHUB.to_owned(),
         forge::Forge::Bitbucket { host, .. } => host.clone(),
@@ -701,6 +704,15 @@ async fn read_changed(
         }
     }
     unread
+}
+
+/// Whether it is a merged pull request of GitHub stored before its merge date was: one GitHub gave
+/// no date of says so (`null`).
+fn undated(item: &Item) -> bool {
+    item.kind == "pull"
+        && item.source == "github"
+        && item.state == "merged"
+        && item.details.get("merged_at").is_none()
 }
 
 /// Whether an item needs its details read: one open, or one changed in a round after the first
@@ -1194,6 +1206,31 @@ async fn read_round(
             Err(why) => return Err(why),
         }
     }
+    if !first
+        && stored.iter().any(undated)
+        && daemon.items.dated.lock().unwrap().insert(swept_key.clone())
+    {
+        match reader.list(None, started, stored).await {
+            Ok(all) => {
+                let missing = all.items.into_iter().filter(|fetched| {
+                    let same = |item: &Item| {
+                        item.repository == fetched.item.repository && item.key == fetched.item.key
+                    };
+                    stored.iter().any(|old| same(old) && undated(old))
+                        && !listing.items.iter().any(|listed| same(&listed.item))
+                });
+                let missing: Vec<Fetched> = missing.collect();
+                listing.items.extend(missing);
+            }
+            // The round goes on: a date is no change, and it is asked again at the next one.
+            Err(why) => {
+                daemon.items.dated.lock().unwrap().remove(&swept_key);
+                if forge::budget::waits(&why) {
+                    unread = Some(why);
+                }
+            }
+        }
+    }
     // Unknown when the forge cannot say it, or did not this time: then what is stored is kept.
     let knows_me = reader.forge().is_some();
     let me = match reader.forge() {
@@ -1631,6 +1668,14 @@ struct Listed {
     repository: Option<String>,
     #[serde(default)]
     mine: bool,
+    /// Whose they are, as their source names them.
+    #[serde(default)]
+    author: Option<String>,
+    /// Merged from the first on and before the second, in milliseconds.
+    #[serde(default)]
+    merged_since: Option<u64>,
+    #[serde(default)]
+    merged_until: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1683,6 +1728,21 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
                 mine: asked.mine,
             };
             let mut items = daemon.read(|store| store.items(&asked.project, &filter))?;
+            if let Some(author) = &asked.author {
+                let author = crate::people::fold(author);
+                items.retain(|item| {
+                    item.author.as_deref().map(crate::people::fold).as_ref() == Some(&author)
+                });
+            }
+            if asked.merged_since.is_some() || asked.merged_until.is_some() {
+                let (since, until) = (
+                    asked.merged_since.unwrap_or(0),
+                    asked.merged_until.unwrap_or(u64::MAX),
+                );
+                items.retain(|item| {
+                    forge::merged_at(item).is_some_and(|at| (since..until).contains(&at))
+                });
+            }
             // The texts are `items.show`'s: a list of every item stays small.
             for item in &mut items {
                 if let Some(details) = item.details.as_object_mut() {
