@@ -2198,6 +2198,11 @@ impl BotSettings {
         self.bot.is_some() && !self.removing
     }
 
+    /// Whether one of its two dialogs is open: the settings, or the removal's confirmation.
+    pub fn is_shown(&self) -> bool {
+        self.bot.is_some()
+    }
+
     /// The id of the bot whose settings are open.
     pub fn bot_id(&self) -> Option<&str> {
         self.bot
