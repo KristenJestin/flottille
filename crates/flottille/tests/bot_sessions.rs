@@ -563,6 +563,10 @@ fn on_github(user: &User) {
         &["remote", "add", "origin", bare.to_str().unwrap()],
     );
     user.git(&folder, &["push", "--quiet", "origin", "--all"]);
+    user.git(
+        &folder,
+        &["remote", "set-url", "origin", "git@github.com:acme/app.git"],
+    );
     user.call(
         "project.set_settings",
         json!({"name": "app", "repositories": [{"path": ".",
