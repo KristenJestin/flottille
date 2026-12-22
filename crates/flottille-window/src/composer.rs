@@ -1283,8 +1283,8 @@ impl Render for Composer {
         self.machine_off = machine_off.is_some();
         let focus = fade("composer-focus", self.focused, HOVER, window, cx);
         self.attached.place(window, cx);
-        let strip = self.attached.strip(window, cx, |this, at, window, cx| {
-            this.detach(at, window, cx)
+        let strip = self.attached.strip(window, cx, |this, tile, window, cx| {
+            this.attached.detach_tile(tile, window, cx);
         });
         let body = div()
             .id("composer-field")

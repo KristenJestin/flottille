@@ -14,11 +14,13 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -27,6 +29,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import java.time.Instant
 import java.time.ZoneOffset
 import org.flottille.app.ui.FillColour
@@ -109,10 +117,12 @@ class SessionPageTest {
     }
 
     private lateinit var context: android.content.Context
+    private lateinit var view: android.view.View
 
     private fun start(phone: FakePhone, shared: List<Picture> = emptyList()) {
         rule.setContent {
             context = androidx.compose.ui.platform.LocalContext.current
+            view = androidx.compose.ui.platform.LocalView.current
             FlottilleApp(
                 phone = phone,
                 deviceName = "pixel",
@@ -261,6 +271,153 @@ class SessionPageTest {
         assertEquals("photo.jpg", phone.sent[1].pictures.single().name)
     }
 
+    /** The keyboard opens, [height] high: the system tells the app through its insets. */
+    private fun keyboard(height: Dp) {
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, px(height).toInt()))
+            .setVisible(WindowInsetsCompat.Type.ime(), true)
+            .build()
+        rule.runOnUiThread { ViewCompat.dispatchApplyWindowInsets(view, insets) }
+        rule.waitForIdle()
+    }
+
+    private fun px(size: Dp): Float = with(Density(context)) { size.toPx() }
+
+    private fun shots(count: Int) = List(count) { Picture("image/png", byteArrayOf(it.toByte()), "shot-$it.png") }
+
+    private fun bounds(tag: String) = rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+
+    /** The heights of the field and of Send, by tag. */
+    private fun composerHeights() = listOf("composer", "send").associateWith { rule.onNodeWithTag(it).fetchSemanticsNode().size.height }
+
+    /** The field and Send are as high as [before] and above a keyboard [height] high, on the test's 900 dp screen. */
+    private fun assertComposerAbove(height: Dp, before: Map<String, Int>) {
+        val page = bounds("page")
+        assertEquals("the keyboard takes its place", px(900.dp - height), page.bottom, 1f)
+        for ((tag, high) in before) {
+            rule.onNodeWithTag(tag).assertIsDisplayed()
+            val node = rule.onNodeWithTag(tag).fetchSemanticsNode()
+            // What is drawn of it is all of it: a node pushed off the screen is cut.
+            assertEquals("$tag is whole", node.size.height.toFloat(), node.boundsInRoot.height, 1f)
+            assertEquals("$tag keeps its height", high, node.size.height)
+            assertTrue("$tag is above the keyboard", node.boundsInRoot.bottom <= page.bottom)
+        }
+    }
+
+    @Test
+    fun twelve_attachments_keep_the_field_and_send_visible_with_the_keyboard_open() {
+        pictures.gallery = shots(12)
+        start(phone())
+        open()
+        val before = composerHeights()
+        keyboard(320.dp)
+        rule.onNodeWithContentDescription("Gallery").performClick()
+        rule.waitForIdle()
+
+        assertComposerAbove(320.dp, before)
+        // One row, whatever their number.
+        assertTrue("one row high", bounds("attachments").height <= px(110.dp))
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodesWithTag("attachments").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun the_attachments_give_way_to_the_field_on_a_short_screen() {
+        pictures.gallery = shots(12)
+        start(phone())
+        open()
+        // As a phone held sideways: what is left cannot hold the header, the strip and the field.
+        val before = composerHeights()
+        keyboard(750.dp)
+        rule.onNodeWithContentDescription("Gallery").performClick()
+        rule.waitForIdle()
+        assertComposerAbove(750.dp, before)
+    }
+
+    @Test
+    fun the_strip_of_attachments_scrolls_sideways() {
+        pictures.gallery = shots(12)
+        val phone = phone()
+        start(phone)
+        open()
+        rule.onNodeWithContentDescription("Gallery").performClick()
+        rule.waitForIdle()
+
+        // What was just attached is in sight, the first ones are scrolled away.
+        rule.onNodeWithTag("attached:11").assertIsDisplayed()
+        rule.onNodeWithText("shot-11.png").assertIsDisplayed()
+        rule.onNodeWithTag("attached:0").assertDoesNotExist()
+        repeat(6) { rule.onNodeWithTag("attachments").performTouchInput { swipeRight() } }
+        rule.waitForIdle()
+        rule.onNodeWithTag("attached:0").assertIsDisplayed()
+        rule.onNodeWithTag("attached:11").assertDoesNotExist()
+
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertEquals(List(12) { "shot-$it.png" }, phone.sent.single().pictures.map { it.name })
+    }
+
+    @Test
+    fun removing_an_attachment_slides_the_others() {
+        pictures.gallery = shots(3)
+        val phone = phone()
+        start(phone)
+        open()
+        rule.onNodeWithContentDescription("Gallery").performClick()
+        rule.waitForIdle()
+        val first = bounds("attached:0").left
+        val second = bounds("attached:1").left
+
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithTag("remove:0").performClick()
+        rule.mainClock.advanceTimeBy(100)
+        val during = rule.onNodeWithText("shot-1.png").fetchSemanticsNode().boundsInRoot.left
+        assertTrue("it slides: from $second to $first, at $during", during > first && during < second)
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertEquals(first, bounds("attached:0").left, 1f)
+
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("shot-1.png", "shot-2.png"), phone.sent.single().pictures.map { it.name })
+    }
+
+    @Test
+    fun a_picture_attached_while_a_message_goes_is_kept_for_the_next_one() {
+        val phone = phone()
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        phone.sending = held
+        pictures.gallery = listOf(Picture("image/png", byteArrayOf(1), "first.png"))
+        start(phone)
+        open()
+        rule.onNodeWithContentDescription("Gallery").performClick()
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertTrue("it is on its way", phone.sent.isEmpty())
+
+        pictures.gallery = listOf(Picture("image/png", byteArrayOf(2), "second.png"))
+        rule.onNodeWithContentDescription("Gallery").performClick()
+        held.complete(Unit)
+        rule.waitForIdle()
+        assertEquals(listOf("first.png"), phone.sent.single().pictures.map { it.name })
+        rule.onNodeWithText("second.png").assertIsDisplayed()
+        rule.onNodeWithText("first.png").assertDoesNotExist()
+
+        rule.onNodeWithTag("send").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("second.png"), phone.sent[1].pictures.map { it.name })
+    }
+
+    @Test
+    fun a_very_tall_picture_is_reduced_by_its_height_too() {
+        assertEquals("a photo, by its width", 8, reduction(4000, 3000, 256))
+        assertEquals("a screen, by its width", 4, reduction(1080, 2400, 256))
+        // A page's whole screenshot: 1080 by 24000 kept 25 MB for a thumbnail.
+        assertEquals("by its height", 32, reduction(1080, 24000, 256))
+        assertEquals("a small one as it is", 1, reduction(100, 100, 256))
+    }
+
     @Test
     fun a_file_of_any_kind_is_attached_and_sent_with_its_name() {
         val phone = phone()
@@ -270,7 +427,10 @@ class SessionPageTest {
 
         rule.onNodeWithContentDescription("Attach files").performClick()
         rule.onNodeWithTag("attached:0").assertIsDisplayed()
-        rule.onNodeWithText("terms.pdf · 2 B").assertIsDisplayed()
+        // A tile of the strip that says its type, its name and its size.
+        rule.onNodeWithText("PDF").assertIsDisplayed()
+        rule.onNodeWithText("terms.pdf").assertIsDisplayed()
+        rule.onNodeWithText("2 B").assertIsDisplayed()
         // A file alone is a message.
         rule.onNodeWithTag("send").assertIsEnabled()
         rule.onNodeWithTag("send").performClick()

@@ -572,6 +572,42 @@ fn a_bot_of_another_machine_shows_what_it_tells_live_and_rings(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn a_bot_of_another_machine_whose_page_is_in_front_tells_nothing_unread(cx: &mut TestAppContext) {
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot", |cx| {
+        shell.read_with(cx, |shell, _| shell.snapshot().bot(&id).is_some())
+    });
+    cx.update(|window, _| window.activate_window());
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&id, window, cx));
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    // The user is at it: any input says so.
+    let middle = cx.update(|window, _| window.find("sidebar").bounds().center());
+    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: middle,
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-20.))),
+        ..Default::default()
+    });
+    until(&shell, cx, "the server knows its page is in front", |_| {
+        let status = server.user.call("notifications.status", json!({})).unwrap();
+        status["elsewhere"] == json!([{"machine": "pc", "session": id}])
+    });
+
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "status"}))
+        .unwrap();
+    let told = || {
+        let kept = server.user.call("notifications.list", json!({})).unwrap();
+        let rows = kept["notifications"].as_array().unwrap().clone();
+        rows.into_iter().find(|row| row["kind"] == "told")
+    };
+    eventually("its message in the centre", || told().is_some());
+    let row = told().unwrap();
+    assert!(row["read_at"].is_number(), "{row}");
+}
+
+#[gpui_kit::test]
 fn a_bot_of_another_machine_shows_what_it_told_when_its_page_is_opened_again(
     cx: &mut TestAppContext,
 ) {

@@ -869,6 +869,23 @@ pub enum Command {
         run: String,
         act: RunAct,
     },
+    /// Reads what a command of the conversation of `agent` would run (`run.check`), for the
+    /// dialog's question `ask`.
+    CheckLine {
+        session: String,
+        agent: String,
+        line: String,
+        ask: u64,
+    },
+    /// Runs a command of the conversation of `agent` for the user (`run.start`, #2140), as the
+    /// dialog's question `ask` was answered.
+    RunLine {
+        session: String,
+        agent: String,
+        line: String,
+        ask: u64,
+        read: Box<crate::run_line::LineRead>,
+    },
     /// Shows the browser `browser` of the connection `name` on the screen of its machine, or
     /// hides it (`connection.show_browser`, #1691).
     ShowBrowser {
@@ -1823,6 +1840,18 @@ pub enum Outcome {
     RunAnswered {
         session: String,
         answer: RunAnswer,
+    },
+    /// What a command of the conversation would run, or why its machine did not say.
+    LineChecked {
+        session: String,
+        ask: u64,
+        read: Result<crate::run_line::LineRead, String>,
+    },
+    /// A command of the conversation was started, as the run given, or not, with why.
+    LineStarted {
+        session: String,
+        ask: u64,
+        started: Result<String, crate::run_line::NotStarted>,
     },
     /// Notifications were marked read, or the daemon could not: the centre's own event says
     /// what changed; a failure lets the window ask again.
@@ -4912,6 +4941,35 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             answer: ask_run(connect, act, &run, bounds.quick),
         },
+        Command::CheckLine {
+            session,
+            agent,
+            line,
+            ask,
+        } => {
+            let params = json!({"agent": agent, "line": line});
+            let read = connected(connect)
+                .and_then(|mut conn| conn.ask_within_coded("run.check", params, bounds.quick))
+                .and_then(crate::run_line::checked);
+            Outcome::LineChecked { session, ask, read }
+        }
+        Command::RunLine {
+            session,
+            agent,
+            line,
+            ask,
+            read,
+        } => {
+            let params = json!({"agent": agent, "line": line, "read": read.confirmed()});
+            let answer = connected(connect)
+                .and_then(|mut conn| conn.ask_within_coded("run.start", params, bounds.quick));
+            let started = crate::run_line::started(answer);
+            Outcome::LineStarted {
+                session,
+                ask,
+                started,
+            }
+        }
         Command::ShowBrowser {
             session,
             name,

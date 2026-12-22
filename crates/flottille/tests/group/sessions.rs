@@ -105,5 +105,7 @@ mod tree;
 mod unanswered;
 #[path = "../unqueue.rs"]
 mod unqueue;
+#[path = "../user_lines.rs"]
+mod user_lines;
 #[path = "../wake.rs"]
 mod wake;

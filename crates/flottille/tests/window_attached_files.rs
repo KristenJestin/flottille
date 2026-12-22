@@ -387,6 +387,66 @@ fn a_picture_still_goes_as_an_image_block_beside_a_file(cx: &mut TestAppContext)
     );
 }
 
+/// The bounds of the element `id`.
+fn place_of(id: &str, cx: &mut VisualTestContext) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.update(|window, _| window.find(id.to_owned()).bounds())
+}
+
+/// The accessible name of the element `id`.
+fn label(id: &str, cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|window, _| window.find(id.to_owned()).label().map(str::to_owned))
+}
+
+#[gpui_kit::test]
+fn a_file_is_a_tile_of_the_pictures_strip_in_the_text_s_order(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = start(&user, "hello");
+    let (_shell, reply, cx) = open_session(&user, &lead, cx);
+    focus(cx);
+    drop_on_reply(&[file(&user, "terms.pdf", b"%PDF-1.4 not much of one")], cx);
+    settle(cx);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend([1; 40]);
+    drop_on_reply(&[file(&user, "shot.png", &png)], cx);
+    settle(cx);
+    drop_on_reply(&[file(&user, "shares.csv", NOTES)], cx);
+    settle(cx);
+
+    // One row, in the order of the chips, whatever each is.
+    let tiles = ["attachment-file-0", "attachment-0", "attachment-file-1"];
+    let places = tiles.map(|id| place_of(id, cx));
+    assert!(places.windows(2).all(|pair| pair[0].top() == pair[1].top()));
+    assert!(
+        places
+            .windows(2)
+            .all(|pair| pair[0].right() < pair[1].left()),
+        "{places:?}"
+    );
+    assert_eq!(
+        label("attachment-file-0", cx),
+        Some("File 1, terms.pdf".into())
+    );
+    assert_eq!(
+        label("attachment-file-remove-1", cx),
+        Some("Remove the file".into())
+    );
+
+    // Its remove button takes its chip away, and the ones after it are numbered again.
+    cx.update(|window, cx| window.click("attachment-file-remove-0", cx));
+    settle(cx);
+    assert_eq!(pieces(&reply, cx), ["chip:Image 1", "chip:File 1"]);
+    assert_eq!(
+        label("attachment-file-0", cx),
+        Some("File 1, shares.csv".into())
+    );
+    assert!(!has("attachment-file-1", cx));
+    // Its chip removed, its tile leaves with it, and the strip stays for the picture.
+    focus(cx);
+    cx.simulate_keystrokes("end backspace");
+    settle(cx);
+    assert!(!has("attachment-file-0", cx) && has("attachment-0", cx));
+}
+
 #[gpui_kit::test]
 fn a_file_over_the_cap_is_refused_with_the_reason(cx: &mut TestAppContext) {
     let user = user();

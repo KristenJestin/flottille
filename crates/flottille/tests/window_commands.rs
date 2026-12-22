@@ -1925,6 +1925,7 @@ fn run_of(run: &str, agent: &str, task: Option<&str>, running: bool, at: u64) ->
         service: false,
         needs_stopped: Vec::new(),
         stopped_by: None,
+        by_user: false,
     }
 }
 

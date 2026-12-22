@@ -1,5 +1,5 @@
 //! The tokens of a message, one mechanism for both kinds (#773, #846): a picture where it was put
-//! in the text (`Image 1`, its name and size) and a command `/name`. In a composer they are the
+//! in the text (`Image 1`) and a command `/name`. In a composer they are the
 //! chips of the kit's `TokenField`; in the conversation, the same chips in a `TokenText`.
 //!
 //! A pasted text (#848) is a third: a chip named `pasted-text.txt` with its size, sent as its
@@ -32,15 +32,15 @@ pub fn picture_of(id: &str) -> Option<u64> {
     id.strip_prefix("picture-")?.parse().ok()
 }
 
-/// How a picture's chip is drawn: its glyph, `Image <number>`, its name and its size.
-pub fn picture_look(number: usize, name: &str, bytes: Option<usize>) -> TokenLook {
-    let detail = match bytes {
-        Some(bytes) => format!("{name} · {}", size(bytes)),
-        None => name.to_owned(),
-    };
-    TokenLook::new(format!("Image {number}"))
-        .glyph(glyphs::PICTURE)
-        .detail(detail)
+/// How a picture's chip is drawn in a composer: its glyph and `Image <number>`, what tells it
+/// apart (#2120). Its name and its size are under its thumbnail, above the field.
+pub fn picture_look(number: usize) -> TokenLook {
+    TokenLook::new(format!("Image {number}")).glyph(glyphs::PICTURE)
+}
+
+/// How a picture's chip is drawn in a message, where no thumbnail says its name.
+pub fn sent_picture_look(number: usize, name: &str) -> TokenLook {
+    picture_look(number).detail(name.to_owned())
 }
 
 /// The id of a pasted text's chip in a composer: the text it stands for (#848).
@@ -342,12 +342,7 @@ mod tests {
         let pieces = pieces_of(
             text,
             |name| name == "ship",
-            |at, found| {
-                Some(Token::new(
-                    format!("p{at}"),
-                    picture_look(found.number, &found.name, None),
-                ))
-            },
+            |at, found| Some(Token::new(format!("p{at}"), picture_look(found.number))),
         );
         let ids: Vec<String> = pieces
             .iter()
@@ -382,12 +377,7 @@ mod tests {
             text,
             |_| false,
             |picture, found| {
-                (picture < 2).then(|| {
-                    Token::new(
-                        format!("p{picture}"),
-                        picture_look(found.number, &found.name, None),
-                    )
-                })
+                (picture < 2).then(|| Token::new(format!("p{picture}"), picture_look(found.number)))
             },
         );
         let ids: Vec<String> = pieces
