@@ -2705,25 +2705,28 @@ fn a_jira_item_is_created_assigned_under_a_parent_in_a_sprint() {
     );
     let calls = not_auth(words(user.acli_received()));
     let after = &calls[before.len()..];
-    // Read again once allowed (it may have closed since); the Sprint field is kept.
+    // Read again once allowed (it may have closed since), for the card the answer is held to then
+    // for the write; the Sprint field is kept.
     assert_eq!(
-        after[..2],
+        after[..4],
         [
+            "jira board search --project ABC --json",
+            "jira board list-sprints --id 7 --state active,future --json",
             "jira board search --project ABC --json",
             "jira board list-sprints --id 7 --state active,future --json",
         ],
         "{calls:?}"
     );
     assert!(
-        after[2].starts_with("jira workitem create --from-json "),
+        after[4].starts_with("jira workitem create --from-json "),
         "{calls:?}"
     );
     // `@me` is acli's flag's and not its JSON's: the user is assigned right after, by its flag.
     assert_eq!(
-        after[3],
+        after[5],
         "jira workitem edit --key ABC-11 --assignee @me --yes"
     );
-    assert_eq!(after.len(), 4, "{calls:?}");
+    assert_eq!(after.len(), 6, "{calls:?}");
     let created = user
         .acli_received()
         .into_iter()

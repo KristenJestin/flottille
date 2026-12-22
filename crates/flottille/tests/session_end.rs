@@ -45,10 +45,14 @@ fn root(user: &User, project: &str) -> (String, Mcp) {
 
 /// What `mcp` launches of `kind`, titled `title`: the launched agent's id, its first turn ended.
 fn launched(user: &User, mcp: &Mcp, kind: &str, title: &str) -> String {
-    let answer = mcp.call(
-        "agent_launch",
-        json!({"kind": kind, "title": title, "brief": "Fix the login."}),
-    );
+    launched_with(user, mcp, title, json!({"kind": kind}))
+}
+
+/// [`launched`], with more of the call.
+fn launched_with(user: &User, mcp: &Mcp, title: &str, mut call: Value) -> String {
+    call["title"] = title.into();
+    call["brief"] = "Fix the login.".into();
+    let answer = mcp.call("agent_launch", call);
     assert!(!answer.error, "{}", answer.text);
     eventually("the launched agent", || {
         store(user)
@@ -363,7 +367,20 @@ fn an_end_allowed_though_the_sessions_were_renamed_ends_them() {
     let user = user();
     let (_, mcp) = root(&user, "app");
     let (x, x_mcp) = root(&user, "app");
-    let led = launched(&user, &x_mcp, "led", "Login");
+    let made = user
+        .call("workspace.create", json!({"project": "app", "name": "w"}))
+        .unwrap();
+    eventually("the workspace", || {
+        user.call("workspace.show", json!({"project": "app", "name": "w"}))
+            .unwrap()["state"]
+            == "ready"
+    });
+    let led = launched_with(
+        &user,
+        &x_mcp,
+        "Login",
+        json!({"kind": "led", "workspace": "w"}),
+    );
     let number = held(&stop(&mcp, &x));
     let says = requests(&user)[0]["says"].to_string();
     assert!(
@@ -379,7 +396,8 @@ fn an_end_allowed_though_the_sessions_were_renamed_ends_them() {
     // It works meanwhile: what it holds unsaved stays in its place.
     let unsaved = || user.call("agent.ending", json!({"agent": x})).unwrap()["sessions"].clone();
     let before = unsaved();
-    std::fs::write(user.path("work/app/draft.txt"), "work in progress\n").unwrap();
+    let folder = std::path::PathBuf::from(made["folder"].as_str().unwrap());
+    std::fs::write(folder.join("draft.txt"), "work in progress\n").unwrap();
     assert_ne!(unsaved()[0]["state"], before[0]["state"], "{before}");
 
     let done = answer(&user, number, "approval.approve");
