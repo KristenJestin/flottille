@@ -14,7 +14,9 @@ use flottille_core::secrets;
 use serde::Serialize;
 
 use crate::gate;
-use crate::message_checks::{Check, Env, MessageFile, Where, commit_of, run_check, unaliased};
+use crate::message_checks::{
+    Check, Env, MessageFile, Where, commit_of, committing, run_check, unaliased,
+};
 use crate::place::Place;
 
 const NOTHING: &str = "nothing was committed";
@@ -26,8 +28,9 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(300);
 /// (the user's alias of one too): the refusal of the first that fails, of a commit that skips
 /// them (`--no-verify`), or of one whose message its `commit-msg` checks cannot know. Nothing
 /// when the commit's repository declares none.
-pub async fn commits(at: &Where<'_>, words: &[String]) -> Result<(), String> {
-    let gits = gate::gits(at.place, at.folder, words);
+/// `from` is where the line runs (`message_checks::commits`).
+pub async fn commits(at: &Where<'_>, from: &Path, words: &[String]) -> Result<(), String> {
+    let gits = committing(at.place, from, words);
     if gits.is_empty() {
         return Ok(());
     }
@@ -163,11 +166,31 @@ pub async fn commits(at: &Where<'_>, words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Why the gate cannot tell which repository a git command commits in, as the refusal of a
-/// commit: a `GIT_*` variable the line sets, `--git-dir` or `--work-tree`, or a folder it cannot
-/// follow (`gate::Git::astray`).
-fn doubt(git: &gate::Git) -> Option<String> {
-    let pointer = gate::git_globals(&git.words[1..])
+/// Whether a push may send another repository's commits than its folder's: one of the options or
+/// variables that lead git elsewhere, or a folder the gate cannot follow. Those that only say how
+/// git talks or signs in lead nowhere.
+pub(crate) fn pushes_elsewhere(git: &gate::Git) -> bool {
+    const HARMLESS: [&str; 6] = [
+        "GIT_ASKPASS",
+        "GIT_CURL_VERBOSE",
+        "GIT_EDITOR",
+        "GIT_OPTIONAL_LOCKS",
+        "GIT_PAGER",
+        "GIT_TERMINAL_PROMPT",
+    ];
+    git.astray.is_some()
+        || pointer(git).is_some()
+        || git.variables.iter().any(|name| {
+            !HARMLESS.contains(&name.as_str())
+                && !name.starts_with("GIT_TRACE")
+                && !name.starts_with("GIT_SSH")
+        })
+}
+
+/// What points a git command at a repository other than its folder's: `--git-dir`, `--work-tree`
+/// or their variables.
+fn pointer(git: &gate::Git) -> Option<String> {
+    gate::git_globals(&git.words[1..])
         .1
         .into_iter()
         .find_map(|(option, _)| {
@@ -181,8 +204,14 @@ fn doubt(git: &gate::Git) -> Option<String> {
                 .iter()
                 .find(|name| ["GIT_DIR", "GIT_WORK_TREE"].contains(&name.as_str()))
                 .cloned()
-        });
-    if let Some(pointer) = pointer {
+        })
+}
+
+/// Why the gate cannot tell which repository a git command commits in, as the refusal of a
+/// commit: a `GIT_*` variable the line sets, `--git-dir` or `--work-tree`, or a folder it cannot
+/// follow (`gate::Git::astray`).
+pub(crate) fn doubt(git: &gate::Git) -> Option<String> {
+    if let Some(pointer) = pointer(git) {
         return Some(format!(
             "refused: {pointer} points the commit at a repository other than its folder's, whose \
              commit checks would not run, and the project's repositories have commit checks: \
@@ -209,7 +238,7 @@ fn doubt(git: &gate::Git) -> Option<String> {
 
 /// What git reads in `folder`, in the run's environment `env`: its repository's common folder
 /// (that of every worktree of the repository) and the top of its worktree, where the checks run.
-async fn repository_at(folder: &Path, env: &Env) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) async fn repository_at(folder: &Path, env: &Env) -> Result<(PathBuf, PathBuf), String> {
     let asked = [
         "git",
         "rev-parse",

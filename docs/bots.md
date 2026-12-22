@@ -35,7 +35,7 @@ the sessions it launches. Its tools are a root's, but those it has no use
 of: it has no child (`agent_send`, `agent_status`; `agent_launch` starts sessions only, "The
 sessions it launches"), answers none of the gate's requests (they stay the user's), titles no
 session and reports to nobody. It has no project of its own, so what acts on the agent's own project
-is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`), and its `project` lists the
+is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`, `spec`), and its `project` lists the
 user's machines alone. It has `sessions`, and `agent_stop` for the sessions of its scope
 (below); `bot_create`, the bots it creates ("The bots it creates"); `forge` and `tickets` when
 a project of its scope declares a forge or a tracker, or is another machine's ("Its scope").
@@ -133,10 +133,15 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   ticket or unblock a stuck workspace anywhere it works. Its own sessions remove their workspaces
   themselves once their work is merged; a removal is the bot's only to unblock what went wrong
   ("Its process").
+- **`review` and `run`** take `project`, **`vault`** takes `in_project` (its `project` says whose an
+  entry is) (#2220): the review of a pull request of that project, its findings coming to the bot;
+  a line or a task run in its main checkout; the entries it sees, and an entry asked for it. A git
+  line in a workspace of its scope that names no project is checked as that workspace's project's
+  (`docs/tools.md`).
 - **`project {"action": "machines"}`** lists the user's machines, whose names `agent_launch` and
   `bot_create` take as `machine` (`docs/tools.md`, "The project"): it is of no project.
-- **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine` and
-  `agent_launch` take the only project of its scope when it has one; otherwise the call is refused
+- **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine`, `vault`,
+  `agent_launch`, a `review` of a pull request and a task's `run` take the only project of its scope when it has one; otherwise the call is refused
   before anything is asked, with the projects it may name (`refused: name the project: one of app,
   wiki`). No hidden default.
 - **Outside it, refused before anything is asked**, with no request and nothing of that project

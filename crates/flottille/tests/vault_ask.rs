@@ -265,6 +265,7 @@ fn the_ask_for_an_entry_has_no_field_for_a_secret() {
             "description",
             "for",
             "group",
+            "in_project",
             "keep",
             "name",
             "project",
