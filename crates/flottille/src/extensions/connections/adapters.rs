@@ -2922,8 +2922,8 @@ fn path_end(selector: &str) -> Option<&str> {
 
 // ── A file the agent uploads (#1738) ────────────────────────────────────────────────────────
 
-/// A file an upload names, read and checked by the daemon (`UPLOAD`): the checks of `show_link`
-/// (no link followed, a regular file, no execute bit) and a size limit, on the file opened; what
+/// A file an upload names, read and checked by the daemon (`UPLOAD`): the checks Open makes on a
+/// shown document (no link followed, a regular file, no execute bit) and a size limit, on the file opened; what
 /// it asks is decided on the very bytes read, which are the bytes sent.
 pub struct Upload {
     /// The path as the agent gave it, which its answer says instead of the copy's.
