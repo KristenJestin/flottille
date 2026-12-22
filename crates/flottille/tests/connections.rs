@@ -7584,18 +7584,17 @@ fn an_upload_asked_by_its_setting_sends_only_the_bytes_approved() {
     std::fs::write(&proof, "Delivered on Sunday.\n").unwrap();
     user.call("approval.approve", json!({"number": number}))
         .unwrap();
-    user.asked_again(number);
+    let again = user.asked_again(number);
     assert!(uploaded(&user).is_empty(), "{:?}", uploaded(&user));
 
     // Allowed again, the bytes of its new card are the ones sent.
-    let said = answered(&user, number, "approval.approve");
+    user.allow_again(number, &again);
+    eventually("the upload", || !uploaded(&user).is_empty());
     let sent = uploaded(&user);
     assert!(
-        !sent.is_empty()
-            && sent
-                .iter()
-                .all(|file| file["text"] == "Delivered on Sunday.\n"),
-        "{said}: {sent:?}"
+        sent.iter()
+            .all(|file| file["text"] == "Delivered on Sunday.\n"),
+        "{sent:?}"
     );
 }
 

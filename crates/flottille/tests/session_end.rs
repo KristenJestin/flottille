@@ -376,6 +376,11 @@ fn an_end_allowed_though_the_sessions_were_renamed_ends_them() {
         user.call("agent.rename", json!({"agent": session, "title": title}))
             .unwrap();
     }
+    // It works meanwhile: what it holds unsaved stays in its place.
+    let unsaved = || user.call("agent.ending", json!({"agent": x})).unwrap()["sessions"].clone();
+    let before = unsaved();
+    std::fs::write(user.path("work/app/draft.txt"), "work in progress\n").unwrap();
+    assert_ne!(unsaved()[0]["state"], before[0]["state"], "{before}");
 
     let done = answer(&user, number, "approval.approve");
 

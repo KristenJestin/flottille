@@ -420,6 +420,10 @@ pub async fn prepared(
         "session_send" => session_says(daemon, grant, args).map(Card::of_arguments),
         "agent_stop" => crate::tree::stop_says(daemon, grant, args).await,
         "session_read" => crate::session_read::says(daemon, grant, args).map(Card::of_arguments),
+        // The services it starts first are the gate's to hold it to (`services::started_first`).
+        "run" => written_says(daemon, grant, tool, args)
+            .await
+            .map(Card::of_arguments),
         _ => written_says(daemon, grant, tool, args)
             .await
             .map(Card::from),

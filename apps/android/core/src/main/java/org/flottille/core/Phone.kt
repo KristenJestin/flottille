@@ -411,6 +411,8 @@ data class Notice(
     val title: String,
     val excerpt: String,
     val request: Long = 0,
+    /** The words of the request as it was told: what Allow is to; empty when they are not known. */
+    val words: String = "",
 )
 
 /** A notice the runner dismissed: answered or seen elsewhere. */

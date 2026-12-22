@@ -122,7 +122,19 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
             store.unread_notifications()?,
         ))
     })?;
-    let mut rows: Vec<Value> = rows.iter().map(|row| json!(row)).collect();
+    let mut rows: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut said = json!(row);
+            // What an Allow given from the row is to, while its request waits.
+            if let Some(number) = row.request.filter(|_| !row.resolved)
+                && let Ok(Some(request)) = daemon.read(|store| store.request(number))
+            {
+                said["words"] = request.words().into();
+            }
+            said
+        })
+        .collect();
     // As many as fit in one answer (`fits`): the first after `after`, else the newest.
     let keep = match asked.after {
         Some(_) => crate::fits::Keep::First,

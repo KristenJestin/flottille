@@ -684,7 +684,9 @@ fn a_message_whose_leave_was_withdrawn_since_is_asked_again_as_a_leave() {
     );
     assert_eq!(again["class"], "base", "{again}");
     assert_eq!(written_to(&user, &x).len(), 1);
-    let done = answer(&user, number, "approval.approve");
-    assert!(done.contains("and Flottille has now done it"), "{done}");
-    assert_eq!(leaves(&user, &x), [(a, x)]);
+    user.allow_again(number, &again);
+    eventually("the message", || written_to(&user, &x).len() == 2);
+    eventually("the leave", || {
+        leaves(&user, &x) == [(a.clone(), x.clone())]
+    });
 }

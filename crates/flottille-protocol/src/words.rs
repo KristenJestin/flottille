@@ -350,10 +350,16 @@ pub fn subject_line(kind: &str, title: Option<&str>, key: Option<&str>) -> Strin
     }
 }
 
-/// The last reason of a request the user allowed, whose call did something else by then: nothing
-/// was done, and it waits for them again as it is now.
-pub const ASKED_AGAIN: &str = "it changed since the user allowed it: nothing was done, and it asks \
-    again as it is now";
+/// How the last reason of a request begins that the user allowed and whose call did something else
+/// by then: it waits for them again as it is now. Why follows, when its card does not say it.
+pub const ASKED_AGAIN: &str = "it changed since the user allowed it, and asks again as it is now";
+
+/// Whether a request held for `reasons` was asked again ([`ASKED_AGAIN`]).
+pub fn asked_again<T: AsRef<str>>(reasons: &[T]) -> bool {
+    reasons
+        .last()
+        .is_some_and(|reason| reason.as_ref().starts_with(ASKED_AGAIN))
+}
 
 /// What follows the sender's name on the first line of a message `session_send` delivers.
 pub const SESSION_WROTE: &str = " wrote to this session:";

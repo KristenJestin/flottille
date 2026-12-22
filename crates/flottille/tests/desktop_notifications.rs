@@ -226,6 +226,43 @@ fn allow_from_the_notification_answers_the_request() {
 }
 
 #[test]
+fn allow_from_the_notification_of_a_request_asked_again_is_to_its_new_words() {
+    let Some(desk) = desk(&["actions", "body"]) else {
+        return;
+    };
+    std::fs::write(desk.user.path("shared.txt"), "shared\n").unwrap();
+    let line = format!("cat {}", desk.user.path("shared.txt").display());
+    let number = held_number(desk.mcp.call("run", json!({"line": line})));
+    desk.server.wait_for(1);
+    // Another reason to hold it comes before the user allows it.
+    let file = desk.user.project_file("app");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|line| !line.starts_with("never"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&file, format!("never = [[\"cat\"]]\n{kept}")).unwrap();
+    desk.user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+    desk.user.asked_again(number);
+
+    // It rings again, and its Allow is to what it says now.
+    let told = desk.server.wait_for(2);
+    assert_eq!(
+        told[1].summary,
+        format!("Request #{number} waits for you"),
+        "{:?}",
+        told[1]
+    );
+    assert!(told[1].body.contains("changed since"), "{:?}", told[1]);
+    desk.server.invoke(told[1].id, "allow");
+    eventually("the request was decided", || pending(&desk.user).is_empty());
+    assert_eq!(state_of(&desk.user, &desk.root, number), "allowed");
+}
+
+#[test]
 fn deny_from_the_notification_denies_the_request() {
     let Some(desk) = desk(&["actions", "body"]) else {
         return;

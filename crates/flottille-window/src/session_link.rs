@@ -369,9 +369,7 @@ impl Request {
 
     /// Whether it waits for the user again though they allowed it: what it does had changed.
     pub fn waits_again(&self) -> bool {
-        self.decision.is_none()
-            && self.reasons.last().map(String::as_str)
-                == Some(flottille_protocol::words::ASKED_AGAIN)
+        self.decision.is_none() && flottille_protocol::words::asked_again(&self.reasons)
     }
 
     /// The call on one line, as the agent made it: a command's line, else the tool and its

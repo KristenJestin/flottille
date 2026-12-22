@@ -947,14 +947,64 @@ fn a_call_whose_target_changed_is_asked_again() {
         "{error:?}"
     );
 
+    // Nor is one that names no words, a client's of before: it may be to that card. The command
+    // line says what it is now, and the command that answers it.
+    let (code, why) = user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap_err();
+    assert_eq!(code, "refused");
+    assert!(why.contains("says something else"), "{why}");
+    let words = again["words"].as_str().unwrap();
+    let unread = user.run(&["approve", &number.to_string()]);
+    assert!(!unread.status.success());
+    let said = String::from_utf8_lossy(&unread.stdout);
+    assert!(
+        said.contains("They were: Push it, then force-push."),
+        "{said}"
+    );
+    let said = String::from_utf8_lossy(&unread.stderr);
+    assert!(
+        said.contains(&format!("flottille approve {number} --read {words}")),
+        "{said}"
+    );
+    assert_eq!(request(&user, number)["state"], "pending");
+
     // Allowed as it is now, it is done.
-    cli(&user, &["approve", &number.to_string()]).unwrap();
+    cli(&user, &["approve", &number.to_string(), "--read", words]).unwrap();
     let body = settled(&user, number).body;
     assert!(body.contains("and Flottille has now done it"), "{body}");
     let shown = user
         .call("command.show", json!({"project": "app", "name": "ship"}))
         .unwrap();
     assert_eq!(shown["instructions"], "Push it, then open the PR.");
+}
+
+#[test]
+fn a_request_asked_again_is_denied_without_its_words() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (_, mcp) = root(&user, Some("login"));
+    let number = held(mcp.call(
+        "commands",
+        json!({"action": "edit", "name": "ship", "instructions": "Push it, then open the PR."}),
+    ));
+    user.call(
+        "command.edit",
+        json!({"project": "app", "name": "ship", "instructions": "Push it, then force-push."}),
+    )
+    .unwrap();
+    cli(&user, &["approve", &number.to_string()]).unwrap();
+    user.asked_again(number);
+
+    cli(&user, &["deny", &number.to_string()]).unwrap();
+
+    assert_eq!(
+        settled(&user, number).body,
+        format!(
+            "Request #{number} (commands) was refused by the user, who had allowed it before it \
+             changed. It was not done."
+        )
+    );
 }
 
 #[test]

@@ -1098,6 +1098,11 @@ fn an_approved_removal_keeps_a_workspace_whose_dirty_file_changed_after_the_card
     );
     let again = user.asked_again(number);
     assert_eq!(again["says"].to_string(), says, "it reads the same");
+    // Its last reason says why, and no call to make for a request that waits.
+    let why = again["reasons"].as_array().unwrap().last().unwrap();
+    let why = why.as_str().unwrap();
+    assert!(why.contains("it changed since it was shown"), "{why}");
+    assert!(!why.contains("call workspace remove again"), "{why}");
     assert_eq!(
         std::fs::read_to_string(folder.join("notes.txt")).unwrap(),
         "notes\nmore notes\n"

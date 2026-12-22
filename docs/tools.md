@@ -3653,6 +3653,11 @@ takes to answer, and voids nothing. What is read from elsewhere and that the cal
 follow (a command's instructions, the sessions an end takes with it, a pull request's head, a
 workspace's state, the bytes of a file it sends) is held to. When that did change, or the gate has a
 new reason to ask, nothing is done and **the same request waits for the user again** with its new
-card, whose last reason says that it changed since they allowed it: a second `approval.requested`,
-a new notification, and nothing to the agent, which waits still. The answer is then to the new
-words. It holds for every tool.
+card, whose last reason says that it changed since they allowed it, and why when the card does not
+say it: a second `approval.requested`, a new notification, and nothing to the agent, which waits
+still. The answer is then to the new words: an Allow that names none is refused (a client's of
+before, which may show the old card), a denial is not. It holds for every tool, all that a card
+says being held to, but for About you of all machines, whose device's signature is what is checked,
+and for the services a `run` starts first, which the gate holds it to. A workspace's removal
+refused once its teardown had begun is answered instead, with what stopped it: asked again, its
+steps would run twice.

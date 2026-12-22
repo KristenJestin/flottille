@@ -694,23 +694,6 @@ pub fn asks_review(ask: &Ask) -> bool {
         .any(|reason| reason.contains(REVIEW_VERDICT))
 }
 
-/// Whether a call of `tickets` creates a ticket in a milestone: its card names the milestone the
-/// tracker had under that name when it was asked (a Jira version by its id), which a rename or
-/// another of the same name may no longer be when the user allows it.
-pub fn creates_in_a_milestone(tool: &str, args: &Value) -> bool {
-    tool == "tickets"
-        && args["action"] == "create"
-        && args["milestone"]
-            .as_str()
-            .is_some_and(|named| !named.trim().is_empty())
-}
-
-/// Whether a call of `tickets` replies to a comment: its card quotes the comment as it stood, and
-/// a comment edited before the user allows it is not posted with words they never read.
-pub fn replies_to_a_comment(tool: &str, args: &Value) -> bool {
-    tool == "tickets" && args["action"] == "reply"
-}
-
 /// Why `project set_about` comes to the user, every time: About you is read by every agent
 /// started after it, on every project, so a text an agent writes there is an instruction to all.
 pub const ABOUT_YOU: &str = "it changes About you, which every agent started after it reads, on \
@@ -731,26 +714,6 @@ pub const WORKLOG_DELETE: &str = "a deleted worklog cannot be got back: only the
 /// never decided by the judge.
 pub fn asks_worklog_delete(ask: &Ask) -> bool {
     ask.reasons.iter().any(|reason| reason == WORKLOG_DELETE)
-}
-
-/// Whether a call of `tickets` changes or deletes a worklog: its card says the worklog as it
-/// stood, and one changed in Jira before the user allows it is not written over unseen.
-pub fn changes_a_worklog(tool: &str, args: &Value) -> bool {
-    tool == "tickets"
-        && matches!(
-            args["action"].as_str(),
-            Some("worklog_edit" | "worklog_delete")
-        )
-}
-
-/// Whether a call of `tickets` changes a part of a ticket's description: its card says the part as
-/// it stood, and one changed on the tracker before the user allows it is not written over unseen.
-pub fn edits_a_description_part(tool: &str, args: &Value) -> bool {
-    tool == "tickets"
-        && args["action"] == "edit"
-        && ["append", "replace", "section"]
-            .iter()
-            .any(|key| !args[*key].is_null())
 }
 
 /// Whether a call of `forge` approves a pull request or requests changes on it.

@@ -2150,15 +2150,13 @@ pub async fn stop_says(
             Some("unpushed") => ", which holds commits not pushed".to_owned(),
             Some(_) => ", whose work cannot be checked".to_owned(),
         };
-        let ends = |session: &str| {
-            format!(
-                "It ends with it the session {session}, in project {}{unsaved}",
-                led["project"].as_str().unwrap_or_default()
-            )
-        };
-        card.says.push(ends(&title));
-        // Held to by its id: a title that changed ends no other session.
-        card.does.push(ends(&id));
+        card.says.push(format!(
+            "It ends with it the session {title}, in project {}{unsaved}",
+            led["project"].as_str().unwrap_or_default()
+        ));
+        // Held to by its id: a title that changed ends no other session, and whether it has work
+        // unsaved changes as it works, which its workspace keeps.
+        card.does.push(format!("It ends with it the session {id}"));
     }
     Ok(card)
 }

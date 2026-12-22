@@ -1469,6 +1469,8 @@ pub(super) fn proposed(daemon: &Daemon, params: &Value) -> Result<Value, Failure
         "secrets": proposal.after.as_ref().or(proposal.before.as_ref())
             .map_or(json!([]), |shown| secrets(daemon, shown, proposal.before.as_ref(), asker)),
         "current": current,
+        // What its Accept is to.
+        "words": request.words(),
         "why": null,
         "waits": waits(daemon, args),
         // The connection waits for the user's review: its card says it first, with Review.

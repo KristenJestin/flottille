@@ -226,7 +226,9 @@ impl Request {
             self.says,
             self.reasons,
             self.judgement,
-            self.forwards
+            self.forwards,
+            // Two states of what it acts on may read the same.
+            self.digest
         ]);
         let hash = sha2::Sha256::digest(said.to_string().as_bytes());
         hash.iter()
@@ -437,6 +439,12 @@ mod tests {
             digest: None,
             does: None,
         };
+        // Two states of what it acts on that read the same are two answers.
+        let changed = Request {
+            digest: Some("another state".into()),
+            ..request.clone()
+        };
+        assert_ne!(changed.words(), request.words());
         let shown = request.to_json();
         assert_eq!(shown["call"]["action"], "write");
         assert_eq!(shown["call"].as_object().unwrap().len(), 2);
