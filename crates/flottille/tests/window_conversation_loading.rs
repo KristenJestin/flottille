@@ -281,6 +281,8 @@ struct Proxy {
     befores: Arc<Mutex<Vec<u64>>>,
     /// How many bytes the daemon answered to the reads of a history.
     read: Arc<AtomicUsize>,
+    /// The method answered as a machine of before answers what its link cannot carry.
+    refused: Arc<Mutex<Option<&'static str>>>,
     /// How many times a link of the window began to follow the events (`events.watch`).
     watches: Arc<AtomicUsize>,
 }
@@ -292,6 +294,7 @@ impl Proxy {
             asked: Arc::default(),
             befores: Arc::default(),
             read: Arc::default(),
+            refused: Arc::default(),
             watches: Arc::default(),
         }
     }
@@ -351,6 +354,23 @@ impl Proxy {
                     let asked: Value = serde_json::from_slice(&line).unwrap_or_default();
                     if asked["method"] == "events.watch" {
                         proxy.watches.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let refused = *proxy.refused.lock().unwrap();
+                    if let Some(method) = refused.filter(|method| asked["method"] == *method) {
+                        let answer = json!({"id": asked["id"], "error": {"code": "unavailable",
+                            "message": format!("{method}: its answer is 1790702 bytes, more than \
+                                a link to another machine carries (1048576 bytes)")}});
+                        let said = format!("{answer}\n");
+                        if to_window
+                            .lock()
+                            .unwrap()
+                            .write_all(said.as_bytes())
+                            .is_err()
+                        {
+                            break;
+                        }
+                        line.clear();
+                        continue;
                     }
                     if asked["method"] == "agent.show" && !asked["params"]["before"].is_null() {
                         proxy.asked.fetch_add(1, Ordering::SeqCst);
@@ -552,6 +572,103 @@ fn a_history_that_cannot_be_read_says_so_with_try_again(cx: &mut TestAppContext)
     assert!(proxy.asked() > asked, "it was read again");
     settle(cx);
     assert!(!present(cx, &unread), "the error folded away");
+}
+
+#[gpui_kit::test]
+fn a_part_that_cannot_be_read_leaves_the_conversation(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let proxy = Proxy::new(History::Through);
+    let (shell, cx) = opened(&user, &lead, &proxy, cx);
+    until(&shell, cx, "the messages", |cx| rows(&shell, cx) > 0);
+    for (method, part) in [
+        ("approval.list", "requests"),
+        ("vault.asks", "vault requests"),
+        ("run.list", "commands"),
+        ("subscription.list", "subscriptions"),
+        ("agent.tree", "agents"),
+        ("agent.show", "earlier messages"),
+    ] {
+        *proxy.refused.lock().unwrap() = Some(method);
+        let page = session_page(&shell, cx).unwrap();
+        page.update(cx, |page, cx| page.read_again(cx));
+        until(&shell, cx, method, |cx| present(cx, "session-unread"));
+        settle(cx);
+        let said = label(cx, "session-unread").unwrap();
+        assert!(
+            said.contains(part) && said.contains("1790702 bytes"),
+            "{said}"
+        );
+        assert!(
+            !present(cx, &format!("conversation-unread-{lead}")),
+            "{method}: the page is open"
+        );
+        if method != "agent.show" {
+            assert!(rows(&shell, cx) > 0, "{method}: its conversation is there");
+        }
+
+        // Asked again and refused again, the line stays.
+        let watches = proxy.watches();
+        cx.update(|window, cx| window.click("session-unread-again", cx));
+        let page = session_page(&shell, cx).unwrap();
+        settle(cx);
+        assert!(present(cx, "session-unread"), "{method}: the line stays");
+
+        *proxy.refused.lock().unwrap() = None;
+        assert_eq!(
+            label(cx, "session-unread-again").as_deref(),
+            Some("Try again")
+        );
+        cx.update(|window, cx| window.click("session-unread-again", cx));
+        until(&shell, cx, "all of it", |cx| {
+            page.read_with(cx, |page, _| page.unread_line().is_none()) && rows(&shell, cx) > 0
+        });
+        settle(cx);
+        assert!(!present(cx, "session-unread"), "{method}: the line folded");
+        // That part alone was read, on the link that is there.
+        assert_eq!(proxy.watches(), watches, "{method}: no other link was made");
+        assert_eq!(session_page(&shell, cx), Some(page));
+    }
+}
+
+#[gpui_kit::test]
+fn a_waiting_request_that_cannot_be_shown_is_said(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
+             sensitive, identity, held_by, forwards, state, created_at) VALUES (?1, 'held', \
+             'fs_read', '{\"path\":\".env\"}', '{\"path\":\".env\"}', '[]', 1, 'held', 'user', \
+             '[]', 'pending', 1790000000000)",
+            [&lead],
+        )
+        .unwrap();
+    let proxy = Proxy::new(History::Through);
+    *proxy.refused.lock().unwrap() = Some("approval.list");
+    let (shell, cx) = opened(&user, &lead, &proxy, cx);
+    until(&shell, cx, "the page says it", |cx| {
+        label(cx, "session-unread").is_some_and(|said| {
+            said.starts_with("1 request waits for you and could not be shown: ")
+                && said.contains("flottille approvals")
+        })
+    });
+
+    *proxy.refused.lock().unwrap() = None;
+    // Not by a click: the toast of what the window itself could not read is over the button.
+    session_page(&shell, cx)
+        .unwrap()
+        .update(cx, |page, _| page.read_parts_again());
+    until(&shell, cx, "its card, and the line gone", |cx| {
+        session_page(&shell, cx).is_some_and(|page| {
+            page.read_with(cx, |page, _| {
+                page.unread_line().is_none() && page.shown_card(1).is_some()
+            })
+        })
+    });
+    settle(cx);
+    assert!(!present(cx, "session-unread"), "the line folded");
 }
 
 #[gpui_kit::test]

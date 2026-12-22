@@ -353,7 +353,7 @@ A root agent removes a workspace the same way, with `workspace` `remove`, which 
 session's mode as any write: held for the user in Ask, judged in Auto, done in Full. Work that
 would be lost holds it for the user in every mode, never judged, its card saying what would be lost (`docs/tools.md`, "The workspace"); the one it works in
 too, once its work is done ("Its own workspace", below). What would be lost refuses it unless the user's answer said to discard it, and the losses
-are still those of the card and the workspace's state still the one read when it was asked
+(said short: "What a removal says it would lose") are still those of the card and the workspace's state still the one read when it was asked
 (its digest, as `project.removal` reads it, kept with the request; a file written into since changes it, and a state
 that could not be read then is never forced): then nothing is checked for loss, each worktree is removed with `git worktree remove --force`, and the folder
 with what it held. Its landed branches are then deleted as above, and the others kept, which its
@@ -362,6 +362,20 @@ workspace is in use outside the agent's tree (`docs/design.md` §5.1): an agent 
 ended that works in it, or a command run of another tree still running in it, each named; the
 tree's own command runs are no obstacle, nor its agents that ended; its other agents not ended
 are.
+
+### What a removal says it would lose
+
+The losses are said in the order that matters, and short, wherever they are said (a refusal, a
+card, the removal of a project; #2217), for all the repositories together: the commits that are
+nowhere else, the first 20 of a branch and how many more; the tracked files changed, one by one up
+to 20 of a repository and past them by folder at the top (`src/: 42 files hold work that is not
+committed`); then what git does not track, a folder it tracks nothing of being one line, as `git
+status` says it (`target-x/: 14,264 files hold work that is not committed`); then what is in no
+repository. The files have 50 lines in all, then how many more there are. The workspace's digest
+still covers every file, those in no repository by their size, time and, when small, content: one
+written into or replaced since the card refuses the discard, whatever the lines say. A removal that
+waits while Flottille is updated has its card said again in the new words before it can be allowed
+(`approval.reworded`), as long as its workspace is as it was.
 
 ### Its own workspace
 

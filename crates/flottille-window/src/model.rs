@@ -1232,6 +1232,11 @@ impl BellItem {
         })
     }
 
+    /// It waits for the user's answer still, read or not.
+    pub fn pends(&self) -> bool {
+        self.needs_you && !self.resolved
+    }
+
     /// It waits for the user and has not been read.
     pub fn waits(&self) -> bool {
         self.needs_you && !self.read

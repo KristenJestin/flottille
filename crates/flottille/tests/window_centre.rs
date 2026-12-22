@@ -1,5 +1,5 @@
 //! The notification centre in the window (#1001): the bell's panel shows what the daemon keeps,
-//! grouped by session, the unread first; a second window shows the same, and the state read or
+//! grouped by session, what waits first, then the unread; a second window shows the same, and the state read or
 //! answered anywhere reaches it. On GPUI's test platform in front of a real daemon whose agent is
 //! the fake ACP agent, with a throwaway user. No window opens on a screen.
 
@@ -169,7 +169,7 @@ fn clicking_a_bell_row_marks_it_read(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_centre_groups_by_session_unread_first(cx: &mut TestAppContext) {
+fn the_centre_groups_by_session_those_that_wait_first(cx: &mut TestAppContext) {
     let user = user();
     let (lead, lead_mcp) = lead(&user);
     let (other, other_mcp) = session(&user, "write the docs");
@@ -195,16 +195,16 @@ fn the_centre_groups_by_session_unread_first(cx: &mut TestAppContext) {
             .collect()
     });
     let order = shell.read_with(cx, |s, cx| s.bell_list().read(cx).order());
-    // The session with something unread first; under the lead, its notifications, the newest
-    // first, all read.
+    // Each waits for an answer, read or not: the session that heard last first; under the lead,
+    // its notifications, the newest first.
     assert_eq!(
         order,
         [
-            format!("bell-group-{other}"),
-            keys[1].clone(),
             format!("bell-group-{lead}"),
             keys[2].clone(),
-            keys[0].clone()
+            keys[0].clone(),
+            format!("bell-group-{other}"),
+            keys[1].clone()
         ],
         "{first} {second} {third}"
     );
@@ -224,6 +224,57 @@ fn the_centre_groups_by_session_unread_first(cx: &mut TestAppContext) {
     for key in &keys {
         assert!(has(format!("bell-{key}-time"), cx), "{key} says when");
     }
+}
+
+#[gpui_kit::test]
+fn what_waits_for_the_user_comes_first_in_the_bell_read_or_not(cx: &mut TestAppContext) {
+    let user = user();
+    let (first, mcp) = lead(&user);
+    let number = hold(&mcp);
+    user.call("notifications.read", json!({"session": first}))
+        .unwrap();
+    // Another session's failure, later and unread.
+    let (second, _) = session(&user, "write the docs");
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO notifications (source, at, kind, session, title, excerpt) \
+             VALUES ('event:later', 9000000000000, 'failure', ?1, 'Failed', 'the disk is full')",
+            [&second],
+        )
+        .unwrap();
+
+    let (shell, cx) = window(&user, cx);
+    let groups = |cx: &mut VisualTestContext| -> Vec<String> {
+        shell.read_with(cx, |shell, cx| {
+            let order = shell.bell_list().read(cx).order();
+            order
+                .into_iter()
+                .filter(|key| key.starts_with("bell-group-"))
+                .collect()
+        })
+    };
+    until(&shell, cx, "both sessions in the bell", |cx| {
+        groups(cx).len() == 2
+    });
+    assert_eq!(
+        groups(cx),
+        [
+            format!("bell-group-{first}"),
+            format!("bell-group-{second}")
+        ],
+        "the one that waits, though read, is first"
+    );
+
+    // Answered, it is a read one as any other.
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+    until(&shell, cx, "the unread one first", |cx| {
+        groups(cx).first() == Some(&format!("bell-group-{second}"))
+    });
 }
 
 #[gpui_kit::test]

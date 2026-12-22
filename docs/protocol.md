@@ -109,10 +109,14 @@ counted whole (one at least), and says `more` when it left some out (`agent.tree
 machine fits one frame of the link (1 MiB, `docs/remote.md`). `project.list` is not cut: it holds
 the user's own projects, each a settings file of a few kilobytes, so that even hundreds stay far
 under it, and a project left out would vanish from every window. A single item past it (one event
-of tens of megabytes, an agent whose instructions are) still makes an answer past the frame: the
-machine that serves it for another machine answers that request alone `unavailable`, `<method>:
-its answer is <n> bytes, more than a link to another machine carries (1048576 bytes)`, and leaves
-out an event of a watch that does not fit (its log says so). The window reads each of these lists
+of tens of megabytes) is given cut: its long texts end with `‹+N chars›`, its long lists of
+sentences with `‹+N more›`, what each leaves out (#2217); an event of a watch or of a ghost that
+does not fit the link is sent cut the same way. Another answer past the frame (a list this rule
+does not hold, a machine of before) is answered alone `unavailable`, `<method>: its answer is <n>
+bytes, more than a link to another machine carries (1048576 bytes)` by the machine that serves it
+for another one. A page of the window that reads one opens all the same: a line over its composer
+says what was not read, with Try again, and first how many requests wait for the user that it could
+not show. The window reads each of these lists
 alone: one that fails, or that says `more`, leaves the rest of that machine as it is, and a toast
 says what could not be read or was cut.
 
@@ -3827,7 +3831,7 @@ bot's conversation.
 
 The reports, questions and failures of a child go to its parent and are not here, as in the inbox.
 Every kind of the inbox and every one the window's bell rang before is a notification. A row is
-kept 30 days, or the newest 1,000, whichever is less, a row read leaving once it is a day old (what
+kept 30 days, or the newest 1,000, whichever is less, a row read leaving once it is a day old, unless it still waits for an answer (what
 it told stays where it was told), and is made once for what it is about: the
 events read twice change nothing. The centre starts with the events that come after it: what was
 told before the daemon kept it is in the inbox, not in rows, but what still waited for the user at
@@ -4602,11 +4606,17 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 
 #### `approval.list`
 
-`{"tree"?}`. `{"requests": [...], "more"}`: the pending requests the user holds, oldest first, the
+`{"tree"?}`. `{"requests": [...], "waiting", "more"}`, `waiting` how many wait in all, those left out
+included: the pending requests the user holds, oldest first, the
 first that fit in one answer ("What one answer holds"). A request
-held by an agent is not there. With `tree`, an agent's id: every request an agent of its root's
-tree asked that reached the user, pending, decided or cancelled, oldest first (`not-found` when
-there is no such agent). The tree is the one `agent.tree` shows: the sessions an agent of it
+held by an agent is not there. Each is bounded, whatever it holds and whoever wrote it: a text of its
+`call`, `says`, `reasons`, `judgement` or `forwards` is given up to 8,000 characters
+(`‹+N chars›` says how many more), a list up to 100 items (`‹+N more›`, its last line when it is
+one of sentences), and each field within 64 KiB, its keys counted. `cut` is `null`, or `{"chars", "items"}`: how
+much of it is left out (#2217). With `tree`, an agent's id: every request an agent of its root's
+tree asked that reached the user: those that wait first, oldest first, then the decided and the
+cancelled ones, the latest that fit after them, oldest first (`not-found` when there is no such
+agent). The tree is the one `agent.tree` shows: the sessions an agent of it
 launched to last (a led session), at any depth, are of it (#1696).
 
 #### `approval.approve`

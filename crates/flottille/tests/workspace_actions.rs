@@ -685,6 +685,142 @@ fn nothing_is_removed_when_work_would_be_lost_unless_discarded() {
 }
 
 #[test]
+fn what_a_removal_loses_is_grouped_by_folder() {
+    let user = user();
+    project(&user);
+    let folder = login(&user);
+    // A build folder git does not ignore, a file of a tracked folder's own, one changed.
+    let build = folder.join("target-x/debug/deps");
+    std::fs::create_dir_all(&build).unwrap();
+    for n in 0..15_000 {
+        std::fs::write(build.join(format!("object-{n}")), "").unwrap();
+    }
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    std::fs::write(folder.join("src/lib.rs"), "one\n").unwrap();
+    user.git(&folder, &["add", "src/lib.rs"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "add the library"]);
+    std::fs::write(folder.join("src/lib.rs"), "two\n").unwrap();
+    std::fs::write(folder.join("src/new.rs"), "new\n").unwrap();
+    let (_, mcp) = root_in_login(&user);
+
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let asked = request(&user, number);
+    let says: Vec<&str> = asked["says"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|said| said.as_str().unwrap())
+        .collect();
+    let at = |said: &str| {
+        says.iter()
+            .position(|line| line.starts_with(said))
+            .unwrap_or_else(|| panic!("no {said} in {says:#?}"))
+    };
+    let changed = at("src/lib.rs holds work that is not committed");
+    let commits = at(". has commits on no remote");
+    let new = at("src/new.rs holds work that is not committed");
+    let build = at("target-x/: 15,000 files hold work that is not committed");
+    assert!(
+        commits < changed && changed < new && new < build,
+        "{says:#?}"
+    );
+    assert!(asked.to_string().len() < 4_000, "{asked}");
+    assert_eq!(asked["cut"], Value::Null);
+
+    // Discarded as its card said it.
+    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    assert!(output.status.success());
+    let body = answer_of(&user, number).body;
+    assert!(body.contains("it was discarded"), "{body}");
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_removal_that_waits_across_an_update_is_said_in_the_new_words_and_discarded() {
+    let user = user();
+    project(&user);
+    let folder = login(&user);
+    std::fs::create_dir_all(folder.join("target-x")).unwrap();
+    for n in 0..3 {
+        std::fs::write(folder.join(format!("target-x/object-{n}")), "o\n").unwrap();
+    }
+    let (_, mcp) = root_in_login(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let new = request(&user, number)["says"].clone();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    // As the version before said it: a sentence a file.
+    let mut old: Vec<Value> = new.as_array().unwrap().clone();
+    let at = old
+        .iter()
+        .position(|said| said.as_str().unwrap().starts_with("target-x/: 3 files"))
+        .unwrap();
+    old.splice(
+        at..=at,
+        (0..3).map(|n| format!("target-x/object-{n} holds work that is not committed").into()),
+    );
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store
+        .execute(
+            "UPDATE approval_requests SET says = ?2 WHERE number = ?1",
+            rusqlite::params![number, json!(old).to_string()],
+        )
+        .unwrap();
+    drop(store);
+
+    eventually("its card in the new words", || {
+        request(&user, number)["says"] == new
+    });
+    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let body = answer_of(&user, number).body;
+    assert!(body.contains("it was discarded"), "{body}");
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_waiting_request_is_listed_before_the_decided_ones() {
+    let user = user();
+    project(&user);
+    let (id, mcp) = root(&user);
+    // More decided requests than one answer holds, each with the largest input one keeps.
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(5)).unwrap();
+    let says = json!(vec!["x".repeat(900); 2_000]).to_string();
+    for n in 0..30 {
+        store
+            .execute(
+                "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
+                 sensitive, identity, held_by, forwards, state, decision, created_at, says) \
+                 VALUES (?1, ?2, 'run', '{}', '{}', '[]', 0, ?2, 'user', '[]', 'denied', 'deny', \
+                 1790000000000, ?3)",
+                rusqlite::params![id, format!("old-{n}"), says],
+            )
+            .unwrap();
+    }
+    let number = held(mcp.call("fs_read", json!({"path": ".env"})));
+
+    let listed = user.call("approval.list", json!({"tree": id})).unwrap();
+    assert!(listed.to_string().len() < 1_048_576);
+    assert_eq!(listed["more"], true);
+    let requests = listed["requests"].as_array().unwrap();
+    assert_eq!(requests[0]["number"], number);
+    assert_eq!(requests[0]["state"], "pending");
+    let decided: Vec<u64> = requests[1..]
+        .iter()
+        .map(|request| request["number"].as_u64().unwrap())
+        .collect();
+    assert!(decided.len() > 5, "{decided:?}");
+    assert!(decided.is_sorted());
+    assert_eq!(*decided.last().unwrap(), 30, "the latest of them");
+    assert!(requests[1]["cut"]["items"].as_u64().unwrap() > 0);
+}
+
+#[test]
 fn an_approved_removal_keeps_a_workspace_whose_dirty_file_changed_after_the_card() {
     let user = user();
     project(&user);

@@ -1,7 +1,7 @@
 //! A machine whose session has a long history, read from another (#2105): every answer that
-//! crosses the link holds what fits in one frame, so its project's page shows; and a single read
-//! past it fails alone, said in a toast, never the whole read of that machine (the page left
-//! black behind its skeleton). On GPUI's test platform in front of two real daemons, each with its
+//! crosses the link holds what fits in one frame, so its project's page shows; and a single item
+//! past it is given cut (#2217), never the whole read of that machine lost (the page left black
+//! behind its skeleton). On GPUI's test platform in front of two real daemons, each with its
 //! own temporary HOME and XDG folders and fake agents, and a hub served in the test on 127.0.0.1.
 //! No window opens on a screen.
 
@@ -110,9 +110,9 @@ fn a_project_of_another_machine_whose_session_has_a_long_history_shows(
 }
 
 #[gpui_kit::test]
-fn a_read_past_what_a_link_carries_fails_alone_and_is_said(cx: &mut gpui_kit::TestAppContext) {
+fn a_message_past_what_a_link_carries_is_read_cut(cx: &mut gpui_kit::TestAppContext) {
     let (_hub, pc, server, id) = a_session_on_the_server();
-    // One message past a frame of the link: the page that holds it cannot cross.
+    // One message past a frame of the link: it crosses cut (#2217).
     said(&server, &id, std::iter::once("x".repeat(1_200_000)));
     let (shell, cx) = window(&pc, cx);
     open_reports(&shell, cx);
@@ -123,12 +123,12 @@ fn a_read_past_what_a_link_carries_fails_alone_and_is_said(cx: &mut gpui_kit::Te
     }
     let row = elsewhere_id("server", &id);
     assert!(shell.read_with(cx, |s, _| s.session(&row).is_some()));
-    // And what could not be read is said.
-    until(&shell, cx, "the toast of what was not read", |cx| {
-        toasts(&shell, cx)
+    assert!(
+        !toasts(&shell, cx)
             .iter()
-            .any(|title| title == "Part of server could not be read")
-    });
+            .any(|title| title.contains("could not be read")),
+        "everything was read"
+    );
 }
 
 /// Holds for the user, from the session `id` of `machine`, `count` requests whose tool's input
@@ -173,8 +173,8 @@ fn projects_and_bots_stay_shown_when_the_requests_are_past_what_a_link_carries(
         .as_str()
         .unwrap()
         .to_owned();
-    // Three requests whose commands weigh more, together, than one frame of the link.
-    held(&server, &id, 3, 400_000);
+    // Requests that weigh more, together, than one frame of the link, each cut (#2217).
+    held(&server, &id, 200, 400_000);
     let (shell, cx) = window(&pc, cx);
     open_reports(&shell, cx);
 
