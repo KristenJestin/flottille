@@ -165,6 +165,28 @@ fn a_codex_that_cannot_be_checked_is_refused() {
 }
 
 #[test]
+fn a_codex_whose_runtime_a_version_manager_fetches_into_its_home_is_ready() {
+    // `node` as a version manager's shim: fetched into an empty home, which the check cannot do.
+    let user = user_with_codex();
+    let codex = user.path("bin/codex");
+    std::fs::remove_file(&codex).unwrap();
+    std::fs::write(
+        &codex,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = app-server ] && [ ! -e \"$HOME/runtime\" ] && exit 1\n\
+             touch \"$HOME/runtime\"\nexec '{}' \"$@\"\n",
+            common::fake_codex().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let codex = doctor(&user).0;
+
+    assert_eq!(codex["ready"], true, "{codex}");
+}
+
+#[test]
 fn the_check_runs_again_only_when_the_program_the_catalogue_or_the_arguments_change() {
     let user = user_with_codex();
     let checked = |user: &User| {
@@ -223,7 +245,8 @@ fn the_check_never_uses_the_users_login() {
     let env = &check["env"];
     let home = user.path("data/flottille/agents/codex/check");
     assert_eq!(env["CODEX_HOME"], home.join("codex").to_str().unwrap());
-    assert_eq!(env["HOME"], home.join("home").to_str().unwrap());
+    let agents = user.path("data/flottille/agents/codex/home");
+    assert_eq!(env["HOME"], agents.to_str().unwrap());
     assert_eq!(env["DBUS_SESSION_BUS_ADDRESS"], "disabled:");
     // Nothing leaves the machine: any other address goes to Flottille.
     for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "HTTP_PROXY"] {

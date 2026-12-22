@@ -237,7 +237,7 @@ pub fn ask(paths: &Paths, program: &Path) -> Found {
     }
     let made_of = made_of(paths, program);
     let home = root.join("check");
-    let found = match run(&home, program, &catalogue) {
+    let found = match run(paths, &home, program, &catalogue) {
         Ok((why, features)) => Found {
             why,
             features,
@@ -312,6 +312,7 @@ pub fn in_background(daemon: &Arc<Daemon>, program: PathBuf) {
 /// Runs the check in `home`, a folder of its own made anew: why Codex is not bare, and the features
 /// Flottille does not know. An error is a check that did not come to its end.
 fn run(
+    paths: &Paths,
     home: &Path,
     program: &Path,
     catalogue: &Path,
@@ -320,9 +321,7 @@ fn run(
     if home.exists() {
         std::fs::remove_dir_all(home).map_err(failed)?;
     }
-    for sub in ["codex", "home"] {
-        ensure_private_dir(&home.join(sub)).map_err(|e| e.to_string())?;
-    }
+    ensure_private_dir(&home.join("codex")).map_err(|e| e.to_string())?;
     let project = Project::made(home).map_err(failed)?;
     let stand = Stand::start().map_err(|e| format!("its model on loopback: {e}"))?;
     let mut configuration = codex::configuration(Some(catalogue));
@@ -339,9 +338,14 @@ fn run(
         .and_then(|mut file| std::io::Write::write_all(&mut file, login().to_string().as_bytes()))
         .map_err(failed)?;
 
-    let child =
-        crate::children::spawn_std(&mut command(home, program, &project.folder, &stand.url))
-            .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+    let child = crate::children::spawn_std(&mut command(
+        paths,
+        home,
+        program,
+        &project.folder,
+        &stand.url,
+    ))
+    .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
     let mut server = Server::of(child, LIMIT);
     let played = play(&mut server, &project, &stand, &listed(catalogue)?);
     let features = features(&mut server);
@@ -354,8 +358,9 @@ fn run(
 
 /// `codex` as an agent's bridge starts it, but for what is the user's: their sign-in variable goes,
 /// their keyring is out of reach, and an address that is not on loopback goes to Flottille, which
-/// refuses it, in place of the network.
-fn command(home: &Path, program: &Path, folder: &Path, url: &str) -> Command {
+/// refuses it, in place of the network. Its `HOME` is the agents' own: a version manager's `node`
+/// keeps there the runtime it fetched when the catalogue was read, and could not fetch it here.
+fn command(paths: &Paths, home: &Path, program: &Path, folder: &Path, url: &str) -> Command {
     let mut command = Command::new(program);
     codex::withhold(&mut command);
     for name in codex::SIGN_IN {
@@ -369,7 +374,8 @@ fn command(home: &Path, program: &Path, folder: &Path, url: &str) -> Command {
     }
     command
         .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
-        .envs(codex::environment_in(home))
+        .envs(codex::environment(paths))
+        .env("CODEX_HOME", home.join("codex"))
         .args(codex::ARGUMENTS)
         .current_dir(folder)
         .stdin(Stdio::piped())

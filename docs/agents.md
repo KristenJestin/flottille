@@ -835,7 +835,8 @@ network, costs no token, and takes a second or two on 0.179.0 (12 models), 60 s 
 - **Nothing of the user's is in it.** Codex runs in a throwaway folder (`<data>/agents/codex/check`,
   removed at the end) as its `CODEX_HOME`, with an invented login to an invented personal plan: the
   user's login is never read, linked nor refreshed, `CODEX_ACCESS_TOKEN` is taken out of its
-  environment, and the session bus, so the keyring, is out of its reach.
+  environment, and the session bus, so the keyring, is out of its reach. Its `HOME` is the agents' own,
+  empty of the user's: a `node` that a version manager provides keeps its runtime there.
 - **Every address is Flottille's**, on one port of the loopback: the model (`openai_base_url`), ChatGPT
   (`chatgpt_base_url`), Flottille's MCP server with every tool an agent may have, and the proxy that
   any other address goes to (`HTTPS_PROXY` and the like), which refuses it.

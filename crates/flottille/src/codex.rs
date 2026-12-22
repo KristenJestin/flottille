@@ -430,11 +430,7 @@ pub fn withhold(command: &mut std::process::Command) {
 /// the user's Codex configuration, skills, plugins or shell files is read, no Git configuration
 /// of theirs, and no remote control.
 pub fn environment(paths: &Paths) -> Vec<(String, String)> {
-    environment_in(&folder(paths))
-}
-
-/// `environment`, for the folders of `root`.
-pub fn environment_in(root: &Path) -> Vec<(String, String)> {
+    let root = folder(paths);
     let path = |sub: &str| root.join(sub).to_string_lossy().into_owned();
     vec![
         ("CODEX_HOME".into(), path("codex")),
