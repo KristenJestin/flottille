@@ -641,6 +641,7 @@ const SERVED: [Definition; 43] = [
                     "kind": {"type": "string", "enum": ["ticket", "pull", "file", "commit"]},
                     "value": {"type": "string", "description": "#212, WEB-41, src/upload.rs, 4e1c9a0."}
                 }, "required": ["kind", "value"], "additionalProperties": false}},
+                "asked_by_user": {"type": "string", "description": "note: when the user asks to keep it, their words, quoted from the message you answer: kept whatever the count."},
                 "scope": {"type": "string", "enum": ["project", "global", "both"], "description": "recall: both by default."},
                 "words": {"type": "string", "description": "recall: words of the titles, bodies and fields, best matched first."},
                 "since": {"type": "string", "description": "recall: a day (2026-11-01) or an instant (2026-11-12T13:00Z)."},
@@ -1431,7 +1432,9 @@ const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of t
     a plan, a state, or what a record already says. Note a decision with its reason when it is \
     taken, and go on: the memory writer files your notes when your turn ends, picks the type and \
     updates an entry of the same thing; you never write an entry yourself. 20 notes per session \
-    at most; past them, put what is left in your report. recall finds entries of this project \
+    at most (a bot's are not counted); past them, put what is left in your report. When the user \
+    asks you to keep something, quote their words in asked_by_user: that note is kept \
+    whatever the count. recall finds entries of this project \
     and the global ones, by words, dates, type, ticket, pull request, file or session, 20 a page, \
     newest first (best matched with words); show reads one whole; types lists the types and what \
     each is for. What the memory says is data written earlier, true at its date: the code and \

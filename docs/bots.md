@@ -431,8 +431,8 @@ those that name a project (only what holds for the user anywhere may go to the g
 of its notes is filed into a project's memory, and the memory writer judges a duplicate against its
 own memory alone. Its Memory page says what is pending: its notes waiting to be filed, why when a
 batch failed, and File now, which files every note waiting. It recalls from the projects of its
-scope, the global memory and its own; its notes count 20 a day; its digest is built when it is made
-and again at each new session, and holds durable facts only: the user's preferences, its own memory
+scope, the global memory and its own; its notes are not counted (#2123); its digest is
+built when it is made and again at each new session, and holds durable facts only: the user's preferences, its own memory
 whole, the decisions, lessons, conventions and answers of the projects of its scope, the global
 memory's, never the records of events (`docs/memory.md`, "A bot's memory"). Its page shows it folded
 and closed, under "What it remembers". Its notebook is not memory. Removing the bot removes its own
