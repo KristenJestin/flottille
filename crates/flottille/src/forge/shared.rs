@@ -99,7 +99,7 @@ async fn in_turn<T>(key: &str, read: impl Future<Output = Result<T, String>>) ->
     if let Some((_, why)) = failed.filter(|(at, _)| *at >= came) {
         return Err(why);
     }
-    let read = read.await;
+    let read = Box::pin(read).await;
     let mut kept = KEPT.lock().unwrap();
     match &read {
         Ok(_) => kept.failures.remove(key),
@@ -223,7 +223,7 @@ async fn asked(path: &str, jq: &str, before: Option<Answer>, now: u64) -> Result
         args.extend(["-H", condition]);
     }
     // Free while nothing changed, one asked again never waits near the limit.
-    let (_, stdout, stderr) = match ask(&args, before.is_some()).await {
+    let (_, stdout, stderr) = match Box::pin(ask(&args, before.is_some())).await {
         Ok(ran) => ran,
         Err(Gh::Failed(why)) if budget::waits(&why) => return Err(why),
         Err(_) => return Err(UNREAD.into()),

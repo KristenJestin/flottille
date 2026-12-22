@@ -951,7 +951,9 @@ pub(crate) enum Gh {
 /// `gh <args>`: whether it succeeded, its output and its errors. Nothing is asked while GitHub's
 /// limit is reached: the failure says until when (`budget`).
 pub(crate) async fn gh(args: &[&str]) -> Result<(bool, String, String), Gh> {
-    heard(args, ask(args, false).await).await
+    // Boxed, as every call of `gh` is: a tool's call holds the futures of all it may ask, each
+    // one whole, and answering a held request already goes deep (`daemon::STACK`).
+    Box::pin(async { heard(args, ask(args, false).await).await }).await
 }
 
 /// `gh auth status`, asked by the user: made at the limit too, since it says whether another
@@ -959,7 +961,7 @@ pub(crate) async fn gh(args: &[&str]) -> Result<(bool, String, String), Gh> {
 pub(crate) async fn gh_status(host: &str) -> Result<(bool, String, String), Gh> {
     let args = ["auth", "status", "--hostname", host];
     budget::asked();
-    heard(&args, run_gh(&args).await).await
+    Box::pin(async { heard(&args, run_gh(&args).await).await }).await
 }
 
 /// `ran`, `gh <args>`'s, with what it says of GitHub's limit and of the sign-in heard.

@@ -345,8 +345,13 @@ fn conditional(dir: &Path, script: &Value, args: &[String]) -> Option<i32> {
             .iter()
             .take(30)
             .map(|one| {
-                json!({"number": one["number"], "updated_at": one["updatedAt"],
-                    "head": one["headRefName"], "pull": one.get("headRefName").is_some()})
+                let mut row = json!({"number": one["number"], "updated_at": one["updatedAt"]});
+                // What each `--jq` keeps: the branch of a pull request, whether an issue is one.
+                match rest {
+                    ["pulls"] => row["head"] = one["headRefName"].clone(),
+                    _ => row["pull"] = one.get("headRefName").is_some().into(),
+                }
+                row
             })
             .collect();
         (json!(all), json!(rows))
