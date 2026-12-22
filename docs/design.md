@@ -1418,8 +1418,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   its entry). It
   matches each word typed, ignoring case, accents and ligatures, in the title (its letters in
   order, close together, are enough) or as a whole in the words around it (the project and
-  the place a session is in), the best match first and the most recently active among equal
-  ones, and draws what matched in the accent; the best match of all groups is the marked one.
+  the place a session is in), a name typed whole first whatever its group, then the best match,
+  and the most recently active among equal ones, and draws what matched in the accent; the best
+  match of all groups is the marked one.
   With nothing typed it lists the recent sessions, the bots whose page was opened since the window
   started, the last one first, and the actions. While it is open, a read of
   the daemon changes what the results say (a state, how long ago) but not their order: nothing

@@ -8,7 +8,7 @@
 
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_design_system::fuzzy::{self, Match};
@@ -41,6 +41,9 @@ const RECENT: usize = 6;
 
 /// How many words of a bot's role find it: what it is for is said first.
 const ROLE_WORDS: usize = 12;
+
+/// What a name typed whole adds to a result: more than any number of words found.
+const EXACT: u32 = 100_000;
 
 /// A bot's look on its row, the side of its square.
 const AVATAR: f32 = 16.;
@@ -384,6 +387,8 @@ pub struct Switcher {
     corpus: Vec<Target>,
     /// The bots of every machine, a hidden one too, each with its role.
     bots: Vec<Bot>,
+    /// The bots a request of which waits for the user: their faces ask, as in the sidebar.
+    waiting: HashSet<String>,
     /// The bots' pictures, and the machines as the sidebar marks them, for the bots' rows.
     pictures: HashMap<String, Arc<gpui_kit::Image>>,
     homes: Vec<Home>,
@@ -443,6 +448,7 @@ impl Switcher {
             query: String::new(),
             corpus: Vec::new(),
             bots: Vec::new(),
+            waiting: HashSet::new(),
             pictures: HashMap::new(),
             homes: Vec::new(),
             visited: HashMap::new(),
@@ -549,12 +555,18 @@ impl Switcher {
     pub fn set_bots(
         &mut self,
         bots: Vec<Bot>,
+        waiting: HashSet<String>,
         pictures: HashMap<String, Arc<gpui_kit::Image>>,
         homes: Vec<Home>,
         cx: &mut Context<Self>,
     ) {
-        if self.bots != bots || self.pictures.len() != pictures.len() || self.homes != homes {
+        if self.bots != bots
+            || self.waiting != waiting
+            || !crate::bots::same_pictures(&self.pictures, &pictures)
+            || self.homes != homes
+        {
             self.bots = bots;
+            self.waiting = waiting;
             self.pictures = pictures;
             self.homes = homes;
             self.actions = actions(&self.projects, &self.features, &self.bots);
@@ -562,6 +574,11 @@ impl Switcher {
                 self.refresh(cx);
             }
         }
+    }
+
+    /// The picture the result of the bot `id` draws.
+    pub fn picture(&self, id: &str) -> Option<&Arc<gpui_kit::Image>> {
+        self.pictures.get(id)
     }
 
     /// The page of the bot `id` opened: it is among the recent pages.
@@ -815,13 +832,13 @@ impl Switcher {
                     place,
                     active_at,
                     ..
-                } => fuzzy::find(query, title, &format!("{project} {place}"))
+                } => matched(query, title, &format!("{project} {place}"))
                     .map(|found| (&mut sessions, *active_at, found)),
                 Target::Project { name } if !query.is_empty() => {
-                    fuzzy::find(query, name, "").map(|found| (&mut projects, 0, found))
+                    matched(query, name, "").map(|found| (&mut projects, 0, found))
                 }
                 Target::Workspace { project, name } if !query.is_empty() => {
-                    fuzzy::find(query, name, project).map(|found| (&mut projects, 0, found))
+                    matched(query, name, project).map(|found| (&mut projects, 0, found))
                 }
                 _ => None,
             };
@@ -849,7 +866,7 @@ impl Switcher {
                     return None;
                 }
                 let role: Vec<&str> = bot.role.split_whitespace().take(ROLE_WORDS).collect();
-                let found = fuzzy::find(query, &bot.name, &role.join(" "))?;
+                let found = matched(query, &bot.name, &role.join(" "))?;
                 Some((visited.unwrap_or(0), built_bot(bot, &found)))
             })
             .collect();
@@ -860,7 +877,7 @@ impl Switcher {
             .actions
             .iter()
             .filter_map(|action| {
-                let found = fuzzy::find(query, &action.title, action.words)?;
+                let found = matched(query, &action.title, action.words)?;
                 Some(Found {
                     key: action.key(),
                     score: found.score,
@@ -904,6 +921,20 @@ impl Switcher {
         }
         entries
     }
+}
+
+/// What `query` makes of a result: the kit's matching, and a name typed whole before any other,
+/// whatever its group (`ada` is the bot Ada before the session "Ada's notes").
+fn matched(query: &str, title: &str, context: &str) -> Option<Match> {
+    let mut found = fuzzy::find(query, title, context)?;
+    let whole = found
+        .pieces(title)
+        .iter()
+        .all(|(piece, typed)| *typed || piece.trim().is_empty());
+    if whole && !found.marks.is_empty() {
+        found.score += EXACT;
+    }
+    Some(found)
 }
 
 /// The result of a session, a project or a workspace that matched.
@@ -1036,9 +1067,12 @@ impl Render for Switcher {
                         let leading = match &found.bot {
                             Some(bot) => {
                                 let picture = self.pictures.get(&bot.id).cloned();
+                                let waiting = self.waiting.contains(&bot.id);
                                 div()
                                     .id(ElementId::Name(format!("switcher-bot-{}", bot.id).into()))
-                                    .child(crate::bots::avatar(bot, AVATAR, picture, window, cx))
+                                    .child(crate::bots::avatar(
+                                        bot, AVATAR, picture, waiting, window, cx,
+                                    ))
                                     .test_support()
                                     .into_any_element()
                             }
