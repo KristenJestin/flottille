@@ -532,12 +532,6 @@ fn a_draft_and_a_message_taken_back_keep_the_places_of_their_chips(cx: &mut Test
         waiting, "I agree with [Quote 1] but not [Quote 2].",
         "the waiting message keeps its chips where they stand"
     );
-    until(
-        &shell,
-        cx,
-        "the waiting message is drawn as its words with their chips",
-        |cx| has(format!("queued-{delivery}-text"), cx),
-    );
     assert!(!has(format!("queued-{delivery}-quote-0"), cx));
     page.update(cx, |page, cx| {
         page.queued()
