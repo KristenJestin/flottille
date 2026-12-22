@@ -392,6 +392,167 @@ fn a_led_session_s_report_and_end_wake_its_pilot() {
     assert!(!ending[0].contains("it reported"), "{}", ending[0]);
 }
 
+fn reports(text: &str) -> Value {
+    json!({"mcp": {"tool": "report", "arguments": {"text": text}}})
+}
+
+fn reported(user: &User, id: &str) -> usize {
+    store(user)
+        .last_agent_events(id, "agent.reported", 10)
+        .unwrap()
+        .len()
+}
+
+fn release(user: &User, name: &str) {
+    std::fs::write(user.path("fake").join(name), "").unwrap();
+}
+
+#[test]
+fn a_led_session_s_report_reaches_its_pilot_with_its_text() {
+    let user = User::with_fake_agent();
+    let report = format!(
+        "Login fixed.\n\n```sh\ncargo test login\n```\n{}\nThe last line.",
+        "\nOne more point was checked.".repeat(200)
+    );
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            reports(&report), asks("Cover the logout too?"), {"say": "Reported."}]}
+    ]}));
+    let (lead, mcp) = lead(&user);
+
+    led(&user, &mcp, "Fix the login.");
+
+    // A question of the same turn hides nothing of the report.
+    eventually("the report's wake", || !wakes(&user, &lead).is_empty());
+    let woken = wakes(&user, &lead).remove(0);
+    assert!(
+        woken.contains(&format!("Its report:\n\n{report}")),
+        "{woken}"
+    );
+    assert!(woken.contains("Cover the logout too?"), "{woken}");
+}
+
+#[test]
+fn report_says_where_it_went() {
+    let user = User::with_fake_agent();
+    let (_, mcp) = lead(&user);
+    let (_, session) = led(&user, &mcp, "Fix the login.");
+    let (_, worker) = child(&user, &mcp);
+
+    for (from, whom) in [
+        (&mcp, "Your report went to the user"),
+        (&session, "Your report went to your pilot"),
+        (&worker, "Your report went to your parent"),
+    ] {
+        let answered = from.call("report", json!({"text": "Done."}));
+        assert!(!answered.error, "{}", answered.text);
+        assert!(answered.text.starts_with(whom), "{whom}: {}", answered.text);
+    }
+}
+
+#[test]
+fn a_report_in_a_turn_cut_to_take_a_message_is_said_once_by_the_next_wake() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [reports("The login is fixed."), {"hold": "never"}]},
+        {"when": "Use the median.", "do": [{"say": "The median it is."}]},
+        {"when": "Go on.", "do": [{"say": "Going on."}]}
+    ]}));
+    let (lead, mcp) = lead(&user);
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its report", || reported(&user, &session) == 1);
+    user.call(
+        "agent.send",
+        json!({"agent": session, "message": "Use the median."}),
+    )
+    .unwrap();
+
+    // What the 30 s fallback does to a turn that took no note.
+    user.call("agent.cancel", json!({"agent": session}))
+        .unwrap();
+
+    eventually("the wake", || wakes(&user, &lead).len() == 1);
+    let woken = wakes(&user, &lead).remove(0);
+    assert!(
+        woken.contains("Its report:\n\nThe login is fixed."),
+        "{woken}"
+    );
+    user.call("agent.send", json!({"agent": session, "message": "Go on."}))
+        .unwrap();
+    eventually("the next wake", || wakes(&user, &lead).len() == 2);
+    let said = wakes(&user, &lead)
+        .iter()
+        .filter(|woken| woken.contains("The login is fixed."))
+        .count();
+    assert_eq!(said, 1, "{:?}", wakes(&user, &lead));
+}
+
+#[test]
+fn a_report_given_before_the_last_messages_were_read_says_which_it_answers() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            {"hold": "first"},
+            {"mcp": {"tool": "fs_list", "arguments": {}}},
+            reports("The login is fixed."),
+            {"hold": "last"},
+            {"say": "Reported."}]}
+    ]}));
+    let (lead, mcp) = lead(&user);
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    let send = |text: &str| {
+        let sent = mcp.call("session_send", json!({"session": session, "text": text}));
+        assert!(!sent.error, "{}", sent.text);
+    };
+    eventually("its turn", || shown(&user, &session)["state"] == "working");
+    send("Use the median.");
+    settle();
+    release(&user, "first");
+    eventually("its report", || reported(&user, &session) == 1);
+    send("Cover the logout.");
+    send("Write the tests too.");
+    release(&user, "last");
+
+    eventually("the report's wake", || {
+        wakes(&user, &lead)
+            .iter()
+            .any(|woken| woken.contains("The login is fixed."))
+    });
+    let woken = wakes(&user, &lead)
+        .into_iter()
+        .find(|woken| woken.contains("The login is fixed."))
+        .unwrap();
+    let (answered, unread) = woken
+        .split_once("not read yet")
+        .unwrap_or_else(|| panic!("{woken}"));
+    assert!(answered.contains("\"Use the median.\""), "{woken}");
+    for text in ["\"Cover the logout.\"", "\"Write the tests too.\""] {
+        assert!(unread.contains(text), "{text}: {woken}");
+    }
+}
+
+#[test]
+fn a_session_ended_in_the_turn_of_its_report_still_gives_it_to_its_pilot() {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [reports("The login is fixed."), {"hold": "never"}]}
+    ]}));
+    let (lead, mcp) = lead(&user);
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its report", || reported(&user, &session) == 1);
+
+    user.call("agent.stop", json!({"agent": session})).unwrap();
+
+    eventually("the end's wake", || !wakes(&user, &lead).is_empty());
+    let woken = wakes(&user, &lead);
+    assert!(
+        woken
+            .iter()
+            .any(|woken| woken.contains("Its report:\n\nThe login is fixed.")),
+        "{woken:?}"
+    );
+}
+
 #[test]
 fn a_led_session_that_fails_wakes_its_pilot() {
     let user = User::with_fake_agent();

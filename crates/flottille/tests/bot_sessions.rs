@@ -288,6 +288,49 @@ fn its_report_wakes_the_bot_once_with_the_report() {
     assert!(!["ended", "failed"].contains(&shown(&user, &session)["state"].as_str().unwrap()));
 }
 
+/// A report of 6,000 characters: a code block first, then a line per point.
+fn long_report() -> String {
+    let mut text =
+        "The login is fixed.\n\n```rust\nfn login() -> bool {\n    true\n}\n```\n".to_owned();
+    for point in 1.. {
+        let line = format!("\nPoint {point} of the login was checked by hand.");
+        if text.len() + line.len() > 6_000 {
+            break;
+        }
+        text.push_str(&line);
+    }
+    text.push_str(&".".repeat(6_000 - text.len()));
+    text
+}
+
+#[test]
+fn a_led_session_s_report_reaches_its_bot_with_its_text() {
+    let user = user();
+    let report = long_report();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [reports(&report), {"say": "Reported."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+
+    let (_, session_mcp) = led(&user, &mcp, "Fix the login.");
+
+    eventually("the report's wake", || !wakes(&user, &bot).is_empty());
+    let woken = wakes(&user, &bot).remove(0);
+    assert!(
+        woken.contains(&format!("Its report:\n\n{report}")),
+        "{woken}"
+    );
+    assert!(woken.contains("Reported."), "{woken}");
+    // The session is told who got it.
+    let answered = session_mcp.call("report", json!({"text": "The tests are green."}));
+    assert!(
+        answered.text.starts_with("Your report went to Ada"),
+        "{}",
+        answered.text
+    );
+}
+
 #[test]
 fn its_ask_goes_to_the_bot_and_wakes_it_and_the_bot_s_session_send_answers_it() {
     let user = user();

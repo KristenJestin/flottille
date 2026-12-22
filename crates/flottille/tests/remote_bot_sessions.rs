@@ -104,6 +104,33 @@ fn a_bot_launches_on_another_machine_and_its_session_s_report_wakes_it_through_t
 }
 
 #[test]
+fn a_led_session_s_report_reaches_its_bot_on_another_machine_with_its_text() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let report = format!(
+        "The export is finished.\n\n```sh\nexport --csv\n```\n{}\nThe last line.",
+        "\nOne more point was checked.".repeat(200)
+    );
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": report}}},
+            {"say": "Reported."}
+        ]}]),
+    );
+
+    let (bot, session, mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+
+    eventually("the report's wake", || !wakes(&pc, &bot).is_empty());
+    let woken = wakes(&pc, &bot).remove(0);
+    assert!(
+        woken.contains(&format!("Its report:\n\n{report}")),
+        "{woken}"
+    );
+    let read = mcp.call("session_read", json!({"session": session}));
+    assert!(read.text.contains(&report), "{}", read.text);
+}
+
+#[test]
 fn a_bot_launches_an_agent_of_its_own_on_another_machine_read_only_there_as_here() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     pc.wait_for_offer("server", 12);

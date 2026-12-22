@@ -50,6 +50,9 @@ pub const TURN_ENDED: &str = "session-turn-ended";
 pub use flottille_core::subscription::EXCHANGES;
 /// The longest part of the session's last message a wake carries, in characters.
 const LAST_CHARS: usize = 2_000;
+/// What the reports a wake carries hold at most, in all, in characters: several whole
+/// (`tree::REPORT_CHARS` each), and a wake that still fits what goes to another machine.
+const REPORTS_CHARS: usize = 40_000;
 /// The longest `why` of a wake, in characters: a reason, not a brief.
 pub const WHY_CHARS: usize = 200;
 
@@ -345,8 +348,8 @@ fn reset(daemon: &Arc<Daemon>, subscription: &Subscription) {
 }
 
 /// A turn of the session ended with `stop_reason`: the agents that lead it are woken, once each,
-/// with why (it asked, it reported, it failed, or none) and the last message of that turn, cut
-/// and said. A paused following wakes nobody, nor one whose session ended a plain turn on a
+/// with why (it asked, it reported, it failed, or none), its reports whole and the last message
+/// of that turn, cut and said. A paused following wakes nobody, nor one whose session ended a plain turn on a
 /// message to its pilot: that message woke it already. A turn cancelled to take a queued delivery
 /// wakes nobody: the turn that takes it does, with the questions it asked.
 pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
@@ -385,7 +388,10 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         })
         .collect();
     let asked = seq_of("agent.asked") > prompted || !questions.is_empty();
-    let reported = !asked && seq_of("agent.reported") > prompted;
+    // Its reports no wake said yet: those of this turn, and those of a turn that ended without a
+    // wake (one cancelled to take a delivery).
+    let reports = reports_left(daemon, &session.id, prompted);
+    let reported = !asked && !reports.is_empty();
     // What waits for the user and was not said yet, its tree's included: each request once, in
     // the first wake after it reached the user, whatever ended the turns between (one cancelled
     // to take a delivery, one cut by the process's death, wake no one). The tree is read in
@@ -452,6 +458,15 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
             false,
         );
     }
+    if let Some(report) = reports.last() {
+        crate::agents::record(
+            daemon,
+            &session.id,
+            REPORTS_SAID,
+            json!({"upto": report.seq}),
+            false,
+        );
+    }
     // A pilot of another machine was asked while its machine was linked; the user otherwise.
     let pilot_asked = !questions.is_empty();
     let what = what_of(
@@ -510,19 +525,30 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
         }
         format!("{WAITS_FOR_THE_USER}\n{}", lines.join("\n"))
     });
-    let last = user_spoke
-        .then(|| USER_SPOKE.to_owned())
-        .into_iter()
-        .chain(asked)
-        .chain(waits)
-        .chain([format!("Its last message:\n\n{}", cut_said(&last))])
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let last = format!("Its last message:\n\n{}", cut_said(&last));
+    // What its lead `pilot` wrote to it is that lead's alone: each is told what the report answers.
+    let said_to = |pilot: Option<&str>| {
+        let answers = pilot
+            .zip(reports.last())
+            .and_then(|(pilot, report)| answered_by(daemon, &session.id, pilot, report.seq));
+        user_spoke
+            .then(|| USER_SPOKE.to_owned())
+            .into_iter()
+            .chain(reports_said(&reports))
+            .chain(answers)
+            .chain(asked.iter().cloned())
+            .chain(waits.clone())
+            .chain([last.clone()])
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
     for follower in &woken {
-        wake_follower(daemon, follower, session, what, Some(&last));
+        let said = said_to(Some(&follower.agent));
+        wake_follower(daemon, follower, session, what, Some(&said));
     }
     if remote {
-        let body = wake_body(daemon, session, what, Some(&last));
+        let pilot = crate::across::caller_of(daemon, session, "led");
+        let body = wake_body(daemon, session, what, Some(&said_to(pilot.as_deref())));
         // A plain end is kept once for a machine that is off: it never fills what may wait there.
         match plain {
             true => crate::across::tell_plain_turn_end(daemon, &session.id, TURN_ENDED, &body),
@@ -533,7 +559,7 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
                 TURN_ENDED,
                 &body,
                 approval::BETWEEN_TURNS,
-                reported,
+                !reports.is_empty(),
                 false,
             ),
         };
@@ -676,6 +702,128 @@ fn told_up_to(daemon: &Daemon, session: &str) -> u64 {
 
 /// The agent event that says how far a session's questions to its pilot were said to its leads.
 const QUESTIONS_SAID: &str = "agent.questions_said";
+
+/// The agent event that says how far a session's reports were said to its leads.
+const REPORTS_SAID: &str = "agent.reports_said";
+
+/// How many of the session's last reports, turns and messages are looked at to say a wake.
+const LOOKED_AT: usize = 200;
+
+/// The reports of `session` no wake said yet, oldest first. A turn that ended before the event
+/// `before` had its wake, but one cancelled or cut by the death of its process: a session led
+/// since, or one an older Flottille ran, does not say again what is long past.
+fn reports_left(
+    daemon: &Daemon,
+    session: &str,
+    before: u64,
+) -> Vec<flottille_core::protocol::Event> {
+    let last = |name: &str, limit: usize| {
+        daemon
+            .read(|store| store.last_agent_events(session, name, limit))
+            .unwrap_or_default()
+    };
+    let mut reports = last("agent.reported", LOOKED_AT);
+    if reports.is_empty() {
+        return reports;
+    }
+    let said = last(REPORTS_SAID, 1)
+        .first()
+        .and_then(|event| event.data["upto"].as_u64())
+        .unwrap_or(0);
+    let woken = last("agent.turn_ended", LOOKED_AT)
+        .iter()
+        .find(|event| {
+            event.seq < before
+                && !matches!(
+                    event.data["stop_reason"].as_str(),
+                    Some("cancelled" | "interrupted")
+                )
+        })
+        .map_or(0, |event| event.seq);
+    reports.retain(|report| report.seq > said.max(woken));
+    reports.reverse();
+    reports
+}
+
+/// The reports as a wake says them, whole up to [`REPORTS_CHARS`] in all, the cut said; `None`
+/// when there is none. Their words are data: only the daemon names a ref commits came back into.
+fn reports_said(reports: &[flottille_core::protocol::Event]) -> Option<String> {
+    let said: Vec<String> = reports
+        .iter()
+        .map(|report| {
+            let text = report.data["text"].as_str().unwrap_or_default();
+            format!("Its report:\n\n{}", flottille_core::prompt::unforged(text))
+        })
+        .collect();
+    (!said.is_empty()).then(|| cut_at(&said.join("\n\n"), REPORTS_CHARS, "session_read"))
+}
+
+/// The reports of `session`, which ends now, that no wake said: what its lead is told with its end.
+pub(crate) fn reports_at_end(daemon: &Daemon, session: &str) -> Option<String> {
+    reports_said(&reports_left(daemon, session, u64::MAX))
+}
+
+/// The messages of its lead a wake quotes at most, and how much of each, in characters.
+const QUOTED: usize = 10;
+const QUOTED_CHARS: usize = 200;
+
+/// What the report of event `reported` answers of the messages `pilot` wrote to `session` with
+/// `session_send`: `None` when it had read them all, else the last it had read and those it had
+/// not, so that none is taken for answered.
+fn answered_by(daemon: &Daemon, session: &str, pilot: &str, reported: u64) -> Option<String> {
+    let written: Vec<_> = daemon
+        .read(|store| store.last_deliveries_of(session, "session", LOOKED_AT))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|message| {
+            !matches!(message.state.as_str(), "withdrawn" | "superseded")
+                && crate::tree::written_by(&message.id, pilot)
+        })
+        .collect();
+    if written.is_empty() {
+        return None;
+    }
+    let taken = daemon
+        .read(|store| store.agent_events(session, reported, 10_000))
+        .unwrap_or_default();
+    // Not read yet when it reported: still waiting, or given to it after.
+    let given_after = |id: &str| {
+        taken.iter().any(|event| {
+            event.name == "delivery.sent"
+                && event.data["deliveries"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|given| given == id))
+        })
+    };
+    let (mut unread, read): (Vec<_>, Vec<_>) = written
+        .into_iter()
+        .partition(|message| message.state == "queued" || given_after(&message.id));
+    if unread.is_empty() {
+        return None;
+    }
+    unread.reverse();
+    let quoted = |body: &str| {
+        let text = flottille_protocol::words::session_said(body).map_or(body, |(_, text)| text);
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("\"{}\"", crate::mcp::cut(&line, QUOTED_CHARS))
+    };
+    let answers = match read.first() {
+        Some(last) => format!("It answers your messages up to {}.", quoted(&last.body)),
+        None => "It answers none of your messages with session_send.".to_owned(),
+    };
+    let mut lines: Vec<String> = unread
+        .iter()
+        .take(QUOTED)
+        .map(|message| format!("- {}", quoted(&message.body)))
+        .collect();
+    if unread.len() > QUOTED {
+        lines.push(format!("[{} more]", unread.len() - QUOTED));
+    }
+    Some(format!(
+        "{answers} When it reported, it had not read yet, so do not take as answered:\n{}",
+        lines.join("\n")
+    ))
+}
 
 /// How a request of `agent`, below `session`, says who asked it.
 fn asked_by(agent: &Agent, session: &str) -> String {
@@ -929,12 +1077,17 @@ const QUESTIONS_CHARS: usize = 4_000;
 
 /// A text of the session cut at [`LAST_CHARS`], the cut said.
 fn cut_said(text: &str) -> String {
+    cut_at(text, LAST_CHARS, "session_read")
+}
+
+/// `text` cut at `limit` characters, the cut said with `reader`, the call that reads the rest.
+pub(crate) fn cut_at(text: &str, limit: usize, reader: &str) -> String {
     let count = text.chars().count();
-    match count > LAST_CHARS {
+    match count > limit {
         true => format!(
-            "{}\n[cut: {} more characters; session_read reads the rest]",
-            text.chars().take(LAST_CHARS).collect::<String>(),
-            count - LAST_CHARS
+            "{}\n[cut: {} more characters; {reader} reads the rest]",
+            text.chars().take(limit).collect::<String>(),
+            count - limit
         ),
         false => text.to_owned(),
     }
@@ -943,8 +1096,9 @@ fn cut_said(text: &str) -> String {
 /// The last message of a turn that said nothing.
 const NO_MESSAGE: &str = "(no message this turn)";
 
-/// The session ended or failed: the agents that follow it are told, and the following ends.
-pub fn followed_ended(daemon: &Arc<Daemon>, session: &Agent, why: &str) {
+/// The session ended or failed: the agents that follow it are told, with `reports`, those no wake
+/// said (`reports_at_end`), and the following ends.
+pub fn followed_ended(daemon: &Arc<Daemon>, session: &Agent, why: &str, reports: Option<&str>) {
     for follower in followers(daemon, &session.id) {
         if !end(daemon, &follower, "session-ended") {
             continue;
@@ -954,7 +1108,7 @@ pub fn followed_ended(daemon: &Arc<Daemon>, session: &Agent, why: &str) {
             &follower,
             session,
             &format!("{why}. Your following of it is over."),
-            None,
+            reports,
         );
     }
 }

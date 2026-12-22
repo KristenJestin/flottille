@@ -469,3 +469,74 @@ fn its_child_whose_turn_ends_without_a_report_ends_and_the_bot_is_told() {
     );
     assert!(!again.error, "{}", again.text);
 }
+
+/// The deliveries that tell the bot one of its agents ended without a report.
+fn told_of_the_end(user: &User, bot: &str) -> Vec<String> {
+    store(user)
+        .last_deliveries(bot, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == "child-ended")
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+/// The bot launches an agent whose only message is `text`: the bot's MCP session, the agent's id
+/// and what the bot is told of its end.
+fn ended_saying(user: &User, text: &str) -> (Mcp, String, String) {
+    user.fake_script(json!({"models": ["fake-large", "fake-small"], "turns": [
+        {"when": "hello", "do": [{"say": "Hello from the bot."}]},
+        {"when": "Read the export code", "times": 1, "do": [{"say": text}]}
+    ]}));
+    project(user);
+    let id = bot(user, "auto");
+    let mcp = talked_to(user, &id);
+    let asked = mcp.call("agent_launch", child(json!({})));
+    assert!(!asked.error, "{}", asked.text);
+    let helper = id_in(&asked.text);
+    eventually("the bot told of the end", || {
+        !told_of_the_end(user, &id).is_empty()
+    });
+    let told = told_of_the_end(user, &id).remove(0);
+    (mcp, helper, told)
+}
+
+#[test]
+fn the_last_message_of_a_bot_s_agent_is_whole() {
+    let user = user();
+    let text = format!(
+        "The CSV is written in export.rs.{}\nThe last line.",
+        "\nOne more place was read.".repeat(240)
+    );
+
+    let (_, _, told) = ended_saying(&user, &text);
+
+    assert!(
+        told.ends_with(&format!("Its last message:\n\n{text}")),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_bot_reads_the_rest_of_its_agent_s_last_message_with_session_read() {
+    let user = user();
+    let text = format!(
+        "The CSV is written in export.rs.{}\nThe last line.",
+        "\nOne more place was read.".repeat(1_800)
+    );
+
+    let (mcp, helper, told) = ended_saying(&user, &text);
+
+    let hint = format!("session_read {{\"session\": \"{helper}\"}} reads the rest]");
+    assert!(told.contains(&hint), "{told}");
+    let mut read = mcp.call("session_read", json!({"session": helper}));
+    assert!(!read.error, "{}", read.text);
+    while let Some((_, rest)) = read
+        .text
+        .split_once("more characters of this message: session_read ")
+    {
+        let args = serde_json::from_str(rest.lines().next().unwrap().trim_end_matches(')'));
+        read = mcp.call("session_read", args.unwrap());
+    }
+    assert!(read.text.contains("The last line."), "{}", read.text);
+}
