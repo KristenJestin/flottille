@@ -17,11 +17,12 @@ use gpui_design_system::{
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, perform_later};
 use crate::modals::Modals;
@@ -425,7 +426,7 @@ impl WorkspacesFolder {
         let problem = presence_of(id("problem-block"), s.problem.clone(), move |problem| {
             div()
                 .id(problem_id.clone())
-                .aria_label(problem.clone())
+                .reads(problem.clone())
                 .text_size(px(12.5))
                 .text_color(p.fail)
                 .child(problem)
@@ -549,7 +550,7 @@ impl Render for WorkspacesFolder {
                                 move |folder| {
                                     div()
                                         .id(own_id())
-                                        .aria_label(folder.clone())
+                                        .reads(folder.clone())
                                         .mono(12.5)
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -571,7 +572,7 @@ impl Render for WorkspacesFolder {
         let problem = presence_of(id("problem-block"), self.problem.clone(), move |problem| {
             div()
                 .id(problem_id())
-                .aria_label(problem.clone())
+                .reads(problem.clone())
                 .text_size(px(12.5))
                 .text_color(p.fail)
                 .child(problem)
@@ -592,7 +593,7 @@ impl Render for WorkspacesFolder {
             move |error| {
                 div()
                     .id(error_id())
-                    .aria_label(error.clone())
+                    .reads(error.clone())
                     .text_size(px(12.5))
                     .text_color(p.fail)
                     .child(error)
@@ -618,7 +619,7 @@ impl Render for WorkspacesFolder {
             changing(folder_change_id(), line, move |line| {
                 div()
                     .id(folder_id())
-                    .aria_label(line.clone())
+                    .reads(line.clone())
                     .mono(12.5)
                     .text_size(px(12.5))
                     .text_color(p.mute)

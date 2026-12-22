@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::a11y::Told as _;
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use crate::steps::{StepRow, StepTone};
@@ -702,7 +703,7 @@ impl PlaceBlock {
             };
             let mark = div()
                 .id(ElementId::Name(format!("setup-mark-{name}-{i}").into()))
-                .aria_label(step_word(step.state))
+                .reads(step_word(step.state))
                 .children(self.marks.get(&step.position).map(|(_, icon)| icon.clone()))
                 .test_support();
             let mut row = StepRow::new(
@@ -923,10 +924,9 @@ impl PlaceBlock {
                     .flex()
                     .gap(space::XS)
                     .children(self.facts.pulls.iter().map(|pull| {
-                        let label = repository_label(&self.project, &pull.repository);
                         let (shell, url) = (self.shell.clone(), pull.url.clone());
                         let row = crate::session::pull_row(
-                            ElementId::Name(format!("pull-{name}-{label}").into()),
+                            ElementId::Name(format!("pull-{name}-{}", pull.repository).into()),
                             pull,
                             cx,
                         )
@@ -936,7 +936,7 @@ impl PlaceBlock {
                         .border_1()
                         .border_color(p.line)
                         .text_color(p.mute)
-                        .on_click(move |_, _, cx| {
+                        .presses(move |_, _, cx| {
                             shell.update(cx, |shell, _| shell.open_link(&url)).ok();
                         });
                         crate::session::pull_hover(row, cx)
@@ -997,7 +997,7 @@ impl PlaceBlock {
                     0,
                     div()
                         .id(ElementId::Name(format!("changes-{name}").into()))
-                        .aria_label(SharedString::from(format!("{at_least}+{added} −{removed}")))
+                        .reads(SharedString::from(format!("{at_least}+{added} −{removed}")))
                         .flex_none()
                         .flex()
                         .gap(space::XS)
@@ -1016,7 +1016,7 @@ impl PlaceBlock {
                     0,
                     div()
                         .id(ElementId::Name(format!("place-no-session-{name}").into()))
-                        .aria_label("no session")
+                        .reads("no session")
                         .flex_none()
                         .text_size(px(12.))
                         .text_color(p.faint)
@@ -1080,7 +1080,7 @@ impl PlaceBlock {
                 0,
                 div()
                     .id(ElementId::Name(format!("place-total-{name}").into()))
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .flex()
                     .gap(space::XS)
                     .child("·")
@@ -1091,7 +1091,7 @@ impl PlaceBlock {
         Some(
             div()
                 .id(ElementId::Name(format!("place-facts-{name}").into()))
-                .aria_label(SharedString::from(text))
+                .reads(SharedString::from(text))
                 .pl(space::XXL)
                 .flex()
                 .flex_wrap()
@@ -1129,7 +1129,7 @@ impl PlaceBlock {
                 .id(ElementId::Name(
                     format!("place-leads-{}", session.id).into(),
                 ))
-                .aria_label(SharedString::from(said))
+                .reads(SharedString::from(said))
                 .flex()
                 .flex_wrap()
                 .gap_x(space::XS)
@@ -1149,7 +1149,7 @@ impl PlaceBlock {
                         .aria_label(SharedString::from(name.clone()))
                         .cursor_pointer()
                         .child(text)
-                        .on_click(move |_, _, cx| {
+                        .presses(move |_, _, cx| {
                             cx.stop_propagation();
                             page.update(cx, |page, cx| page.scroll_to(&place, cx)).ok();
                         });
@@ -1178,7 +1178,7 @@ impl PlaceBlock {
                             .text_ellipsis()
                             .child(SharedString::from(title.clone())),
                     )
-                    .on_click(move |_, window, cx| {
+                    .presses(move |_, window, cx| {
                         cx.stop_propagation();
                         let session = pilot.clone();
                         shell
@@ -1206,7 +1206,7 @@ impl PlaceBlock {
                 move |question| {
                     div()
                         .id(ElementId::Name(format!("place-question-{id}").into()))
-                        .aria_label(question.clone())
+                        .reads(question.clone())
                         .pb(space::XS)
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -1385,7 +1385,7 @@ impl PlaceBlock {
                             .child(seconds(row.elapsed_ms(now))),
                     )
                     .child(stop)
-                    .on_click(move |_, _, cx| {
+                    .presses(move |_, _, cx| {
                         tasks
                             .update(cx, |tasks, cx| tasks.open_command(&open, cx))
                             .ok();
@@ -1451,7 +1451,7 @@ impl Render for PlaceBlock {
             .test_support();
         let row = div()
             .id(id("place-row"))
-            .aria_label(SharedString::from(name.clone()))
+            .reads(SharedString::from(name.clone()))
             .h(px(36.))
             .px(space::SM)
             .rounded(px(8.))

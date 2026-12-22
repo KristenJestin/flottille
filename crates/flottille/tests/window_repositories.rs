@@ -1551,16 +1551,14 @@ fn the_repositories_of_a_project_that_is_its_only_repository_do_not_read_as_a_li
     let user = user();
     three_shapes(&user);
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    for (project, repository, path, alone) in
-        [("solo", "solo", ".", true), ("duo", "api", "api", false)]
-    {
+    for (project, path, alone) in [("solo", ".", true), ("duo", "api", false)] {
         let section = open_settings(&shell, project, cx);
         until(&shell, cx, "the repositories are read", |cx| {
             section.read_with(cx, |s, _| s.repositories().is_some())
         });
         settle(cx);
         // The facts stay: the card of the repository, its base, its remote.
-        assert!(has(&format!("repository-{repository}"), cx), "{project}");
+        assert!(has(&format!("repository-{path}"), cx), "{project}");
         assert!(
             has(&format!("repository-base-{path}"), cx),
             "{project}: its base"

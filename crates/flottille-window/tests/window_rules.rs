@@ -1093,3 +1093,92 @@ fn every_form_of_the_window_that_writes_a_vault_entry_is_listed() {
         "`fill` alone decides if the form edits an entry that exists"
     );
 }
+
+/// The labels no accessibility client is told, numbered from 1: GPUI makes a node only of an
+/// element that has a role, and drops the label of any other. An element's chain is the calls at
+/// the nesting its label is at, from where its expression starts to where it ends: a role given to
+/// a child or a parent is not the element's. `.presses(` sets the role of a button.
+fn labels_without_a_role(source: &str) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = source.lines().collect();
+    let code: String = lines
+        .iter()
+        .map(|line| match line.trim_start().starts_with("//") {
+            true => "\n".to_owned(),
+            false => format!("{line}\n"),
+        })
+        .collect();
+    code.match_indices(".aria_label(")
+        .filter(|(at, _)| {
+            let chain = chain(&code, *at);
+            !chain.contains(".role(") && !chain.contains(".presses(")
+        })
+        .map(|(at, _)| {
+            let line = code[..at].matches('\n').count();
+            (line + 1, lines[line].trim().to_owned())
+        })
+        .collect()
+}
+
+/// The calls of the chain around `at`, what is between their parentheses left out.
+fn chain(code: &str, at: usize) -> String {
+    let ends = |c: char, depth: i32| depth == 0 && matches!(c, ';' | ',' | '{' | '}' | '=');
+    let (mut before, mut depth) = (Vec::new(), 0);
+    for c in code[..at].chars().rev() {
+        match c {
+            ')' | ']' => depth += 1,
+            '(' | '[' if depth == 0 => break,
+            '(' | '[' => depth -= 1,
+            c if ends(c, depth) => break,
+            _ => {}
+        }
+        if depth == 0 {
+            before.push(c);
+        }
+    }
+    let mut calls: String = before.into_iter().rev().collect();
+    depth = 0;
+    for c in code[at..].chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' if depth == 0 => break,
+            ')' | ']' => depth -= 1,
+            c if ends(c, depth) => break,
+            _ => {}
+        }
+        if depth == 0 || (depth == 1 && c == '(') {
+            calls.push(c);
+        }
+    }
+    calls
+}
+
+#[test]
+fn a_label_with_no_role_is_found() {
+    let found = |source| labels_without_a_role(source).len();
+    assert_eq!(found("div().id(id).aria_label(name).child(x)"), 1);
+    assert_eq!(
+        found("div().aria_label(name).child(div().role(Role::Label))"),
+        1,
+        "the role is the child's"
+    );
+    assert_eq!(found("div().aria_label(name).role(Role::Group)"), 0);
+    assert_eq!(found("div().aria_label(name(a, b)).presses(f)"), 0);
+    assert_eq!(found("div().reads(text)"), 0);
+}
+
+#[test]
+fn a_label_of_the_window_has_a_role() {
+    // `a11y.rs` holds the one that is meant to have none, `noted`.
+    let files = window()
+        .into_iter()
+        .filter(|(file, _)| !file.ends_with("a11y.rs"))
+        .collect();
+    let found = offenders_in(files, labels_without_a_role);
+    assert!(
+        found.is_empty(),
+        "an accessibility client is told no label without a role: `.reads(..)` for a text, \
+         `.presses(..)` for what is clicked, `.role(..)` for a group, `.noted(..)` for what it is \
+         not to be told (src/a11y.rs):\n{}",
+        found.join("\n")
+    );
+}

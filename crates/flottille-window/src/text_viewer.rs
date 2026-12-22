@@ -10,6 +10,8 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, px,
 };
 
+use crate::a11y::Told as _;
+
 /// The lines drawn: a text of a million lines is not a million rows. What follows is counted.
 const MAX_LINES: usize = 2_000;
 /// The bytes drawn, whatever the lines: a single line of a mebibyte is not laid out whole.
@@ -153,7 +155,7 @@ impl Render for TextViewer {
                         .id(ElementId::Name(format!("pasted-text-line-{n}").into()))
                         .mono(12.)
                         .text_color(p.text)
-                        .aria_label(line.clone())
+                        .reads(line.clone())
                         .child(line.clone())
                         .test_support()
                 })),

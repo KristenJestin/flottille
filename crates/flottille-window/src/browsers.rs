@@ -43,6 +43,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::live_view::{
     Keyed, Live, LiveFrame, LiveNews, PageDialog, keyed, to_page, to_page_edge, wheeled,
 };
@@ -315,7 +316,7 @@ fn group_heading(key: &str, name: &str, cx: &mut App) -> AnyElement {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .aria_label(said.clone())
+        .reads(said.clone())
         .child(said)
         .test_support()
         .into_any_element()
@@ -952,7 +953,7 @@ impl BrowserList {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .aria_label(said.clone())
+                .reads(said.clone())
                 .child(said)
                 .test_support()
         };
@@ -964,7 +965,7 @@ impl BrowserList {
                         .id(line)
                         .mono(11.)
                         .text_color(p.faint)
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .child(said)
                         .test_support()
                         .into_any_element()
@@ -1073,7 +1074,7 @@ impl BrowserList {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .child(said)
                     .test_support()
                     .into_any_element()
@@ -1091,7 +1092,7 @@ impl BrowserList {
                         .id(line)
                         .mono(11.)
                         .text_color(p.acc)
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .child(said)
                         .test_support()
                         .into_any_element()
@@ -1118,7 +1119,7 @@ impl BrowserList {
                         card.heading()
                     )))
                     .child(picture)
-                    .on_click(move |_, _, cx| {
+                    .presses(move |_, _, cx| {
                         list.update(cx, |list, cx| list.view(&key_open, cx)).ok();
                     }),
                 move |d, hover, press| {
@@ -1154,7 +1155,7 @@ impl BrowserList {
                             .id(line)
                             .mono(11.)
                             .text_color(p.faint)
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .child(said)
                             .test_support()
                             .into_any_element()
@@ -1209,7 +1210,7 @@ impl BrowserList {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .child(said)
                     .test_support()
                     .into_any_element()
@@ -1220,12 +1221,13 @@ impl BrowserList {
         let link = pressable(
             div()
                 .id(id("link"))
+                .aria_label("Open the address")
                 .w_full()
                 .min_w_0()
                 .text_color(p.faint)
                 .when(opens, |link| link.cursor_pointer())
                 .child(text)
-                .on_click(move |_, _, cx| {
+                .presses(move |_, _, cx| {
                     if opens {
                         crate::tunnels::open_address_on(machine.clone(), &url, cx);
                     }
@@ -1242,7 +1244,7 @@ impl BrowserList {
                 .id(id("address"))
                 .flex_1()
                 .min_w_0()
-                .aria_label(SharedString::from(card.address_tip()))
+                .reads(SharedString::from(card.address_tip()))
                 .child(link),
             card.address_tip(),
             18.,
@@ -1312,7 +1314,7 @@ impl BrowserList {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .child(said)
                         .test_support()
                         .into_any_element()
@@ -1338,7 +1340,7 @@ impl BrowserList {
                     .id("browser-view-failed")
                     .text_size(px(11.5))
                     .text_color(p.fail)
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .child(said)
                     .test_support()
                     .into_any_element()
@@ -1349,7 +1351,7 @@ impl BrowserList {
                 .id("browser-view-footer")
                 .text_size(px(11.5))
                 .text_color(p.faint)
-                .aria_label(said.clone())
+                .reads(said.clone())
                 .child(said)
                 .test_support()
                 .into_any_element()
@@ -1362,7 +1364,7 @@ impl BrowserList {
                     .id("browser-view-lost")
                     .text_size(px(11.5))
                     .text_color(p.faint)
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .child(said)
                     .test_support()
                     .into_any_element()
@@ -1594,7 +1596,7 @@ impl BrowserList {
                         div()
                             .id("browser-view-dialog-message")
                             .text_size(px(13.))
-                            .aria_label(SharedString::from(dialog.message.clone()))
+                            .reads(SharedString::from(dialog.message.clone()))
                             .child(dialog.message.clone())
                             .test_support(),
                     )
@@ -1709,7 +1711,7 @@ impl Render for BrowserList {
                         .py(space::XS)
                         .text_size(px(11.5))
                         .text_color(p.fail)
-                        .aria_label(error.clone())
+                        .reads(error.clone())
                         .child(error)
                         .test_support()
                         .into_any_element()

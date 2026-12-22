@@ -9,11 +9,12 @@ use gpui_design_system::{
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt as _, WeakEntity,
+    Window, div, px,
 };
 use serde_json::{Value, json};
 
+use crate::a11y::Told as _;
 use crate::commands::{perform_later, problem_line};
 use crate::extensions::Then as Asked;
 use crate::project_settings::field_frame;
@@ -119,7 +120,7 @@ pub fn row(
     let said = |suffix: &str, text: String| {
         div()
             .id(ElementId::Name(format!("finding-{id}-{suffix}").into()))
-            .aria_label(SharedString::from(text.clone()))
+            .reads(SharedString::from(text.clone()))
             .child(text)
             .test_support()
     };
@@ -147,7 +148,7 @@ pub fn row(
             move |state| {
                 div()
                     .id(ElementId::Name(format!("finding-{id}-state").into()))
-                    .aria_label(state.clone())
+                    .reads(state.clone())
                     .child(SharedString::from(format!("· {state}")))
                     .test_support()
                     .into_any_element()
