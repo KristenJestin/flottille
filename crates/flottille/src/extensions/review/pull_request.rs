@@ -374,7 +374,10 @@ pub(super) async fn sweep(daemon: &Daemon, keep: &[String]) {
         if keep.contains(&place.to_string_lossy().into_owned()) {
             continue;
         }
-        match repository_of(&place) {
+        // Its `.git` was in the reach of the review's agents: git runs only where it still leads
+        // to a project's repository.
+        let home = git::held::leads_home(&place).await;
+        match repository_of(&place).filter(|_| home) {
             Some(repository) => remove(&repository, &place).await,
             None => {
                 let _ = std::fs::remove_dir_all(&place);

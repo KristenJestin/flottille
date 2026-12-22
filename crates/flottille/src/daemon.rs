@@ -1060,6 +1060,12 @@ async fn serve(
         Some(bus),
     ));
     watchdog::start(&daemon.watch, paths.sessions())?;
+    // Before any git runs where an agent writes: what each such folder is a copy of.
+    let holder = Arc::downgrade(&daemon);
+    crate::git::held::find(Box::new(move |dir| match holder.upgrade() {
+        Some(daemon) => crate::workspaces::copy_of(&daemon, dir),
+        None => Ok(None),
+    }));
     // What came in chunks to a daemon that stopped waits for no message any more.
     crate::uploads::clear(&daemon);
     if let Some(key) = machine_key

@@ -835,6 +835,37 @@ fn a_repository_standing_in_the_workspace_goes_whole_and_its_program_never_runs(
 }
 
 #[test]
+fn a_commit_in_an_ignored_repository_since_the_card_stops_its_discard() {
+    let user = user();
+    let app = project(&user);
+    std::fs::write(app.join(".git/info/exclude"), "cache/\n").unwrap();
+    let folder = login(&user);
+    let kit = folder.join("cache/kit");
+    user.git_init(&kit);
+    std::fs::write(kit.join("a.txt"), "a\n").unwrap();
+    user.git(&kit, &["add", "."]);
+    user.git(&kit, &["commit", "--quiet", "-m", "the kit"]);
+
+    let (_, mcp) = root_in_login(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let says: Vec<String> = serde_json::from_value(request(&user, number)["says"].clone()).unwrap();
+    assert_eq!(
+        flottille_protocol::words::losses(&says),
+        [format!("cache/kit/ {}", flottille_protocol::words::NESTED)]
+    );
+    user.git(
+        &kit,
+        &["commit", "--quiet", "--allow-empty", "-m", "more work"],
+    );
+
+    user.discard(number);
+
+    let body = answer_of(&user, number).body;
+    assert!(body.contains("it changed since it was shown"), "{body}");
+    assert!(kit.exists());
+}
+
+#[test]
 fn the_command_line_says_every_loss_before_the_command_that_answers_them() {
     let user = user();
     project(&user);
