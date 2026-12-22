@@ -281,6 +281,8 @@ pub struct Request {
     pub kind: String,
     /// What it changes, in words, one sentence each.
     pub says: Vec<String>,
+    /// What its machine left out of it, in words (`14,185 more lines`); none when it is whole.
+    pub missing: Option<String>,
     /// When it was asked.
     pub created_at: u64,
     /// `deny`, `once` once decided, `cancelled` when nobody answered it.
@@ -341,6 +343,7 @@ impl Request {
                 .flatten()
                 .map(text)
                 .collect(),
+            missing: flottille_protocol::words::missing(&request["cut"]),
             created_at: request["created_at"].as_u64().unwrap_or(0),
             decision: match request["state"].as_str() {
                 Some("cancelled") => Some("cancelled".into()),

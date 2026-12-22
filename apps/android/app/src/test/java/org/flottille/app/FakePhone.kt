@@ -246,6 +246,22 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
         allowed += Triple(machine, number, allow)
     }
 
+    /** Each removal allowed with what it would lose. */
+    val discarded = mutableListOf<Pair<String, Long>>()
+
+    override suspend fun allowDiscarding(machine: String, number: Long) {
+        refuse("answer")
+        discarded += machine to number
+    }
+
+    /** What [wholeRequest] answers. */
+    var whole = ""
+
+    override suspend fun wholeRequest(machine: String, number: Long): String {
+        refuse("wholeRequest")
+        return whole
+    }
+
     override suspend fun setMode(machine: String, agent: String, mode: String) {
         refuse("setMode")
         modes += Triple(machine, agent, mode)

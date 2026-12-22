@@ -204,7 +204,8 @@ fun NeedsYouScreen(
                                         readOnly = readOnly,
                                         answering = off,
                                         refusal = refused[item.key]?.second,
-                                        onAnswer = { allow -> answer(item) { phone.answer(item.machine, item.request.number, allow) } },
+                                        onAnswer = { allow -> answer(item) { phone.answerRequest(item.request, allow) } },
+                                        whole = { phone.wholeRequest(item.machine, item.request.number) },
                                     )
                                     is Waiting.OfAsk -> AskCard(
                                         ask = item.ask,

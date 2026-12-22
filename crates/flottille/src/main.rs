@@ -256,6 +256,8 @@ enum Command {
     },
     /// The requests of your agents that wait for your answer
     Approvals {
+        /// The request to read whole; every one that waits, each on a few lines, when left out
+        number: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -879,7 +881,11 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Bot { action } => bot_command::run(&paths, *action)?,
         Command::Routine { action } => routine_command::run(&paths, *action)?,
         Command::Memory { action } => memory_command::run(&paths, *action)?,
-        Command::Approvals { json } => approval_command::approvals(&paths, json)?,
+        Command::Approvals {
+            number: Some(number),
+            json,
+        } => approval_command::show(&paths, number, json)?,
+        Command::Approvals { number: None, json } => approval_command::approvals(&paths, json)?,
         Command::Approve {
             number,
             discard,

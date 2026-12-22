@@ -18,7 +18,7 @@ pub struct Request {
     pub tool: String,
     /// The call's arguments whole, frozen: what is performed once it is allowed.
     pub arguments: Value,
-    /// The arguments as they are shown, every text cut and masked.
+    /// The arguments as they are shown, every text masked; whole since #2217, which `to_json` cuts.
     pub shown: Value,
     /// Why the gate held it, masked.
     pub reasons: Vec<String>,
@@ -159,6 +159,8 @@ impl Decision {
 /// What a request gives of each of its texts, of each of its lists, and of all of them. A text as
 /// long as About you may be (8,000 characters) is given whole: the window signs it from the card.
 const REQUEST_CHARS: usize = 8_000;
+/// What it gives of each text of its call: enough to know it, the rest being read whole.
+const CALL_CHARS: usize = 500;
 const REQUEST_ITEMS: usize = 100;
 const REQUEST_BYTES: usize = 128 * 1024;
 
@@ -168,19 +170,30 @@ impl Request {
     /// included, and `cut` says how much is left out: one request is always far under what a link
     /// carries (#2217).
     pub fn to_json(&self) -> Value {
+        // The window signs About you from its card: it is given whole.
+        let chars = match self.shown["action"] == "set_about" {
+            true => REQUEST_CHARS,
+            false => CALL_CHARS,
+        };
+        let (call, cut_call) =
+            crate::bounded::within(&self.shown, chars, REQUEST_ITEMS, REQUEST_BYTES / 2);
         let (held, cut) = crate::bounded::within(
-            &json!({"call": self.shown, "reasons": self.reasons, "says": self.says,
+            &json!({"reasons": self.reasons, "says": self.says,
                 "judgement": self.judgement, "forwards": self.forwards}),
             REQUEST_CHARS,
             REQUEST_ITEMS,
-            REQUEST_BYTES,
+            REQUEST_BYTES / 2,
         );
+        let cut = crate::bounded::Cut {
+            chars: cut.chars + cut_call.chars,
+            items: cut.items + cut_call.items,
+        };
         json!({
             "number": self.number,
             "agent": self.agent,
             "call_key": self.call_key,
             "tool": self.tool,
-            "call": held["call"],
+            "call": call,
             "reasons": held["reasons"],
             "class": if self.base { "base" } else { "judge" },
             "kind": self.kind,
@@ -194,6 +207,44 @@ impl Request {
             "created_at": self.created_at,
             "decided_at": self.decided_at,
         })
+    }
+
+    /// The request whole, as text: what it does, its call one argument after the other, why it
+    /// was held, what the judge and the agents that forwarded it said (`approval.show`).
+    pub fn whole(&self) -> String {
+        let mut text: String = self.says.iter().map(|said| format!("{said}\n")).collect();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("{}\n", self.tool));
+        match &self.shown {
+            Value::Object(arguments) => {
+                for (name, value) in arguments {
+                    let value = match value {
+                        Value::String(value) => value.clone(),
+                        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+                    };
+                    match value.contains('\n') {
+                        true => text.push_str(&format!("{name}:\n{value}\n")),
+                        false => text.push_str(&format!("{name}: {value}\n")),
+                    }
+                }
+            }
+            other => text.push_str(&format!("{other}\n")),
+        }
+        if !self.reasons.is_empty() {
+            text.push_str(&format!("\nHeld because: {}\n", self.reasons.join("; ")));
+        }
+        if let Some(judgement) = &self.judgement {
+            text.push_str(&format!(
+                "The judge {}: {}\n",
+                judgement.by, judgement.reason
+            ));
+        }
+        for forward in &self.forwards {
+            text.push_str(&format!("Forwarded by {}: {}\n", forward.by, forward.why));
+        }
+        text
     }
 }
 

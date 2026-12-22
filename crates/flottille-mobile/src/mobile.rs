@@ -483,6 +483,38 @@ impl Core {
             .await
     }
 
+    /// Allows the removal `number` of `machine` with what its card says would be lost.
+    pub async fn allow_discarding(&self, machine: String, number: u64) -> Result<(), MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let asked = json!({"number": number, "discard": true});
+                inner
+                    .call(&machine, "approval.approve", asked)
+                    .await
+                    .map(drop)
+            })
+            .await
+    }
+
+    /// The request `number` of `machine` whole, as text, read by the parts its machine gives.
+    pub async fn whole_request(&self, machine: String, number: u64) -> Result<String, MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let mut whole = String::new();
+                let mut from = Some(0);
+                while let Some(at) = from {
+                    let asked = json!({"number": number, "from": at});
+                    let part = inner.call(&machine, "approval.show", asked).await?;
+                    whole.push_str(part["text"].as_str().unwrap_or_default());
+                    from = part["next"].as_u64();
+                }
+                Ok(whole)
+            })
+            .await
+    }
+
     /// Stops the turn the session `agent` of `machine` runs.
     pub async fn stop(&self, machine: String, agent: String) -> Result<(), MobileError> {
         let inner = self.inner.clone();

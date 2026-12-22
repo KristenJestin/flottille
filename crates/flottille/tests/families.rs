@@ -4969,21 +4969,14 @@ fn workspace_remove_on_a_workspace_with_an_unpushed_commit_names_it_and_is_refus
     assert!(says.contains("has commits on no remote"), "{says}");
     assert!(says.contains("add the login"), "{says}");
     assert!(!says.contains("Nothing would be lost"), "{says}");
-    let answer = allow(&user, number);
-
-    assert!(answer.contains("was not executed"), "{answer}");
-    assert!(answer.contains("add the login"), "{answer}");
-    assert!(
-        answer.contains(
-            "this request is decided: to remove it all the same, call workspace remove again, \
-             and the user may answer that new request with discard"
-        ),
-        "{answer}"
-    );
+    let refused = user.run(&["approve", &number.to_string()]);
+    assert!(!refused.status.success());
+    let refused = String::from_utf8_lossy(&refused.stderr);
+    assert!(refused.contains("--discard"), "{refused}");
+    assert_eq!(the_request(&user)["state"], "pending", "it still waits");
     assert!(workspace_exists(&user, "login"));
     assert!(folder.join("login.ts").exists());
 
-    let number = held(&mcp.call("workspace", json!({"action": "remove", "name": "login"})));
     let approved = user.run(&["approve", &number.to_string(), "--discard"]);
     assert!(
         approved.status.success(),

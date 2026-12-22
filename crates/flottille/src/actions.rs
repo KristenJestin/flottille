@@ -784,15 +784,11 @@ fn removal_words(removal: Removal) -> Vec<String> {
     if losses.is_empty() {
         says.push(NOTHING_LOST.into());
     } else {
-        says.push(
-            "This would be lost, and the workspace is removed only if your answer says to \
-             discard it:"
-                .into(),
-        );
+        says.push(flottille_protocol::words::LOSES.into());
         says.extend(losses);
     }
     if own.is_some() {
-        says.push("This session then goes on in the project's folder (main)".into());
+        says.push(flottille_protocol::words::THEN_IN_MAIN.into());
     }
     says
 }

@@ -3090,17 +3090,8 @@ fn not_committed(within: &str, lost: Lost) -> Vec<String> {
         .collect()
 }
 
-/// `14264` as `14,264`.
 fn thousands(count: usize) -> String {
-    let digits = count.to_string();
-    let mut said = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            said.push(',');
-        }
-        said.push(digit);
-    }
-    said
+    flottille_protocol::words::thousands(count as u64)
 }
 
 /// `paths` one by one while they are few; past [`LOSS_NAMES`], those of a folder at the top

@@ -142,6 +142,10 @@ class RealPhone(
     override suspend fun answer(machine: String, number: Long, allow: Boolean) =
         guarded { core.answer(machine, number, allow) }
 
+    override suspend fun allowDiscarding(machine: String, number: Long) = guarded { core.allowDiscarding(machine, number) }
+
+    override suspend fun wholeRequest(machine: String, number: Long): String = guarded { core.wholeRequest(machine, number) }
+
     override suspend fun setMode(machine: String, agent: String, mode: String) =
         guarded { core.setMode(machine, agent, mode) }
 
@@ -298,6 +302,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 it.machine, it.number.toLong(), it.agent, it.tool, it.kind, it.call, it.base, it.judgement, it.why, it.always, it.source, it.says,
                 at = it.at.toLong(), session = it.session, child = it.child,
                 sessionMachine = it.sessionMachine, arguments = it.arguments.map { a -> Argument(a.name, a.value) },
+                missing = it.missing, loses = it.loses,
             )
         },
         tunnels = tunnels.map { it.toTunnel() },

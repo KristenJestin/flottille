@@ -458,6 +458,14 @@ pub struct RequestView {
     /// The call laid out, one entry per argument of the tool, as text: what the card shows beside
     /// the daemon's sentence, never the call's JSON.
     pub arguments: Vec<ArgumentView>,
+    /// What its machine left out of it, in words (`14,185 more lines`); empty when it is whole.
+    /// [`crate::Core::whole_request`] reads it whole.
+    #[uniffi(default = "")]
+    pub missing: String,
+    /// It asks a workspace's removal that would lose what it `says`: its Allow is
+    /// [`crate::Core::allow_discarding`], a plain one being refused.
+    #[uniffi(default = false)]
+    pub loses: bool,
 }
 
 /// One argument of a held call, laid out: its name and its value as text, line breaks kept.
@@ -627,6 +635,7 @@ struct Held {
     arguments: Vec<ArgumentView>,
     base: bool,
     says: Vec<String>,
+    missing: String,
     judgement: Option<(String, String, String)>,
     reasons: Vec<String>,
     forwards: Vec<(String, String)>,
@@ -1514,6 +1523,7 @@ impl View {
                 },
                 base: request["class"] == "base",
                 says: strings(&request["says"]),
+                missing: words::missing(&request["cut"]).unwrap_or_default(),
                 judgement: request["judgement"].is_object().then(|| {
                     let judgement = &request["judgement"];
                     (
@@ -1645,6 +1655,8 @@ impl View {
             },
             session_machine: lives_on,
             arguments: held.arguments.clone(),
+            missing: held.missing.clone(),
+            loses: held.tool == "workspace" && !words::losses(&held.says).is_empty(),
         }
     }
 
@@ -2944,6 +2956,25 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_that_would_lose_something_says_so() {
+        let mut view = View::default();
+        let removal = |number: u64, says: Value| {
+            serde_json::json!({"number": number, "agent": "a1", "tool": "workspace",
+                "call": {"action": "remove"}, "kind": "action", "says": says, "created_at": 1})
+        };
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                removal(4, serde_json::json!(["Remove login", words::LOSES, "a.txt"])),
+                removal(5, serde_json::json!(["Remove docs", "Nothing would be lost"])),
+            ]}),
+        );
+        let loses: Vec<bool> = view.state().requests.iter().map(|r| r.loses).collect();
+        assert_eq!(loses, [true, false]);
+    }
+
+    #[test]
     fn a_list_of_requests_not_read_keeps_the_sessions_and_the_requests_known() {
         let mut view = View::default();
         let agents = serde_json::json!({"agents": [{"id": "a1", "parent": null, "depth": 0,
@@ -2963,6 +2994,8 @@ mod tests {
         assert_eq!(state.projects[0].sessions.len(), 1);
         assert_eq!(state.requests.len(), 1);
         assert_eq!(state.requests[0].says[1], "‹+14185 more›");
+        assert_eq!(state.requests[0].missing, "14,185 more lines");
+        assert!(!state.requests[0].loses);
     }
 
     /// Two runners: a lead `r1` of the laptop, and on the server the sessions it launched there

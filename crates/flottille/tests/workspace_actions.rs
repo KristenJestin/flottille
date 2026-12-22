@@ -657,17 +657,24 @@ fn nothing_is_removed_when_work_would_be_lost_unless_discarded() {
         says.contains("notes.txt holds work that is not committed"),
         "{says}"
     );
-    let body = answer(&user, "approve", number).body;
+    // A plain Allow would remove nothing and be asked again: it is refused, and the request waits.
+    let output = user.run(&["approve", &number.to_string()]);
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("--discard"), "{said}");
+    assert_eq!(request(&user, number)["state"], "pending");
+    let listed = user.run(&["approvals"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
     assert!(
-        body.contains("notes.txt holds work that is not committed"),
-        "{body}"
+        listed.contains("      notes.txt holds work that is not committed\n")
+            && listed.contains(&format!("`flottille approve {number} --discard`")),
+        "{listed}"
     );
     assert!(folder.join("notes.txt").exists());
     assert_eq!(agent(&user, &id)["workspace"], "login");
     let listed = done(mcp.call("fs_list", json!({"path": "."})));
     assert!(listed.contains("notes.txt"), "{listed}");
 
-    let number = held(mcp.call("workspace", json!({"action": "remove"})));
     let output = user.run(&["approve", &number.to_string(), "--discard"]);
     assert!(
         output.status.success(),
@@ -733,6 +740,50 @@ fn what_a_removal_loses_is_grouped_by_folder() {
     let body = answer_of(&user, number).body;
     assert!(body.contains("it was discarded"), "{body}");
     assert!(!folder.exists());
+}
+
+#[test]
+fn a_request_is_read_whole_by_parts_that_each_fit_a_frame() {
+    let user = user();
+    project(&user);
+    let (_, mcp) = root(&user);
+    let content = format!("first line\n{}\nthe last line", "é\"\u{1}x".repeat(500_000));
+    let number = held(mcp.call("fs_write", json!({"path": ".env.local", "content": content})));
+
+    let listed = request(&user, number);
+    assert!(listed.to_string().len() < 128 * 1024);
+    assert!(
+        listed["cut"]["chars"].as_u64().unwrap() > 1_900_000,
+        "{}",
+        listed["cut"]
+    );
+    let (mut whole, mut from, mut parts) = (String::new(), Some(0), 0);
+    while let Some(at) = from {
+        let part = user
+            .call("approval.show", json!({"number": number, "from": at}))
+            .unwrap();
+        assert!(part.to_string().len() < 1_048_576);
+        whole.push_str(part["text"].as_str().unwrap());
+        from = part["next"].as_u64();
+        parts += 1;
+    }
+    assert!(parts > 1);
+    assert!(whole.contains("path: .env.local\n"));
+    assert!(whole.contains(&content), "its input, whole");
+
+    let said = user.run(&["approvals"]);
+    let said = String::from_utf8_lossy(&said.stdout);
+    assert!(
+        said.contains(" more characters: `flottille approvals ") && said.len() < 128 * 1024,
+        "{} bytes",
+        said.len()
+    );
+    let shown = user.run(&["approvals", &number.to_string()]);
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), whole);
+    let (code, _) = user
+        .call("approval.show", json!({"number": number + 1}))
+        .unwrap_err();
+    assert_eq!(code, "not-found");
 }
 
 #[test]

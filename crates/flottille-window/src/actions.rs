@@ -951,6 +951,11 @@ pub enum Command {
         /// the request checked.
         steps: Option<Vec<String>>,
     },
+    /// Reads a request whole, by parts (`approval.show`), for the page of `session`.
+    ShowRequest {
+        session: String,
+        number: u64,
+    },
     /// Allow on a held launch that needs files (`needs`): on the machine `from`, each file from
     /// `from_step` on made a vault entry (unless it is one already) and shared with the machine
     /// `to`, signed with this device's key, one file after the other; then the launch allowed on
@@ -1166,6 +1171,8 @@ impl Reading {
 pub enum Answer {
     Deny,
     Once,
+    /// A workspace's removal allowed with what its card says would be lost.
+    Discard,
 }
 
 /// What one project page shows beyond the shell's read.
@@ -1916,6 +1923,12 @@ pub enum Outcome {
         number: u64,
         decision: Option<String>,
         refused: Option<String>,
+    },
+    /// A request read whole ([`Command::ShowRequest`]), or why it could not be.
+    RequestShown {
+        session: String,
+        number: u64,
+        text: Result<String, String>,
     },
     /// A step of an Allow that shares files ([`Command::AllowSharing`]): the file `at` (`None`:
     /// the approval) is now `step`; `why`, the sentence a failed one says, names the file.
@@ -5132,6 +5145,32 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             };
             Outcome::SubscriptionCancelled { session, refused }
         }
+        Command::ShowRequest { session, number } => {
+            let mut whole = String::new();
+            let mut from = Some(0);
+            let mut refused = None;
+            while let Some(at) = from {
+                let asked = json!({"number": number, "from": at});
+                match ask_alone(connect, "approval.show", asked, bounds.quick) {
+                    Ok(Ok(part)) => {
+                        whole.push_str(part["text"].as_str().unwrap_or_default());
+                        from = part["next"].as_u64();
+                    }
+                    Ok(Err(why)) | Err(why) => {
+                        refused = Some(why);
+                        break;
+                    }
+                }
+            }
+            Outcome::RequestShown {
+                session,
+                number,
+                text: match refused {
+                    Some(why) => Err(why),
+                    None => Ok(whole),
+                },
+            }
+        }
         Command::Answer {
             session,
             number,
@@ -5141,6 +5180,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             let (method, mut params) = match answer {
                 Answer::Deny => ("approval.deny", json!({"number": number})),
                 Answer::Once => ("approval.approve", json!({"number": number})),
+                Answer::Discard => (
+                    "approval.approve",
+                    json!({"number": number, "discard": true}),
+                ),
             };
             if let Some(steps) = steps {
                 params["steps"] = json!(steps);

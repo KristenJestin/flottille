@@ -107,7 +107,7 @@ pub fn ask(
         call_key: key.map(str::to_owned),
         tool: tool.to_owned(),
         shown: {
-            let mut shown = mcp::record_of(&arguments, &grant.place);
+            let mut shown = mcp::masked_whole(&arguments, &grant.place);
             // How another machine's daemon names its launch is no word of its bot's.
             if tool == "agent_launch"
                 && let Some(shown) = shown.as_object_mut()
@@ -266,6 +266,37 @@ struct List {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Show {
+    number: u64,
+    /// Where the part asked starts, as `next` of the one before said; its start when left out.
+    #[serde(default)]
+    from: usize,
+}
+
+/// The bytes one part of a request's text takes at most, as JSON: far under a frame of the link.
+const PART_BYTES: usize = 256 * 1024;
+
+/// The part of `text` from the byte `from`, and where the next one starts: `None` for a `from`
+/// that is no place of it.
+fn part_of(text: &str, from: usize) -> Option<(&str, Option<usize>)> {
+    let rest = text.get(from..)?;
+    let mut bytes = 0;
+    for (at, character) in rest.char_indices() {
+        // What JSON escapes takes six bytes at most.
+        bytes += match character {
+            '"' | '\\' => 2,
+            c if c.is_control() => 6,
+            c => c.len_utf8(),
+        };
+        if bytes > PART_BYTES {
+            return Some((&rest[..at], Some(from + at)));
+        }
+    }
+    Some((rest, None))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Approve {
     number: u64,
     /// For a workspace's removal: removed even with what would be lost.
@@ -326,6 +357,23 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             }
             requests.extend(after.into_iter().rev());
             Ok(json!({"requests": requests, "waiting": count, "more": more}))
+        }
+        "approval.show" => {
+            let Show { number, from } = serde_json::from_value(params)?;
+            let request = daemon
+                .read(|store| store.request(number))?
+                .filter(|request| request.held_by == approval::USER)
+                .ok_or_else(|| {
+                    Failure::new("not-found", format!("no request #{number} reached you"))
+                })?;
+            let text = request.whole();
+            let (part, next) = part_of(&text, from).ok_or_else(|| {
+                Failure::new(
+                    "invalid-params",
+                    format!("request #{number} has no part {from}"),
+                )
+            })?;
+            Ok(json!({"number": number, "text": part, "next": next, "bytes": text.len()}))
         }
         "approval.approve" => {
             let asked: Approve = serde_json::from_value(params)?;
@@ -421,6 +469,18 @@ async fn decide(
         && let Some(why) = crate::extensions::family_waits(daemon, &request.arguments)
     {
         return Err(Failure::refused(why));
+    }
+    // Allowed so, it would be refused and asked again, for ever (#2217): it still waits.
+    if decision != Decision::Deny
+        && !discard
+        && removes_a_workspace(&request)
+        && !flottille_protocol::words::losses(&request.says).is_empty()
+    {
+        return Err(Failure::refused(format!(
+            "request #{number} removes a workspace with what its card says would be lost, so a \
+             plain Allow would remove nothing: allow it with discard (`flottille approve \
+             {number} --discard`), or deny it"
+        )));
     }
     if discard && !removes_a_workspace(&request) {
         return Err(Failure::refused(format!(

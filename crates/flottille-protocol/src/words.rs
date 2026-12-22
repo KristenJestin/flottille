@@ -20,6 +20,58 @@ pub const EXCEPTION_SAYS: &str = "Flottille always asks you this, in every mode:
                                   lifts this rule for this session until it ends or you withdraw \
                                   it. Other sessions and its sub-agents still ask.";
 
+/// What the card of a workspace's removal says before each thing it would lose.
+pub const LOSES: &str = "This would be lost, and the workspace is removed only if your answer \
+                         says to discard it:";
+
+/// What it says after them when the session works in that workspace.
+pub const THEN_IN_MAIN: &str = "This session then goes on in the project's folder (main)";
+
+/// The word of an Allow that removes a workspace with what its card says would be lost.
+pub const DISCARD: &str = "Remove and discard";
+
+/// What the removal a request `says` would lose, a line each; none for any other request and for
+/// a removal that loses nothing: its Allow is then a plain one.
+pub fn losses(says: &[String]) -> &[String] {
+    let Some(at) = says.iter().position(|said| said == LOSES) else {
+        return &[];
+    };
+    let lost = &says[at + 1..];
+    let end = lost.iter().position(|said| said == THEN_IN_MAIN);
+    &lost[..end.unwrap_or(lost.len())]
+}
+
+/// What a request's `cut` says is missing from its card: `14,185 more lines`; none when it is
+/// whole.
+pub fn missing(cut: &serde_json::Value) -> Option<String> {
+    let said = |key: &str, one: &str, many: &str| {
+        let count = cut[key].as_u64().filter(|count| *count > 0)?;
+        let of = if count == 1 { one } else { many };
+        Some(format!("{} more {of}", thousands(count)))
+    };
+    let parts: Vec<String> = [
+        said("items", "line", "lines"),
+        said("chars", "character", "characters"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" and "))
+}
+
+/// `14264` as `14,264`.
+pub fn thousands(count: u64) -> String {
+    let digits = count.to_string();
+    let mut said = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            said.push(',');
+        }
+        said.push(digit);
+    }
+    said
+}
+
 /// How a card names the root agent of the page it is on, which has no name of its own there.
 pub const THE_CONVERSATION: &str = "the conversation";
 

@@ -253,6 +253,10 @@ data class Request(
     val sessionMachine: String = machine,
     /** The call laid out, one entry per argument of the tool, as text: never the call's JSON. */
     val arguments: List<Argument> = emptyList(),
+    /** What its machine left out of it, in words; empty when it is whole. */
+    val missing: String = "",
+    /** A workspace's removal that would lose what it [says]: its Allow discards it, and says so. */
+    val loses: Boolean = false,
 ) {
     /** A proposal to write a connection: what it would write is read on a computer, as in the window. */
     val proposesAConnection: Boolean get() = tool == "connections" && kind == "action"
@@ -502,6 +506,12 @@ interface Phone {
 
     /** Allow ([allow]) or Deny for the request [number] of [machine]. */
     suspend fun answer(machine: String, number: Long, allow: Boolean)
+
+    /** Allows the removal [number] of [machine] with what its card says would be lost. */
+    suspend fun allowDiscarding(machine: String, number: Long)
+
+    /** The request [number] of [machine] whole, as text. */
+    suspend fun wholeRequest(machine: String, number: Long): String
 
     /** Puts the session's tree in `ask`, `auto` or `full`. */
     suspend fun setMode(machine: String, agent: String, mode: String)

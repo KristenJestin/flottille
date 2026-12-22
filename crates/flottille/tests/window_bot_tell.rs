@@ -783,3 +783,118 @@ fn an_event_larger_than_a_frame_is_shown_cut(cx: &mut TestAppContext) {
     assert!(shown.len() < 1_048_576, "{} bytes", shown.len());
     assert!(shown.ends_with(" chars›"), "it says how much is missing");
 }
+
+/// Holds for the user a request of the bot `id` of `machine`: its number.
+fn holds(
+    machine: &crate::remote::Machine,
+    id: &str,
+    tool: &str,
+    call: &Value,
+    says: &Value,
+) -> i64 {
+    let store = store_of(machine);
+    store
+        .execute(
+            "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
+             sensitive, identity, held_by, forwards, state, created_at, kind, says) \
+             VALUES (?1, ?2, ?3, ?4, ?4, '[]', 1, ?2, 'user', '[]', 'pending', 1790000000000, \
+             ?5, ?6)",
+            rusqlite::params![
+                id,
+                format!("{tool}-held"),
+                tool,
+                call.to_string(),
+                if says == &json!([]) { "call" } else { "action" },
+                says.to_string()
+            ],
+        )
+        .unwrap();
+    store.last_insert_rowid()
+}
+
+#[gpui_kit::test]
+fn show_all_gives_a_request_whole_and_the_allow_of_a_removal_says_what_it_does(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    a_long_conversation(&server, &id);
+    let content = format!("first\n{}\nthe last line", "x".repeat(3_000_000));
+    holds(
+        &server,
+        &id,
+        "fs_write",
+        &json!({"path": ".env", "content": content}),
+        &json!([]),
+    );
+    holds(
+        &server,
+        &id,
+        "workspace",
+        &json!({"action": "remove", "name": "spare"}),
+        &json!([
+            "Remove the workspace spare",
+            flottille_protocol::words::LOSES,
+            "target-x/: 14,264 files hold work that is not committed"
+        ]),
+    );
+    let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
+
+    until(&shell, cx, "the card says it is cut", |cx| {
+        page_label(cx, "approval-cut-1")
+            .is_some_and(|said| said.ends_with(" more characters, not shown here"))
+    });
+    click(&shell, cx, "show-all-1");
+    until(&shell, cx, "the request, whole", |cx| {
+        page.read_with(cx, |page, cx| page.text_viewer().read(cx).is_open())
+    });
+    page.read_with(cx, |page, cx| {
+        assert!(page.text_viewer().read(cx).holds("the last line"));
+    });
+    page.update(cx, |page, cx| {
+        page.text_viewer()
+            .clone()
+            .update(cx, |viewer, cx| viewer.close(cx))
+    });
+    settle(&shell, cx);
+
+    // What the removal would lose is on its card, and its Allow says it takes it.
+    let lost = page_label(cx, "approval-losses-2").unwrap();
+    assert!(lost.contains("target-x/: 14,264 files"), "{lost}");
+    assert_eq!(page_label(cx, "allow-1").as_deref(), Some("Allow"));
+    assert_eq!(
+        page_label(cx, "allow-2").as_deref(),
+        Some("Remove and discard")
+    );
+    click(&shell, cx, "allow-2");
+    eventually("allowed there", || {
+        let requests = server
+            .user
+            .call("approval.list", json!({"tree": id}))
+            .unwrap();
+        requests["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| request["number"] == 2 && request["decision"] == "once")
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_bot_that_waits_brings_its_card_in_sight(cx: &mut TestAppContext) {
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    a_long_conversation(&server, &id);
+    holds(
+        &server,
+        &id,
+        "fs_read",
+        &json!({"path": ".env"}),
+        &json!([]),
+    );
+    let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
+    let row = id.clone();
+    until(&shell, cx, "its card, lit", |cx| {
+        shell.update_in(cx, |shell, window, cx| shell.open_bot(&row, window, cx));
+        let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
+        waiting.read_with(cx, |waiting, _| waiting.pointed() == Some(1))
+    });
+}

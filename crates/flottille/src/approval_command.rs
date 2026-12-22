@@ -18,6 +18,28 @@ pub fn approvals(paths: &Paths, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// One request whole, however long: read by parts, each printed as it comes.
+pub fn show(paths: &Paths, number: u64, json: bool) -> Result<()> {
+    use std::io::Write as _;
+    let mut client = Client::connect_or_start(paths)?;
+    let mut from = Some(0);
+    let mut whole = String::new();
+    while let Some(at) = from {
+        let part = client.request("approval.show", json!({"number": number, "from": at}))?;
+        let text = part["text"].as_str().unwrap_or_default();
+        match json {
+            true => whole.push_str(text),
+            false => print!("{text}"),
+        }
+        from = part["next"].as_u64();
+    }
+    if json {
+        println!("{}", json!({"number": number, "text": whole}));
+    }
+    std::io::stdout().flush()?;
+    Ok(())
+}
+
 /// `steps`, the teardown steps of a workspace's removal, or the setup steps of its creation, the
 /// user chose; those the request checked when none.
 pub fn approve(
@@ -95,6 +117,31 @@ pub fn request_lines(requests: &[Value]) -> String {
             {
                 text.push_str(&format!("    {said}\n"));
             }
+        }
+        // What a removal would lose, and the answer that takes it: a plain approve removes nothing.
+        let says: Vec<String> = request["says"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|said| said.as_str().unwrap_or_default().to_owned())
+            .collect();
+        let losses = flottille_protocol::words::losses(&says);
+        if !losses.is_empty() {
+            text.push_str("    This would be lost:\n");
+            for lost in losses {
+                text.push_str(&format!("      {lost}\n"));
+            }
+            text.push_str(&format!(
+                "    `flottille approve {0} --discard` removes it all the same, `flottille deny \
+                 {0}` keeps it\n",
+                request["number"]
+            ));
+        }
+        if let Some(missing) = flottille_protocol::words::missing(&request["cut"]) {
+            text.push_str(&format!(
+                "    {missing}: `flottille approvals {}` shows it whole\n",
+                request["number"]
+            ));
         }
         for forward in request["forwards"].as_array().into_iter().flatten() {
             text.push_str(&format!(

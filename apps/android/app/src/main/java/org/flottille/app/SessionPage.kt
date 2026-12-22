@@ -437,11 +437,12 @@ fun SessionPage(
             readOnly = readOnly,
             answering = "request:${request.number}" in answering,
             refusal = refusedRequests[request.number]?.second,
+            whole = { phone.wholeRequest(request.machine, request.number) },
             onAnswer = { allow ->
                 answering += "request:${request.number}"
                 scope.launch {
                     try {
-                        phone.answer(request.machine, request.number, allow)
+                        phone.answerRequest(request, allow)
                         answered[request.number] = request to allow
                     } catch (refused: PhoneException) {
                         if (refused.gone) {

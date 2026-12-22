@@ -4,7 +4,7 @@
 //! One viewer is held by the session's page and drawn once, at the end of it: the modal takes no
 //! room where it is drawn. A chip's click calls [`TextViewer::show`].
 
-use gpui_design_system::{Type, palette, space};
+use gpui_design_system::{Button, Type, palette, space};
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, px,
@@ -12,11 +12,15 @@ use gpui_kit::{
 
 /// The lines drawn: a text of a million lines is not a million rows. What follows is counted.
 const MAX_LINES: usize = 2_000;
-/// The bytes drawn, whatever the lines: a single line of a mebibyte is not laid out whole.
+/// The bytes drawn, whatever the lines: a single line of a mebibyte is not laid out whole. Each
+/// "Show more" draws as many lines and bytes again.
 const MAX_BYTES: usize = 256 * 1024;
 
 pub struct TextViewer {
     name: String,
+    text: String,
+    /// How many times what is drawn at first is drawn now.
+    parts: usize,
     lines: Vec<SharedString>,
     /// How many lines the text has, those not drawn included.
     total: usize,
@@ -30,6 +34,8 @@ impl TextViewer {
     pub fn new() -> Self {
         Self {
             name: String::new(),
+            text: String::new(),
+            parts: 1,
             lines: Vec::new(),
             total: 0,
             cut: false,
@@ -40,20 +46,40 @@ impl TextViewer {
 
     /// Opens `text`. What it showed last stays in it while it fades out.
     pub fn show(&mut self, name: &str, text: &str, cx: &mut Context<Self>) {
+        self.parts = 1;
         self.read(name, text);
         self.open = true;
         cx.notify();
     }
 
+    /// Draws as much again of a text longer than what is drawn.
+    pub fn show_more(&mut self, cx: &mut Context<Self>) {
+        self.parts += 1;
+        let (name, text) = (self.name.clone(), std::mem::take(&mut self.text));
+        self.read(&name, &text);
+        cx.notify();
+    }
+
+    /// Whether its text holds `words`, drawn or not.
+    pub fn holds(&self, words: &str) -> bool {
+        self.text.contains(words)
+    }
+
+    /// Whether some of the text is not drawn.
+    pub fn has_more(&self) -> bool {
+        self.cut || self.total > self.lines.len()
+    }
+
     fn read(&mut self, name: &str, text: &str) {
         self.name = name.to_owned();
+        self.text = text.to_owned();
         self.bytes = text.len();
         self.total = text.lines().count();
         // An empty line keeps its height: a row with no text has none.
-        let mut room = MAX_BYTES;
+        let mut room = MAX_BYTES * self.parts;
         self.cut = false;
         self.lines = Vec::new();
-        for line in text.lines().take(MAX_LINES) {
+        for line in text.lines().take(MAX_LINES * self.parts) {
             if room == 0 {
                 self.cut = true;
                 break;
@@ -91,7 +117,7 @@ impl TextViewer {
         if self.cut {
             sentence.push_str(&format!(
                 " · the first {} are shown",
-                crate::tokens::size(MAX_BYTES)
+                crate::tokens::size(MAX_BYTES * self.parts)
             ));
         } else if self.total > self.lines.len() {
             sentence.push_str(&format!(" · the first {} are shown", self.lines.len()));
@@ -121,6 +147,12 @@ impl Render for TextViewer {
         let p = palette(cx);
         let viewer = cx.entity().downgrade();
         let sentence = self.sentence();
+        let more = self.has_more().then(|| {
+            let viewer = viewer.clone();
+            Button::quiet("pasted-text-more", "Show more").on_click(move |_, _, cx| {
+                viewer.update(cx, |viewer, cx| viewer.show_more(cx)).ok();
+            })
+        });
         let modal = crate::dialogs::modal(
             "pasted-text-modal",
             SharedString::from(self.name.clone()),
@@ -156,7 +188,8 @@ impl Render for TextViewer {
                         .aria_label(line.clone())
                         .child(line.clone())
                         .test_support()
-                })),
+                }))
+                .children(more),
         )
     }
 }
@@ -213,6 +246,18 @@ mod tests {
         viewer.read("pasted-text.txt", &text);
         assert_eq!(viewer.lines.len(), 1, "the rows drawn after a cut line");
         assert!(viewer.cut);
+    }
+
+    #[test]
+    fn show_more_draws_the_rest() {
+        let mut viewer = TextViewer::new();
+        let text = "line\n".repeat(MAX_LINES + 5);
+        viewer.read("request", &text);
+        assert!(viewer.has_more());
+        viewer.parts = 2;
+        viewer.read("request", &text);
+        assert_eq!(viewer.lines.len(), MAX_LINES + 5);
+        assert!(!viewer.has_more());
     }
 
     #[test]

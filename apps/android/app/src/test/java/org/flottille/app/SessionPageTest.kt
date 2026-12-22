@@ -553,6 +553,35 @@ class SessionPageTest {
     }
 
     @Test
+    fun a_request_that_is_cut_says_so_and_show_all_gives_it_whole() {
+        val phone = phone(requests = listOf(request(4).copy(missing = "14,185 more lines")))
+        phone.whole = "Remove the workspace login\nthe last line"
+        start(phone)
+        open()
+        assertHas("request:4", "14,185 more lines, not shown here")
+
+        rule.onNodeWithTag("request-all:4").performClick()
+        rule.waitForIdle()
+
+        assertHas("request:4", "the last line")
+        rule.onNodeWithTag("request-all:4").assertDoesNotExist()
+    }
+
+    @Test
+    fun the_allow_of_a_removal_that_would_lose_something_says_and_does_it() {
+        val phone = phone(requests = listOf(request(4, tool = "workspace", kind = "action").copy(loses = true)))
+        start(phone)
+        open()
+        assertHas("request:4", "Remove and discard")
+
+        rule.onNodeWithTag("allow:4").performClick()
+        rule.waitForIdle()
+
+        assertEquals(listOf("server" to 4L), phone.discarded)
+        assertEquals(emptyList<Triple<String, Long, Boolean>>(), phone.allowed)
+    }
+
+    @Test
     fun a_request_is_allowed_and_another_denied() {
         val phone = phone(requests = listOf(request(4), request(5)))
         start(phone)

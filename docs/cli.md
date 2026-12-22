@@ -2140,11 +2140,13 @@ The end of what it wrote, masked, without the colours the program wrote (`servic
 
 Each takes `--json` and prints what the daemon answered.
 
-### `flottille approvals`
+### `flottille approvals [<number>]`
 
 The requests of your agents that wait for your answer: the call, its class, why the gate held it,
 what the Auto judge said of it when it judged it, and who forwarded it up the tree. `--json`
-prints `approval.list`. Only you answer them; the pilot door cannot.
+prints `approval.list`. A request too long for the list says how much is missing; with its number,
+it is printed whole (`approval.show`). A workspace's removal lists what it would lose. Only you answer
+them; the pilot door cannot.
 
 ```
 $ flottille approvals
@@ -2161,7 +2163,8 @@ Answer with `flottille approve <n>` or `flottille deny <n>`.
 Allows the request: its call is checked again, performed, and its result handed to the agent. It
 allows that call once; nothing is remembered for the next one, but for a request that asks an
 exception, whose rule no longer stops that session (`flottille exception list`). `--discard`, for an agent's removal
-of a workspace only, removes it even with the work its card says would be lost. `--step` (once
+of a workspace only, removes it even with the work its card says would be lost; without it such a
+removal is refused, and the request still waits. `--step` (once
 per step) and `--no-steps`, for an agent's removal of a workspace, choose the teardown steps
 that run in place of those its card checked; for an agent's creation of a workspace (`workspace`
 `create`, `agent_launch` with `new_workspace`), its setup steps.

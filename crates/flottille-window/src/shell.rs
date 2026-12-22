@@ -4675,6 +4675,7 @@ impl Shell {
         | Outcome::QuestionAnswered { session, .. }
         | Outcome::ImageRead { session, .. }
         | Outcome::Answered { session, .. }
+        | Outcome::RequestShown { session, .. }
         | Outcome::Allowing { session, .. }
         | Outcome::LineChecked { session, .. }
         | Outcome::LineStarted { session, .. }) = outcome
@@ -4682,7 +4683,10 @@ impl Shell {
             return false;
         };
         // What answers a request goes to the page that holds it, shown or not.
-        let request = matches!(outcome, Outcome::Answered { .. } | Outcome::Allowing { .. });
+        let request = matches!(
+            outcome,
+            Outcome::Answered { .. } | Outcome::Allowing { .. } | Outcome::RequestShown { .. }
+        );
         let Some(page) = self
             .session_page
             .iter()
@@ -4733,6 +4737,10 @@ impl Shell {
             } => {
                 let key = key(number);
                 page.update(cx, |page, cx| page.answered(key, decision, refused, cx));
+            }
+            Outcome::RequestShown { number, text, .. } => {
+                let key = key(number);
+                page.update(cx, |page, cx| page.request_shown(key, text, cx));
             }
             Outcome::Allowing {
                 number,
@@ -5619,6 +5627,18 @@ impl Shell {
                 {
                     let key = crate::session::RequestKey::page(number);
                     page.update(cx, |page, cx| page.answered(key, decision, refused, cx));
+                }
+            }
+            Outcome::RequestShown {
+                session,
+                number,
+                text,
+            } => {
+                if let Some(page) = self.session_page.clone()
+                    && page.read(cx).id() == session
+                {
+                    let key = crate::session::RequestKey::page(number);
+                    page.update(cx, |page, cx| page.request_shown(key, text, cx));
                 }
             }
             Outcome::Allowing {
@@ -11624,7 +11644,15 @@ impl Shell {
     }
 
     pub fn open_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Its dot says that something waits: the click brings that card in sight (#2217).
+        let waits = self
+            .bot_statuses
+            .get(id)
+            .is_some_and(|status| status.read(cx).state() == AgentState::NeedsYou);
         self.open(Selection::Bot(id.to_owned()), window, cx);
+        if waits && let Some(page) = self.session_page.clone() {
+            page.update(cx, |page, cx| page.seek_waiting(cx));
+        }
     }
 
     pub fn new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +44,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Field
@@ -56,6 +58,8 @@ import org.flottille.app.ui.Type
 import org.flottille.core.Argument
 import org.flottille.core.Ask
 import org.flottille.core.AskQuestion
+import org.flottille.core.Phone
+import org.flottille.core.PhoneException
 import org.flottille.core.Reply
 import org.flottille.core.Request
 
@@ -74,6 +78,7 @@ fun RequestCard(
     answering: Boolean,
     refusal: String?,
     onAnswer: (allow: Boolean) -> Unit,
+    whole: suspend () -> String,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalPalette.current
@@ -95,6 +100,7 @@ fun RequestCard(
         // The daemon's sentence first, then the call it is about, laid out.
         request.says.forEach { Label(it) }
         Call(request)
+        if (request.missing.isNotEmpty()) Missing(request, whole)
         // What the window says, as the core gives it: the judge, every reason and who forwarded
         // it, and who asked.
         if (request.judgement.isNotEmpty()) Label(request.judgement, style = Type.Label, color = palette.mute)
@@ -112,9 +118,62 @@ fun RequestCard(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Sm, Alignment.End)) {
                 FButton("Deny", { onAnswer(false) }, kind = ButtonKind.Secondary, enabled = !answering, modifier = Modifier.testTag("deny:${request.number}"))
                 if (!request.proposesAConnection) {
-                    FButton("Allow", { onAnswer(true) }, kind = ButtonKind.Primary, enabled = !answering, modifier = Modifier.testTag("allow:${request.number}"))
+                    // A removal that would lose something says so on its Allow, which takes it.
+                    val (word, kind) = if (request.loses) "Remove and discard" to ButtonKind.Danger else "Allow" to ButtonKind.Primary
+                    FButton(word, { onAnswer(true) }, kind = kind, enabled = !answering, modifier = Modifier.testTag("allow:${request.number}"))
                 }
             }
+        }
+    }
+}
+
+/** Allow or Deny for [request]: a removal that would lose something is allowed with it, as its card says. */
+suspend fun Phone.answerRequest(request: Request, allow: Boolean) =
+    if (allow && request.loses) allowDiscarding(request.machine, request.number) else answer(request.machine, request.number, allow)
+
+/** The characters of a request read whole that are drawn at once: Show more draws as many again. */
+private const val WHOLE_CHARS = 20_000
+
+/** What is missing from a card, said plainly, with Show all: the request whole unfolds under it. */
+@Composable
+private fun Missing(request: Request, whole: suspend () -> String) {
+    val palette = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    var text by remember(request.number) { mutableStateOf("") }
+    var shown by remember(request.number) { mutableIntStateOf(WHOLE_CHARS) }
+    var reading by remember(request.number) { mutableStateOf(false) }
+    var why by remember(request.number) { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxWidth().animateContentSize(Motion.spec(Motion.PANEL)), verticalArrangement = Arrangement.spacedBy(Space.Xs)) {
+        if (text.isEmpty()) {
+            Label("${request.missing}, not shown here", style = Type.Label, color = palette.wait, modifier = Modifier.testTag("request-cut:${request.number}"))
+        } else {
+            Label(text.take(shown), modifier = Modifier.testTag("request-whole:${request.number}"))
+        }
+        Message(why, tag = "request-cut-why:${request.number}")
+        if (text.isEmpty() || shown < text.length) {
+            FButton(
+                if (text.isEmpty()) "Show all" else "Show more",
+                {
+                    if (text.isNotEmpty()) {
+                        shown += WHOLE_CHARS
+                    } else {
+                        reading = true
+                        scope.launch {
+                            try {
+                                why = null
+                                text = whole()
+                            } catch (refused: PhoneException) {
+                                why = "It could not be read whole: ${refused.why}"
+                            } finally {
+                                reading = false
+                            }
+                        }
+                    }
+                },
+                kind = ButtonKind.Ghost,
+                enabled = !reading,
+                modifier = Modifier.testTag("request-all:${request.number}"),
+            )
         }
     }
 }

@@ -380,10 +380,18 @@ impl Waiting {
         cx.notify();
     }
 
+    /// The request could not be read whole: its card says why.
+    pub fn unshown(&mut self, key: RequestKey, why: String, cx: &mut Context<Self>) {
+        self.errors
+            .insert(key, format!("It could not be read whole: {why}").into());
+        cx.notify();
+    }
+
     /// Lights a card for a moment, scrolled into sight: the user was sent to it from the
     /// conversation.
     pub fn point_at(&mut self, key: RequestKey, cx: &mut Context<Self>) {
         self.pointed = Some(key.clone());
+        self.section_open = true;
         // The card is drawn already: the section measures it on the next frame and slides to it.
         self.reveal = Some((key.clone(), Reveal::Card, cx.background_executor().now()));
         self._lit = Some(cx.spawn(async move |this, cx| {
@@ -512,7 +520,7 @@ impl Waiting {
             return;
         }
         let steps = match answer {
-            Answer::Once => self.chosen_steps(&key),
+            Answer::Once | Answer::Discard => self.chosen_steps(&key),
             Answer::Deny => None,
         };
         self.errors.remove(&key);
@@ -661,6 +669,12 @@ impl Waiting {
                     // A step of the teardown or the setup is a box of the card, not a line of its
                     // details.
                     .filter(|(_, said)| crate::teardown::TeardownBox::of_card(said).is_none())
+                    // Nor are the losses, which the card says.
+                    .filter(|(_, said)| {
+                        said.as_str() != flottille_protocol::words::LOSES
+                            || card.losses().is_empty()
+                    })
+                    .filter(|(_, said)| !card.losses().contains(said))
                     .map(|(i, said)| {
                         div()
                             .id(ElementId::Name(format!("approval-says-{key}-{i}").into()))
@@ -767,6 +781,49 @@ impl Waiting {
                             .aria_label(SharedString::from(line.clone()))
                             .child(SharedString::from(line))
                             .test_support()
+                    }))
+                    // What a removal would lose is read before it is allowed, never in the details.
+                    .children((!card.losses().is_empty()).then(|| {
+                        let lost = card.losses().join("\n");
+                        let lines = card.losses().to_vec();
+                        div()
+                            .id(id("approval-losses"))
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .text_size(px(12.))
+                            .text_color(p.fail)
+                            .aria_label(SharedString::from(format!("Lost: {lost}")))
+                            .child("Lost for good:")
+                            .children(lines.into_iter().map(SharedString::from))
+                            .test_support()
+                    }))
+                    .children(card.missing.clone().map(|missing| {
+                        let said = SharedString::from(format!("{missing}, not shown here"));
+                        let key = key.clone();
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(
+                                div()
+                                    .id(id("approval-cut"))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(p.fail)
+                                    .aria_label(said.clone())
+                                    .child(said)
+                                    .test_support(),
+                            )
+                            .child(
+                                Button::quiet(id("show-all"), "Show all").on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        let key = key.clone();
+                                        this.page.update(cx, |page, _| page.show_request(key)).ok();
+                                    },
+                                )),
+                            )
                     }))
                     .child(
                         div()
@@ -880,6 +937,16 @@ impl Waiting {
                             .into_any_element(),
                         false => match card.needs.clone() {
                             Some(needs) => self.allow_button(&key, needs, busy, window, cx),
+                            // A removal that loses something says so on its Allow, which takes it.
+                            None if !card.losses().is_empty() => {
+                                let key = key.clone();
+                                Button::danger(id("allow"), flottille_protocol::words::DISCARD)
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.answer(key.clone(), Answer::Discard, cx)
+                                    }))
+                                    .into_any_element()
+                            }
                             None => button("allow", "Allow", Answer::Once, true).into_any_element(),
                         },
                     }),
