@@ -116,7 +116,10 @@ fn losses_text(losses: &[String]) -> String {
         .iter()
         .partition(|line| flottille_protocol::words::is_kept(line));
     let mut text = String::new();
-    for (heading, lines) in [("Lost for good", lost), ("Saved here alone", kept)] {
+    for (heading, lines) in [
+        ("Lost for good", lost),
+        ("Kept on this machine alone", kept),
+    ] {
         if !lines.is_empty() {
             text.push_str(&format!("    {heading}:\n"));
         }

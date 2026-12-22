@@ -249,7 +249,7 @@ pub(crate) fn losses_block(id: ElementId, lines: &[String], p: Palette) -> AnyEl
         .partition(|line| flottille_protocol::words::is_kept(line));
     let groups: Vec<(&str, gpui_kit::Hsla, Vec<&String>)> = [
         ("Lost for good:", p.fail, lost),
-        ("Saved here alone:", p.mute, kept),
+        ("Kept on this machine alone:", p.mute, kept),
     ]
     .into_iter()
     .filter(|(_, _, lines)| !lines.is_empty())

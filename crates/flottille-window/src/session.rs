@@ -3840,7 +3840,7 @@ impl SessionPage {
             crate::dialogs::confirm("request-removal", format!("{named}?"), removal.open, cx)
                 .sentence(match lost {
                     true => "What is listed as lost goes with its folder, for good.",
-                    false => "Its folder goes; its commits stay on their branch, saved here alone.",
+                    false => "Its folder goes; its commits stay on their branch, kept on this machine alone.",
                 })
                 .action(flottille_protocol::words::DISCARD)
                 .refused(held.map(SharedString::from))

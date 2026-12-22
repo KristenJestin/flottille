@@ -877,11 +877,16 @@ fn show_all_gives_a_request_whole_and_the_allow_of_a_removal_says_what_it_does(
     assert!(present(cx, "allow-1") && !present(cx, "allow-2"));
 
     // Its confirmation says them all, the commits kept apart from what is lost.
-    click(&shell, cx, "remove-2");
+    // Its button is below the part of the section in sight: pressed as the card's own.
+    assert_eq!(page_label(cx, "remove-2").as_deref(), Some("Remove…"));
+    page.update(cx, |page, cx| {
+        page.ask_removal(flottille_window::session::RequestKey::page(2), cx)
+    });
+    settle(&shell, cx);
     let lines = page_label(cx, "request-removal-lines").unwrap();
     assert!(
         lines.contains("folder-11/: 2 files")
-            && lines.contains("Saved here alone:\n. has commits on no remote"),
+            && lines.contains("Kept on this machine alone:\n. has commits on no remote"),
         "{lines}"
     );
 

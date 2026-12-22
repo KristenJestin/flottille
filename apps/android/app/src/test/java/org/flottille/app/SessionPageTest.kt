@@ -586,7 +586,7 @@ class SessionPageTest {
         rule.waitForIdle()
         rule.onNodeWithText("Remove the workspace login?").assertIsDisplayed()
         assertHas("removal-losses", "folder-10/")
-        assertHas("removal-losses", "Saved here alone:")
+        assertHas("removal-losses", "Kept on this machine alone:")
 
         // Reworded while it is open: it answers nothing until the new words are shown.
         phone.state.value = phone.state.value.copy(requests = listOf(card.copy(losses = listOf("late.txt holds work"), words = "4e44")))

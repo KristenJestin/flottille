@@ -147,7 +147,7 @@ private fun Losses(request: Request, most: Int, modifier: Modifier = Modifier) {
     val kept = request.kept.take(most - lost.size)
     Column(modifier.fillMaxWidth().testTag("request-losses:${request.number}")) {
         if (lost.isNotEmpty()) Label("Lost for good:\n" + lost.joinToString("\n"), style = Type.Label, color = palette.fail)
-        if (kept.isNotEmpty()) Label("Saved here alone:\n" + kept.joinToString("\n"), style = Type.Label, color = palette.mute)
+        if (kept.isNotEmpty()) Label("Kept on this machine alone:\n" + kept.joinToString("\n"), style = Type.Label, color = palette.mute)
     }
 }
 
