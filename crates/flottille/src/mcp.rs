@@ -192,7 +192,7 @@ const SERVED: [Definition; 42] = [
             json!({"type": "object", "properties": {
                 "path": {"type": "string"},
                 "repository": {"type": "string", "description": "As fs_read's."},
-                "content": {"type": "string"},
+                "content": {"type": "string", "description": "The whole new content."},
                 "why": {"type": "string", "description": "One sentence."}
             }, "required": ["path", "content"], "additionalProperties": false})
         },
@@ -202,7 +202,8 @@ const SERVED: [Definition; 42] = [
         title: "Edit a file",
         description: "Replaces texts in a file of the place read with fs_read: each old text must \
             appear exactly once (overlaps counted) when its turn comes; edits apply in order, all \
-            or none. Refused when the file changed since it was read, with what changed.",
+            or none. Refused when the file changed since it was read, with what changed. 1 to 50 \
+            edits.",
         read_only: false,
         idempotent: false,
         destructive: true,
@@ -273,9 +274,9 @@ const SERVED: [Definition; 42] = [
             timeout seconds (30 by default, 600 at most) and answers with the end of the output; a \
             longer run keeps going under its run id, and you are told when it ends. A server task \
             (serve) answers at once with its state and address; notify \"ready\" has you told when \
-            a task that says so is ready: never poll run_status. {\"task\": \"test\"}, {\"task\": \
-            \"dev\", \"notify\": \"ready\"}, {\"line\": \"cargo test -p core\", \"repository\": \
-            \"api\", \"timeout\": 120}.",
+            a task that says when it is ready is: never poll run_status. {\"task\": \"test\"}, \
+            {\"task\": \"dev\", \"notify\": \"ready\"}, {\"line\": \"cargo test -p core\", \
+            \"repository\": \"api\", \"timeout\": 120}.",
         read_only: false,
         idempotent: false,
         destructive: true,
@@ -297,12 +298,13 @@ const SERVED: [Definition; 42] = [
         title: "Follow or stop a run",
         description: "Without run, lists your commands (a root's tree's too) with their id, line, \
             state and last line. With run, the id run gave or that of a cut result (res_...), \
-            output (the default) gives its state and its last tail lines (40 by default) or those \
-            from start; the answer says how to read the lines before or after; only the last 64 \
-            KiB are kept. Noise is filtered out and counted: raw true reads it as written. stop \
-            ends it with everything it started, killed after 5 seconds, and answers once it ended; \
-            a run that already ended is left as it is. notify with when ready: you are told when a \
-            task that says so is ready. {\"run\": \"a1b2c3\", \"action\": \"stop\"}, {\"run\": \
+            output (the default) gives its state and its last tail lines (40 by default, 1000 at \
+            most) or those from start, as a cut result is read; the answer says how to read the \
+            lines before or after; only the last 64 KiB are kept. Noise is filtered out and \
+            counted: raw true reads it as written. stop (not of a cut result) ends it with \
+            everything it started, killed after 5 seconds, and answers once it ended; a run that \
+            already ended is left as it is. notify with when ready: you are told when a task that \
+            says when it is ready is. {\"run\": \"a1b2c3\", \"action\": \"stop\"}, {\"run\": \
             \"a1b2c3\", \"action\": \"notify\", \"when\": \"ready\"}.",
         read_only: false,
         idempotent: true,
@@ -349,9 +351,9 @@ const SERVED: [Definition; 42] = [
             pull request template in body), edit (body replaces the description), merge (squash by \
             default; refused with no check, while checks fail or a review asks for changes unless \
             waive gives the user's words), review (approve, request_changes wait for the user in \
-            every mode), close (comment first)… subscribe: events wake you till merge/close. \
-            {\"action\": \"create\", \"repository\": \"api\", \"title\": \"fix\", \"body\": \
-            \"...\"}",
+            every mode), close (comment first)… subscribe, unsubscribe and follow_run pass. \
+            Subscribed, events wake you till merge/close. {\"action\": \"create\", \"repository\": \
+            \"api\", \"title\": \"fix\", \"body\": \"...\"}",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -419,8 +421,9 @@ const SERVED: [Definition; 42] = [
             sprint, fields), edit (body replaces the description; append, replace and section \
             change a part; on Jira, milestone replaces every fix version), comment_edit, \
             comment_delete (an agent's comments only)… Assign only if asked. A Jira mention: \
-            [@Display Name](mention:<accountId>), the id from people. subscribe: a ticket's events \
-            wake you until it closes. {\"action\": \"show\", \"ticket\": \"ABC-123\"}",
+            [@Display Name](mention:<accountId>), the id from people. subscribe and unsubscribe \
+            pass. Subscribed, a ticket's events wake you until it closes. {\"action\": \"show\", \
+            \"ticket\": \"ABC-123\"}",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -873,9 +876,9 @@ const SERVED: [Definition; 42] = [
         title: "Stop a child or end a session",
         description: "Stops one of your children with its own children; what was queued for them \
             is dropped. Use it once its report is acted on, or to end a child going in circles. A \
-            session you lead is yours to end too, once its work is integrated. For any other \
-            session of your project, the user decides every time, and the result comes later. \
-            Workspaces stay.",
+            session you lead is yours to end too, once its report is acted on and its work \
+            integrated. For any other session of your project, the user decides every time (a \
+            bot's scope is its leave), and the result comes later. Workspaces stay.",
         read_only: false,
         idempotent: true,
         destructive: true,
@@ -1153,8 +1156,8 @@ const SERVED: [Definition; 42] = [
         title: "The sessions of your scope",
         description: "The open root sessions of the projects of your scope, whoever opened them, a \
             line each: title, id, project, place, state, ticket and pull request. session_read, \
-            session_send and agent_stop reach any of them by its id, with no leave of the user's \
-            to ask. {\"project\": \"site\"} lists one project's.",
+            session_send and agent_stop reach any of them by its id, judged in your mode, with no \
+            leave of the user's to ask. {\"project\": \"site\"} lists one project's.",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -1323,7 +1326,7 @@ pub const BOT_LAUNCH: Definition = Definition {
         questions and wakes you when it reports, asks, ends or fails, or goes idle without \
         reporting, never at each end of its turns; child, an agent of yours for a short read, \
         which reads only and whose report comes to you as a message. task (required for led): the \
-        id of the task it serves. title: one line. Answered at once; never poll. The brief is all \
+        id of the task it serves. title: its short name, one line. Answered at once; never poll. The brief is all \
         it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
         \"workspace\": \"login\"} machine: one of project machines. project: a project of your \
         scope.",
@@ -1617,19 +1620,31 @@ fn bot_definition(name: &str) -> Option<&'static Definition> {
 
 /// The guide of a family read on demand as `agent` is given it.
 fn guide_for(daemon: &Daemon, agent: &str, definition: &Definition) -> Option<String> {
-    let bot = || crate::bots::is_bot(daemon, agent);
-    if definition.name == BOT_LAUNCH.name && bot() {
-        return Some(guide_with(&BOT_LAUNCH, BOT_LAUNCH_WHOLE));
+    match crate::bots::is_bot(daemon, agent) {
+        true => bot_guide(definition),
+        false => guide_of(definition),
     }
-    guide_of(definition).or_else(|| {
-        (bot_on_demand(definition.name).is_some() && bot()).then(|| {
-            let guide = guide_with(definition, definition.description);
-            match ["run", "fs_write", "fs_edit"].contains(&definition.name) {
-                true => format!("{guide}\n\n{}", crate::roles::gate_detail()),
-                false => guide,
-            }
-        })
-    })
+}
+
+/// What the guide of a tool that names `tasks` or `setup` ends with for a bot, which has neither.
+const BOT_HAS_NEITHER: &str = "`tasks` and `setup` are a session's: you have neither.";
+
+/// The guide of a family a bot reads on demand: its own `agent_launch`'s, every agent's, or the
+/// whole text of a tool it is listed short.
+fn bot_guide(definition: &Definition) -> Option<String> {
+    let mut guide = match definition.name == BOT_LAUNCH.name {
+        true => guide_with(&BOT_LAUNCH, BOT_LAUNCH_WHOLE),
+        false => guide_of(definition).or_else(|| {
+            bot_on_demand(definition.name).map(|_| guide_with(definition, definition.description))
+        })?,
+    };
+    if ["run", "workspace", "agent_launch"].contains(&definition.name) {
+        guide.push_str(&format!("\n\n{BOT_HAS_NEITHER}"));
+    }
+    if ["run", "fs_write", "fs_edit"].contains(&definition.name) {
+        guide.push_str(&format!("\n\n{}", crate::roles::gate_detail()));
+    }
+    Some(guide)
 }
 
 /// The family `name` that `agent` reads on demand, when it is one: every agent's, but `project`,
@@ -1672,9 +1687,12 @@ fn guide_with(definition: &Definition, whole: &str) -> String {
             lines(&property["items"], &path, text);
         }
     }
-    let mut text = format!("{whole}\n\nArguments:");
-    lines(&(definition.schema)(), "", &mut text);
-    text
+    let mut said = String::new();
+    lines(&(definition.schema)(), "", &mut said);
+    match said.is_empty() {
+        true => whole.to_owned(),
+        false => format!("{whole}\n\nArguments:{said}"),
+    }
 }
 
 /// `agent_launch`'s guide with the user's title rule in force for the agent's project, which the
@@ -5843,6 +5861,62 @@ mod tests {
         // A family every agent reads on demand stays as it is.
         let tasks = definition("tasks").unwrap();
         assert_eq!(bot_tool(tasks), tool_of(tasks, true));
+    }
+
+    #[test]
+    fn a_bots_guides_of_run_and_the_file_writes_are_whole() {
+        for name in ["run", "run_status", "fs_write", "fs_edit"] {
+            let definition = definition(name).unwrap();
+            let guide = bot_guide(definition).unwrap();
+            assert!(guide.starts_with(definition.description), "{name}: {guide}");
+            // Each argument is said, by the text or by its own sentence.
+            let schema = (definition.schema)();
+            for argument in schema["properties"].as_object().unwrap().keys() {
+                assert!(
+                    argument == "path" || guide.contains(argument.as_str()),
+                    "{name} never says {argument}: {guide}"
+                );
+            }
+        }
+        for name in ["run", "fs_write", "fs_edit"] {
+            let guide = bot_guide(definition(name).unwrap()).unwrap();
+            assert!(guide.ends_with(&crate::roles::gate_detail()), "{name}");
+        }
+        for name in ["run", "workspace", "agent_launch"] {
+            let guide = bot_guide(definition(name).unwrap()).unwrap();
+            assert!(guide.contains(BOT_HAS_NEITHER), "{name}: {guide}");
+        }
+    }
+
+    #[test]
+    fn forge_and_tickets_say_which_of_their_actions_pass() {
+        for (name, said) in [
+            ("forge", "subscribe, unsubscribe and follow_run pass."),
+            ("tickets", "subscribe and unsubscribe pass."),
+        ] {
+            let description = definition(name).unwrap().description;
+            assert!(description.contains(said), "{name}: {description}");
+        }
+    }
+
+    #[test]
+    fn a_bots_agent_launch_says_what_its_title_is() {
+        assert!(
+            BOT_LAUNCH
+                .description
+                .contains("title: its short name, one line.")
+        );
+    }
+
+    #[test]
+    fn a_bot_is_told_it_asks_no_leave_to_stop_a_session_of_its_scope() {
+        let stop = definition("agent_stop").unwrap().description;
+        assert!(stop.contains("(a bot's scope is its leave)"), "{stop}");
+        let sessions = definition("sessions").unwrap().description;
+        assert!(
+            sessions.contains("with no leave of the user's to ask"),
+            "{sessions}"
+        );
     }
 
     #[test]

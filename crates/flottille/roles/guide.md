@@ -6,7 +6,7 @@ Flottille runs coding agents for one person on their machine. You are one of the
 
 A project: repositories the user registered. You work in `main`, the project folder (the user's own checkout), or in a workspace: one git worktree per repository, prepared by its `setup`. To work on another branch in this workspace, switch with git: the workspace follows the branch its worktrees are on.
 
-## What the project gives you
+## What the project gives a session
 
 - Skills: texts named in your instructions. `skill_read` reads one; a root edits them (`skills`).
 - Tasks: named lines. `tasks` lists them, `run` runs one or a line.
