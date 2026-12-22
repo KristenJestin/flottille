@@ -2065,7 +2065,7 @@ fn a_page_of_another_machine_hears_what_its_bell_hears_there(cx: &mut TestAppCon
             return true;
         }
         let n = turn.replace(turn.get() + 1);
-        if n % 20 == 0 {
+        if n.is_multiple_of(20) {
             let mode = ["ask", "full"][(n / 20) % 2];
             pc.user
                 .call("agent.mode", json!({"agent": pilot, "mode": mode}))
