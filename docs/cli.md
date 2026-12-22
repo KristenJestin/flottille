@@ -182,12 +182,14 @@ The window's **Settings › General › Check Flottille** shows the same checks 
 
 Each provider, whether its agents can run, the Auto judge (`docs/design.md` §7.1), said
 picked by Flottille until you saw its notice in the window, and what a new session starts on. `--json` prints `provider.list`'s
-answer, the judge's `"picked": true` while it is so.
+answer, the judge's `"picked": true` while it is so. Under a provider whose account has usage limits
+and says them (Codex), what is used of each and when it resets, once a session said them.
 
 ```
 $ flottille provider list
 claude: enabled, its agents can run
-codex: enabled, its agents cannot run: codex is not on PATH
+codex: enabled, its agents can run
+  5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on 28 Dec 2026, 09:00
 opencode: disabled
 Auto judge: claude (haiku), picked by Flottille: change it in Settings, or choose no judge there.
 New session mode: Auto.

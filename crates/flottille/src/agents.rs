@@ -2965,6 +2965,11 @@ impl acp::Events for Recorder {
         if data["replay"] == true {
             return;
         }
+        // Of the provider's account, not of the conversation.
+        if name == acp::PROVIDER_LIMITS {
+            providers::limited(&self.daemon, self.provider, &data["limits"]);
+            return;
+        }
         {
             let mut waiting = self.daemon.waiting_provider.lock().unwrap();
             if name == "agent.provider_wait" {

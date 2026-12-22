@@ -30,7 +30,8 @@
 //! first three by name.
 //!
 //! `account`, when given, replaces the account `account/read` answers (`null`: not signed in);
-//! `models` the models `model/list` answers (`MODELS`). A prompt plays the first turn whose
+//! `models` the models `model/list` answers (`MODELS`); `limits`, when given, is the `rateLimits`
+//! `account/rateLimits/read` answers (without it, the request is refused). A prompt plays the first turn whose
 //! `when` is in its text; a prompt matching none is answered `ok`. A turn whose `error` is given
 //! (`{"message", "codexErrorInfo"}`) ends `failed` with it. A turn's `then` is the steps of a
 //! turn Codex starts on its own once that one completed (its id `own-<n>`). With `answer_late`,
@@ -49,6 +50,7 @@
 //! | `{"retry": "text"}` | an `error` notification that Codex retries |
 //! | `{"request": "method"}` | a request of Codex's own to the client, its answer recorded |
 //! | `{"context": 45000}` | a `thread/tokenUsage/updated` mid-turn: that many tokens in the last request, the window 272000 |
+//! | `{"limits": {…}}` | an `account/rateLimits/updated` with these `rateLimits` |
 //! | `{"wait": 500}` | waits that many milliseconds; an interrupt ends the turn |
 //! | `{"hang": true}` | goes silent until an interrupt |
 //! | `{"die": 3}` | exits at once with that code |
@@ -397,6 +399,9 @@ impl Reader {
                     "requiresOpenaiAuth": true})),
                 "model/list" => Ok(json!({"data": self.script.get("models").cloned()
                     .unwrap_or_else(models), "nextCursor": null})),
+                "account/rateLimits/read" if self.script["limits"].is_object() => {
+                    Ok(json!({"rateLimits": self.script["limits"]}))
+                }
                 "thread/start" => {
                     let thread = format!("thread-{}", std::process::id());
                     std::fs::write(self.threads.join(&thread), "").unwrap();
@@ -661,6 +666,11 @@ impl Fake {
                 "thread/tokenUsage/updated",
                 json!({"threadId": thread, "turnId": turn, "tokenUsage": {"total": usage,
                     "last": usage, "modelContextWindow": 272000}}),
+            );
+        } else if step["limits"].is_object() {
+            self.notify(
+                "account/rateLimits/updated",
+                json!({"rateLimits": step["limits"]}),
             );
         } else if let Some(ms) = step["wait"].as_u64() {
             let deadline = Instant::now() + Duration::from_millis(ms);

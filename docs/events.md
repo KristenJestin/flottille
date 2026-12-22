@@ -113,6 +113,15 @@ model whose efforts are not known while it lists, and reads the providers again.
 | `name` | The provider's name. |
 | `learning` | Whether the listing runs. |
 
+### `provider.limits_read`
+
+A session's agent said the usage limits of its provider's account, and they are not those said
+before (`limits` of `provider.list`, `docs/protocol.md`). The window reads the providers again.
+
+| Field | |
+|---|---|
+| `name` | The provider's name. |
+
 ### `provider.accounts_changed`
 
 The user added or removed an account of a provider's program, or chose the active one, through

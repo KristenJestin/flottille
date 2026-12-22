@@ -1783,7 +1783,8 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   as the window's `Pick::kept` keeps them: a model the list dropped is the newest of its family,
   one of no family offered goes with its effort, an effort the model does not offer goes; the
   naming of models is `flottille_protocol::models`, shared with the daemon and the window), its
-  sign-in warnings as the window says them under its pickers, the mode (the machine's default for
+  sign-in warnings as the window says them under its pickers, the usage limits of its account on that
+  machine (`limits` of `provider.list`) in the words of the window's Settings, the mode (the machine's default for
   new sessions; Full confirmed first), where (`main`, the project's folder, or a workspace, one
   still prepared not chosen) and the first message. **New workspace…**, beside the places as in
   the window's place menu, unfolds the window's New workspace form: its name, each repository's

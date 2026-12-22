@@ -27,6 +27,7 @@ import org.flottille.core.NewSession
 import org.flottille.core.PhoneView
 import org.flottille.core.StartAgent
 import org.flottille.core.StartChoices
+import org.flottille.core.StartLimit
 import org.flottille.core.StartPlace
 import org.flottille.core.StartRepository
 import org.junit.Assert.assertEquals
@@ -274,6 +275,48 @@ class NewSessionTest {
         rule.onNodeWithTag("new-session-sheet").assertIsDisplayed()
         rule.onNodeWithTag("new-session-message").assertTextContains("Fix the login")
         assertTrue(!exists("page"))
+    }
+
+    @Test
+    fun codexs_usage_windows_are_said_in_the_sheet_and_an_agent_that_gives_none_says_none() {
+        val phone = FakePhone(joined())
+        // Far ahead, so that its day is said whatever the day of the test.
+        val reset = 4_102_491_600_000
+        phone.choices["server:atlas"] = StartChoices(
+            agents = listOf(
+                StartAgent("codex", "Codex", limits = listOf(StartLimit("5-hour limit: 67% used"), StartLimit("Weekly limit: 11% used", reset))),
+                StartAgent("claude", "Claude"),
+            ),
+            agent = "codex",
+            mode = "auto",
+        )
+        start(phone)
+        pick("server", "atlas")
+        rule.onNodeWithTag("new-session-limits")
+            .assertTextContains("5-hour limit: 67% used · Weekly limit: 11% used, resets on ", substring = true)
+
+        rule.onNodeWithTag("agent:claude").performClick()
+        rule.waitForIdle()
+        assertTrue(!exists("new-session-limits"))
+    }
+
+    @Test
+    fun an_account_s_limits_are_said_in_the_user_s_time_the_day_too_when_it_is_not_today() {
+        val zone = java.time.ZoneId.of("Europe/Paris")
+        // 22 December 2026, 10:00 in Paris.
+        val now = 1_797_930_000_000
+        assertEquals(
+            "5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on 28 Dec 2026, 09:00",
+            limitsLine(
+                listOf(
+                    StartLimit("5-hour limit: 67% used", now + 3 * 3_600_000),
+                    StartLimit("Weekly limit: 11% used", now + 143 * 3_600_000),
+                ),
+                now,
+                zone,
+            ),
+        )
+        assertEquals(null, limitsLine(emptyList(), now, zone))
     }
 
     @Test

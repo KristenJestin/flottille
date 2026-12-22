@@ -454,9 +454,73 @@ pub fn known(name: &str) -> bool {
     NAMES.contains(&name)
 }
 
+/// The usage limits of a provider's account on one line, as every client says them (`limits` of
+/// `provider.list`): `5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on
+/// 28 Dec 2026, 09:00`, in the machine's local time, the day said when it is not today's. `None`
+/// for a provider that gives none.
+pub fn limits_said(limits: &serde_json::Value, now: u64) -> Option<String> {
+    limits_said_in(limits, now, &jiff::tz::TimeZone::system())
+}
+
+fn limits_said_in(
+    limits: &serde_json::Value,
+    now: u64,
+    zone: &jiff::tz::TimeZone,
+) -> Option<String> {
+    let local = |ms: u64| {
+        let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
+        Some(at.to_zoned(zone.clone()))
+    };
+    let said: Vec<String> = limits
+        .as_array()?
+        .iter()
+        .filter_map(|window| {
+            let used = flottille_protocol::words::limit_said(window)?;
+            let resets = window["resets_at"].as_u64().and_then(local).map(|at| {
+                let today = local(now).is_some_and(|now| now.date() == at.date());
+                let when = if today {
+                    "at %H:%M"
+                } else {
+                    "on %-d %b %Y, %H:%M"
+                };
+                format!(", resets {}", at.strftime(when))
+            });
+            Some(used + &resets.unwrap_or_default())
+        })
+        .collect();
+    (!said.is_empty()).then(|| said.join(" · "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limits_of_an_account_are_said_on_one_line_in_the_users_time() {
+        // 22 December 2026, 10:00 in Paris (09:00 UTC).
+        const NOW: u64 = 1_797_930_000_000;
+        const HOUR: u64 = 3_600_000;
+        let zone = jiff::tz::TimeZone::get("Europe/Paris").unwrap();
+        let said = |limits: serde_json::Value| limits_said_in(&limits, NOW, &zone);
+        assert_eq!(
+            said(serde_json::json!([
+                {"minutes": 300, "used_percent": 67, "resets_at": NOW + 3 * HOUR},
+                {"minutes": 10_080, "used_percent": 11, "resets_at": NOW + 143 * HOUR}
+            ]))
+            .as_deref(),
+            Some(
+                "5-hour limit: 67% used, resets at 13:00 · \
+                 Weekly limit: 11% used, resets on 28 Dec 2026, 09:00"
+            )
+        );
+        assert_eq!(
+            said(serde_json::json!([{"minutes": 300, "used_percent": 2, "resets_at": null}]))
+                .as_deref(),
+            Some("5-hour limit: 2% used")
+        );
+        assert_eq!(said(serde_json::json!([])), None);
+        assert_eq!(said(serde_json::Value::Null), None);
+    }
 
     #[test]
     fn a_model_id_without_its_date_suffix_is_the_listed_model() {

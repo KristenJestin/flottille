@@ -1880,7 +1880,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   name (`Claude`), its version as a tag (the path of its program in the version's tooltip), and
   one line saying its state once: `Ready · signed in` (or `signed in with an API key`), `Not
   signed in: run claude login` (the command in a block to copy), `Not found on this machine` with
-  a link to how to install it, `Off: sessions that run keep running`; a warning is one faint line
+  a link to how to install it, `Off: sessions that run keep running`; under it, for a provider whose
+  account gives its usage limits (Codex), one line: `5-hour limit: 67% used, resets at 13:00 ·
+  Weekly limit: 11% used, resets on 28 Dec 2026, 09:00`; a warning is one faint line
   with its icon; Check again, secondary, in the section's header. It names no file of the
   configuration, no path of a login file, no environment variable. **Claude accounts** (a count;
   "Each account is a folder where Claude Code keeps its sign-in. New sessions start on the one you

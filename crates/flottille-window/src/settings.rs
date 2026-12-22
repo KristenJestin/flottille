@@ -3269,6 +3269,26 @@ impl SettingsPage {
             },
         )
         .space(space::SM);
+        // What its account used of its limits, and when they reset, for a provider that says so.
+        let limits = presence_of(
+            format!("provider-limits-{}-block", provider.name),
+            flottille_core::provider::limits_said(&provider.limits, crate::shell::now_ms())
+                .map(SharedString::from),
+            {
+                let id = format!("provider-limits-{}", provider.name);
+                move |limits| {
+                    div()
+                        .id(ElementId::Name(id.clone().into()))
+                        .aria_label(limits.clone())
+                        .text_size(px(12.5))
+                        .text_color(p.mute)
+                        .child(limits)
+                        .test_support()
+                        .into_any_element()
+                }
+            },
+        )
+        .space(space::SM);
         // What may stop its agents that the daemon cannot tell for sure, once, under its line:
         // not where the sign-in command is already said.
         let warning = presence_of(
@@ -3338,6 +3358,7 @@ impl SettingsPage {
                     .children(version),
             )
             .child(state.mt(space::SM))
+            .child(limits)
             .child(sign_in)
             .child(warning)
             .child(install)

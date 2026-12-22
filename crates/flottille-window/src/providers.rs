@@ -80,6 +80,9 @@ pub struct Provider {
     /// Its program's accounts (Claude's), the first one first; `None` for a provider without
     /// accounts, or a daemon of before.
     pub accounts: Option<Vec<crate::accounts::Account>>,
+    /// The windows of its account's usage limits; null for a provider that gives none, or a
+    /// daemon of before.
+    pub limits: Value,
 }
 
 /// Every provider, in order, or why the daemon could not list them.
@@ -202,6 +205,7 @@ impl Provider {
             accounts: entry["accounts"]
                 .as_array()
                 .map(|accounts| accounts.iter().map(crate::accounts::Account::of).collect()),
+            limits: entry["limits"].clone(),
         }
     }
 

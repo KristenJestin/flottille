@@ -420,6 +420,9 @@ pub struct Daemon {
     /// store's `provider_models`, read once at the start and kept with each list written since
     /// (`providers::learn`), so that naming a model never waits for the store.
     pub provider_models: Lock<HashMap<String, (Option<String>, Value)>>,
+    /// The windows of the usage limits of each provider's account, as its last session said them
+    /// (`providers::limited`): gone with the daemon, the next session says them again.
+    pub provider_limits: Lock<HashMap<&'static str, Value>>,
     /// The connections of all machines as last given to agents
     /// (`extensions::shared_connections_changed`).
     pub shared_connections: std::sync::Mutex<std::collections::BTreeSet<String>>,
@@ -627,6 +630,7 @@ impl Daemon {
             compactions: crate::compaction::Live::default(),
             filled: crate::filled::Live::default(),
             provider_models: Lock::named("provider_models", provider_models),
+            provider_limits: Lock::named("provider_limits", HashMap::new()),
             shared_connections: std::sync::Mutex::new(extensions::shared_connection_names(paths)),
             launching: Lock::named("launching", HashMap::new()),
             opening: Lock::named("opening", HashSet::new()),

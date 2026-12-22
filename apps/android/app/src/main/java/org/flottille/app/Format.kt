@@ -9,6 +9,7 @@ import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
 import org.flottille.core.SessionRow
+import org.flottille.core.StartLimit
 import org.flottille.core.Subject
 
 private val clock = DateTimeFormatter.ofPattern("HH:mm")
@@ -57,6 +58,18 @@ fun Blocked.waitLine(now: Long, zone: ZoneId): String {
     val when_ = if (at.toLocalDate() == Instant.ofEpochMilli(now).atZone(zone).toLocalDate()) timeOfDay(since, zone) else day.format(at)
     return "Waits for ${who()}: $why · since $when_"
 }
+
+/**
+ * An account's usage limits on one line, as the window says them: `5-hour limit: 67% used, resets
+ * at 13:00 · Weekly limit: 11% used, resets on 28 Dec 2026, 09:00`; `null` when there is none.
+ */
+fun limitsLine(limits: List<StartLimit>, now: Long, zone: ZoneId): String? =
+    limits.joinToString(" · ") { limit ->
+        val at = limit.resetsAt ?: return@joinToString limit.said
+        val local = Instant.ofEpochMilli(at).atZone(zone)
+        val today = local.toLocalDate() == Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        "${limit.said}, resets ${if (today) "at ${timeOfDay(at, zone)}" else "on ${day.format(local)}"}"
+    }.ifEmpty { null }
 
 /** That a wait needs nothing of the user: `It comes back by itself when Maya answers.` */
 fun Blocked.comesBack(): String = "It comes back by itself when ${if (by.size == 1) "${who()} answers" else "they answer"}."

@@ -155,10 +155,13 @@ fn new_session(user: &User, tools: &[&str]) -> Value {
     json!({"cwd": user.path("work"), "mcpServers": [server()], "_meta": meta(tools)})
 }
 
+/// The updates of the conversation: the account's limits, which come when Codex answers them, are
+/// none of it.
 fn updates(seen: &[Value]) -> Vec<Value> {
     seen.iter()
         .filter(|m| m["method"] == "session/update")
         .map(|m| m["params"]["update"].clone())
+        .filter(|update| update["_meta"]["flottille"]["limits"].is_null())
         .collect()
 }
 

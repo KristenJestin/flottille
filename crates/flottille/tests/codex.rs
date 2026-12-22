@@ -256,3 +256,91 @@ fn the_switches_codex_ignores_are_a_warning_of_their_own_kind() {
     assert!(warning.ends_with(": features.goals"), "{warning}");
     assert_eq!(codex["ready"], true);
 }
+
+/// Seconds since the epoch, `ahead` from now, as Codex says a reset.
+fn seconds_ahead(ahead: u64) -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + ahead
+}
+
+/// The limits of a provider's account, as `provider.list` gives them.
+fn limits(user: &User, provider: &str) -> Value {
+    let listed = user.call("provider.list", json!({})).unwrap();
+    listed["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == provider)
+        .unwrap()["limits"]
+        .clone()
+}
+
+/// What `flottille provider list` prints.
+fn listed_text(user: &User) -> String {
+    let output = user.run(&["provider", "list"]);
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn window(used: u64, minutes: u64, resets: u64) -> Value {
+    json!({"usedPercent": used, "windowDurationMins": minutes, "resetsAt": resets})
+}
+
+#[test]
+fn codexs_usage_windows_are_listed_and_follow_its_turns() {
+    let (user, _) = user_with_codex();
+    let (soon, later) = (seconds_ahead(3600), seconds_ahead(5 * 86_400));
+    user.codex_script(json!({
+        "limits": {"limitId": "codex", "primary": window(67, 300, soon),
+            "secondary": window(11, 10_080, later)},
+        "turns": [{"when": "again", "do": [
+            // Another meter's, then this one's: the window it leaves out stays.
+            {"limits": {"limitId": "other", "primary": window(99, 300, soon)}},
+            {"limits": {"limitId": "codex", "primary": window(70, 300, soon), "secondary": null}},
+            {"say": "Done"},
+        ]}],
+    }));
+    assert_eq!(limits(&user, "codex"), Value::Null, "none before a session");
+    let (id, after) = run(&user, "hello");
+    events_until(&user, &id, after, "agent.turn_ended");
+
+    let weekly = json!({"minutes": 10_080, "used_percent": 11, "resets_at": later * 1000});
+    let of = |used: u64| json!([{"minutes": 300, "used_percent": used, "resets_at": soon * 1000}, weekly]);
+    eventually("the limits are listed", || limits(&user, "codex") == of(67));
+    assert_eq!(limits(&user, "claude"), Value::Null, "Claude gives none");
+    let said = listed_text(&user);
+    let line = said
+        .lines()
+        .find(|line| line.contains("5-hour limit: 67% used, resets "))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(
+        line.contains(" · Weekly limit: 11% used, resets on "),
+        "{line}"
+    );
+
+    user.call("agent.send", json!({"agent": id, "message": "again"}))
+        .unwrap();
+    eventually("the turn's limits are listed", || {
+        limits(&user, "codex") == of(70)
+    });
+
+    // A window that has reset says nothing true any more.
+    user.call("test.advance", json!({"ms": 2 * 3_600_000}))
+        .unwrap();
+    assert_eq!(limits(&user, "codex"), json!([weekly]));
+}
+
+#[test]
+fn a_codex_that_gives_no_limits_shows_none() {
+    let (user, _) = user_with_codex();
+    let (id, after) = run(&user, "hello");
+    events_until(&user, &id, after, "agent.turn_ended");
+
+    assert_eq!(sent(&user, "account/rateLimits/read").len(), 1);
+    assert_eq!(limits(&user, "codex"), Value::Null);
+    let said = listed_text(&user);
+    assert!(!said.contains("limit"), "{said}");
+}

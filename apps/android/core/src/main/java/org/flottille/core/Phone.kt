@@ -278,7 +278,8 @@ data class ListedProject(val machine: String, val name: String, val last: Long =
 /**
  * An agent a session can start on: [name] is what the machine takes, [title] what it is shown by;
  * [model] and [effort] are those the window starts a session on it with (none: the machine's
- * default); [warnings] what the user can act on first (a sign-in), as the window says it.
+ * default); [warnings] what the user can act on first (a sign-in), as the window says it;
+ * [limits] the usage limits of its account on that machine, empty for one that gives none.
  */
 data class StartAgent(
     val name: String,
@@ -286,7 +287,14 @@ data class StartAgent(
     val model: String? = null,
     val effort: String? = null,
     val warnings: List<String> = emptyList(),
+    val limits: List<StartLimit> = emptyList(),
 )
+
+/**
+ * One window of an account's usage limits: how much of it is used ([said], `5-hour limit: 67%
+ * used`) and when it resets (milliseconds since the epoch), when its agent says it.
+ */
+data class StartLimit(val said: String, val resetsAt: Long? = null)
 
 /** A workspace of the project, and whether a session can start there now. */
 data class StartPlace(val workspace: String, val ready: Boolean)

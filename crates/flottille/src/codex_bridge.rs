@@ -39,6 +39,9 @@ const GONE: i64 = -32002;
 /// 0.166.0, #875: error -32600, `no rollout found for thread id <uuid>`).
 const NO_ROLLOUT: &str = "no rollout found";
 
+/// The windows of Codex's `rateLimits`: the 5-hour one, then the weekly one.
+const LIMIT_WINDOWS: [&str; 2] = ["primary", "secondary"];
+
 /// The items of a bare turn: the prompt, the replies and thoughts, the calls of Flottille's
 /// tools and a compaction. Any other is a tool of Codex's own.
 const BARE_ITEMS: [&str; 5] = [
@@ -113,6 +116,11 @@ struct Codex {
     open: bool,
     /// The thread's tokens so far, which a turn's usage counts from.
     total: Value,
+    /// The account's usage limits as Codex last gave them (its `rateLimits`): null until it
+    /// answered, empty when it gives none.
+    limits: Value,
+    /// The windows of those last said to the client.
+    limits_said: Option<Value>,
 }
 
 /// The prompt being played.
@@ -153,6 +161,8 @@ enum Waiting {
     Thread(Opening),
     /// The answer to the `turn/start` of the prompt of that id.
     Turn(Value),
+    /// The account's usage limits, which the session does not wait for.
+    Limits,
     Nothing,
 }
 
@@ -395,6 +405,8 @@ impl Bridge {
             effort: String::new(),
             open: false,
             total: Value::Null,
+            limits: Value::Null,
+            limits_said: None,
         });
         self.from_codex = Some(receiver);
         self.request(
@@ -610,6 +622,11 @@ impl Bridge {
                 )
                 .await;
             }
+            "account/rateLimits/updated" => {
+                if let Some(codex) = &mut self.codex {
+                    update_limits(&mut codex.limits, &params["rateLimits"]);
+                }
+            }
             "turn/completed" => self.turn_completed(&params["turn"]).await,
             "configWarning" => {
                 let ignored = codex::Ignored::of(params);
@@ -759,6 +776,7 @@ impl Bridge {
             self.update(json!({"sessionUpdate": "usage_update", "used": used, "size": size}))
                 .await;
         }
+        self.say_limits().await;
         let stop_reason = match ended["status"].as_str() {
             Some("interrupted") => "cancelled",
             Some("failed") => {
@@ -847,6 +865,21 @@ impl Bridge {
         .await;
     }
 
+    /// Says the windows of the account's usage limits, when they are not those said last.
+    async fn say_limits(&mut self) {
+        let Some(codex) = self.codex.as_mut().filter(|c| !c.limits.is_null()) else {
+            return;
+        };
+        let windows = limit_windows(&codex.limits);
+        if codex.limits_said.as_ref() == Some(&windows) {
+            return;
+        }
+        codex.limits_said = Some(windows.clone());
+        self.update(json!({"sessionUpdate": "session_info_update",
+            "_meta": {"flottille": {"limits": windows}}}))
+            .await;
+    }
+
     /// An answer of `codex` to one of the bridge's requests.
     async fn answered(&mut self, id: u64, message: &Value) {
         let Some(waiting) = self.waiting.remove(&id) else {
@@ -872,6 +905,13 @@ impl Bridge {
                         let turn = self.turn.take().expect("checked");
                         self.fail(turn.id, (INTERNAL, error)).await;
                     }
+                }
+                // An account on an API key, for one, has no limits to give.
+                Waiting::Limits => {
+                    if let Some(codex) = &mut self.codex {
+                        codex.limits = json!({});
+                    }
+                    self.say_limits().await;
                 }
                 Waiting::Nothing => {}
             };
@@ -956,6 +996,18 @@ impl Bridge {
                     answer["sessionId"] = codex.thread.clone().into();
                 }
                 self.answer(opening.id, answer).await;
+                // No parameters: an older Codex takes none, not even an empty object.
+                self.request("account/rateLimits/read", Value::Null, Waiting::Limits)
+                    .await;
+            }
+            Waiting::Limits => {
+                if let Some(codex) = &mut self.codex {
+                    codex.limits = match &result["rateLimits"] {
+                        Value::Null => json!({}),
+                        limits => limits.clone(),
+                    };
+                }
+                self.say_limits().await;
             }
             Waiting::Turn(prompt) => {
                 // Gone already when its completion came first; named already by `turn/started`.
@@ -1313,6 +1365,40 @@ fn default_effort(models: &[Value], model: &str) -> String {
         .and_then(|m| m["defaultReasoningEffort"].as_str())
         .unwrap_or_default()
         .to_owned()
+}
+
+/// The account's limits with what an `account/rateLimits/updated` says of them: it names the
+/// windows that moved, and leaves out the others. One of another meter than the one read (a model
+/// with limits of its own) is not theirs.
+fn update_limits(limits: &mut Value, updated: &Value) {
+    let (read, said) = (&limits["limitId"], &updated["limitId"]);
+    if !read.is_null() && !said.is_null() && read != said {
+        return;
+    }
+    if limits.is_null() {
+        *limits = json!({});
+    }
+    for window in LIMIT_WINDOWS {
+        if updated[window].is_object() {
+            limits[window] = updated[window].clone();
+        }
+    }
+}
+
+/// The windows of the account's limits as the daemon takes them of any provider: how long each is
+/// in minutes, the share used in percent, and when it resets in milliseconds since the epoch.
+fn limit_windows(limits: &Value) -> Value {
+    LIMIT_WINDOWS
+        .iter()
+        .map(|window| &limits[*window])
+        .filter_map(|window| {
+            Some(json!({
+                "minutes": window["windowDurationMins"].as_u64(),
+                "used_percent": window["usedPercent"].as_f64()?.round().max(0.) as u64,
+                "resets_at": window["resetsAt"].as_u64().map(|seconds| seconds * 1000),
+            }))
+        })
+        .collect()
 }
 
 /// A process's end as an exit code: its own, or 128 and the signal that ended it.

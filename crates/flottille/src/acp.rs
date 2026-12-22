@@ -938,6 +938,10 @@ fn answer_permission(
     (tool, outcome, allowed && option.is_some())
 }
 
+/// What a session's agent says of its provider's account, not of the session: the windows of its
+/// usage limits.
+pub const PROVIDER_LIMITS: &str = "provider.limits";
+
 /// The event of an ACP session update, without its `agent` and `replay`; `None` for an update
 /// Flottille does not keep.
 fn event_of(update: &Value) -> Option<(&'static str, Map<String, Value>)> {
@@ -1005,6 +1009,11 @@ fn event_of(update: &Value) -> Option<(&'static str, Map<String, Value>)> {
         "config_option_update" => (
             "agent.options_changed",
             json!({"options": update["configOptions"]}),
+        ),
+        // The usage limits of the provider's account, from a bridge of Flottille's.
+        "session_info_update" if update["_meta"]["flottille"]["limits"].is_array() => (
+            PROVIDER_LIMITS,
+            json!({"limits": update["_meta"]["flottille"]["limits"]}),
         ),
         "session_info_update" => {
             let failure = &update["_meta"]["jetbrains"]["air"]["sessionFailure"];
