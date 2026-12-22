@@ -156,23 +156,39 @@ impl Decision {
     }
 }
 
+/// What a request gives of each of its texts, of each of its lists, and of all of them. A text as
+/// long as About you may be (8,000 characters) is given whole: the window signs it from the card.
+const REQUEST_CHARS: usize = 8_000;
+const REQUEST_ITEMS: usize = 100;
+const REQUEST_BYTES: usize = 128 * 1024;
+
 impl Request {
     /// As a result and an event show it: the frozen arguments are left out, they may hold what
-    /// is masked in `shown`.
+    /// is masked in `shown`. What it holds is bounded whatever wrote it, a store of before
+    /// included, and `cut` says how much is left out: one request is always far under what a link
+    /// carries (#2217).
     pub fn to_json(&self) -> Value {
+        let (held, cut) = crate::bounded::within(
+            &json!({"call": self.shown, "reasons": self.reasons, "says": self.says,
+                "judgement": self.judgement, "forwards": self.forwards}),
+            REQUEST_CHARS,
+            REQUEST_ITEMS,
+            REQUEST_BYTES,
+        );
         json!({
             "number": self.number,
             "agent": self.agent,
             "call_key": self.call_key,
             "tool": self.tool,
-            "call": self.shown,
-            "reasons": self.reasons,
+            "call": held["call"],
+            "reasons": held["reasons"],
             "class": if self.base { "base" } else { "judge" },
             "kind": self.kind,
-            "says": self.says,
-            "judgement": self.judgement,
+            "says": held["says"],
+            "judgement": held["judgement"],
             "held_by": self.held_by,
-            "forwards": self.forwards,
+            "forwards": held["forwards"],
+            "cut": cut.to_json(),
             "state": self.state,
             "decision": self.decision,
             "created_at": self.created_at,

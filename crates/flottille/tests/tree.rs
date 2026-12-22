@@ -507,12 +507,12 @@ fn the_requests_of_a_tree_that_reached_the_user_are_listed_with_their_decisions(
         .collect();
     assert_eq!(
         numbers,
-        [forwarded, own],
-        "oldest first, only what reached the user"
+        [own, forwarded],
+        "those that wait first, only what reached the user"
     );
-    assert_eq!(listed[0]["decision"], "deny");
-    assert_eq!(listed[0]["forwards"][0]["by"], lead_id.as_str());
-    assert_eq!(listed[1]["state"], "pending");
+    assert_eq!(listed[1]["decision"], "deny");
+    assert_eq!(listed[1]["forwards"][0]["by"], lead_id.as_str());
+    assert_eq!(listed[0]["state"], "pending");
     let pending: Vec<u64> = approvals(&user)
         .iter()
         .map(|r| r["number"].as_u64().unwrap())

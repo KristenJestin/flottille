@@ -685,3 +685,101 @@ fn window_signing<'a>(
     shell.update(cx, |shell, _| shell.sign_with(sign));
     (shell, cx)
 }
+
+/// The store of `machine`, written beside its daemon.
+fn store_of(machine: &crate::remote::Machine) -> rusqlite::Connection {
+    let store =
+        rusqlite::Connection::open(machine.user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(5)).unwrap();
+    store
+}
+
+fn page_label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
+    cx.update(|window, _| {
+        window
+            .try_find(id.to_owned())
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+#[gpui_kit::test]
+fn the_page_of_a_bot_opens_with_a_decided_request_larger_than_a_frame(cx: &mut TestAppContext) {
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    a_long_conversation(&server, &id);
+    // What a store of before holds: a removal already decided, a sentence per file it would lose.
+    let says: Vec<String> = (0..14_285)
+        .map(|n| {
+            format!(
+                "target-x/debug/deps/some/long/enough/folder/of/a/build/object-{n:05}-with-a-hash \
+                 holds work that is not committed"
+            )
+        })
+        .collect();
+    let says = json!(says).to_string();
+    assert!(says.len() > 1_048_576, "{} bytes", says.len());
+    let store = store_of(&server);
+    for (key, says, state) in [
+        ("old", says.as_str(), "allowed"),
+        ("new", "[\"Remove the workspace spare\"]", "pending"),
+    ] {
+        store
+            .execute(
+                "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
+                 sensitive, identity, held_by, forwards, state, decision, created_at, kind, says) \
+                 VALUES (?1, ?2, 'workspace', '{\"action\":\"remove\"}', \
+                 '{\"action\":\"remove\"}', '[]', 1, ?2, 'user', '[]', ?3, \
+                 CASE ?3 WHEN 'allowed' THEN 'once' END, 1790000000000, 'action', ?4)",
+                rusqlite::params![id, key, state, says],
+            )
+            .unwrap();
+    }
+
+    let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
+    assert!(!present(cx, "session-unread"), "everything was read");
+    // The one that waits is on the page, and is answered from here.
+    until(&shell, cx, "the card of the one that waits", |cx| {
+        page.read_with(cx, |page, _| page.shown_card(2).is_some())
+    });
+    let old = page.read_with(cx, |page, _| page.shown_card(1)).unwrap();
+    assert_eq!(old.says.last().unwrap(), "‹+14185 more›");
+    until(&shell, cx, "its Deny", |cx| present(cx, "deny-2"));
+    click(&shell, cx, "deny-2");
+    eventually("the answer there", || {
+        server.user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+}
+
+#[gpui_kit::test]
+fn an_event_larger_than_a_frame_is_shown_cut(cx: &mut TestAppContext) {
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    let store = store_of(&server);
+    let data = json!({"agent": id, "text": "x".repeat(3_000_000), "message_id": "large"});
+    store
+        .execute(
+            "INSERT INTO events (at, name, data) VALUES (1790000000000, 'agent.message', ?1)",
+            rusqlite::params![data.to_string()],
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO agent_events (seq, agent, name) VALUES (last_insert_rowid(), ?1, \
+             'agent.message')",
+            rusqlite::params![id],
+        )
+        .unwrap();
+
+    let (_shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
+    assert_eq!(page_label(cx, "session-unread"), None);
+    let shown = blocks(&page, cx)
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Text { text } if text.contains("xxx") => Some(text),
+            _ => None,
+        })
+        .expect("the large message");
+    assert!(shown.len() < 1_048_576, "{} bytes", shown.len());
+    assert!(shown.ends_with(" chars›"), "it says how much is missing");
+}

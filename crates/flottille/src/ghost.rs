@@ -407,15 +407,12 @@ impl Serving {
         let mut head = reset || earlier.is_some();
         let mut bytes = 0;
         for event in events {
-            let event = serde_json::to_value(&event).unwrap_or_default();
-            let size = event.to_string().len();
+            let mut event = serde_json::to_value(&event).unwrap_or_default();
+            let mut size = event.to_string().len();
+            // One too large for the link is given cut, as `agent.show` gives it (#2217).
             if size > FRAME_BYTES {
-                eprintln!(
-                    "flottille daemon: an event of session {id} is too large for its ghost on {}: \
-                     it is left out of it",
-                    self.name
-                );
-                continue;
+                crate::fits::cut(&mut event, FRAME_BYTES);
+                size = event.to_string().len();
             }
             if bytes + size > FRAME_BYTES && !frame.events.is_empty() {
                 if !send(stream, &frame).await {

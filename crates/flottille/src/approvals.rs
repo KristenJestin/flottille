@@ -302,9 +302,28 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     daemon.read(|store| store.requests_reaching(approval::USER, &ids))?
                 }
             };
-            // The oldest that fit in one answer (`fits`): a tool's input is said whole.
-            let mut requests: Vec<Value> = requests.iter().map(Request::to_json).collect();
-            let more = crate::fits::fit(&mut requests, 0, crate::fits::Keep::First);
+            // Those that wait first, the oldest that fit in one answer (`fits`); then, of the
+            // decided ones, the latest that fit in what is left: they never push out one that
+            // waits (#2217).
+            let (waiting, decided): (Vec<Request>, Vec<Request>) = requests
+                .into_iter()
+                .partition(|request| request.state == RequestState::Pending);
+            let mut requests: Vec<Value> = waiting.iter().map(Request::to_json).collect();
+            let mut more = crate::fits::fit(&mut requests, 0, crate::fits::Keep::First);
+            let mut room = crate::fits::PAGE_BYTES
+                .saturating_sub(requests.iter().map(|r| r.to_string().len() + 1).sum());
+            let mut after = Vec::new();
+            for request in decided.iter().rev() {
+                let said = request.to_json();
+                let size = said.to_string().len() + 1;
+                if more || size > room {
+                    more = true;
+                    break;
+                }
+                room -= size;
+                after.push(said);
+            }
+            requests.extend(after.into_iter().rev());
             Ok(json!({"requests": requests, "more": more}))
         }
         "approval.approve" => {
