@@ -594,10 +594,7 @@ fn told_meanwhile(daemon: &Arc<Daemon>, session: &Agent) {
         let answer = answers
             .iter()
             .filter(|delivery| matches!(delivery.state.as_str(), "sending" | "sent"))
-            .filter(|delivery| {
-                flottille_core::question::answered_ask(&delivery.id)
-                    .map_or(delivery.created_at > event.at, |seq| seq == event.seq)
-            })
+            .filter(|delivery| crate::tree::answers(delivery, event.seq, event.at))
             .min_by_key(|delivery| delivery.created_at);
         let question = event.data["question"].as_str().unwrap_or_default();
         said.push(match answer {
