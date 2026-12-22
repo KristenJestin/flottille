@@ -9,8 +9,9 @@
 //! One notification of Flottille's is one of the desktop's, sent once and closed when it is
 //! answered or read elsewhere. The actions are asked for only when the server says it has them
 //! (`actions`): a request has Deny, and Allow when the notification says the whole call
-//! (`rings.rs`), and every notification's default action opens its session. No sound hint is
-//! sent: the sound is Flottille's own, played by the daemon.
+//! (`rings.rs`), and every notification's default action opens its session. The sound is
+//! Flottille's own, played by the daemon, unless the user chose the desktop's: then, on a server
+//! that says it plays sounds (`sound`), the notification carries a sound hint.
 //!
 //! What the desktop tells back is said with the server that told it, the bus's unique name of
 //! the connection that owned `org.freedesktop.Notifications` then: another server that takes the
@@ -31,6 +32,9 @@ const PATH: &str = "/org/freedesktop/Notifications";
 /// The name and the launcher entry Flottille's notifications are shown under.
 const APP_NAME: &str = "Flottille";
 const ENTRY: &str = "flottille";
+/// What the desktop's sound theme calls the sound of a message that came (the freedesktop sound
+/// naming specification).
+const SOUND_NAME: &str = "message-new-instant";
 
 /// How long the bus and the server have to answer a call.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(5);
@@ -51,6 +55,10 @@ pub struct Outgoing {
     pub denies: bool,
     /// Whether it stays until it is answered, rather than leaving after the desktop's own time.
     pub stays: bool,
+    /// Whether the desktop plays its own sound for it.
+    pub sounds: bool,
+    /// Whether the desktop forgets it once shown: the preview of its sound.
+    pub passes: bool,
 }
 
 /// What the desktop tells back.
@@ -81,6 +89,8 @@ struct Link {
     /// Whether the server reads markup in a body (`body-markup`): bold and italics drawn, and
     /// `<` or `&` read as markup.
     markup: bool,
+    /// Whether the server plays sounds (`sound`).
+    sounds: bool,
     /// The server that answered last: a notification of another is not closed, its number may
     /// be another program's now.
     server: String,
@@ -94,6 +104,8 @@ pub struct Desktop {
     why: std::sync::Mutex<Option<String>>,
     /// Whether `why` was said in the log already: said once, until a server answers again.
     said: AtomicBool,
+    /// Whether the server that answered last plays sounds (`sound`).
+    sounds: AtomicBool,
 }
 
 impl Desktop {
@@ -102,6 +114,7 @@ impl Desktop {
             link: tokio::sync::Mutex::new(None),
             why: std::sync::Mutex::new(None),
             said: AtomicBool::new(false),
+            sounds: AtomicBool::new(false),
         }
     }
 
@@ -109,6 +122,11 @@ impl Desktop {
     /// known).
     pub fn why_not(&self) -> Option<String> {
         self.why.lock().unwrap().clone()
+    }
+
+    /// Whether the desktop has a sound of its own to play, as far as is known.
+    pub fn sounds(&self) -> bool {
+        self.sounds.load(Ordering::Relaxed)
     }
 
     /// Connects to the bus and the server when that is not done, and listens to what the desktop
@@ -121,12 +139,14 @@ impl Desktop {
         }
         match open(hears).await {
             Ok(opened) => {
+                self.sounds.store(opened.sounds, Ordering::Relaxed);
                 *link = Some(opened);
                 *self.why.lock().unwrap() = None;
                 self.said.store(false, Ordering::Relaxed);
                 true
             }
             Err(why) => {
+                self.sounds.store(false, Ordering::Relaxed);
                 *self.why.lock().unwrap() = Some(why.clone());
                 if !self.said.swap(true, Ordering::Relaxed) {
                     eprintln!(
@@ -169,6 +189,12 @@ impl Desktop {
                 Value::from(format!("file://{}", image.display())),
             );
         }
+        if outgoing.sounds {
+            hints.insert("sound-name", Value::from(SOUND_NAME));
+        }
+        if outgoing.passes {
+            hints.insert("transient", Value::from(true));
+        }
         let timeout: i32 = if outgoing.stays { 0 } else { -1 };
         let sent = within(connection.call_method(
             Some(DESTINATION),
@@ -206,6 +232,7 @@ impl Desktop {
             }
             Err(error) => {
                 // The server left, or the bus: the next notification connects again.
+                self.sounds.store(false, Ordering::Relaxed);
                 *self.link.lock().await = None;
                 *self.why.lock().unwrap() =
                     Some(format!("no notification server answers ({error})"));
@@ -349,6 +376,7 @@ async fn open(hears: &Hears) -> Result<Link, String> {
         connection,
         actions: capabilities.iter().any(|name| name == "actions"),
         markup: capabilities.iter().any(|name| name == "body-markup"),
+        sounds: capabilities.iter().any(|name| name == "sound"),
         server,
     })
 }
@@ -366,6 +394,8 @@ mod tests {
             allows: false,
             denies: false,
             stays: false,
+            sounds: false,
+            passes: false,
         }
     }
 
