@@ -76,7 +76,7 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   phone say the bot's messages as one (`docs/design.md`, §10 and §11). Nothing else of the bot
   notifies: a turn that ends with text and no `tell` rings nothing.
 - **Everything else is its work**: its steps and tool calls, its thoughts, the text it ends a turn
-  with, what woke it (a session's report, a helper's, a task that does not move) and the messages
+  with, what woke it (a session's report, one of its agents', a task that does not move) and the messages
   it sends to sessions. They are kept in its conversation's record, and its page hides them unless
   **Show its work** is on (its "⋯", remembered per bot: `show_work`, `bot.set`). The user's own
   messages, its questions' cards, its tasks' cards and Flottille's lines stay in sight.
@@ -131,7 +131,7 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   ("Its process").
 - **`project {"action": "machines"}`** lists the user's machines, whose names `agent_launch` and
   `bot_create` take as `machine` (`docs/tools.md`, "The project"): it is of no project.
-- **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine`, `helper` and
+- **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine` and
   `agent_launch` take the only project of its scope when it has one; otherwise the call is refused
   before anything is asked, with the projects it may name (`refused: name the project: one of app,
   wiki`). No hidden default.
@@ -159,8 +159,9 @@ A bot launches real root sessions, the user's own: `agent_launch {"kind": "led",
 starts"), the bot as their pilot (`led_by`). **A bot leads every session it launches** (#2121):
 `handed` is refused, whatever its role or a reason says (`refused: a bot leads every session it
 launches; the user starts a session of their own from the window`), and neither its tool nor its
-instructions offer it; a session handed before stays the user's. `child` is refused (`refused: a bot is the parent of no session: …`): its helpers are its short
-reads. A session it launches is a root of its project, in the sidebar, the user's to talk to,
+instructions offer it; a session handed before stays the user's. `child` starts one of its agents,
+a short read, no session ("Its agents"). A session it launches is a root of its project, in the
+sidebar, the user's to talk to,
 with the same page as any session; it runs on the bot's session model (its settings) unless the
 launch names a model or a provider.
 
@@ -495,7 +496,7 @@ session resumed after its cache expired**).
   a 200,000 window, so that it compacts first on every window. A session's threshold is not
   changed by it.
 - **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
-  `run_status`, `fs_write`, `fs_edit`) or now and then (`helper`, `history`) are
+  `run_status`, `fs_write`, `fs_edit`) or now and then (`history`) are
   listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
   always holds or refuses on a command or a write is in their guides rather than in its
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
@@ -535,38 +536,48 @@ session resumed after its cache expired**).
   compaction (none when it was never compacted), the most recent messages the user wrote to it
   within their budget and its latest messages. Nothing of it is shown, and it is not a compaction (`compacted_at` stays).
 
-## Its helpers
+## Its agents
 
-One-shot helpers of its own, for a short read: a lookup, a summary, reading many files
-(`docs/research/bot.md`, "Helpers"). A helper is **an agent of the bot's, not a session**.
+Short agents of its own, for a short read: a lookup, a summary, reading many files
+(`docs/research/bot.md`, "Helpers"). They are **the bot's children, as a session's are, not
+sessions**, started through the same mechanism a session starts its children with (#2125; they were
+helpers, with a tool of their own, until then).
 
-- **Started with `helper {brief, project?, model?, effort?}`** (`docs/tools.md`, "The tree's tools"),
-  answered at once. Only a bot has the tool.
+- **Started with `agent_launch {"kind": "child", "title", "brief", project?, model?, effort?,
+  machine?}`** (`docs/tools.md`, "A bot's sessions"), answered at once, through the very code a
+  session's child is launched by: the depth, the provider, the title and the place are checked
+  alike, and `machine` starts it on another machine, in a copy of main of the project, where it is
+  the same agent ("Machines are one"). **`title` is required**: its short name,
+  one line, given by the bot (`Read the open pull requests`), never the first words of its brief;
+  a launch without one, or with an empty one or one on several lines, is refused before anything
+  is made.
 - **Where and on what**: in the main checkout of the project it names, a project of the bot's
   scope (the only one of its scope when left out, "A project when a call names none"), through the same runner
   as every agent (bare mode, the gate on every call, in the bot's mode). Its model is the one
-  given, else the bot's helper model (its settings), else the smallest of its provider when this
-  machine's provider offers it, else the provider's default; its effort the one given, else its
-  provider's default (the settings hold no effort yet).
-- **Read only, in every mode**: it has a worker's tools less `ask` (no one answers a helper), and
+  given, else the bot's helpers' model (its settings), else the smallest of its provider when this
+  machine's provider offers it, else the provider's default; its effort the one given, else the
+  helpers' effort of its settings with their model, else its provider's default.
+- **Read only, in every mode**: it has a worker's tools less `ask` (no one answers it), and
   every call that writes (a file, a `run`, a commit, the forge, the tracker) is refused before
   anything is asked, with the flag a read-only routine's session has.
-- **Counted in that project's children cap**: above it, `helper` is refused with the cap's
+- **Counted in that project's children cap**: above it, the launch is refused with the cap's
   sentence, never queued.
 - **Its held calls go to the user**, as an extension's agent's do: the bot answers none of the
   gate's requests, so it is never asked to.
 - **Ended by its `report`**: the report is delivered to the bot as its next message ("Your
-  helper … reported"), and the helper ends with its turn. **A turn that ends without a report
+  child … reported"), and the agent ends with its turn. **A turn that ends without a report
   ends it too** (once nothing waits for it: a request held for the user, a message queued), and
-  the bot is told that it ended without a report, with its last message: a helper is never
-  reminded and never waits.
+  the bot is told that it ended without a report, with its last message: it is never reminded
+  and never waits.
 - **No session**: it is its bot's child, in no list of sessions (`agent.list`, `agent.trees`, the
-  sidebar, the lists other machines read). The bot's tree (`agent.tree`) has it, with `helper`, the
-  first words of its brief.
-- **Removing the bot ends its helpers**: they stop first, and their records go with the bot's.
+  sidebar, the lists other machines read). The bot's tree (`agent.tree`) has it, with its title,
+  while it runs; one that ended leaves the list.
+- **Removing the bot ends its agents**: they stop first, and their records go with the bot's.
 
-In the window, a running helper is a quiet line over the bot's composer, the first words of its
-brief; it unfolds and fades in as the helper starts, and folds away as it reports.
+In the window, its agents show where a session's children show: the bot's page lists them, each
+by its title, in the list of its sub-agents in its conversation (its work, with **Show its work**),
+and in the Agents section of the bot's rail once the page has one (#2124). No line over the
+composer says them.
 
 ## Always on
 
@@ -589,7 +600,8 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
 - **Models**: its own (the model it runs on; a new one is taken by its next process), of the
-  sessions it launches, of its helpers; each its provider's default when left unsaid.
+  sessions it launches, of its agents (its helpers' model); each its provider's default when left
+  unsaid.
 - **Scope**: All projects, or a list of one or more of them, none forced ("Its scope").
 - **Tasks that do not move**: after how many days a task counts as not moving, 3 by default
   ("Tasks that do not move").
@@ -735,7 +747,7 @@ what waits for it waits there; it comes back by itself with its machine.
   unfolds and folds away at once.
 - **What woke it reads as words**, with Show its work on: a quiet line between its messages, what
   it was told folded under it a click away: `woken · «Fix the login» asked a question` (a session it leads or
-  a helper: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
+  one of its agents: `ended`, `failed`, `went idle`, `reported`, `waits for you`), `«Ship the export» has
   not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
   page (another machine's session by its id there), and is read whole.
