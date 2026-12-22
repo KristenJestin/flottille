@@ -1593,6 +1593,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE deliveries ADD COLUMN quotes TEXT NOT NULL DEFAULT '[]';
     ALTER TABLE drafts ADD COLUMN quotes TEXT NOT NULL DEFAULT '[]';
 ",
+    "
+    -- Codex takes images now (#2155): what its agents said before is not known any more, so that a
+    -- picture is not refused until one of them starts again.
+    UPDATE agents SET images = NULL WHERE provider = 'codex' AND images = 0;
+",
 ];
 
 /// The migrations of the version after dev's (`docs/releases.md`, "The next version"), each by
@@ -8614,6 +8619,36 @@ mod tests {
             .unwrap();
         let store = Store::prepare(connection, || {}).unwrap();
         assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+    }
+
+    /// #2155: the Codex agents of a store from before said they take no image, and theirs alone
+    /// is forgotten.
+    #[test]
+    fn a_codex_agent_from_before_is_not_said_to_refuse_images() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("UPDATE agents SET images = NULL"))
+            .unwrap();
+        let transaction = connection.transaction().unwrap();
+        for migration in &MIGRATIONS[..before] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", before)
+            .unwrap();
+        transaction
+            .execute_batch(
+                "INSERT INTO agents (id, provider, role, project, folder, state, created_at, \
+                 updated_at, instructions, tools, images) VALUES \
+                 ('a1', 'codex', 'lead', 'app', '/data/app', 'ended', 0, 0, '', '[]', 0), \
+                 ('a2', 'opencode', 'lead', 'app', '/data/app', 'ended', 0, 0, '', '[]', 0);",
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+        let store = Store::prepare(connection, || {}).unwrap();
+        assert_eq!(store.agent("a1").unwrap().unwrap().images, None);
+        assert_eq!(store.agent("a2").unwrap().unwrap().images, Some(false));
     }
 
     /// A store edited by hand (`sqlite3` checks no foreign key) may hold an agent's event whose

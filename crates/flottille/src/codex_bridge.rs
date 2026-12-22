@@ -456,10 +456,30 @@ impl Bridge {
         if let Some(breach) = &self.breach {
             return Err((INTERNAL, breach.clone()));
         }
-        let mut texts = Vec::new();
+        // Text and images, as `initialize` said, each picture where the user put it. Texts that
+        // follow each other are one.
+        let mut input: Vec<Value> = Vec::new();
         for block in params["prompt"].as_array().into_iter().flatten() {
             match block["type"].as_str() {
-                Some("text") => texts.push(block["text"].as_str().unwrap_or_default()),
+                Some("text") => {
+                    let text = block["text"].as_str().unwrap_or_default();
+                    match input.last_mut().filter(|last| last["type"] == "text") {
+                        Some(last) => {
+                            let before = last["text"].as_str().unwrap_or_default();
+                            last["text"] = format!("{before}\n\n{text}").into();
+                        }
+                        None => {
+                            input.push(json!({"type": "text", "text": text, "text_elements": []}));
+                        }
+                    }
+                }
+                Some("image") => {
+                    let mime = block["mimeType"].as_str().unwrap_or_default();
+                    let data = block["data"].as_str().unwrap_or_default();
+                    input.push(
+                        json!({"type": "image", "url": format!("data:{mime};base64,{data}")}),
+                    );
+                }
                 other => {
                     return Err((
                         INVALID,
@@ -470,7 +490,7 @@ impl Bridge {
         }
         let mut turn = json!({
             "threadId": codex.thread,
-            "input": [{"type": "text", "text": texts.join("\n\n"), "text_elements": []}],
+            "input": input,
             "model": codex.model,
             // Every turn again: no environment, so no command, file or image tool.
             "environments": [],
@@ -1196,7 +1216,7 @@ fn initialize() -> Value {
         "protocolVersion": 1,
         "agentCapabilities": {
             "loadSession": false,
-            "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false},
+            "promptCapabilities": {"image": true, "audio": false, "embeddedContext": false},
             "mcpCapabilities": {"http": true, "sse": false},
             "sessionCapabilities": {"resume": {}},
         },
