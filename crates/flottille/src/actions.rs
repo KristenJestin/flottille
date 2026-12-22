@@ -426,6 +426,21 @@ pub async fn prepared(
     }
 }
 
+/// Adds to the `card` of a `forge` call, and to the gate's `ask`, what is read on the forge before
+/// anyone is asked (`forge::read_before`), or its refusal.
+pub async fn read_before(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    args: &Value,
+    ask: &mut crate::gate::Ask,
+    card: &mut Card,
+) -> Result<(), Outcome> {
+    let read = crate::forge::read_before(daemon, &grant.place, args, ask, &mut card.says);
+    Box::pin(read).await?;
+    *card = std::mem::take(&mut card.says).into();
+    Ok(())
+}
+
 /// [`prepared`], of a tool that acts on no session.
 async fn written_says(
     daemon: &Arc<Daemon>,

@@ -934,9 +934,9 @@ in it, or `workspace.rename_branch`), and the record took it ([`workspaces.md`](
 ### `workspace.base_changed`
 
 The base of one repository of the workspace moved: its pull request was moved onto another
-branch on the forge by the workspace's own `forge edit`, or its base branch is gone from the
-forge and the workspace goes where it went, else into the project's base branch
-([`forges.md`](forges.md), "A workspace's base").
+branch on the forge, by the workspace's own `forge edit` or by hand (followed when its merge is
+asked), or its base branch is gone from the forge and the workspace goes where it went, else into
+the project's base branch ([`forges.md`](forges.md), "A workspace's base").
 
 | Field | |
 |---|---|
@@ -1464,8 +1464,8 @@ report of a turn that ended without a wake is said once. No sign of activity.
 
 #### `agent.went_quiet`
 
-A session a bot leads ended a turn with neither a report nor a question, with nothing left to wait
-for, its count of idle turns at zero (`docs/bots.md`, "The sessions it launches"): the user's
+A session a bot leads ended a turn with neither a report nor a question, no request of its held
+and nothing queued for it, its count of idle turns at zero (`docs/bots.md`, "The sessions it launches"): the user's
 messages to it after this event are said to the bot if it goes idle again after its reminder. No
 sign of activity.
 
@@ -1627,6 +1627,7 @@ lists it (`docs/cli.md`), and a pilot sees it with `events_since`.
 |---|---|
 | `agent` | |
 | `text` | Its report, masked. |
+| `waits_for` | Only when a session a bot leads gave it: the bot's own act its finished work waits for (`merge #12`), masked. |
 
 #### `agent.told`
 
@@ -1754,7 +1755,7 @@ across a bot's compaction (`questions_kept`).
 | `message` | With `asked`: the delivery of the user's message that answered it. |
 | `by` | `agent` when the agent said that `message` answered `asked` (`ask`, `answered`); absent otherwise. |
 | `answered` | Without `asked`, when the agent took what answered its last asks: each one, as an event with `asked` says it. |
-| `answers` | With `agent.answer`: one per question, in order, `{"choices"?, "text"?}`, the words masked. The window's card shows them, folded, once the agent took them. |
+| `answers` | With `agent.answer`: one per question, in order, `{"choices"?, "text"?}`, the words masked. The window shows them as a message of the user, until `delivery.withdrawn` names the answer (`answer-<asked>-…`). |
 
 #### `agent.stuck`
 
