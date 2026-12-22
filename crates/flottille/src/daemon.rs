@@ -1513,7 +1513,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                             eprintln!("flottille daemon: answering {method} failed: it panicked");
                             Message::error(
                                 Some(asked),
-                                "internal",
+                                code::INTERNAL,
                                 format!("Flottille failed while answering {method}"),
                             )
                         }
