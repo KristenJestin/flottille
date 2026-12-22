@@ -1410,7 +1410,6 @@ impl Attachments {
                             .flex_col()
                             .items_center()
                             .justify_center()
-                            .gap(px(2.))
                             .pb(space::SM)
                             .child(icon(glyphs::FILE).size(px(16.)).text_color(p.mute))
                             .child(
