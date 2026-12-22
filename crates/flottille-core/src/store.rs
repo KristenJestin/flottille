@@ -6791,8 +6791,21 @@ impl Store {
         let mut statement = self.connection.prepare_cached(
             "SELECT seq, at, name, data FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![after, limit as u64], event_row)?;
-        rows.map(|row| row?).collect()
+        let rows = statement.query_map(params![after, limit as u64], |row| {
+            Ok((row.get::<_, u64>(0)?, event_row(row)?))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            match row? {
+                (_, Ok(event)) => events.push(event),
+                // One event that cannot be read is passed, said once by its number: the page of
+                // the others never fails for it, and every client goes on after it (#2143).
+                (seq, Err(error)) => {
+                    eprintln!("flottille: the event {seq} cannot be read, it is passed: {error}")
+                }
+            }
+        }
+        Ok(events)
     }
 
     /// Every event numbered after `after` whose name is one of `names`, oldest first.
@@ -11949,6 +11962,22 @@ mod tests {
         );
         assert_eq!(store.events_after(0, 1).unwrap(), vec![first]);
         assert_eq!(store.last_seq().unwrap(), 3);
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_read_is_passed_and_the_others_are_read() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store.append_event("test.one", json!({"n": 1})).unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO events (at, name, data) VALUES (0, 'test.broken', 'not json')",
+                [],
+            )
+            .unwrap();
+        let third = store.append_event("test.three", json!({"n": 3})).unwrap();
+
+        assert_eq!(store.events_after(0, 10).unwrap(), vec![first, third]);
     }
 
     fn an_item(project: &str, kind: &str, repository: &str, key: &str, state: &str) -> Item {
