@@ -559,8 +559,7 @@ const SERVED: [Definition; 43] = [
             set_rules replaces the project's text whole (text, at most 8000 characters): send \
             every rule, never one alone. about reads About you, what every agent is told of the \
             user; set_about {name?, pronouns?, notes?, all?} changes it on this machine, or with \
-            all: true for all machines, once the user allows it, each field given whole. \
-            machines lists the user's machines: name, role, state, agents. A forge is {kind: github | bitbucket-cloud, repository} \
+            all: true for all machines, once the user allows it, each field given whole. A forge is {kind: github | bitbucket-cloud, repository} \
             or {kind: bitbucket-data-center, host, repository}, a tracker {kind: github, \
             repository} or {kind: jira, site, projects}. {\"action\": \"set_settings\", \"repositories\": [{\"path\": \"api\", \
             \"base\": [\"develop\", \"main\"], \"depends_on\": [\"lib\"]}]}.",
@@ -816,7 +815,7 @@ const SERVED: [Definition; 43] = [
             \"...\"}; {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \
             \"workspace\": \"login\"}; {\"kind\": \"handed\", \"title\": \"Add API\", \
             \"brief\": \"...\", \"new_workspace\": \"api\", \"repositories\": [\"api\"]} \
-            machine: another machine (project machines lists them), a copy of your place with your uncommitted \
+            machine: one of project machines, a copy of your place with your uncommitted \
             changes. project: another registered project, held for the user. new_workspace: \
             name its branch by the repository's convention.",
         read_only: false,
@@ -1066,7 +1065,7 @@ const SERVED: [Definition; 43] = [
                     flottille_core::bot::FACE_COLOURS.join(", ")
                 )},
                 "first_message": {"type": "string", "description": "Its first message, as from the user."},
-                "machine": {"type": "string", "description": "Another of the user's machines, by name (project machines lists them), to create it on; this one when left out."}
+                "machine": {"type": "string", "description": "Another machine, as project machines names it, to create it on; this one when left out."}
             }, "required": ["name", "instructions"], "additionalProperties": false})
         },
     },
@@ -1377,8 +1376,8 @@ pub const BOT_LAUNCH: Definition = Definition {
         start for the user and let go. task (required): the id of the task it serves, which it \
         is attached to. You start no child: a short read is a helper. Answered at once; never \
         poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix \
-        login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: another machine \
-        (project machines lists them). project: a project of your scope, judged in your mode.",
+        login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: one of project \
+        machines. project: a project of your scope, judged in your mode.",
     read_only: false,
     idempotent: false,
     destructive: false,
