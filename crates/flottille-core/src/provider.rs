@@ -14,7 +14,8 @@ pub const NAMES: [&str; 3] = ["claude", "opencode", "codex"];
 /// Enabled when the file says nothing of them: the provider Flottille always had.
 const ENABLED_BY_DEFAULT: [&str; 1] = ["claude"];
 
-/// The providers whose bare mode holds only on the version it was qualified on: another one is
+/// The providers whose bare mode is not known to hold on any program the user installs: OpenCode's
+/// holds on the version it was qualified on, Codex's when its start check passes. Another one is
 /// refused unless the user allows it (`allow_unqualified_version`).
 pub const QUALIFIED_ONLY: [&str; 2] = ["opencode", "codex"];
 

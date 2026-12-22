@@ -332,6 +332,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("provider.list", Read),
     ("provider.enable", Drive),
     ("provider.disable", Drive),
+    ("provider.check", Drive),
     ("provider.set_judge", Drive),
     ("provider.set_new_session", Drive),
     ("provider.set_new_session_mode", Drive),

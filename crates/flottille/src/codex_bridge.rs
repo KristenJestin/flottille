@@ -52,7 +52,7 @@ const BARE_ITEMS: [&str; 5] = [
 /// Codex's tools that read the resources of its MCP servers, here Flottille's alone; it reports
 /// the two lists as calls of the server `codex` when the model names none
 /// (`core/src/tools/handlers/mcp_resource/list_mcp_resources.rs:79`).
-const RESOURCE_TOOLS: [&str; 3] = [
+pub const RESOURCE_TOOLS: [&str; 3] = [
     "list_mcp_resources",
     "list_mcp_resource_templates",
     "read_mcp_resource",
@@ -943,9 +943,9 @@ impl Bridge {
 pub fn delete_thread(program: &std::path::Path, paths: &Paths, thread: &str) -> Result<(), String> {
     let mut server = Server::start(program, paths, Duration::from_secs(30))?;
     let deleted = server
-        .request(1, "initialize", initialize_params())
+        .request("initialize", initialize_params())
         .and_then(|_| server.write(json!({"method": "initialized"})))
-        .and_then(|()| server.request(2, "thread/delete", json!({"threadId": thread})));
+        .and_then(|()| server.request("thread/delete", json!({"threadId": thread})));
     server.end();
     deleted.map(|_| ())
 }
@@ -960,9 +960,9 @@ pub fn list_models(
 ) -> Result<Value, String> {
     let mut server = Server::start(program, paths, limit)?;
     let listed = (|| {
-        server.request(1, "initialize", initialize_params())?;
+        server.request("initialize", initialize_params())?;
         server.write(json!({"method": "initialized"}))?;
-        let read = server.request(2, "account/read", json!({}))?;
+        let read = server.request("account/read", json!({}))?;
         codex::keep_ignored(paths, program, &server.ignored);
         if read["account"].is_null() && read["requiresOpenaiAuth"] == true {
             // What a session's refused login says, not the bridge's own words.
@@ -971,7 +971,7 @@ pub fn list_models(
         if let Some(why) = codex::refused_account(&read["account"]) {
             return Err(why);
         }
-        server.request(3, "model/list", json!({}))
+        server.request("model/list", json!({}))
     })();
     server.end();
     let models: Vec<Value> = listed?["data"]
@@ -993,22 +993,23 @@ pub fn list_models(
 }
 
 /// A `codex app-server` started bare for a few requests of the daemon's, with a time limit.
-struct Server {
+pub struct Server {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
     answers: std::sync::mpsc::Receiver<Value>,
     /// The switches of its bare mode it said it ignores.
     ignored: Vec<String>,
+    /// How many requests it was sent.
+    sent: u64,
     deadline: std::time::Instant,
 }
 
 impl Server {
     fn start(program: &std::path::Path, paths: &Paths, limit: Duration) -> Result<Server, String> {
-        use std::io::BufRead;
         codex::prepare(paths, program)?;
         let mut command = std::process::Command::new(program);
         codex::withhold(&mut command);
-        let mut child = command
+        let child = command
             .args(codex::ARGUMENTS)
             .envs(codex::environment(paths))
             .current_dir(codex::folder(paths).join("home"))
@@ -1017,6 +1018,12 @@ impl Server {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+        Ok(Server::of(child, limit))
+    }
+
+    /// The app server running as `child`, its input and its output piped.
+    pub fn of(mut child: std::process::Child, limit: Duration) -> Server {
+        use std::io::BufRead;
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let (lines, answers) = std::sync::mpsc::channel::<Value>();
@@ -1030,16 +1037,17 @@ impl Server {
                 }
             }
         });
-        Ok(Server {
+        Server {
             child,
             stdin: Some(stdin),
             answers,
             ignored: Vec::new(),
+            sent: 0,
             deadline: std::time::Instant::now() + limit,
-        })
+        }
     }
 
-    fn write(&mut self, message: Value) -> Result<(), String> {
+    pub fn write(&mut self, message: Value) -> Result<(), String> {
         use std::io::Write;
         let stdin = self.stdin.as_mut().ok_or("codex went")?;
         writeln!(stdin, "{message}")
@@ -1047,20 +1055,55 @@ impl Server {
             .map_err(|e| format!("codex went: {e}"))
     }
 
-    /// The request sent, and its answer's result.
-    fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value, String> {
-        self.write(json!({"id": id, "method": method, "params": params}))?;
+    fn send(&mut self, method: &str, params: Value) -> Result<u64, String> {
+        self.sent += 1;
+        self.write(json!({"id": self.sent, "method": method, "params": params}))?;
+        Ok(self.sent)
+    }
+
+    fn next(&mut self) -> Result<Value, String> {
+        use std::sync::mpsc::RecvTimeoutError;
+        let left = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        let message = self.answers.recv_timeout(left).map_err(|e| match e {
+            RecvTimeoutError::Timeout => "codex did not answer in time".to_owned(),
+            RecvTimeoutError::Disconnected => "codex ended before it answered".to_owned(),
+        })?;
+        if message["method"] == "configWarning" {
+            self.ignored.extend(codex::ignored(&message["params"]));
+        }
+        Ok(message)
+    }
+
+    /// A turn played to its end: the turn as Codex completes it, which may come before the answer
+    /// to its start. A request of Codex's own is refused, as in a session.
+    pub fn turn(&mut self, params: Value) -> Result<Value, String> {
+        let thread = params["threadId"].clone();
+        let id = self.send("turn/start", params)?;
         loop {
-            let left = self
-                .deadline
-                .saturating_duration_since(std::time::Instant::now());
-            let message = self
-                .answers
-                .recv_timeout(left)
-                .map_err(|_| "codex did not answer in time".to_owned())?;
-            if message["method"] == "configWarning" {
-                self.ignored.extend(codex::ignored(&message["params"]));
+            let message = self.next()?;
+            let asked = message["method"].is_string() && !message["id"].is_null();
+            if asked {
+                self.write(json!({"id": message["id"], "error": {"code": NOT_FOUND,
+                    "message": "Flottille takes no request of Codex's"}}))?;
+            } else if message["method"] == "turn/completed"
+                && message["params"]["threadId"] == thread
+            {
+                return Ok(message["params"]["turn"].clone());
+            } else if message["id"] == id
+                && let Some(error) = message["error"]["message"].as_str()
+            {
+                return Err(error.to_owned());
             }
+        }
+    }
+
+    /// The request sent, and its answer's result.
+    pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.send(method, params)?;
+        loop {
+            let message = self.next()?;
             if message["id"] == id && message.get("method").is_none() {
                 return match message["error"]["message"].as_str() {
                     Some(error) => Err(error.to_owned()),
@@ -1071,7 +1114,7 @@ impl Server {
     }
 
     /// Its input closed, `codex` ends by itself; one that does not is killed.
-    fn end(mut self) {
+    pub fn end(mut self) {
         drop(self.stdin.take());
         for _ in 0..20 {
             if self.child.try_wait().ok().flatten().is_some() {
@@ -1084,7 +1127,7 @@ impl Server {
     }
 }
 
-fn initialize_params() -> Value {
+pub fn initialize_params() -> Value {
     json!({"clientInfo": {"name": "flottille", "title": "Flottille", "version": VERSION},
         "capabilities": {"experimentalApi": true}})
 }

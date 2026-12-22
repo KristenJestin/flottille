@@ -60,6 +60,9 @@ serde_json = "1.0.154"
 # workflows): the maintained fork of serde_yaml.
 serde_norway = "0.9.42"
 sha2 = "0.11.1"
+# What Codex sends its model, compressed for a ChatGPT login, read by its start check: a decoder in
+# pure Rust, without its checksum's crate.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # Already built under rmcp: the event stream of an HTTP answer to a connection, read within its limit.
 sse-stream = "0.2.6"
 tempfile = "3.27.0"

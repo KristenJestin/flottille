@@ -67,6 +67,8 @@ mod claude_import;
 mod codex;
 #[path = "../codex_bridge.rs"]
 mod codex_bridge;
+#[path = "../codex_check.rs"]
+mod codex_check;
 #[path = "../command_filters.rs"]
 mod command_filters;
 #[path = "../expired_login.rs"]

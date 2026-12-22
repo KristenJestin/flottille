@@ -178,6 +178,10 @@ pub enum Command {
     },
     /// Reads the providers again: `providers.toml` is the user's to edit by hand too.
     ReadProviders,
+    /// A provider's start check made again (`provider.check`); the providers are read again.
+    CheckProvider {
+        name: String,
+    },
     /// What the user says of themselves, which every agent reads (`about.show`).
     AboutRead,
     /// Saves what the user says of themselves, the fields given by key (`name`, `pronouns`,
@@ -1344,6 +1348,11 @@ pub enum Outcome {
     },
     /// A Claude account was added, removed or chosen, or the daemon refused with why.
     AccountWritten {
+        refused: Option<String>,
+    },
+    /// The daemon's answer to a start check asked again.
+    ProviderChecked {
+        name: String,
         refused: Option<String>,
     },
     ProviderSet {
@@ -3157,6 +3166,19 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::ProviderSet { name, refused }
+        }
+        Command::CheckProvider { name } => {
+            let asked = ask_alone(
+                connect,
+                "provider.check",
+                json!({"name": name}),
+                bounds.quick,
+            );
+            let refused = match asked {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::ProviderChecked { name, refused }
         }
         Command::SetJudge { .. } | Command::PickJudge => {
             let params = match command {

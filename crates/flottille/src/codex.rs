@@ -4,7 +4,8 @@
 //!
 //! Codex has no ACP mode of its own: the bridge drives `codex app-server` on stdio. Codex has no
 //! allowlist of tools either: its bare mode is the switches below, each with the place in
-//! Codex's source that shows what it shuts in `docs/agents.md`, qualified on one version only.
+//! Codex's source that shows what it shuts in `docs/agents.md`. No version is known to hold them:
+//! the installed program is checked by what it offers a model (`codex_check.rs`).
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -17,19 +18,13 @@ use serde_json::{Value, json};
 use crate::claude::BOUNDARY;
 use crate::providers::{self, Env, MCP_SERVER, Program, Provider};
 
-/// The version of `codex` whose bare mode was qualified (`docs/agents.md`).
-pub const CODEX_VERSION: &str = "0.162.0";
-
-/// 0.162.1 changed only Codex's terminal interface: its bare mode holds as 0.162.0's.
-const ALSO_QUALIFIED: [&str; 1] = ["0.162.1"];
-
 /// A tool call waiting on a run sends nothing for a while: Codex's MCP limit must outlast it.
 const TOOL_WAIT_SEC: u64 = 600;
 
 /// The variable `codex app-server` takes for a sign-in (`login/src/auth/manager.rs:1536`):
 /// passed to Codex's process, and a sign-in for `flottille doctor`. `CODEX_API_KEY` is not one:
 /// the app-server does not read it (`app-server/src/lib.rs:550`).
-const SIGN_IN: [&str; 1] = ["CODEX_ACCESS_TOKEN"];
+pub const SIGN_IN: [&str; 1] = ["CODEX_ACCESS_TOKEN"];
 
 /// The machine's own Codex settings, which every `codex app-server` loads and nothing turns off;
 /// `FLOTTILLE_CODEX_MACHINE_SETTINGS` names another folder, for the tests.
@@ -43,9 +38,8 @@ pub static PROVIDER: Provider = Provider {
     name: "codex",
     title: "Codex",
     program: "codex",
-    checked: CODEX_VERSION,
-    also_qualified: &ALSO_QUALIFIED,
-    may_change: "its bare mode was qualified on that version, and may not hold on another",
+    checked: None,
+    may_change: "",
     install: "install Codex and sign in with it first",
     login_file,
     api_keys: &SIGN_IN,
@@ -129,6 +123,19 @@ fn env(paths: &Paths, _agent: &Agent) -> Result<Env, String> {
             .map_err(|e| format!("cannot link Codex's login: {e}"))?;
     }
     Ok(Vec::new())
+}
+
+/// The user's login linked for the first reading of the catalogue, when no agent has started yet:
+/// a link already there is the daemon's to change.
+pub fn link_first_login(paths: &Paths) {
+    let link = folder(paths).join("codex/auth.json");
+    if let Some(login) = login_file()
+        && ensure_private_dir(&folder(paths).join("codex")).is_ok()
+        && std::fs::symlink_metadata(&link).is_err()
+    {
+        // Without it, Codex gives the catalogue it ships.
+        let _ = link_login(&link, &login);
+    }
 }
 
 /// `link` names `login`. A file that is not a link is a login made there, and stays.
@@ -270,7 +277,8 @@ pub fn configuration(catalogue: Option<&Path>) -> String {
 }
 
 /// Before each start of `codex app-server`: its folders, the catalogue without its own tools and
-/// the configuration that names it, whatever Codex wrote there since.
+/// the configuration that names it, whatever Codex wrote there since. Refused unless the program
+/// was found bare with exactly these (`codex_check.rs`).
 pub fn prepare(paths: &Paths, program: &Path) -> Result<(), String> {
     let root = folder(paths);
     for sub in ["codex", "home"] {
@@ -280,7 +288,11 @@ pub fn prepare(paths: &Paths, program: &Path) -> Result<(), String> {
     replace(
         &root.join("codex/config.toml"),
         &configuration(Some(&catalogue)),
-    )
+    )?;
+    match crate::codex_check::refusal(paths, program) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
 }
 
 /// `file` holds `text`, whole at any moment: another `codex` may be reading it.
@@ -365,7 +377,11 @@ pub fn withhold(command: &mut std::process::Command) {
 /// the user's Codex configuration, skills, plugins or shell files is read, no Git configuration
 /// of theirs, and no remote control.
 pub fn environment(paths: &Paths) -> Vec<(String, String)> {
-    let root = folder(paths);
+    environment_in(&folder(paths))
+}
+
+/// `environment`, for the folders of `root`.
+pub fn environment_in(root: &Path) -> Vec<(String, String)> {
     let path = |sub: &str| root.join(sub).to_string_lossy().into_owned();
     vec![
         ("CODEX_HOME".into(), path("codex")),

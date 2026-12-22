@@ -32,11 +32,16 @@ fn bare() -> Value {
     })
 }
 
+/// The edited catalogue.
+pub fn file(paths: &Paths) -> PathBuf {
+    codex::folder(paths).join("models.json")
+}
+
 /// The file of the edited catalogue, read again from `program` first when it changed or the copy
 /// is old. A reading that fails keeps the last copy; with none at all, Codex cannot run bare.
 pub fn refreshed(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
     let root = codex::folder(paths);
-    let file = root.join("models.json");
+    let file = file(paths);
     let stamp = root.join("models-read.json");
     let last: Value = std::fs::read_to_string(&stamp)
         .ok()

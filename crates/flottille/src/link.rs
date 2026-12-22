@@ -1340,7 +1340,7 @@ pub(crate) fn offered(daemon: &Daemon) -> Capabilities {
         .collect();
     let agents = flottille_core::provider::Settings::load(&daemon.paths)
         .map(|settings| {
-            crate::providers::checks(&settings, crate::providers::Version::Skip)
+            crate::providers::checks(&daemon.paths, &settings, crate::providers::Version::Skip)
                 .into_iter()
                 .filter(|check| {
                     (check.program.is_some() || check.overridden.is_some())

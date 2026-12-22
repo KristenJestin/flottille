@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
 use crate::projects::{self, Failure};
-use crate::{claude, codex, opencode};
+use crate::{claude, codex, codex_check, opencode};
 
 /// The name of Flottille's MCP server, the only one an agent has.
 pub const MCP_SERVER: &str = "flottille";
@@ -34,10 +34,9 @@ pub struct Provider {
     pub title: &'static str,
     /// The command line the user installed and signed in to.
     pub program: &'static str,
-    /// The version of `program` this entry was checked against.
-    pub checked: &'static str,
-    /// Other versions whose bare mode was qualified as well.
-    pub also_qualified: &'static [&'static str],
+    /// The version of `program` this entry was checked against; none for a program that is checked
+    /// by what it does, whatever its version (`codex_check.rs`).
+    pub checked: Option<&'static str>,
     /// What another version may have changed, for the warning that names both.
     pub may_change: &'static str,
     /// What to do when `program` is missing.
@@ -218,7 +217,7 @@ pub fn launch(provider: &Provider, paths: &Paths, agent: &Agent) -> Result<Launc
 /// Whether an agent's process may start on the provider now: a sentence saying why not.
 pub fn startable(paths: &Paths, provider: &'static Provider) -> Result<(), String> {
     let settings = Settings::load(paths)?;
-    match Check::of(provider, &settings, Version::Ask).why_not() {
+    match Check::of(provider, paths, &settings, Version::Ask).why_not() {
         Some(why) => Err(format!("provider {} {why}", provider.name)),
         None => Ok(()),
     }
@@ -274,14 +273,17 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
         })
 }
 
-/// How much a check looks at the program's version.
+/// How much a check looks at the program's version, and at whether its bare mode was found to hold.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Version {
     /// Not at all.
     Skip,
     /// What an earlier check asked, when the program has not changed since: never waits.
     Known,
-    /// `<program> --version`, given 5 s, unless an earlier check asked it of the same program.
+    /// `<program> --version`, given 5 s, unless an earlier check asked it of the same program, but
+    /// only what is known of its bare mode: a list never waits for that check.
+    Listed,
+    /// All of it: Codex's start check too, some seconds when it is not known yet.
     Ask,
 }
 
@@ -294,6 +296,8 @@ pub enum WarningKind {
     SignIn,
     /// Switches of its bare mode its program ignores.
     Switches,
+    /// Its bare mode was found not to hold, and the user runs it anyway.
+    BareMode,
 }
 
 impl WarningKind {
@@ -302,6 +306,7 @@ impl WarningKind {
             WarningKind::Version => "version",
             WarningKind::SignIn => "sign_in",
             WarningKind::Switches => "switches",
+            WarningKind::BareMode => "bare_mode",
         }
     }
 }
@@ -317,7 +322,10 @@ pub struct Check {
     pub version: Option<String>,
     /// Whether `version` was read from the program: `None` then means it could not say.
     pub version_read: bool,
-    /// The user allows a version other than the qualified one (`allow_unqualified_version`).
+    /// What its start check found, for Codex: `None` when not looked at, or not known yet.
+    pub found: Option<codex_check::Found>,
+    /// The user allows a program whose bare mode is not known to hold (`allow_unqualified_version`):
+    /// a version other than the qualified one, or a start check that failed.
     pub unqualified_allowed: bool,
     pub login: Option<PathBuf>,
     pub login_present: bool,
@@ -328,13 +336,20 @@ pub struct Check {
 }
 
 impl Check {
-    /// Checks the provider, looking at its program's version as `version` says.
-    pub fn of(provider: &'static Provider, settings: &Settings, version: Version) -> Check {
+    /// Checks the provider, looking at its program as `look` says.
+    pub fn of(
+        provider: &'static Provider,
+        paths: &Paths,
+        settings: &Settings,
+        look: Version,
+    ) -> Check {
         let overridden = overridden(provider);
         let program = find_program(provider.program);
         // A test override stands for the program: it is never asked its version.
-        let read = match (&program, version != Version::Skip && overridden.is_none()) {
-            (Some(program), true) => version_of(program, version == Version::Ask),
+        let read = match (&program, look != Version::Skip && overridden.is_none()) {
+            (Some(program), true) => {
+                version_of(program, matches!(look, Version::Listed | Version::Ask))
+            }
             _ => None,
         };
         let version_read = read.is_some();
@@ -351,19 +366,46 @@ impl Check {
             .filter(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
             .collect();
         let api_key = api_keys.first().copied();
-        Check {
+        let mut check = Check {
             provider,
             enabled: settings.enabled(provider.name),
             overridden,
             program,
             version,
             version_read,
+            found: None,
             unqualified_allowed: settings.allows_unqualified_version(provider.name),
             login,
             login_present,
             api_key,
             api_keys,
+        };
+        if look != Version::Skip
+            && let Some(program) = check.to_find()
+        {
+            check.found = match look {
+                Version::Ask => {
+                    codex::link_first_login(paths);
+                    Some(codex_check::ask(paths, program))
+                }
+                _ => codex_check::known(paths, program),
+            };
         }
+        check
+    }
+
+    /// The program whose bare mode a start check looks at: Codex's, while nothing else stops it.
+    pub fn to_find(&self) -> Option<&Path> {
+        (self.provider.name == codex::PROVIDER.name
+            && self.enabled
+            && self.overridden.is_none()
+            && (self.provider.unready)().is_none())
+        .then_some(self.program.as_deref())?
+    }
+
+    /// Why its bare mode does not hold, as its start check found.
+    fn not_bare(&self) -> Option<&str> {
+        self.found.as_ref()?.why.as_deref()
     }
 
     /// Why its agents cannot run now, as a clause after the provider's name; `None` when they can.
@@ -387,45 +429,41 @@ impl Check {
         if let Some(why) = (provider.unready)() {
             return Some(why);
         }
-        if self.version_refused() {
-            let allow = format!(
-                "`allow_unqualified_version = true` under [{}] in providers.toml runs it anyway, \
-                 at the user's own risk",
-                provider.name
-            );
-            let qualified = match provider.also_qualified {
-                [] => format!("{} was", provider.checked),
-                more => format!("{} and {} were", provider.checked, more.join(" and ")),
-            };
+        let allow = format!(
+            "`allow_unqualified_version = true` under [{}] in providers.toml runs it anyway, at \
+             the user's own risk",
+            provider.name
+        );
+        if let Some(qualified) = self.version_refused() {
             return Some(match &self.version {
                 Some(version) => format!(
-                    "is not ready: {} is {version}, and only {qualified} qualified for its bare \
-                     mode ({allow})",
+                    "is not ready: {} is {version}, and only {qualified} was qualified for its \
+                     bare mode ({allow})",
                     provider.program
                 ),
                 None => format!(
                     "is not ready: `{} --version` did not say its version, and only {qualified} \
-                     qualified for its bare mode ({allow})",
+                     was qualified for its bare mode ({allow})",
                     provider.program
                 ),
             });
+        }
+        if let Some(why) = self.not_bare().filter(|_| !self.unqualified_allowed) {
+            return Some(format!("is not ready: {why} ({allow})"));
         }
         // A missing login is never a refusal: the provider may be signed in where the daemon
         // cannot look (the macOS Keychain, a cloud's own credentials), or need no sign-in.
         None
     }
 
-    /// Whether the program's version, read, is one its bare mode does not hold on for sure and
-    /// the user did not allow.
-    fn version_refused(&self) -> bool {
-        provider::QUALIFIED_ONLY.contains(&self.provider.name)
+    /// The only version its bare mode is known to hold on, when the program's, read, is another
+    /// one and the user did not allow it.
+    fn version_refused(&self) -> Option<&'static str> {
+        let refused = provider::QUALIFIED_ONLY.contains(&self.provider.name)
             && !self.unqualified_allowed
             && self.version_read
-            && !self.version.as_deref().is_some_and(|v| self.qualified(v))
-    }
-
-    fn qualified(&self, version: &str) -> bool {
-        version == self.provider.checked || self.provider.also_qualified.contains(&version)
+            && self.version.as_deref() != self.provider.checked;
+        self.provider.checked.filter(|_| refused)
     }
 
     pub fn ready(&self) -> bool {
@@ -447,15 +485,22 @@ impl Check {
         let provider = self.provider;
         let mut warnings = Vec::new();
         if let Some(version) = self.version.as_deref()
-            && !self.qualified(version)
-            && !self.version_refused()
+            && let Some(checked) = provider.checked
+            && version != checked
+            && self.version_refused().is_none()
         {
             warnings.push((
                 WarningKind::Version,
                 format!(
                     "{} is {version}, and this Flottille was checked against {}: {}",
-                    provider.program, provider.checked, provider.may_change
+                    provider.program, checked, provider.may_change
                 ),
+            ));
+        }
+        if let Some(why) = self.not_bare().filter(|_| self.unqualified_allowed) {
+            warnings.push((
+                WarningKind::BareMode,
+                format!("{why}, and its agents run anyway, as providers.toml allows"),
             ));
         }
         if self.enabled
@@ -505,15 +550,18 @@ impl Check {
                 "api_key": self.api_key,
             },
             "override": self.overridden,
+            "check": self.found.as_ref().map(|found| {
+                json!({"passed": found.why.is_none(), "unknown_features": found.features})
+            }),
         })
     }
 }
 
 /// Every provider checked, with the user's settings.
-pub fn checks(settings: &Settings, version: Version) -> Vec<Check> {
+pub fn checks(paths: &Paths, settings: &Settings, version: Version) -> Vec<Check> {
     PROVIDERS
         .iter()
-        .map(|provider| Check::of(provider, settings, version))
+        .map(|provider| Check::of(provider, paths, settings, version))
         .collect()
 }
 
@@ -524,7 +572,13 @@ pub fn doctor(paths: &Paths) -> Value {
         Ok(settings) => (settings, Vec::new()),
         Err(error) => (Settings::default(), vec![error]),
     };
-    let checks = checks(&settings, Version::Ask);
+    // The user looks at what is wrong: a check that failed is made again.
+    for check in checks(paths, &settings, Version::Known) {
+        if check.not_bare().is_some() {
+            codex_check::forget(paths);
+        }
+    }
+    let checks = checks(paths, &settings, Version::Ask);
     warnings.extend(checks.iter().flat_map(Check::warnings));
     warnings.extend(checks.iter().filter_map(|c| c.ignored_switches(paths)));
     let ready = checks.iter().any(|c| c.enabled) && checks.iter().all(|c| !c.enabled || c.ready());
@@ -707,7 +761,12 @@ pub(crate) fn models_of(daemon: &Daemon, provider: &str) -> Vec<Value> {
     };
     Settings::load(&daemon.paths)
         .ok()
-        .and_then(|settings| last_models(daemon, &Check::of(known, &settings, Version::Skip)))
+        .and_then(|settings| {
+            last_models(
+                daemon,
+                &Check::of(known, &daemon.paths, &settings, Version::Skip),
+            )
+        })
         .map(|(models, _)| models)
         .unwrap_or_default()
 }
@@ -877,7 +936,7 @@ pub fn ready(daemon: &Daemon) -> Vec<&'static Provider> {
     let Ok(settings) = Settings::load(&daemon.paths) else {
         return Vec::new();
     };
-    checks(&settings, Version::Known)
+    checks(&daemon.paths, &settings, Version::Known)
         .iter()
         .filter(|check| check.ready())
         .map(|check| check.provider)
@@ -890,7 +949,7 @@ pub fn ready(daemon: &Daemon) -> Vec<&'static Provider> {
 /// said what it offers: none before, and none when it offers no such model.
 pub fn offered_model(daemon: &Daemon, provider: &'static Provider, asked: &str) -> Option<String> {
     let settings = Settings::load(&daemon.paths).ok()?;
-    let check = Check::of(provider, &settings, Version::Skip);
+    let check = Check::of(provider, &daemon.paths, &settings, Version::Skip);
     let models = known_models(daemon, &check)?;
     let offered: Vec<&str> = models.iter().filter_map(|m| m["id"].as_str()).collect();
     provider::listed_model(offered.iter().copied(), asked).map(str::to_owned)
@@ -944,7 +1003,7 @@ pub fn learn(
                 value => Some(value),
             });
     let settings = Settings::load(&daemon.paths).unwrap_or_default();
-    let check = Check::of(provider, &settings, Version::Skip);
+    let check = Check::of(provider, &daemon.paths, &settings, Version::Skip);
     let before = known_models(daemon, &check).unwrap_or_default();
     // What the row of the provider's own choice is shown by when its name says "default": the
     // model Flottille knows the session runs, by its name, else the provider's.
@@ -1223,7 +1282,7 @@ pub fn check_change(
     let provider = of(agent).map_err(Failure::refused)?;
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
-    let check = Check::of(provider, &settings, Version::Skip);
+    let check = Check::of(provider, &daemon.paths, &settings, Version::Skip);
     let mut model = model;
     let mut dropped = None;
     if let Some(models) = known_models(daemon, &check) {
@@ -1268,7 +1327,7 @@ pub fn choose(
 ) -> Result<(&'static Provider, Choices), Failure> {
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
-    let checks = checks(&settings, Version::Known);
+    let checks = checks(&daemon.paths, &settings, Version::Known);
     // What the user chose for a new session (`[new_session]`) stands below the project's file and
     // above what the provider proposes: its provider only when the project names none, and only
     // while that provider is ready.
@@ -1336,7 +1395,7 @@ pub fn choose(
     // What the provider offers is known once one of its sessions said it; until then a model or
     // an effort it does not offer is replaced when its session opens, and said. Without a model,
     // an effort is the default model's, once a new session said which it is.
-    let check = Check::of(provider, &settings, Version::Skip);
+    let check = Check::of(provider, &daemon.paths, &settings, Version::Skip);
     if let Some(models) = known_models(daemon, &check) {
         let offered = || models.iter().filter_map(|m| m["id"].as_str());
         // What the setting gave and the provider no longer offers runs on the newest of its
@@ -1443,6 +1502,38 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
             }
             Ok(switched(provider.name, enabled, announced))
         }
+        "provider.check" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Named {
+                name: String,
+            }
+            let Named { name } = serde_json::from_value(params)?;
+            let provider = get(&name).ok_or_else(|| {
+                Failure::new(
+                    "not-found",
+                    format!(
+                        "there is no provider {name}: the providers are {}",
+                        provider::NAMES.join(", ")
+                    ),
+                )
+            })?;
+            let settings = Settings::load(&daemon.paths)
+                .map_err(|error| Failure::new("invalid-config", error))?;
+            let check = Check::of(provider, &daemon.paths, &settings, Version::Skip);
+            let program = check.to_find().ok_or_else(|| {
+                Failure::refused(match check.why_not() {
+                    Some(why) => format!("provider {name} {why}"),
+                    None => format!("provider {name} has no start check: only Codex has one"),
+                })
+            })?;
+            // One that runs already is as recent.
+            if !codex_check::running() {
+                codex_check::forget(&daemon.paths);
+                codex_check::in_background(&daemon, program.to_owned());
+            }
+            Ok(json!({"name": provider.name, "checking": true}))
+        }
         "provider.set_judge" => {
             // The user's choice only: no tool of an agent reaches this method.
             #[derive(serde::Deserialize)]
@@ -1465,7 +1556,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
                 None if pick => {
                     let settings = Settings::load(&daemon.paths)
                         .map_err(|error| Failure::new("invalid-config", error))?;
-                    let (provider, model) = ready_pick(&settings).ok_or_else(|| {
+                    let (provider, model) = ready_pick(&daemon.paths, &settings).ok_or_else(|| {
                         Failure::new(
                             "unavailable",
                             "no provider is enabled, installed and signed in to pick a judge from",
@@ -1624,7 +1715,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
 /// known; the model as asked until then, which its session checks.
 fn listed_or_asked(daemon: &Daemon, provider: &'static Provider, asked: String) -> String {
     let settings = Settings::load(&daemon.paths).unwrap_or_default();
-    let check = Check::of(provider, &settings, Version::Skip);
+    let check = Check::of(provider, &daemon.paths, &settings, Version::Skip);
     known_models(daemon, &check)
         .and_then(|models| {
             let offered = models.iter().filter_map(|m| m["id"].as_str());
@@ -1752,12 +1843,15 @@ pub(crate) fn forget_judge(paths: &Paths) -> Result<(), Failure> {
 pub fn lacks(daemon: &Daemon, provider: &str, model: Option<&str>) -> Option<String> {
     let settings = Settings::load(&daemon.paths).ok()?;
     let provider = get(provider)?;
-    let check = Check::of(provider, &settings, Version::Known);
+    let check = Check::of(provider, &daemon.paths, &settings, Version::Known);
     if let Some(why) = check.why_not() {
         return Some(format!("provider {} {why}", provider.name));
     }
     let model = model?;
-    let models = known_models(daemon, &Check::of(provider, &settings, Version::Skip))?;
+    let models = known_models(
+        daemon,
+        &Check::of(provider, &daemon.paths, &settings, Version::Skip),
+    )?;
     let offered = models.iter().filter_map(|m| m["id"].as_str());
     match provider::resolved_model(offered, model) {
         Some(_) => None,
@@ -1911,7 +2005,7 @@ pub fn pick_judge(daemon: &Daemon) -> Option<Judge> {
             document.insert("judge", toml_edit::value(provider::NO_JUDGE));
             return true;
         }
-        let Some((provider, model)) = smallest_ready(before) else {
+        let Some((provider, model)) = smallest_ready(&daemon.paths, before) else {
             return false;
         };
         let judge = Judge {
@@ -1948,10 +2042,10 @@ pub fn pick_judge(daemon: &Daemon) -> Option<Judge> {
 /// installed (its program on `PATH`; a test override is not an install) and signed in where
 /// Flottille can see it (its login file present, never opened, or its sign-in variable set): what
 /// Flottille picks as the Auto judge and as the compactor for a user who never chose one.
-pub fn smallest_ready(settings: &Settings) -> Option<(&'static str, &'static str)> {
+pub fn smallest_ready(paths: &Paths, settings: &Settings) -> Option<(&'static str, &'static str)> {
     PROVIDERS.iter().find_map(|provider| {
         let (_, model) = SMALLEST.iter().find(|(name, _)| *name == provider.name)?;
-        let check = Check::of(provider, settings, Version::Skip);
+        let check = Check::of(provider, paths, settings, Version::Skip);
         let signed_in = check.login_present || check.api_key.is_some();
         (check.program.is_some() && check.ready() && signed_in).then_some((provider.name, *model))
     })
@@ -1960,12 +2054,15 @@ pub fn smallest_ready(settings: &Settings) -> Option<(&'static str, &'static str
 /// What a switch turned on picks (the judge's, the compaction's): the smallest model of the
 /// first provider ready among those Flottille lists (`smallest_ready`), else the first provider
 /// enabled, installed and signed in, on its default model.
-pub fn ready_pick(settings: &Settings) -> Option<(&'static str, Option<&'static str>)> {
-    if let Some((provider, model)) = smallest_ready(settings) {
+pub fn ready_pick(
+    paths: &Paths,
+    settings: &Settings,
+) -> Option<(&'static str, Option<&'static str>)> {
+    if let Some((provider, model)) = smallest_ready(paths, settings) {
         return Some((provider, Some(model)));
     }
     PROVIDERS.iter().find_map(|provider| {
-        let check = Check::of(provider, settings, Version::Skip);
+        let check = Check::of(provider, paths, settings, Version::Skip);
         let signed_in = check.login_present || check.api_key.is_some();
         (check.program.is_some() && check.ready() && signed_in).then_some((provider.name, None))
     })
@@ -2201,14 +2298,20 @@ pub fn list_text(answer: &Value) -> String {
 
 /// Every provider as `doctor` reports it, with the models it offers (`null` until a session of
 /// its agent said them; those another version said, outdated, until a session says them again),
-/// and the project's default provider and model when one is named.
-fn list(daemon: &Daemon, project: Option<&Project>) -> Result<Value, Failure> {
+/// and the project's default provider and model when one is named. A start check that is not known
+/// is made in the background: the list says it runs, and an agent that starts meanwhile waits for it.
+fn list(daemon: &Arc<Daemon>, project: Option<&Project>) -> Result<Value, Failure> {
     let settings =
         Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
-    let providers: Vec<Value> = checks(&settings, Version::Ask)
+    let providers: Vec<Value> = checks(&daemon.paths, &settings, Version::Listed)
         .iter()
         .map(|check| {
             let mut entry = check.to_json();
+            let to_find = check.to_find();
+            if let Some(program) = to_find.filter(|_| check.found.is_none()) {
+                codex_check::in_background(daemon, program.to_owned());
+            }
+            entry["checking"] = json!(to_find.is_some() && codex_check::running());
             let mut warnings = check.warnings_of_kind();
             // A listing of its models the provider refused for no login.
             warnings.extend(crate::models::refused(check).map(|line| (WarningKind::SignIn, line)));
@@ -2269,7 +2372,12 @@ mod tests {
             .unwrap();
         let projects = crate::projects::Projects::open(&paths).unwrap();
         let daemon = Daemon::new(&paths, store, projects, 0, None);
-        let check = Check::of(get("claude").unwrap(), &Settings::default(), Version::Skip);
+        let check = Check::of(
+            get("claude").unwrap(),
+            &paths,
+            &Settings::default(),
+            Version::Skip,
+        );
 
         let (last, accesses) =
             crate::tree::tests::store_accesses(&daemon, || last_models(&daemon, &check));
