@@ -446,15 +446,17 @@ fn the_keys_are_back_after_rename(cx: &mut TestAppContext) {
             shell.rename_of(&session, window, cx)
         });
         settle(&shell, cx);
-        assert!(dialog(cx, "rename"));
+        assert!(present(cx, "rename-save"));
         cx.simulate_input("The login");
         settle(&shell, cx);
         click(&shell, cx, close);
-        assert!(!dialog(cx, "rename"), "{close} closes it");
+        assert!(!present(cx, "rename-save"), "{close} closes it");
         let focus = cx.update(|_, cx| field.read(cx).focus_handle(cx));
         assert!(cx.update(|window, _| focus.is_focused(window)), "{close}");
     }
-    the_keys_are_back(&shell, &field, "rename", cx);
+    cx.simulate_input("X");
+    settle(&shell, cx);
+    assert_eq!(text(&field, cx), "aXb");
 }
 
 /// A letter typed right after Escape, before the frame that closes the switcher, goes in the
@@ -506,7 +508,14 @@ fn a_page_left_with_its_dialog_open_does_not_keep_the_keys(cx: &mut TestAppConte
     until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     click(&shell, cx, "reply-field");
     cx.simulate_keystrokes("end left");
-    open_from_the_menu(&shell, bot_settings_entry_id(), "bot-settings", cx);
+    // A key while the menu is open: the menu has the focus, and the composer is what had it.
+    click(&shell, cx, bot_menu_id());
+    cx.simulate_keystrokes("down");
+    click(&shell, cx, bot_settings_entry_id());
+    until(&shell, cx, "the settings open", |cx| {
+        dialog(cx, "bot-settings")
+    });
+    settle(&shell, cx);
     escape(&shell, cx);
     the_keys_are_back(&shell, &ada, "bot-settings", cx);
 
