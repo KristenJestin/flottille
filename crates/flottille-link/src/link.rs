@@ -1499,6 +1499,23 @@ fn answer(answered: Result<Value, String>) -> Vec<u8> {
     serde_json::to_vec(&answered).expect("an answer is JSON")
 }
 
+/// Whether a test makes this machine one of before for the machine messages it names: in a test
+/// build only, the kinds `FLOTTILLE_TEST_UNKNOWN_MESSAGES` lists (`faces,routines`) are refused as
+/// a machine that does not know them refuses them.
+fn refused_as_before(frame: &serde_json::Map<String, Value>) -> bool {
+    if !cfg!(debug_assertions) {
+        return false;
+    }
+    let Some(kinds) = std::env::var_os("FLOTTILLE_TEST_UNKNOWN_MESSAGES") else {
+        return false;
+    };
+    let kinds = kinds.to_string_lossy().into_owned();
+    frame["machine"]
+        .as_object()
+        .and_then(|message| message.keys().next())
+        .is_some_and(|kind| kinds.split(',').any(|refused| refused == kind))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1545,21 +1562,4 @@ mod tests {
         held.remove(0);
         assert!(places.take(ip("2001:db8:1:99::1")).is_some());
     }
-}
-
-/// Whether a test makes this machine one of before for the machine messages it names: in a test
-/// build only, the kinds `FLOTTILLE_TEST_UNKNOWN_MESSAGES` lists (`faces,routines`) are refused as
-/// a machine that does not know them refuses them.
-fn refused_as_before(frame: &serde_json::Map<String, Value>) -> bool {
-    if !cfg!(debug_assertions) {
-        return false;
-    }
-    let Some(kinds) = std::env::var_os("FLOTTILLE_TEST_UNKNOWN_MESSAGES") else {
-        return false;
-    };
-    let kinds = kinds.to_string_lossy().into_owned();
-    frame["machine"]
-        .as_object()
-        .and_then(|message| message.keys().next())
-        .is_some_and(|kind| kinds.split(',').any(|refused| refused == kind))
 }
