@@ -1882,6 +1882,7 @@ fn set_enabled(paths: &Paths, name: &str, enabled: bool) -> Result<bool, Failure
     let text = document.to_string();
     Settings::parse(&text).map_err(|error| Failure::new("invalid-config", error))?;
     std::fs::create_dir_all(&paths.config).map_err(unavailable)?;
+    crate::turn::still_asked()?;
     write_in_place(&file, &text).map_err(unavailable)?;
     Ok(true)
 }
@@ -2064,6 +2065,7 @@ pub(crate) fn edit_judge(
     let text = document.to_string();
     Settings::parse(&text).map_err(|error| Failure::new("invalid-config", error))?;
     std::fs::create_dir_all(&paths.config).map_err(unavailable)?;
+    crate::turn::still_asked()?;
     write_in_place(&file, &text).map_err(unavailable)?;
     Ok(true)
 }

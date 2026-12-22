@@ -106,7 +106,7 @@ detail and each argument's sentence.
   `agent_launch` is given its guide with its first call only.
 - **A bot reads more on demand** (`docs/bots.md`, "Its compaction"): `run`, `run_status`,
   `fs_write` and `fs_edit`, which it uses only at the margin and a session uses all the time, and
-  its own `history`, are listed short for it alone, and `vault` shorter than to a session, each with a short
+  `history`, `agent_send` and `bot_create`, which it calls now and then, are listed short for it alone, and `vault` shorter than to a session, each with a short
   description of its own and its guide given the same way. The guides of `run`, `fs_write` and
   `fs_edit` end with what the gate always holds for the user and what it refuses, which a bot's
   instructions point to rather than hold. It is not listed what it can never use (`docs/bots.md`,
@@ -515,20 +515,20 @@ pending requests.
   show whole is a `run` as below, and a `run` the workspace's removal refuses is refused as such.
 - **No shell, ever.** A line is split as `flottille_core::command` does (the setup's `run` steps
   too): words on whitespace, a quoted part kept whole, a backslash literal. What a shell expands
-  inside double quotes too (a newline, a backtick, `$(`, `${`, `$VAR`, `%VAR%`) is refused outside
+  inside double quotes too (a newline, a backtick, `$(`, `${`, `$VAR`) is refused outside
   single quotes; `|`, `&`, `;`, a redirection, `*`, `?`, a leading `~` or `[…]` only outside any
   quotes, inside them they are the argument's text (`git commit -m "fix: a -> b"`). A backslash
   before a quote (`\"`, `\'`) is refused anywhere: a shell reads it as an escaped quote, so the
   line a shell runs with `-c` would not split as the gate reads it. Each is refused with
   `Flottille runs a command without a shell, and “T” is shell syntax: ` and how to write it
-  instead. A glob, `~` or `[…]` meant for the program, `%VAR%` and `\"` (a `"` needs no backslash
+  instead. A `%` is text anywhere (`git log --format=%H%n%B`): no shell here expands `%VAR%`.
+  A glob, `~` or `[…]` meant for the program and `\"` (a `"` needs no backslash
   there) are written in single quotes, where nothing is expanded; a `\'`, in double quotes.
   A pipe, a list (`&&`, `;`…), a redirection, a substitution or a variable is never quoted
   around: the refusal says what to use instead (one call to `run` per program, `run_status` for
   the output, `fs_read`, `fs_write`, `search`), or a script of the repository. When the words a
   shell would give the program are certain, the refusal ends with the same line written so that
-  it passes, `This line passes: <line>` (`git log --format="%h%x20%s"` gives
-  `git log '--format=%h%x20%s'`, `grep --include=*.ts x` gives `grep '--include=*.ts' x`); a word
+  it passes, `This line passes: <line>` (`grep --include=*.ts x` gives `grep '--include=*.ts' x`); a word
   that would need single quotes but holds one cannot be one word, and the refusal says to split
   it. A line naming a shell as its program is split like any other; the gate judges the line a
   shell runs with `-c` (below).
@@ -606,7 +606,8 @@ pending requests.
     tree; its id while it has none). A time is the daemon's machine's, with its day once it is a
     day old.
   - A task running now in another workspace than the agent's says it before them: `It runs now in
-    workspace fix-142-login: what it changes may change under you until it ends.`
+    workspace fix-142-login too, apart from any run of yours in main: what it changes there may
+    change under you until it ends.` (`main`, or the agent's own workspace).
   - `tasks` `list` adds to a task's line only what runs now in another workspace: `; running now
     in workspace fix-142-login for session "Login retries" since 14:02` (`for the user`).
   - `run` of a task says that line before `run <id>: …` (after what it says of the services it
@@ -2120,7 +2121,7 @@ Two of them take an `action`, as the tools of a family do: `agent_status` (`stat
 | `session_read {session?, project?, last?, since?, until?, cursor?}` (a root) | A page of the conversation of another session, of the caller's project or of another (`project`, "Sessions that read each other"), framed as that session's data, with the mode of its tree; without `session`, the caller's own id, role and mode. `session` is an id or a title ("Sessions that read each other", below). |
 | `session_title {title}` (a root) | Names the caller's session for the user: 3 to 8 words on one line, at most 60 characters ("The session's title", below). |
 | `agent_send {agent_id, message, model?, effort?}` | A message to a child, urgent: on its next tool result in a turn, a new turn otherwise. It answers the child's question. With `model` or `effort` it also changes the child's, as `agent.options` does for the user (`docs/agents.md`, "The options"): checked as at `agent_launch` (a model or an effort its provider is known not to offer is refused, naming those it offers, and nothing is sent), then set between its turns, before its next prompt. The provider never changes. |
-| `agent_status {agent_id?, action? status \| conversation, detail? short \| full, after?}` | `action status` (the default): one line per child (or for the one named): what it does (in a turn, `running \`<line>\` for 12 min`, `waiting for approval #3`, `waiting on the provider`, idle, reported, ended or failed with why), the time since its last sign of activity, its context use. For all the children it stops there (`detail short`) and says how to get more; for the one named, or with `detail full`, each also has its last three messages. `action conversation` (with `agent_id`; `after` pages): a page of the child's conversation, oldest first, one line per event that says something (`#<n> sent: …`, `said: …` for a whole reply, its streamed pieces joined and masked, two messages apart, `tool call: …`, a tool served and its outcome, a turn's end, a replacement, a report), each line of 2,000 characters at most (a longer reply goes on, whole, on the next lines), the page under 30,000; it ends with the `after` to pass for the next page. |
+| `agent_status {agent_id?, action? status \| conversation, detail? short \| full, after?}` | `action status` (the default): one line per child (or for the one named): what it does (in a turn, `running \`<line>\` for 12 min`, `waiting for approval #3`, `waiting on the provider`, idle, reported, ended or failed with why), the time since its last sign of activity, its context use. For all the children it stops there (`detail short`) and says how to get more; for the one named, or with `detail full`, each also has its last three messages. Without `agent_id`, the children on other machines are among them, and the sessions the caller leads that have not ended follow, a line each, with `session_read`, which reads them (those of another machine: `docs/remote.md`). `action conversation` (with `agent_id`; `after` pages): a page of the child's conversation, oldest first, one line per event that says something (`#<n> sent: …`, `said: …` for a whole reply, its streamed pieces joined and masked, two messages apart, `tool call: …`, a tool served and its outcome, a turn's end, a replacement, a report), each line of 2,000 characters at most (a longer reply goes on, whole, on the next lines), the page under 30,000; it ends with the `after` to pass for the next page. |
 | `agent_stop {agent_id}` | Stops the child and its own children, deepest first; what was queued for them is superseded; their runs are stopped. Their workspaces stay. `agent_id` may also name a session of the caller's project, by its id or its title: one it started as `led` is its own to end, judged as any call in the tree's mode; any other (one it handed, or one it did not start) is held for the user every time, in every mode, Full included ("Sessions that talk to each other", "Ending another session"). |
 | `report {text, waits_for?}` | The caller is done. At most 10,000 characters, so that it rides whole on its parent's results; a longer one is refused, asking for fewer words and a file that holds the details. A child's report goes to its parent at once (`child-report`, with its workspace, its branch and the last commit of each repository), and the child ends when its turn does (or two minutes later, if its turn goes on). A root's report is shown to the user (`agent.reported`) and the root stays; that of a session an agent leads reaches that agent whole, in the wake of the end of its turn ("Following a session", below). The answer says where it went: `Your report went to your parent`, `to Ada` (the bot that leads the session, by its name), `to your pilot`, or `to the user`. `waits_for`, in a session a bot leads only (refused elsewhere), is the bot's own act its finished work waits for, one line of 200 characters at most (`merge #12`): the wake says it once, and the session is not taken for idle meanwhile (`docs/bots.md`, "The sessions it launches"). |
 | `routine_result {summary, nothing?, goes_on?, items?, body?}` (a routine's session) | The result of a routine's run (`docs/design.md` §5.10), given once, as its last action: `summary` one line of at most 300 characters, masked; `nothing: true` when there is nothing to say (kept in the routine's history, never rung; it lists no item); `goes_on: true` when its work goes on (a branch opened): the session then stays open as any session, refused in a read-only routine. Without `goes_on` the session ends with that turn. **`items`**, when the result is a list (tickets to review, pull requests waiting, failing tests), at most 200, in the order the user should read them: `id` (stable from one run to the next, a ticket's key; compared by it, unique in the list), `title`, and optionally `link` (a web address, `http` or `https`, with no user name in it: the window opens it with the system's handler and never fetches it), `text` (one sentence, 300 characters at most), `tags` (up to 8 short labels of 40 characters: `blocks 3`, `urgent`) and `group` (a heading). Each text is one line with no control or invisible character (a bidirectional override, a zero-width space, U+2028; the summary and the body too, which keeps its line breaks) and is masked, as every stored text; a result that breaks one of these is refused, saying which item and why, and the run stays open for a corrected call. `body` is markdown (20,000 characters at most) shown beside the items. Each item comes back from `routine.show` marked **new** when the routine's last result did not list its id (the first result has no last: every item is new), with the ids that **left** since it (`docs/protocol.md`, "The routine methods"), and the next run is given the last result's items, ids and titles (the first 100, each cut at 120 characters), in a block of data after the prompt (`routine-last-items`, nothing in it can close it), so that its prompt can ask what changed since. Only a session a routine started has it: it is added to that session's tools when it is made; any other caller is refused. |
@@ -2717,18 +2718,18 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   `project`, a project of the scope (the only one when left out, else refused with those it may
   name), on `model` and `effort` when given, else the bot's helpers' model, else its provider's
   smallest model when offered, else the provider's default, in the bot's mode; it has a worker's
-  tools less `ask`, every call of it that writes is refused in every mode, it counts in that
-  project's children cap (refused above it, with the cap's sentence, never queued), and its held
+  tools and is judged as any agent (#2223), its `ask` goes to the bot, which answers it with
+  `agent_send`, it counts in that project's children cap (refused above it, with the cap's sentence, never queued), and its held
   calls go to the user, never to the bot. Its `report` is delivered to the bot as its next
   message, and it ends with it; a turn that ends without one ends it too, and the bot is told it
   ended without a report. It is launched by the very code a session's child is (`tree::launch`),
   its depth, its provider, its title and its place checked alike: answered at once, `Launched
-  "<title>" (agent …) on …, in main, the project folder of project app. It reads only; …`. A child
+  "<title>" (agent …) on …, in main, the project folder of project app. It reads and reports: …`. A child
   without a title, or with an empty one or one on several lines, is refused before anything is
   made, as are `workspace` and `new_workspace` (a child's place is its parent's: here, main of the
   project), `task` and `role`. **`machine`** starts it on another machine as a session's child is,
-  in a copy of main of the project, where it is the same agent (read only, no question, its report
-  waking the bot through the link). The `helper` tool, which did this before, is gone. A `led` one
+  in a copy of main of the project, where it is the same agent (judged there in the bot's mode, its question and
+  its report waking the bot through the link). The `helper` tool, which did this before, is gone. A `led` one
   works for the bot: its instructions name the bot it reports
   to and asks, and leave About you out (`docs/bots.md`, "The sessions it launches"). It takes
   `project`, a project of the scope: judged in the bot's mode as a launch in its own project would

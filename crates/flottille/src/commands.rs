@@ -134,15 +134,17 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
             let name = asked.name.clone();
             let project = projects::rewrite(daemon, &asked.project, |project, document| {
                 let mut command = find(project, &name)?.clone();
-                if let Some(description) = asked.description {
+                if let Some(description) = &asked.description {
                     command.description = description.trim().to_owned();
                 }
-                if let Some(instructions) = asked.instructions {
-                    command.instructions = instructions;
+                if let Some(instructions) = &asked.instructions {
+                    command.instructions = instructions.clone();
                 }
                 command.check(&name).map_err(Failure::refused)?;
                 put(document, &project.name, &name, &command)
             })?;
+            // An imported one's instructions are read from the project's folder.
+            crate::turn::done();
             Ok(to_json(
                 &project.folder,
                 &asked.name,
@@ -252,6 +254,7 @@ pub(crate) fn to_json(folder: &Path, name: &str, command: &Command, whole: bool)
         match &command.path {
             None => shown["instructions"] = command.instructions.clone().into(),
             Some(path) => {
+                crate::test_time::may_hang(folder);
                 match claude_folder::command_text(folder, path, &crate::claude_import::guard) {
                     // A file of the project may hold what the project's file would not.
                     Ok(text) => {

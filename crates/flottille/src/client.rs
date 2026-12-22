@@ -19,8 +19,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a client waits for a daemon that migrates its store, at most (`docs/cli.md`): past it,
 /// the mark is no longer trusted, and the wait ends as any other.
-const UPDATE_WAIT: Duration = Duration::from_secs(5 * 60);
-const POLL: Duration = Duration::from_millis(25);
+pub(crate) const UPDATE_WAIT: Duration = Duration::from_secs(5 * 60);
+pub(crate) const POLL: Duration = Duration::from_millis(25);
 /// How long `daemon stop` waits for the daemon to answer, then to stop, before it ends it.
 const STOP_WAIT: Duration = Duration::from_secs(30);
 

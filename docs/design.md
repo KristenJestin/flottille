@@ -266,7 +266,8 @@ Flottille's own tools:
 - `agent_status {agent_id?, action?, detail?, after?}`: for one child or all of them: state, what
   it is doing now (thinking, in a tool call, which command runs and for how long, waiting for
   approval #n, waiting on the provider), time since its last sign of activity, context use; the
-  last few messages for one child, or for all with `detail: full`. `action: conversation`: a
+  last few messages for one child, or for all with `detail: full`. For all, the sessions the
+  caller leads follow, a line each. `action: conversation`: a
   page of the child's conversation.
 - `agent_stop {agent_id}`: stops the child and its own tree; also ends a session the caller
   started as `led`, judged as any call of its tree, and asks the user to end any other session
@@ -449,7 +450,9 @@ configurable), receives a `children-status` delivery: one line per child with wh
 gives (for example "running `cargo test` for 12 min", "waiting for approval #3", "thinking, last
 tool call 40 s ago"). The lead decides whether that is normal (a long command) or not (a child
 going in circles), and acts with `agent_send`, `agent_stop` or a new launch. The interval doubles
-while nothing changes, up to a ceiling, so a quiet tree costs few wakes.
+while nothing changes, up to a ceiling, so a quiet tree costs few wakes. A bot is told so of its
+agents too, and a child on another machine has its line while that machine is linked: what was last
+heard of it, and when. One on a machine that is off wakes nobody.
 
 ### 5.5 Replacement and restarts
 

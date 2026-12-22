@@ -281,7 +281,7 @@ Flottille never hands a line to a shell. It is split into words on whitespace; a
 first word is the program, found on the `PATH`. What a shell would read differently is refused:
 
 - outside single quotes: a new line, `|`, `||`, `&`, `&&`, `;`, a backtick, a redirection (`>`,
-  `>>`, `<`, `<<`, `2>&1`…), `$(`, `${`, `$VAR`, `%VAR%`;
+  `>>`, `<`, `<<`, `2>&1`…), `$(`, `${`, `$VAR`;
 - outside any quotes: `*`, `?`, a leading `~`, a `[…]` pattern.
 
 The refusal reads: `Flottille runs a command without a shell, and “T” is shell syntax: put it in a

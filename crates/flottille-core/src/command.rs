@@ -10,8 +10,9 @@
 /// Words are separated by whitespace. A quoted part (`'…'` or `"…"`) is kept whole and its quotes
 /// are dropped; a backslash is an ordinary character, but refused before a quote, which a shell
 /// reads as escaped. Refused outside single quotes, since a shell expands them inside double
-/// quotes too: a newline, a backtick, `$(`, `${`, `$VAR`, `%VAR%`. Refused outside any quotes:
+/// quotes too: a newline, a backtick, `$(`, `${`, `$VAR`. Refused outside any quotes:
 /// `|`, `&`, `;`, a redirection (`>`, `2>&1`, `<<`…), `*`, `?`, a leading `~`, a `[…]` pattern.
+/// A `%` is text anywhere: no shell of the systems Flottille runs on expands `%VAR%`.
 /// The sentence says what to write instead and, when the words meant are certain, gives the line
 /// written so that it passes.
 pub fn split_line(line: &str) -> Result<Vec<String>, String> {
@@ -99,9 +100,6 @@ pub fn refusal(token: &str) -> String {
         "\\'" => "put the word in double quotes, where a single quote needs no backslash".into(),
         "*" | "?" | "~" => QUOTED.into(),
         t if t.starts_with('[') => QUOTED.into(),
-        t if t.starts_with('%') => {
-            "put the word in single quotes, where nothing is expanded".into()
-        }
         "$(" | "`" => format!(
             "a shell would run a command there and none does here: run that command with its \
              own call to run and write its result in the line, {SCRIPT}"
@@ -262,12 +260,6 @@ fn shell_syntax(chars: &[char], at: usize, quoted: bool, word_start: bool) -> Op
             }
             _ => {}
         },
-        '%' if next.is_some_and(|n| n.is_ascii_alphabetic() || n == '_') => {
-            let end = name_end(chars, at + 1);
-            if chars.get(end) == Some(&'%') {
-                return Some(taken(end + 1));
-            }
-        }
         _ => {}
     }
     if quoted {
@@ -380,7 +372,6 @@ mod tests {
             ("echo $(id)", "$("),
             ("echo ${HOME}", "${"),
             ("echo $HOME/x", "$HOME"),
-            ("echo %PATH%", "%PATH%"),
             ("echo \"$HOME\"", "$HOME"),
             ("a\nb", "a new line"),
         ] {
@@ -469,7 +460,6 @@ mod tests {
             (r#"echo "a `id` b""#, "`"),
             (r#"echo "${HOME}""#, "${"),
             (r#"echo "$HOME""#, "$HOME"),
-            (r#"echo "%PATH%""#, "%PATH%"),
             ("echo \"a\nb\"", "a new line"),
         ] {
             assert_eq!(refused_for(line), token, "{line}");
@@ -538,14 +528,24 @@ mod tests {
     }
 
     #[test]
-    fn a_git_format_inside_double_quotes_is_refused_with_the_single_quoted_line() {
-        let line = r#"git log --format="%h%x20%s" -5"#;
-        assert_eq!(refused_for(line), "%h%");
-        assert!(split_line(line).unwrap_err().contains("single quotes"));
-        assert_eq!(
-            suggested(line).as_deref(),
-            Some("git log '--format=%h%x20%s' -5")
-        );
+    fn a_percent_is_passed_as_it_is_in_and_out_of_quotes() {
+        // No shell of Linux nor macOS reads `%H%` as a variable.
+        for (line, meant) in [
+            (
+                "git log --format=%H%n%B",
+                &["git", "log", "--format=%H%n%B"][..],
+            ),
+            (
+                r#"git log --format="%h%x20%s" -5"#,
+                &["git", "log", "--format=%h%x20%s", "-5"],
+            ),
+            (r#"date "+%Y%m%d" %PATH%"#, &["date", "+%Y%m%d", "%PATH%"]),
+        ] {
+            assert_eq!(words(line), meant, "{line}");
+        }
+        // What a shell acts on beside it stays refused.
+        assert_eq!(refused_for("git log --format=%H%n > out"), ">");
+        assert_eq!(refused_for(r#"git log --format="%H%n$(id)""#), "$(");
     }
 
     #[test]
@@ -588,12 +588,8 @@ mod tests {
             ),
             (r#"grep -E "a\\b\"c" x"#, &["grep", "-E", r#"a\b"c"#, "x"]),
             (
-                r#"git log --format="%h%x20%s" -5"#,
-                &["git", "log", "--format=%h%x20%s", "-5"],
-            ),
-            (
-                r#"git log --format="%h %an%n" "a b""#,
-                &["git", "log", "--format=%h %an%n", "a b"],
+                r#"git log --format="%h %an%n" *.rs"#,
+                &["git", "log", "--format=%h %an%n", "*.rs"],
             ),
             (
                 "grep -rn --include=*.ts foo src",

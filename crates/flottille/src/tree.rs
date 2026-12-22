@@ -162,11 +162,20 @@ fn child_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome>
         {
             Ok(agent)
         }
-        Ok(_) => Err(refused(format!(
-            "refused: {id} is not one of your children: agent_status lists them"
-        ))),
+        Ok(_) => Err(not_a_child(daemon, caller, id)),
         Err(error) => Err(failed(error)),
     }
+}
+
+/// The refusal of an id that is no child of the caller's: where it finds them, which for a bot,
+/// without `agent_status`, is what `agent_launch` answered.
+fn not_a_child(daemon: &Daemon, caller: &Agent, id: &str) -> Outcome {
+    refused(match crate::bots::acts_as_bot(daemon, &caller.id) {
+        true => format!(
+            "refused: {id} is not one of your agents: give the id agent_launch answered with"
+        ),
+        false => format!("refused: {id} is not one of your children: agent_status lists them"),
+    })
 }
 
 // Launching.
@@ -643,12 +652,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             (Some(name), true)
         }
     };
-    // A bot's agent is made as any child is, its tools and its read-only flag its own.
-    let create = match bot_child {
-        true => crate::bots::child_created,
-        false => agents::create,
-    };
-    let child = create(
+    let child = agents::create(
         daemon,
         &project,
         New {
@@ -789,8 +793,8 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     }
     if bot_child {
         return Ok(Outcome::Done(format!(
-            "Launched {} on {runs}, in {place}. It reads only; its report comes to you as a \
-             message, and it ends with it: go on meanwhile.",
+            "Launched {} on {runs}, in {place}. It reads and reports: its report comes to you \
+             as a message, and it ends with it: go on meanwhile.",
             named(&child)
         )));
     }
@@ -1598,6 +1602,7 @@ fn status(daemon: &Daemon, caller: &Agent, args: Value) -> Done {
 
 /// How one child, or each of them, does: a line each, with the child's last messages when `full`.
 fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Done {
+    let one = id.is_some();
     let children = match id {
         Some(id) => vec![child_of(daemon, caller, &id)?],
         None => daemon
@@ -1607,8 +1612,19 @@ fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Do
             .filter(|child| !crate::extensions::hidden(daemon, &caller.id, &child.id))
             .collect(),
     };
-    if children.is_empty() {
-        return Ok(Outcome::Done("You have no children.".into()));
+    // One of another machine named by its id never comes here: that machine answers for it.
+    let (elsewhere, leading) = match one {
+        true => (Vec::new(), String::new()),
+        false => (
+            lines_elsewhere(
+                daemon,
+                crate::across::children_elsewhere_of(daemon, &caller.id),
+            ),
+            leading(daemon, caller)?,
+        ),
+    };
+    if children.is_empty() && elsewhere.is_empty() {
+        return Ok(Outcome::Done(format!("You have no children.{leading}")));
     }
     let blocks: Vec<String> = children
         .iter()
@@ -1621,6 +1637,7 @@ fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Do
             }
             block
         })
+        .chain(elsewhere)
         .collect();
     let mut text = blocks.join("\n");
     if !full {
@@ -1630,7 +1647,75 @@ fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Do
              \"conversation\"}.",
         );
     }
+    text.push_str(&leading);
     Ok(Outcome::Done(text))
+}
+
+/// The sessions the caller leads and has not ended, as `agent_status` says them after its
+/// children: here, then on other machines, and what reads them. Empty for one that leads none.
+fn leading(daemon: &Daemon, caller: &Agent) -> Result<String, Outcome> {
+    let here = daemon.read(|store| store.live_agents()).map_err(failed)?;
+    let lines: Vec<String> = here
+        .iter()
+        .filter(|session| leads(caller, session))
+        .map(|session| format!("- {}", line(daemon, session)))
+        .chain(lines_elsewhere(
+            daemon,
+            crate::across::led_elsewhere_by(daemon, &caller.id),
+        ))
+        .collect();
+    if lines.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        "\n\nYou lead these sessions, each read with session_read {{\"session\": \"<id>\"}}:\n{}",
+        lines.join("\n")
+    ))
+}
+
+/// [`line`] of what was launched on other machines, as each machine last listed it: its title,
+/// what keeps its machine from being reached, its state and its activity. What its machine does
+/// not list (a child, a session just started) has the title it was launched with. `on` alone
+/// names a provider in these lines, so a machine is said as one.
+fn lines_elsewhere(
+    daemon: &Daemon,
+    launches: Vec<(flottille_core::store::Launch, String)>,
+) -> Vec<String> {
+    if launches.is_empty() {
+        return Vec::new();
+    }
+    let listed = crate::across::sessions_elsewhere(daemon, None);
+    let now = now_ms();
+    launches
+        .into_iter()
+        .map(|(launch, machine)| {
+            let id = launch.agent.unwrap_or_default();
+            let session = listed
+                .iter()
+                .find(|away| away.machine == launch.machine && away.session.id == id)
+                .map(|away| &away.session);
+            let title = match session {
+                Some(session) => session.title.as_str(),
+                None => launch.asked["title"].as_str().unwrap_or_default(),
+            };
+            let named = match title {
+                "" => format!("agent {id}"),
+                title => format!("\"{title}\" (agent {id})"),
+            };
+            let mut said = format!("- {named}, on the machine {machine}");
+            if let Some(why) = crate::across::unreachable_named(daemon, &machine) {
+                said.push_str(&format!(", {why}"));
+            }
+            if let Some(session) = session {
+                said.push_str(&format!(
+                    "; {}; last sign of activity {} ago",
+                    session.state,
+                    ago(now.saturating_sub(session.exchanged_at))
+                ));
+            }
+            said
+        })
+        .collect()
 }
 
 /// One line of what a child is and does, as `agent_status` and `children-status` give it.
@@ -1653,6 +1738,17 @@ pub fn line(daemon: &Daemon, agent: &Agent) -> String {
         }
     }
     parts.join("; ")
+}
+
+/// The children of `id` on this machine that have not ended, those an extension launched left out.
+pub fn running_children(daemon: &Daemon, id: &str) -> Vec<Agent> {
+    daemon
+        .read(|store| store.children(id))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|child| !child.state.is_final())
+        .filter(|child| !crate::extensions::hidden(daemon, id, &child.id))
+        .collect()
 }
 
 /// How much of its context the agent used at its last report, in percent; `None` before one,
@@ -2056,9 +2152,7 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
             if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str())
                 && crate::extensions::hidden(daemon, &caller.id, &agent.id) =>
         {
-            Err(refused(format!(
-                "refused: {id} is not one of your children: agent_status lists them"
-            )))
+            Err(not_a_child(daemon, caller, id))
         }
         Some(agent)
             if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
@@ -3581,8 +3675,8 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if !queued.is_empty() || asking || agent.waiting_on_answer || children_run {
         return;
     }
-    // A bot's agent is one-shot: its turn over, it ends, reported or not, and its bot, which has
-    // no tool to remind or stop it, is told.
+    // A bot's agent is one-shot: its turn over with nothing it waits for, it ends, reported or
+    // not, and its bot is told.
     if crate::bots::is_bot_child(daemon, &agent) {
         let last = last_messages(daemon, id)
             .pop()

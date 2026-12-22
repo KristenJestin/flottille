@@ -50,7 +50,7 @@ pub const LAUNCHED: Role = Role {
 };
 
 /// The role of a bot's agent (`docs/bots.md`, "Its agents"): a worker by its name and its tools,
-/// which reads only, asks no one and ends with its report to the bot.
+/// told that it reads and reports to the bot, and that work is a session's.
 pub const BOT_CHILD: Role = Role {
     name: WORKER,
     template: include_str!("../roles/bot-child.md"),

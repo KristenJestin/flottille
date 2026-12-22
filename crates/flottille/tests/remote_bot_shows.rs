@@ -455,7 +455,7 @@ fn what_a_bot_s_agent_did_on_another_machine_proves_a_task() {
     let kept = json!({"seq": done["proof_file"]["shown"]});
     assert_eq!(file(&pc, &ada, &kept).unwrap(), b"The licence is missing.");
 
-    // Its agents only read; what it ran there itself is its own as well.
+    // What it ran there itself is its own as well.
     let ran = mcp.call(
         "run",
         json!({"project": "site", "line": "echo the site answers"}),
