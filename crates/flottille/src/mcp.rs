@@ -770,9 +770,9 @@ const SERVED: [Definition; 42] = [
             you build is judged: it sends out what it holds. No local or private address. An API: \
             read with entry (a vault entry's name: Flottille signs in on its host, you never see \
             the secret), method, body, headers gives the status, type and body as they came; a \
-            write is judged. show_link: puts an http(s) URL, or a file of your place (path), in \
-            front of the user, who opens it with a click; use it instead of xdg-open, open or \
-            start, which show nothing here.",
+            write is judged. show_link: puts an http(s) URL, or a file or folder you may read \
+            (path), in front of the user, who opens it with a click; use it instead of xdg-open, \
+            open or start, which show nothing here.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -4051,7 +4051,7 @@ fn verdict_of(
         return verdict;
     }
     if tool == "web" && crate::show::is(args) {
-        return crate::show::verdict(&grant.place, args);
+        return crate::show::verdict(daemon, grant, args);
     }
     // A finding about Flottille itself changes nothing: harmless in every mode.
     if tool == "services" && crate::findings::is(args) {
@@ -4251,6 +4251,14 @@ fn launch_elsewhere_verdict(
         }
         (_, verdict) => verdict,
     }
+}
+
+/// The gate's verdict on a read of `path` by `grant`: what showing it is judged as
+/// (`crate::show`), the user's exceptions lifted as on the read itself.
+pub(crate) fn read_verdict(daemon: &Daemon, grant: &Grant, path: &str) -> gate::Verdict {
+    let args = json!({"path": path});
+    let verdict = classified(daemon, grant, "fs_read", &args);
+    crate::exceptions::lifted(daemon, grant, "fs_read", &args, verdict)
 }
 
 fn classified(daemon: &Daemon, grant: &Grant, tool: &str, args: &Value) -> gate::Verdict {
@@ -4993,7 +5001,7 @@ async fn performed_once(
     call: Option<&str>,
 ) -> Outcome {
     match tool {
-        "web" if crate::show::is(&args) => crate::show::show(daemon, grant, args),
+        "web" if crate::show::is(&args) => crate::show::show(daemon, grant, args, approved),
         "web" => crate::web::web(daemon, grant, args).await,
         "services" if crate::findings::is(&args) => crate::findings::tool(daemon, grant, args),
         "services" => crate::services::tool(daemon, grant, args, first).await,

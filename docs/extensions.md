@@ -1730,8 +1730,9 @@ the browser itself.
 - **An upload goes through the daemon** (#1738). `browser_file_upload` sets the files of a file
   chooser the page opened; Playwright reads no file outside its output folder and its working
   folder, so the daemon resolves each path itself, on the machine the session runs on (from the
-  agent's place when it is relative), with the checks of `show_link` (`docs/tools.md`, "Showing
-  a link"): the path given is no link, the real path is opened with no link anywhere on it
+  agent's place when it is relative), with the checks Open makes on a shown document
+  (`docs/tools.md`, "Showing a link"), a program refused rather than shown in its folder: the path
+  given is no link, the real path is opened with no link anywhere on it
   (`RESOLVE_NO_SYMLINKS`: a folder that became a link since is refused) with `O_PATH`, so that a
   fifo or a device is told by its type and never opened to be read, and the file it finds is a
   regular file with no execute bit; it is then opened again to be read through that descriptor.

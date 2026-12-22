@@ -215,6 +215,18 @@ fn faked_opener(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Opened {
     opened
 }
 
+/// What the window showed in its folder, selected, rather than opened: a program.
+fn faked_reveal(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Opened {
+    let revealed: Opened = Arc::default();
+    let given = revealed.clone();
+    shell.update(cx, |s, _| {
+        s.set_reveal(Arc::new(move |path: &std::path::Path| {
+            given.lock().unwrap().push(path.to_owned())
+        }))
+    });
+    revealed
+}
+
 fn show(mcp: &Mcp, arguments: Value) {
     let answer = mcp.call("web", arguments);
     assert!(!answer.error, "{}", answer.text);
@@ -397,7 +409,9 @@ fn show_link_of_a_file_opens_the_file_from_its_card(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_file_made_executable_after_it_was_shown_does_not_open(cx: &mut TestAppContext) {
+fn a_file_made_executable_after_it_was_shown_opens_its_folder_with_it_selected(
+    cx: &mut TestAppContext,
+) {
     use std::os::unix::fs::PermissionsExt;
     let user = user();
     let (agent, mcp) = lead(&user);
@@ -406,6 +420,7 @@ fn a_file_made_executable_after_it_was_shown_does_not_open(cx: &mut TestAppConte
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     let (shell, cx) = window(&user, cx);
     let opened = faked_opener(&shell, cx);
+    let revealed = faked_reveal(&shell, cx);
     open_session(&shell, &agent, cx);
     let page = session_page(&shell, cx);
 
@@ -423,18 +438,40 @@ fn a_file_made_executable_after_it_was_shown_does_not_open(cx: &mut TestAppConte
 
     assert!(
         opened.lock().unwrap().is_empty(),
-        "{:?}",
+        "a program is never given to the handler: {:?}",
         opened.lock().unwrap()
     );
-    let failures: Vec<String> = every_label(cx)
-        .into_iter()
-        .filter(|label| label.starts_with("Not opened"))
-        .collect();
-    assert!(!failures.is_empty(), "{:?}", every_label(cx));
-    assert!(
-        failures.iter().all(|label| label.contains("executable")),
-        "{failures:?}"
-    );
+    let real = std::fs::canonicalize(&file).unwrap();
+    assert_eq!(*revealed.lock().unwrap(), [real]);
+}
+
+#[gpui_kit::test]
+fn a_shown_folder_and_a_shown_program_open_in_the_file_manager(cx: &mut TestAppContext) {
+    let user = user();
+    let (agent, mcp) = lead(&user);
+    std::fs::create_dir(user.path("work/app/logos")).unwrap();
+    std::fs::write(user.path("work/app/build.sh"), "echo hi\n").unwrap();
+    let (shell, cx) = window(&user, cx);
+    let opened = faked_opener(&shell, cx);
+    let revealed = faked_reveal(&shell, cx);
+    open_session(&shell, &agent, cx);
+    let page = session_page(&shell, cx);
+
+    show(&mcp, json!({"action": "show_link", "path": "logos"}));
+    show(&mcp, json!({"action": "show_link", "path": "build.sh"}));
+    until(&shell, cx, "the card has both", |cx| {
+        card_at(&page, cx).is_some_and(|at| lines(&page, at, cx) == 2)
+    });
+    settle(cx);
+    let at = card_at(&page, cx).unwrap();
+    cx.update(|window, cx| window.click(format!("row-{at}-link-0-open"), cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(format!("row-{at}-link-1-open"), cx));
+    settle(cx);
+
+    let app = std::fs::canonicalize(user.path("work/app")).unwrap();
+    assert_eq!(*opened.lock().unwrap(), [app.join("logos")]);
+    assert_eq!(*revealed.lock().unwrap(), [app.join("build.sh")]);
 }
 
 #[gpui_kit::test]
@@ -610,14 +647,9 @@ fn a_shown_picture_is_a_thumbnail_that_opens_it(cx: &mut TestAppContext) {
     }
     cx.update(|window, cx| window.click(format!("row-{at}-link-0-thumb"), cx));
     settle(cx);
-    assert_eq!(*opened.lock().unwrap(), [real]);
-    assert!(
-        every_label(cx)
-            .iter()
-            .any(|label| label.starts_with("Not opened") && label.contains("executable")),
-        "{:?}",
-        every_label(cx)
-    );
+    // A program is never given to the handler: its folder opens instead.
+    let folder = real.parent().unwrap().to_owned();
+    assert_eq!(*opened.lock().unwrap(), [real, folder]);
 }
 
 #[gpui_kit::test]

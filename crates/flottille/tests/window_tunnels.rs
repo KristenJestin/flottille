@@ -76,6 +76,9 @@ fn script(port: u16, folder: &Path) -> Value {
         {"when": "SHOW FILE", "do": [file("shot.png")]},
         {"when": "SHOW CLIP", "do": [file("clip.mp4")]},
         {"when": "SHOW NOTES", "do": [file("notes.md")]},
+        {"when": "SHOW OUT", "do": [file("out")]},
+        {"when": "SHOW TOOL", "do": [file("out/build.sh")]},
+        {"when": "SHOW ENV", "do": [file(".env")]},
         {"when": "SAY PICTURE", "do": [{"say": "Here:\n\n![A shot](shot.png)\n"}]},
         {"when": "SAY PATH", "do": [{"say": format!("The report: file://{}/report.html", folder.display())}]},
         {"when": "SAY FOLDER", "do": [{"say": format!("The pages: `{}/out`", folder.display())}]}
@@ -685,7 +688,7 @@ fn a_link_no_run_of_the_machine_serves_is_a_toast_with_its_reason(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn a_file_of_another_machine_that_is_no_picture_says_where_it_is(cx: &mut TestAppContext) {
+fn a_document_shown_on_another_machine_opens_the_copy_it_sends(cx: &mut TestAppContext) {
     let (_turn, machines) = machines();
     std::fs::write(machines.server.user.path("work/app/notes.md"), "# notes\n").unwrap();
     let (shell, cx, opened) = window(&machines.pc, cx);
@@ -696,11 +699,119 @@ fn a_file_of_another_machine_that_is_no_picture_says_where_it_is(cx: &mut TestAp
     let said = label(cx, &format!("row-{at}-link-0")).expect("the line is drawn");
     assert!(said.contains("server"), "{said}");
     assert!(said.contains(path.to_str().unwrap()), "{said}");
-    assert!(
-        !present(cx, &format!("row-{at}-link-0-open")),
-        "Open is not drawn: the file is not on this machine, and only pictures and videos travel"
-    );
     assert!(!present(cx, &format!("row-{at}-link-0-thumb")));
+
+    // Open goes where a path of a message goes: the copy the server sends, opened here.
+    click(&shell, cx, &format!("row-{at}-link-0-open"));
+    let copy = opened_file(&shell, &opened, cx);
+    assert_ne!(copy, path, "the server's path is not on this machine");
+    assert_eq!(std::fs::read(&copy).unwrap(), b"# notes\n");
+}
+
+#[gpui_kit::test]
+fn a_folder_shown_on_another_machine_opens_in_its_folder_picker(cx: &mut TestAppContext) {
+    let (_turn, machines) = machines();
+    let out = machines.server.user.path("work/app/out");
+    std::fs::create_dir_all(out.join("pages")).unwrap();
+    let (shell, cx, opened) = window(&machines.pc, cx);
+    on_the_server(&shell, cx);
+    let (_page, at) = card_of(&shell, &machines, "SHOW OUT", cx);
+
+    click(&shell, cx, &format!("row-{at}-link-0-open"));
+    let real = std::fs::canonicalize(&out).unwrap();
+    until(&shell, cx, "the server's folder is listed", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let form = s.add_project_form().read(cx);
+            form.is_open()
+                && form.machine() == Some("server")
+                && form
+                    .folders_of(Some("server"))
+                    .and_then(|listed| listed.as_ref().ok())
+                    .is_some_and(|browsed| browsed.path == real.to_str().unwrap())
+        })
+    });
+    assert!(opened.lock().unwrap().is_empty(), "nothing is opened here");
+}
+
+/// Whether the add-project form lists `folder` of the server.
+fn picker_lists(shell: &Entity<Shell>, folder: &Path, cx: &mut VisualTestContext) -> bool {
+    let real = std::fs::canonicalize(folder).unwrap();
+    shell.read_with(cx, |s, cx| {
+        let form = s.add_project_form().read(cx);
+        form.is_open()
+            && form.machine() == Some("server")
+            && form
+                .folders_of(Some("server"))
+                .and_then(|listed| listed.as_ref().ok())
+                .is_some_and(|browsed| browsed.path == real.to_str().unwrap())
+    })
+}
+
+#[gpui_kit::test]
+fn a_program_shown_on_another_machine_opens_its_folder_in_its_picker(cx: &mut TestAppContext) {
+    let (_turn, machines) = machines();
+    let out = machines.server.user.path("work/app/out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("build.sh"), "echo hi\n").unwrap();
+    let (shell, cx, opened) = window(&machines.pc, cx);
+    on_the_server(&shell, cx);
+    let (_page, at) = card_of(&shell, &machines, "SHOW TOOL", cx);
+
+    click(&shell, cx, &format!("row-{at}-link-0-open"));
+
+    until(&shell, cx, "the program's folder is listed", |cx| {
+        picker_lists(&shell, &out, cx)
+    });
+    assert!(opened.lock().unwrap().is_empty(), "a program never opens");
+}
+
+#[gpui_kit::test]
+fn the_toast_of_a_document_of_another_machine_opens_the_copy_it_sends(cx: &mut TestAppContext) {
+    let (_turn, machines) = machines();
+    std::fs::write(machines.server.user.path("work/app/notes.md"), "# notes\n").unwrap();
+    let (shell, cx, opened) = window(&machines.pc, cx);
+    on_the_server(&shell, cx);
+    // The server's pages are shown, its session's conversation is not: its link is a toast.
+    project_page(&shell, cx);
+    tell(&machines.server, &machines.agent, "SHOW NOTES");
+    until(&shell, cx, "the toast is in sight", |cx| {
+        present(cx, "toast-1-action")
+    });
+    assert!(
+        toasts(&shell, cx)
+            .iter()
+            .any(|toast| toast.starts_with("The agent shares a file of server")),
+        "{:?}",
+        toasts(&shell, cx)
+    );
+    assert_eq!(label(cx, "toast-1-action").as_deref(), Some("Open"));
+
+    click(&shell, cx, "toast-1-action");
+
+    let copy = opened_file(&shell, &opened, cx);
+    assert_eq!(std::fs::read(&copy).unwrap(), b"# notes\n");
+}
+
+#[gpui_kit::test]
+fn a_env_of_another_machine_is_kept_there_and_its_card_says_why(cx: &mut TestAppContext) {
+    let (_turn, machines) = machines();
+    std::fs::write(machines.server.user.path("work/app/.env"), "TOKEN=abc\n").unwrap();
+    let output = machines
+        .server
+        .user
+        .run(&["agent", "mode", &machines.agent, "full"]);
+    assert!(output.status.success(), "{output:?}");
+    let (shell, cx, opened) = window(&machines.pc, cx);
+    on_the_server(&shell, cx);
+    let (_page, at) = card_of(&shell, &machines, "SHOW ENV", cx);
+
+    click(&shell, cx, &format!("row-{at}-link-0-open"));
+
+    until(&shell, cx, "the refusal is said", |cx| {
+        toasts(&shell, cx)
+            .iter()
+            .any(|toast| toast.contains("kept on its machine: it holds secrets"))
+    });
     assert!(opened.lock().unwrap().is_empty());
 }
 

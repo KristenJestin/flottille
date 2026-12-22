@@ -26,7 +26,8 @@ use crate::conversation::ShownPath;
 /// The name of the Markdown node of a path made a link.
 pub const LINK: &str = "flottille-path";
 /// Where the links the window makes of the paths lead, followed by where the path is written in
-/// the message: only its own plugin reads it.
+/// the piece, whether the agent wrote a Markdown link (`l`) or a path alone (`p`), and the path:
+/// only its own plugin reads it.
 const DESTINATION: &str = "flottille-path:";
 
 /// The paths of one conversation the daemon said, shared by its page, which learns them, and the
@@ -84,13 +85,18 @@ impl Paths {
         }
         let mut linked = piece.to_owned();
         for written in found.iter().rev() {
-            let inner = match written.code {
-                true => piece[written.range.clone()].to_owned(),
-                false => escaped(&written.source),
+            let (inner, kind) = match (&written.label, written.code) {
+                (Some(label), _) => (piece[label.clone()].to_owned(), 'l'),
+                (None, true) => (piece[written.range.clone()].to_owned(), 'p'),
+                (None, false) => (escaped(&written.source), 'p'),
             };
             linked.replace_range(
                 written.range.clone(),
-                &format!("[{inner}]({DESTINATION}{})", written.range.start),
+                &format!(
+                    "[{inner}](<{DESTINATION}{}:{kind}:{}>)",
+                    written.range.start,
+                    encoded(&written.source)
+                ),
             );
         }
         Some(linked)
@@ -109,10 +115,40 @@ fn escaped(text: &str) -> String {
     })
 }
 
+/// What a destination between `<` and `>` may not hold as it is, or would read otherwise: written
+/// `%xx`, and read back by [`decoded`].
+const KEPT: &[char] = &['%', '<', '>', '\\', '&', '\n', '\r'];
+
+fn encoded(source: &str) -> String {
+    source.chars().fold(String::new(), |mut out, c| {
+        match KEPT.contains(&c) {
+            true => out.push_str(&format!("%{:02X}", c as u32)),
+            false => out.push(c),
+        }
+        out
+    })
+}
+
+fn decoded(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let code = u8::from_str_radix(rest.get(at + 1..at + 3)?, 16).ok()?;
+        out.push(char::from(code));
+        rest = &rest[at + 3..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
 /// A path made a link, as the Markdown view parsed it.
 #[derive(Clone)]
 struct Written {
+    /// The path as the message wrote it: what the daemon said it by.
     src: String,
+    /// What the link reads: the path, or a Markdown link's label.
+    text: String,
     code: bool,
     /// Where it is written in the piece as the agent wrote it: what keys its link.
     at: usize,
@@ -130,35 +166,44 @@ impl gpui_kit::base::MarkdownPlugin for PathLinks {
         let mdast::Node::Link(link) = node else {
             return None;
         };
-        let at = link.url.strip_prefix(DESTINATION)?.parse().ok()?;
-        let (src, code) = match link.children.as_slice() {
-            [mdast::Node::InlineCode(code)] => (code.value.trim().to_owned(), true),
-            children => (
-                children
-                    .iter()
-                    .map(|child| match child {
-                        mdast::Node::Text(text) => text.value.clone(),
-                        _ => String::new(),
-                    })
-                    .collect(),
-                false,
-            ),
+        let (at, rest) = link.url.strip_prefix(DESTINATION)?.split_once(':')?;
+        let at = at.parse().ok()?;
+        let (kind, src) = rest.split_once(':')?;
+        let src = decoded(src)?;
+        let is_link = kind == "l";
+        fn text_of(nodes: &[mdast::Node]) -> String {
+            nodes
+                .iter()
+                .map(|node| match node {
+                    mdast::Node::Text(text) => text.value.clone(),
+                    mdast::Node::InlineCode(code) => code.value.clone(),
+                    node => node.children().map(|c| text_of(c)).unwrap_or_default(),
+                })
+                .collect()
+        }
+        let code = matches!(link.children.as_slice(), [mdast::Node::InlineCode(_)]);
+        let text = match (is_link, code) {
+            (false, true) => text_of(&link.children).trim().to_owned(),
+            _ => text_of(&link.children),
         };
         // Copied, it gives back what the agent wrote.
-        let written = match code {
-            true => format!("`{src}`"),
-            false => src.clone(),
+        let written = match (is_link, code) {
+            (true, true) => format!("[`{text}`]({src})"),
+            (true, false) => format!("[{text}]({src})"),
+            (false, true) => format!("`{src}`"),
+            (false, false) => src.clone(),
         };
         Some(
             MarkdownNode::new(
                 LINK,
                 Written {
-                    src: src.clone(),
+                    src,
+                    text: text.clone(),
                     code,
                     at,
                 },
             )
-            .text(src)
+            .text(text)
             .markdown(written),
         )
     }
@@ -194,9 +239,12 @@ fn link(
     let p = palette(cx);
     let id = format!("path-{}-{}", written.src, written.at);
     let fetching = paths.fetching(path.link.seq);
-    let what = if path.folder { "folder" } else { "file" };
-    let label = format!("Open the {what} {}", written.src);
-    let text = SharedString::from(written.src.clone());
+    let label = match (path.link.folder, path.link.program) {
+        (true, _) => format!("Open the folder {}", written.src),
+        (false, true) => format!("Show {} in its folder", written.src),
+        (false, false) => format!("Open the file {}", written.src),
+    };
+    let text = SharedString::from(written.text.clone());
     let code = written.code;
     let paths = paths.clone();
     pressable(
@@ -222,25 +270,24 @@ fn link(
     )
 }
 
-/// Opens a path the daemon said, as a link opens: a file of this machine after the checks Open
-/// makes, a folder in the file manager, a file of another machine through the copy it sends, a
-/// folder of another machine in that machine's folder picker.
+/// Opens a path the daemon said as a link an agent showed opens (`tunnels::open_link_then`),
+/// its ink faint while another machine's copy is fetched. A Markdown link the daemon refused says
+/// why.
 pub fn open(paths: &Paths, path: &ShownPath, window: &mut Window, cx: &mut App) {
-    match (crate::machines::shown_machine(cx), path.folder) {
-        (None, false) => crate::tunnels::open_shown(&path.link.target, cx),
-        (None, true) => crate::tunnels::open_folder(&path.link.target, cx),
-        (Some(_), false) => {
-            let seq = path.link.seq;
-            paths.0.lock().unwrap().fetching.insert(seq);
-            cx.refresh_windows();
-            let paths = paths.clone();
-            crate::shown_files::open_then(&path.link, cx, move |cx| {
-                paths.0.lock().unwrap().fetching.remove(&seq);
-                cx.refresh_windows();
-            });
-        }
-        (Some(machine), true) => {
-            crate::tunnels::browse_folder(&machine, &path.link.target, window, cx)
-        }
+    if let Some(why) = &path.refused {
+        gpui_design_system::toast(
+            gpui_design_system::Toast::failure(format!("Not opened: {why}")),
+            cx,
+        );
+        return;
     }
+    let seq = path.link.seq;
+    paths.0.lock().unwrap().fetching.insert(seq);
+    cx.refresh_windows();
+    let paths = paths.clone();
+    let machine = crate::machines::shown_machine(cx);
+    crate::tunnels::open_link_then(&path.link, machine, window, cx, move |cx| {
+        paths.0.lock().unwrap().fetching.remove(&seq);
+        cx.refresh_windows();
+    });
 }

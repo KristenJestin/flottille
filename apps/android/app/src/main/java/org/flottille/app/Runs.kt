@@ -136,9 +136,12 @@ private fun OpenButtons(slot: String, run: String?, url: String, opening: Openin
     }
 }
 
-/** A link an agent showed: its title and address, with the same two buttons as a run's. */
+/**
+ * A link an agent showed: its title and address, with the same two buttons as a run's. A file or a
+ * folder of its machine ([file]) has one Open, which goes where a path of a message goes.
+ */
 @Composable
-fun LinkCard(seq: Long, title: String, url: String, opening: Opening) {
+fun LinkCard(seq: Long, title: String, url: String, opening: Opening, file: FileLink? = null) {
     val palette = LocalPalette.current
     Column(
         Modifier
@@ -151,6 +154,12 @@ fun LinkCard(seq: Long, title: String, url: String, opening: Opening) {
     ) {
         Label(title.ifEmpty { url }, style = Type.Label)
         Label(url, style = Type.Small, color = palette.mute)
-        OpenButtons("link:$seq", null, url, opening, "link-open:$seq", "link-browser:$seq")
+        if (file == null) {
+            OpenButtons("link:$seq", null, url, opening, "link-open:$seq", "link-browser:$seq")
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Sm, Alignment.End)) {
+                FButton("Open", { opening.file(file) }, kind = ButtonKind.Secondary, enabled = "file:$seq" !in opening.busy, modifier = Modifier.testTag("link-open:$seq"))
+            }
+        }
     }
 }
