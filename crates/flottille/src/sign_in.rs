@@ -700,7 +700,7 @@ fn shown(program: Program, flow: &Running) -> Value {
 fn announce(daemon: &Daemon, program: Program, host: Option<&str>, state: &str, why: Option<&str>) {
     LIST_CHANGES.fetch_add(1, Ordering::SeqCst);
     if matches!(state, "signed_in" | "signed_out") {
-        crate::providers::forget_limits(daemon, program.name());
+        crate::providers::forget_limits(daemon, program.name(), None);
     }
     let mut data = json!({"program": program.name(), "host": host, "state": state});
     if let Some(why) = why {
