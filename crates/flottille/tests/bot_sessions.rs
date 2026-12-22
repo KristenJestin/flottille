@@ -202,23 +202,6 @@ fn a_bot_launches_a_led_session_a_root_of_its_project_in_the_sidebar_the_user_s_
     eventually("its answer to the user", || turns(&user, &session) == 2);
 }
 
-#[test]
-fn a_bot_launches_no_child_it_is_the_parent_of_no_session() {
-    let user = user();
-    project(&user, "app");
-    let (_, mcp) = bot(&user, "Ada", "full");
-
-    let (answer, _) = launch(
-        &user,
-        &mcp,
-        json!({"kind": "child", "title": "worker", "brief": "Write the tests."}),
-    );
-
-    assert!(answer.error, "{}", answer.text);
-    assert!(answer.text.contains("helper"), "{}", answer.text);
-    assert!(requests(&user).is_empty());
-}
-
 const NO_HANDED: &str = "refused: a bot leads every session it launches; the user starts a \
     session of their own from the window";
 
@@ -1151,7 +1134,7 @@ fn a_bot_s_session_runs_on_the_session_model_of_its_settings() {
 }
 
 #[test]
-fn a_bot_s_agent_launch_offers_sessions_only_that_wake_it_when_their_work_ends() {
+fn a_bot_s_agent_launch_offers_sessions_that_wake_it_when_their_work_ends_and_its_agents() {
     let user = user();
     project(&user, "app");
     let (_, mcp) = bot(&user, "Ada", "full");
@@ -1178,7 +1161,7 @@ fn a_bot_s_agent_launch_offers_sessions_only_that_wake_it_when_their_work_ends()
     );
     assert_eq!(
         tool["inputSchema"]["properties"]["kind"]["enum"],
-        json!(["led"])
+        json!(["led", "child"])
     );
     // It leads every session it launches: nothing offers it to let one go.
     assert!(!tool.to_string().contains("handed"), "{tool}");

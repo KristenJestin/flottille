@@ -143,9 +143,16 @@ fn a_told_message_to_a_bot_whose_page_is_in_front_adds_nothing_unread(cx: &mut T
             shell.selected() == Some(&flottille_window::shell::Selection::Bot(bot.clone()))
         })
     });
+    // The user is at it: any input says so.
+    let middle = cx.update(|window, _| window.find("sidebar").bounds().center());
+    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: middle,
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-20.))),
+        ..Default::default()
+    });
     eventually("the daemon knows it", || {
         let window = &user.call("notifications.status", json!({})).unwrap()["window"];
-        window["focused"] == true && window["session"] == bot.as_str()
+        window["focused"] == true && window["session"] == bot.as_str() && window["active"] == true
     });
 
     tell(&user, &bot, "status", 1);
