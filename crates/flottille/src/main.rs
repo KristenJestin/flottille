@@ -64,6 +64,7 @@ mod forge_scopes;
 mod gate;
 mod ghost;
 mod git;
+mod going_on;
 mod hub_session;
 mod import_command;
 mod inactive;

@@ -651,6 +651,8 @@ fn a_session_whose_followed_pull_request_the_user_let_go_is_reminded() {
 
     user.call("subscription.cancel", json!({"subscription": followed}))
         .unwrap();
+    // Looked at twice: the news that ends a wait may be on its way.
+    eleven_minutes(&user);
     eleven_minutes(&user);
 
     eventually("the reminder", || {
@@ -733,17 +735,276 @@ fn a_session_whose_agents_still_work_is_not_idle() {
     waits_and_is_not_idle(&user, &bot, &mcp, &session, "its agents: Its tests");
 }
 
+/// The project `app`, with a task that ends, `build`, and a server, `web`.
+fn with_tasks(user: &User) {
+    project(user, "app");
+    let file = user.project_file("app");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str(
+        "\n[tasks.build]\nline = \"sleep 300\"\n\n[tasks.web]\nline = \"sleep 300\"\nserve = true\n",
+    );
+    std::fs::write(&file, text).unwrap();
+}
+
 #[test]
 fn a_session_whose_command_still_runs_is_not_idle() {
     let user = user();
+    with_tasks(&user);
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, there) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    let run = there.call("run", json!({"task": "build", "timeout": 1}));
+    assert!(run.text.contains("it keeps going"), "{}", run.text);
+
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "its command `build`");
+}
+
+/// A session that left `run` going, which is no wait: it is reminded, then the bot is told it went
+/// idle, and that `what` still runs.
+fn is_told_idle_with(run: Value, what: &str) {
+    let user = user();
+    with_tasks(&user);
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, there) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    let run = there.call("run", run);
+    assert!(!run.error, "{}", run.text);
+
+    eleven_minutes(&user);
+    eleven_minutes(&user);
+
+    eventually("the bot woken", || !wakes(&user, &bot).is_empty());
+    let woken = wakes(&user, &bot).remove(0);
+    assert!(
+        woken.contains(&format!(
+            "went idle without reporting ({what} still running)"
+        )),
+        "{woken}"
+    );
+    assert!(!row(&mcp, &session).contains("waiting for"));
+}
+
+#[test]
+fn a_session_whose_server_runs_is_idle_and_its_bot_is_told_what_runs() {
+    is_told_idle_with(json!({"task": "web"}), "its server `web`");
+}
+
+#[test]
+fn a_line_whose_end_is_not_known_counts_for_a_time_only() {
+    is_told_idle_with(
+        json!({"line": "sleep 300", "timeout": 1}),
+        "its command `sleep 300`",
+    );
+}
+
+#[test]
+fn a_session_whose_agent_sits_idle_is_told_idle() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child",
+                "title": "Its tests", "brief": "Run the login tests now."}}},
+            {"say": "My agent runs the tests."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    // Its agent ends two turns with no report: the session is told, and does nothing of it.
+    eventually("the session told its agent is idle", || {
+        delivered(&user, &session, "child-idle").len() == 1
+    });
+    eventually("its turn on it", || turns(&user, &session) >= 2);
+    assert!(!row(&mcp, &session).contains("waiting for"));
+
+    eleven_minutes(&user);
+    eleven_minutes(&user);
+
+    eventually("the bot woken", || !wakes(&user, &bot).is_empty());
+    assert_eq!(delivered(&user, &session, "reminder").len(), 1);
+}
+
+#[test]
+fn a_session_whose_agent_at_rest_itself_waits_is_not_idle() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child",
+                "title": "Its build", "brief": "Build the login now."}}},
+            {"say": "My agent builds it."}]},
+        {"when": "Build the login now", "times": 1, "do": [
+            {"mcp": {"tool": "run", "arguments": {"task": "build", "timeout": 1}}}]}
+    ]}));
+    with_tasks(&user);
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("its agent reminded, at rest", || {
+        let agents = user.call("agent.list", json!({})).unwrap()["agents"].clone();
+        agents.as_array().unwrap().iter().any(|agent| {
+            agent["title"] == "Its build"
+                && agent["state"] == "idle"
+                && turns(&user, agent["id"].as_str().unwrap()) >= 1
+        })
+    });
+
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "its agents: Its build");
+}
+
+#[test]
+fn a_session_that_leads_one_that_waits_is_not_idle() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Cover the logout.", "do": [
+            {"mcp": {"tool": "wake", "arguments": {"minutes": 600, "why": "the nightly build"}}},
+            {"say": "I wait for the build."}]}
+    ]}));
     project(&user, "app");
     let (bot, mcp) = bot(&user, "Ada", "full");
     let (session, there) = led(&user, &mcp, "Fix the login.");
     eventually("its first turn", || turns(&user, &session) == 1);
-    let run = there.call("run", json!({"line": "sleep 300", "timeout": 1}));
-    assert!(run.text.contains("it keeps going"), "{}", run.text);
+    let launched = there.call(
+        "agent_launch",
+        json!({"kind": "led", "title": "Logout", "brief": "Cover the logout."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    for request in requests(&user) {
+        user.call("approval.approve", json!({"number": request["number"]}))
+            .unwrap();
+    }
+    eventually("the one it leads waits", || {
+        user.call("subscription.list", json!({})).unwrap()["subscriptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|open| open["source"] == "timer")
+    });
 
-    waits_and_is_not_idle(&user, &bot, &mcp, &session, "its command `sleep 300`");
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "its agents: Logout");
+}
+
+#[test]
+fn a_session_that_asked_for_a_vault_entry_is_not_idle() {
+    let user = user();
+    project(&user, "app");
+    user.call(
+        "vault.set",
+        json!({"name": "seen", "secret": "s33n-by-the-project", "project": "app"}),
+    )
+    .unwrap();
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, there) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    let asked = there.call(
+        "vault",
+        json!({"action": "ask", "name": "staging-login", "why": "to try the login"}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "the vault entry staging-login");
+}
+
+/// GitHub cannot be read for `acme/app`, or can again.
+fn unreadable(user: &User, on: bool) {
+    let file = user.path("gh/script.json");
+    let mut script: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    match on {
+        true => script["fail"] = json!({"acme/app": "HTTP 401: Bad credentials"}),
+        false => drop(script.as_object_mut().unwrap().remove("fail")),
+    }
+    user.gh_script(script);
+    for _ in 0..3 {
+        let _ = user.call("items.refresh", json!({"project": "app"}));
+    }
+}
+
+#[test]
+fn a_followed_pull_request_that_can_no_longer_be_read_is_told_once_and_is_no_wait() {
+    let (user, bot, mcp, session) =
+        following(json!({"action": "subscribe", "number": 12, "events": ["checks"]}));
+    assert!(row(&mcp, &session).contains("waiting for #12: checks"));
+
+    unreadable(&user, true);
+
+    let told = || delivered(&user, &session, "subscription");
+    eventually("the session told", || !told().is_empty());
+    assert_eq!(told().len(), 1, "{:?}", told());
+    assert!(told()[0].contains("It cannot be read now"), "{:?}", told());
+    assert!(!row(&mcp, &session).contains("waiting for"));
+    eventually("its turn on it", || turns(&user, &session) == 2);
+    eleven_minutes(&user);
+    eleven_minutes(&user);
+    eventually("the bot woken", || wakes(&user, &bot).len() == 1);
+
+    // Read again, it is a wait again, and nothing more is said.
+    unreadable(&user, false);
+    assert!(row(&mcp, &session).contains("waiting for #12: checks"));
+    assert_eq!(told().len(), 1, "{:?}", told());
+}
+
+#[test]
+fn a_followed_pull_request_of_a_repository_no_longer_declared_is_told_once() {
+    let user = User::with_fake_agent()
+        .with_fake_gh()
+        .with_fetcher()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1");
+    on_github(&user);
+    let (_, mcp) = bot(&user, "Ada", "full");
+    let (session, there) = led(&user, &mcp, "Fix the login.");
+    eventually("its first turn", || turns(&user, &session) == 1);
+    let answer = there.call(
+        "forge",
+        json!({"action": "subscribe", "number": 12, "events": ["checks"]}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "repositories": [{"path": "."}]}),
+    )
+    .unwrap();
+
+    let told = || delivered(&user, &session, "subscription");
+    eventually("the session told", || !told().is_empty());
+    eleven_minutes(&user);
+    assert_eq!(told().len(), 1, "{:?}", told());
+    assert!(told()[0].contains("no longer declared"), "{:?}", told());
+    assert!(!row(&mcp, &session).contains("waiting for #12"));
+}
+
+/// The daemon killed and started again, as a crash and the next command do.
+fn restart(user: &User) {
+    let daemon = user.status()["pid"].as_u64().unwrap();
+    // SAFETY: kill has no memory precondition.
+    unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
+    eventually("the daemon's death", || {
+        !std::path::Path::new(&format!("/proc/{daemon}")).exists()
+    });
+    user.status();
+}
+
+/// What `session` waits for, as the lists of the clients say it.
+fn waits_for(user: &User, session: &str) -> Value {
+    let listed = user.call("agent.list", json!({})).unwrap();
+    listed["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == session)
+        .unwrap()["waits_for"]
+        .clone()
+}
+
+#[test]
+fn a_session_that_waits_is_not_idle_after_a_restart() {
+    let (user, bot, _, session) =
+        following(json!({"action": "subscribe", "number": 12, "events": ["checks"]}));
+
+    restart(&user);
+    eleven_minutes(&user);
+    eleven_minutes(&user);
+
+    assert!(delivered(&user, &session, "reminder").is_empty());
+    assert!(wakes(&user, &bot).is_empty());
+    assert_eq!(waits_for(&user, &session), "waiting for #12: checks");
 }
 
 /// A report of a session done but for its bot's own act.
@@ -785,6 +1046,39 @@ fn a_session_done_that_waits_for_its_bot_s_own_act_says_it_once() {
     eventually("the reminder", || {
         delivered(&user, &session, "reminder").len() == 1
     });
+}
+
+#[test]
+fn a_session_that_waits_for_its_bot_s_own_act_still_does_after_a_compaction_and_a_restart() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "times": 1, "do": [
+            {"say": "The form posts to the API and shows its errors. ".repeat(60)},
+            reports_waiting("Pull request #12 is green.", "merge #12"),
+            {"usage": {"used": 60_000, "size": 200_000}}]}
+    ]}));
+    let user = user.with_compactor(json!([{"say": "## Goal\nFix the login."}]), "");
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let (session, _) = led(&user, &mcp, "Fix the login.");
+    eventually("the report's wake", || wakes(&user, &bot).len() == 1);
+
+    user.call("agent.compact", json!({"agent": session}))
+        .unwrap();
+    eventually("the compaction", || {
+        !store(&user)
+            .last_agent_events(&session, "agent.compacted", 1)
+            .unwrap()
+            .is_empty()
+    });
+    waits_and_is_not_idle(&user, &bot, &mcp, &session, "its bot: merge #12");
+    restart(&user);
+    eleven_minutes(&user);
+    eleven_minutes(&user);
+
+    assert_eq!(waits_for(&user, &session), "waiting for its bot: merge #12");
+    assert!(delivered(&user, &session, "reminder").is_empty());
+    assert_eq!(wakes(&user, &bot).len(), 1);
 }
 
 #[test]

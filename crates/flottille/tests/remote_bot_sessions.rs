@@ -1174,7 +1174,10 @@ fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_o
     );
     let next = id_in(done(&answer));
     prompted(&server, "Take the export up.");
-    a_while();
+    // The session there waits for what this machine watches for it (#2231).
+    eventually("what it waits for in its row", || {
+        row(&mcp, &next).contains("waiting for pull request #12")
+    });
     forge_says(
         &pc,
         pull_on(
@@ -1230,9 +1233,52 @@ fn a_session_on_another_machine_that_follows_a_pull_request_is_not_idle() {
     assert!(reminded.is_empty(), "{reminded:?}");
     assert!(wakes(&pc, &bot).is_empty(), "{:?}", wakes(&pc, &bot));
     eventually("what it waits for in its row here", || {
-        mcp.call("sessions", json!({}))
-            .text
-            .lines()
-            .any(|line| line.contains(&session) && line.contains("waiting for #12: checks"))
+        row(&mcp, &session).contains("waiting for #12: checks")
+    });
+}
+
+/// The line of `session` in what the bot's `sessions` lists, empty while it is not listed.
+fn row(mcp: &Mcp, session: &str) -> String {
+    mcp.call("sessions", json!({}))
+        .text
+        .lines()
+        .find(|line| line.contains(session))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn a_session_waits_for_its_agent_on_another_machine_while_it_goes_on_and_no_longer() {
+    let (_hub, pc, server) = clocked();
+    script(
+        &pc,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child", "machine": "server",
+                "title": "Its tests", "brief": "Run the export tests."}}},
+            {"say": "My agent runs the tests."}]}]),
+    );
+    script(
+        &server,
+        json!([{"when": "Run the export tests.", "times": 1, "do": [{"hold": "release"}]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (_, mcp) = bot(&pc);
+    let task = task_for(&mcp, "Finish the export");
+    let answer = launched(
+        &mcp,
+        json!({"kind": "led", "project": "app", "task": task, "title": "Finish the export",
+            "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&answer));
+    prompted(&server, "Run the export tests.");
+    eventually("the session at rest, its agent at work there", || {
+        row(&mcp, &session).contains("waiting for its agents: Its tests")
+    });
+
+    // Its agent ends its turns with no report: it sits idle there, and is no wait.
+    crate::remote_deliveries::release(&server);
+
+    eventually("the session waits for nothing", || {
+        pc.agent(&session)["state"] == "idle" && !row(&mcp, &session).contains("waiting for")
     });
 }

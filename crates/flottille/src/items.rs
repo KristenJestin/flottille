@@ -421,7 +421,10 @@ pub fn poll(daemon: &Arc<Daemon>) {
             .cloned()
             .collect();
         match daemon.write_all(|store| Ok(((), store.retain_items(&kept)?))) {
-            Ok(_) => *daemon.items.sources.lock().unwrap() = Some(declared),
+            Ok(_) => {
+                undeclared(daemon, &declared);
+                *daemon.items.sources.lock().unwrap() = Some(declared);
+            }
             Err(error) => eprintln!("flottille daemon: items: {error}"),
         }
     }
@@ -468,6 +471,40 @@ pub fn poll(daemon: &Arc<Daemon>) {
             }
             drop(held);
         });
+    }
+}
+
+/// What subscriptions follow in a repository or a tracker no project declares any more: no round
+/// will read it, which their agents are told once.
+fn undeclared(daemon: &Arc<Daemon>, declared: &Declared) {
+    let mut gone: Vec<(String, &str, String)> = crate::subscriptions::all(daemon)
+        .iter()
+        .filter_map(|subscription| {
+            let kind = match subscription.source.as_str() {
+                "forge" | crate::subscriptions::RUN => "pull",
+                crate::subscriptions::TICKETS => "ticket",
+                _ => return None,
+            };
+            let project = subscription.target["project"].as_str()?;
+            let repository = subscription.target["repository"].as_str().unwrap_or("");
+            let read = declared.iter().any(|(name, sources)| {
+                name == project
+                    && sources.iter().any(|[of, target, _, _]| {
+                        of == kind && (kind == "ticket" || target == repository)
+                    })
+            });
+            (!read).then(|| (project.to_owned(), kind, repository.to_owned()))
+        })
+        .collect();
+    gone.sort();
+    gone.dedup();
+    for (project, kind, repository) in gone {
+        let why = match kind {
+            "pull" => "its repository is no longer declared in the project",
+            _ => "the project no longer declares its tracker",
+        };
+        let of = (kind, repository.as_str());
+        crate::subscriptions::source_read(daemon, &project, of, Some(why), true);
     }
 }
 
@@ -1069,6 +1106,12 @@ async fn source_round(daemon: &Arc<Daemon>, project: &Project, source: &Source, 
             }
             failed(&mut cursor, problem);
         }
+    }
+    // What subscriptions follow there: read, or not twice in a row, one blip waking nobody.
+    let unreadable = cursor.problem.as_deref().filter(|_| cursor.failures > 1);
+    if cursor.failures == 0 || unreadable.is_some() {
+        let of = (kind, target.as_str());
+        crate::subscriptions::source_read(daemon, &project.name, of, unreadable, false);
     }
     cursor.round_at = Some(started);
     if !projects::exists(daemon, &project.name) {

@@ -360,6 +360,7 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
             seen_now["unread"] = json!(true);
             // A following cancelled while it was read is not written back nor said.
             if !unread && keep(daemon, subscription, seen_now) {
+                crate::bot_tasks::watch_changed(daemon, subscription);
                 subscriptions::tell(
                     daemon,
                     subscription,
@@ -408,12 +409,14 @@ fn said(daemon: &Arc<Daemon>, subscription: &Subscription, seen: Result<Seen, St
                 );
             } else if unread {
                 keep(daemon, subscription, seen_now);
+                crate::bot_tasks::watch_changed(daemon, subscription);
             }
         }
         Seen::Running => {
             if unread || seen_now.get("waiting").is_some() {
                 seen_now.as_object_mut().map(|seen| seen.remove("waiting"));
                 keep(daemon, subscription, seen_now);
+                crate::bot_tasks::watch_changed(daemon, subscription);
             }
         }
     }

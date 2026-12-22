@@ -2701,16 +2701,39 @@ fn started_elsewhere_by(daemon: &Daemon, caller: &str) -> Vec<(Launch, String)> 
         .collect()
 }
 
-/// The children `caller` of this machine started on other machines that have not ended, by their
-/// titles.
-pub(crate) fn children_elsewhere(daemon: &Daemon, caller: &str) -> Vec<String> {
+/// The agents `caller` of this machine started on other machines, its children and the sessions it
+/// leads and still hears of, that go on (`going_on`): their titles, and until when. Their
+/// machine says it (`goes_on_until`), kept here with their ghost; one with no ghost yet starts.
+pub(crate) fn going_elsewhere(daemon: &Daemon, caller: &str) -> Vec<(String, u64)> {
+    let heard = |launch: &Launch| {
+        launch.kind == "child"
+            || crate::subscriptions::following(daemon, caller, launch.agent.as_deref())
+                .iter()
+                .any(|following| following.seen["paused"] != true)
+    };
+    let now = now_ms();
     started_elsewhere_by(daemon, caller)
         .into_iter()
-        .filter(|(launch, _)| launch.kind == "child")
-        .map(|(launch, name)| {
-            launch.asked["asked"]["title"]
+        .filter(|(launch, _)| heard(launch))
+        .filter_map(|(launch, name)| {
+            let line = daemon
+                .read(|store| {
+                    store.ghost_line(&launch.machine, launch.agent.as_deref().unwrap_or_default())
+                })
+                .ok()
+                .flatten();
+            let until = match line {
+                None => flottille_core::subscription::NO_DEADLINE,
+                Some(line) if matches!(line["state"].as_str(), Some("starting" | "working")) => {
+                    flottille_core::subscription::NO_DEADLINE
+                }
+                Some(line) => line["goes_on_until"].as_u64()?,
+            };
+            let title = launch.asked["asked"]["title"]
                 .as_str()
-                .map_or(format!("an agent on {name}"), str::to_owned)
+                .or(launch.asked["title"].as_str())
+                .map_or(format!("an agent on {name}"), str::to_owned);
+            (until > now).then_some((title, until))
         })
         .collect()
 }
@@ -5106,7 +5129,11 @@ pub(crate) fn tell_watch(
         .read(|store| store.subscriptions())
         .unwrap_or_default()
         .iter()
-        .any(|kept| kept.id == watch.id);
+        .any(|kept| {
+            // One that can no longer be read is no wait for its session.
+            kept.id == watch.id
+                && (task != crate::bot_tasks::OF_A_SESSION || !crate::subscriptions::unread(kept))
+        });
     let body = json!({"id": watch.id, "task": task, "source": watch.source,
         "named": crate::subscriptions::named(watch), "open": open});
     deliveries::deliver(

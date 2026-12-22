@@ -11,7 +11,7 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used};
+use crate::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used, WAITS_FOR_ITS_LEAD};
 use crate::approval::{
     Decision, Delivery, Exception, Forward, Judgement, Kind, Leave, Request, RequestState, Scope,
 };
@@ -7011,7 +7011,9 @@ impl Store {
     /// A new session of the agent replaces the one it had, with its `agent.replaced` event: its
     /// epoch grows, its ACP session is forgotten (the next process opens a new one), and it
     /// starts again. `counted` says the replacement counts against its limit. Its open questions
-    /// close, unless `keeps_questions` (a bot's compaction): the new session waits on them.
+    /// close, unless `keeps_questions` (a bot's compaction): the new session waits on them. Its
+    /// count of quiet turns starts again, unless it said it waits for its lead's own act
+    /// ([`WAITS_FOR_ITS_LEAD`]).
     pub fn replace_agent(
         &mut self,
         id: &str,
@@ -7023,10 +7025,11 @@ impl Store {
         let now = now_ms();
         let changed = transaction.execute(
             "UPDATE agents SET epoch = epoch + 1, native_id = NULL, state = 'starting', \
-             state_reason = ?2, reported_at = NULL, quiet_turns = 0, \
+             state_reason = ?2, reported_at = NULL, \
+             quiet_turns = CASE WHEN quiet_turns = ?5 THEN ?5 ELSE 0 END, \
              waiting_on_answer = CASE WHEN ?4 THEN waiting_on_answer ELSE 0 END, \
              updated_at = ?3 WHERE id = ?1 AND state NOT IN ('ended', 'failed')",
-            params![id, reason, now, keeps_questions],
+            params![id, reason, now, keeps_questions, WAITS_FOR_ITS_LEAD],
         )?;
         let event = if changed == 0 {
             None

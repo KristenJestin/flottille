@@ -261,8 +261,13 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
     let change = AgentChange {
         quiet_turns: taken
             .iter()
-            .any(|(k, _)| {
-                k != "reminder" && !crate::bot_sessions::counts_through(daemon, &found, k)
+            .any(|(k, id)| {
+                // What a compaction asks and gives again is no new work, nor that nothing happened.
+                k != "reminder"
+                    && k != "children-status"
+                    && k != crate::compaction::HANDOFF_KIND
+                    && !flottille_core::prompt::is_replay(id)
+                    && !crate::bot_sessions::counts_through(daemon, &found, k)
             })
             .then_some(0),
         waiting_on_answer: (answering && !still).then_some(false),

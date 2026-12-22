@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use flottille_core::agent::{Agent, AgentState, new_id};
+use flottille_core::agent::{Agent, new_id};
 use flottille_core::approval;
 use flottille_core::secrets;
 use flottille_core::store::{Store, now_ms};
@@ -97,12 +97,90 @@ pub fn subscribe(daemon: &Daemon, subscription: &Subscription) -> Result<(), Str
     Ok(())
 }
 
+/// Whether what the subscription watches can no longer be read, which its agent was told once: it
+/// stays open for the day it can, and is no wait meanwhile.
+pub(crate) fn unread(subscription: &Subscription) -> bool {
+    subscription.seen["unread"] == true
+}
+
+/// A round read the source of the items of `kind` (`pull`, `ticket`) of `repository` in `project`,
+/// or could not, for `why`: the agent of each subscription to one of them is told once that it
+/// can no longer be read, until it can again, as it is of a run it follows (`forge::followed`).
+/// An item that was removed cannot be read either. With `runs`, those followed there too.
+pub fn source_read(
+    daemon: &Arc<Daemon>,
+    project: &str,
+    (kind, repository): (&str, &str),
+    why: Option<&str>,
+    runs: bool,
+) {
+    for subscription in all(daemon) {
+        let target = &subscription.target;
+        let of_source = match (kind, subscription.source.as_str()) {
+            ("pull", "forge") => target["repository"] == repository,
+            ("pull", RUN) => runs && target["repository"] == repository,
+            // A project has one tracker.
+            ("ticket", TICKETS) => true,
+            _ => false,
+        };
+        if !of_source || target["project"] != project {
+            continue;
+        }
+        let key = match kind {
+            "pull" => target["number"].as_u64().unwrap_or_default().to_string(),
+            _ => target["key"].as_str().unwrap_or_default().to_owned(),
+        };
+        let of = target["repository"].as_str().unwrap_or_default();
+        let removed = || {
+            daemon
+                .read(|store| store.item(project, kind, of, &key))
+                .ok()
+                .flatten()
+                .is_some_and(|item| item.details["removed"] == true)
+        };
+        let why = match why {
+            Some(why) => Some(why.to_owned()),
+            None => removed().then(|| "it was removed".to_owned()),
+        };
+        if why.is_some() == unread(&subscription) {
+            continue;
+        }
+        let mut seen = subscription.seen.clone();
+        if !seen.is_object() {
+            seen = json!({});
+        }
+        seen["unread"] = why.is_some().into();
+        // One cancelled meanwhile is not written back, nor said.
+        if !daemon
+            .read(|store| store.set_seen(&subscription.id, &seen))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        crate::bot_tasks::watch_changed(daemon, &subscription);
+        if let Some(why) = why {
+            tell(
+                daemon,
+                &subscription,
+                &format!(
+                    "News of the {}. It cannot be read now: {}\nFlottille tries again at each \
+                     round and says nothing more of it until it can. You stay subscribed, but do \
+                     not count on being woken by it: if your work needs it, say so to the one you \
+                     work for.",
+                    named(&subscription),
+                    secrets::mask(&why, &std::env::vars_os().collect())
+                ),
+            );
+        }
+    }
+}
+
 /// What an agent between turns waits for, in a few words (`waiting for #12: checks, review`, `#12
 /// of api` when the project has several repositories); none when it has no open subscription.
 pub fn waiting_for(daemon: &Daemon, agent: &str) -> Option<String> {
     let waits: Vec<String> = of(daemon, agent)
         .iter()
-        .filter(|s| s.source != SESSION)
+        .filter(|s| s.source != SESSION && !unread(s))
         .map(|s| {
             if s.source == TIMER {
                 let left = s.expires_at.saturating_sub(now_ms()).div_ceil(60_000);
@@ -248,32 +326,14 @@ pub fn following(daemon: &Daemon, agent: &str, session: Option<&str>) -> Vec<Sub
         .collect()
 }
 
-/// The sessions `agent` leads that are in a turn, on this machine or on another, by their titles:
-/// each wakes it at the turn's end. One of a paused following wakes nobody.
-pub fn led_at_work(daemon: &Daemon, agent: &str) -> Vec<String> {
-    let leads = following(daemon, agent, None);
-    let elsewhere = match leads.iter().any(|s| s.target["machine"].is_string()) {
-        true => crate::across::sessions_elsewhere(daemon, None),
-        false => Vec::new(),
-    };
-    leads
+/// The sessions of this machine `agent` leads and still hears of: a paused following wakes nobody.
+pub fn led_here(daemon: &Daemon, agent: &str) -> Vec<Agent> {
+    following(daemon, agent, None)
         .iter()
-        .filter(|s| s.seen["paused"] != true)
+        .filter(|s| s.seen["paused"] != true && !s.target["machine"].is_string())
         .filter_map(|s| {
             let session = s.target["session"].as_str()?;
-            let works = match s.target["machine"].is_string() {
-                true => elsewhere
-                    .iter()
-                    .any(|away| away.session.id == session && away.session.state == "running"),
-                false => daemon
-                    .read(|store| store.agent(session))
-                    .ok()
-                    .flatten()
-                    .is_some_and(|led| {
-                        matches!(led.state, AgentState::Working | AgentState::Starting)
-                    }),
-            };
-            works.then(|| s.target["title"].as_str().unwrap_or(session).to_owned())
+            daemon.read(|store| store.agent(session)).ok().flatten()
         })
         .collect()
 }
@@ -1708,8 +1768,10 @@ fn hand(daemon: &Daemon, subscription: &Subscription, agent: &str, target: Value
     }
 }
 
-/// The agent ended: its subscriptions go with it.
+/// The agent ended: its subscriptions go with it, and what it knew of those other machines hold
+/// for it.
 pub fn ended(daemon: &Daemon, agent: &str) {
+    let _ = daemon.write(|store| Ok((store.forget_session_watches(agent)?, None)));
     for subscription in of(daemon, agent) {
         end(daemon, &subscription, "agent-ended");
     }

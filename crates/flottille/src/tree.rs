@@ -3814,6 +3814,11 @@ pub(crate) fn summary_known(
         // At rest, it waits on a person through a subscription (`blocked`): who, what for,
         // since when; `null` otherwise.
         "blocked": crate::blocked::of(daemon, agent),
+        // At rest, for one an agent of another machine launched: until when it goes on
+        // (`going_on`), which that agent's machine counts on; `null` when it does not.
+        "goes_on_until": (agent.state == AgentState::Idle
+            && crate::launches::launched_from_of(known.launches.get(&agent.id)) != Value::Null)
+            .then(|| crate::going_on::until(daemon, agent)),
         // At rest, what a session a bot leads waits for, in words; `null` when it is idle.
         "waits_for": (agent.state == AgentState::Idle && bot.is_some())
             .then(|| crate::bot_sessions::waits_for(daemon, agent)),
@@ -4010,7 +4015,7 @@ pub fn pilot_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Fai
 }
 
 /// Whether the root's last question went to its pilot rather than to the user.
-pub(crate) fn waits_on_pilot(daemon: &Daemon, agent: &Agent) -> bool {
+fn waits_on_pilot(daemon: &Daemon, agent: &Agent) -> bool {
     daemon
         .read(|store| Ok(waits_on_pilot_in(store, agent)))
         .unwrap_or(false)

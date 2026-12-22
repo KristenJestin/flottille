@@ -204,16 +204,29 @@ launch names a model or a provider.
   went quiet and its last message. The user's messages keep the count (the wake says them); a
   report, a question or a message of the bot's starts it again.
 - **What it waits for** (#2231): a session that waits is not idle, so it is neither reminded nor
-  said idle. It waits for what it follows (a pull request, a ticket, a run, its own `wake`), for
-  the answer to its question or to a request held, for a command of its own still running, and for
-  its agents at work, here or on another machine (its children, and the sessions it leads that are
-  in a turn). The bot reads it on the session's line of `sessions` (`waiting for #12: checks`),
-  whatever machine runs it. When what it followed ends without a word to it (the user cancels the
-  subscription), it is reminded as any that waits for nothing.
+  said idle. One rule (`going_on.rs`), the same for the session, its children and the sessions it
+  leads, whatever machine runs each: **an agent goes on while it is in a turn, or itself waits for
+  something that will end and wake it**.
+  - What ends: what it follows (a pull request, a ticket, a run, its own `wake`), watched here or by
+    another machine for it; the answer to its question, to a request held or to a vault ask; a task
+    of its running; its agents and the sessions it leads that go on by this same rule.
+  - What never ends is no wait: a server (a task with `serve`, a run that is ready and stays). A
+    free line, whose end nobody knows, counts for ten minutes from its start, the longest a call may
+    wait for one. The bot is told what still runs: `went idle without reporting (its server `web`
+    still running)`.
+  - A child at rest that waits for nothing, or for its own parent's answer, is no wait for that
+    parent. Two agents that wait on each other wait for nothing.
+  - What can no longer come is no wait: when what it follows cannot be read (signed out, twice in a
+    row; its repository no longer declared; the item removed), it is told once, and it counts again
+    once it is read. When what it followed ends without a word to it (the user cancels the
+    subscription), it is reminded as any that waits for nothing.
+  - The bot reads it on the session's line of `sessions` (`waiting for #12: checks`), whatever
+    machine runs it. The waits of a quiet session are looked at once a minute.
 - **It may be done and wait for the bot's own act** (a merge): it says so with its report,
   `report {text, waits_for: "merge #12"}`. The wake says it once (`It is done and waits for you:
   merge #12.`), its line too, and nothing more is said of it, the user's messages to it included,
-  until anything else is delivered to it (the bot's `session_send`, the news of what it follows).
+  until new work is delivered to it (the bot's `session_send`, the news of what it follows). A
+  compaction, a restart and a status of its children are no new work: it still waits.
 - **It never ends with the bot**: "The pilot ends" (`docs/tools.md`) does not apply, a bot never
   stops, and **removing the bot leaves its sessions as they are**, at rest: nothing is said to
   them, they record no bot and no launcher any more (plain sessions of the user's: no reminder,

@@ -538,6 +538,9 @@ fn keep(daemon: &Daemon, mut task: BotTask, was: Option<&BotTask>) -> Result<Bot
 /// The key of a bot's subscription that names the task it belongs to (#2126), in what the
 /// subscription keeps beside its target, so that nothing compares it as part of the target.
 pub const WATCH_TASK: &str = "task";
+/// The task a watch another machine holds for a session, not for a bot's task, is told and kept
+/// under: no task has it, so that a machine of before leaves it.
+pub const OF_A_SESSION: u64 = 0;
 
 /// The refusal of a bot's watch: a subscription of a ticket's or a pull request's events from a
 /// bot belongs to one of its open tasks (#2126). `None` when it may go on, or when it is no
@@ -637,6 +640,25 @@ pub fn watch_told(daemon: &Daemon, bot: &str, machine: &str, body: &str) {
     let (Some(id), Some(task)) = (text("id"), told["task"].as_u64()) else {
         return;
     };
+    // Held there for a session of this machine: what it waits for, whatever machine watches it.
+    if task == OF_A_SESSION {
+        let here = daemon.read(|store| store.agent(bot));
+        let lives = matches!(here, Ok(Some(agent)) if !agent.state.is_final());
+        if told["open"] != true || !lives {
+            forget_watch(daemon, machine, &id);
+            return;
+        }
+        let watch = flottille_core::store::WatchElsewhere {
+            machine: machine.to_owned(),
+            id,
+            bot: bot.to_owned(),
+            task,
+            source: text("source").unwrap_or_default(),
+            named: text("named").unwrap_or_default(),
+        };
+        let _ = daemon.write(|store| Ok((store.keep_task_watch(&watch)?, None)));
+        return;
+    }
     let Ok(Some(task)) = daemon.read(|store| store.bot_task(task)) else {
         return;
     };
@@ -668,6 +690,18 @@ pub fn watch_told(daemon: &Daemon, bot: &str, machine: &str, body: &str) {
 /// A subscription opened or ended: the task it belongs to, if any, tells it changed.
 pub fn watch_changed(daemon: &Daemon, subscription: &flottille_core::subscription::Subscription) {
     let Some(id) = subscription.seen[WATCH_TASK].as_u64() else {
+        // Held here for a session of another machine: it waits for it there. Not what its bot
+        // holds between two sessions of a task.
+        let followed = !matches!(
+            subscription.source.as_str(),
+            crate::subscriptions::SESSION | crate::subscriptions::TIMER
+        );
+        if followed
+            && crate::across::is_stand_in(&subscription.agent)
+            && !subscription.target["tasks"].is_array()
+        {
+            crate::across::tell_watch(daemon, subscription, OF_A_SESSION);
+        }
         return;
     };
     // A bot of another machine keeps its tasks there.
