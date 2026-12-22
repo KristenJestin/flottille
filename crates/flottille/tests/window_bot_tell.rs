@@ -829,7 +829,8 @@ fn show_all_gives_a_request_whole_and_the_allow_of_a_removal_says_what_it_does(
     let mut says = vec![
         "Remove the workspace spare: its folder".to_owned(),
         flottille_protocol::words::LOSES.to_owned(),
-        ". has commits on no remote, kept on its branch spare: 1a2b3c4 the work".to_owned(),
+        ". has commits on no remote, kept on its branch spare (1 commit): 1a2b3c4 the work"
+            .to_owned(),
         "target-x/: 14,264 files hold work that is not committed".to_owned(),
     ];
     says.extend((1..=12).map(|n| format!("folder-{n}/: 2 files hold work that is not committed")));

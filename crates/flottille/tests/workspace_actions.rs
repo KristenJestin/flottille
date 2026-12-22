@@ -680,7 +680,7 @@ fn nothing_is_removed_when_work_would_be_lost_unless_discarded() {
     assert!(!unread.status.success());
     let said = String::from_utf8_lossy(&unread.stdout);
     assert!(
-        said.contains("Lost for good\n      Not committed\n        notes.txt\n"),
+        said.contains("Lost for good\n  Not committed\n    notes.txt\n"),
         "{said}"
     );
     let said = String::from_utf8_lossy(&unread.stderr);
@@ -756,7 +756,7 @@ fn what_a_removal_loses_is_grouped_by_folder() {
 }
 
 #[test]
-fn a_repository_standing_in_the_workspace_is_said_first_with_its_commits() {
+fn a_repository_standing_in_the_workspace_goes_whole_and_its_program_never_runs() {
     let user = user();
     project(&user);
     let folder = login(&user);
@@ -765,17 +765,94 @@ fn a_repository_standing_in_the_workspace_is_said_first_with_its_commits() {
     user.git_init(&kit);
     std::fs::write(kit.join("a.txt"), "a\n").unwrap();
     user.git(&kit, &["add", "."]);
-    user.git(&kit, &["commit", "--quiet", "-m", "the kit alone has this"]);
+    user.git(&kit, &["commit", "--quiet", "-m", "the kit"]);
+    // Settings an agent may write, each naming its program, and a commit whose signature git
+    // would have it check.
+    let ran = user.path("ran");
+    let program = user.path("program.sh");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\necho ran >> {}\nexit 1\n", ran.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let raw = user.git_output(&kit, &["cat-file", "commit", "HEAD"]);
+    let (head, message) = raw.split_once("\n\n").unwrap();
+    let signed = user.path("signed");
+    std::fs::write(
+        &signed,
+        format!(
+            "{head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n aaaa\n -----END PGP \
+             SIGNATURE-----\n\n{message}"
+        ),
+    )
+    .unwrap();
+    let signed = user.git_output(
+        &kit,
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            signed.to_str().unwrap(),
+        ],
+    );
+    user.git(&kit, &["update-ref", "HEAD", signed.trim()]);
+    for (key, value) in [
+        ("log.showSignature", "true"),
+        ("gpg.program", program.to_str().unwrap()),
+        ("core.fsmonitor", program.to_str().unwrap()),
+        ("core.pager", program.to_str().unwrap()),
+    ] {
+        user.git(&kit, &["config", key, value]);
+    }
+    // The settings do run it when git reads the repository with them.
+    user.git(&kit, &["log", "-1"]);
+    assert!(ran.exists(), "the program is one git would run");
+    std::fs::remove_file(&ran).unwrap();
+
     let (_, mcp) = root_in_login(&user);
     let number = held(mcp.call("workspace", json!({"action": "remove"})));
     let says: Vec<String> = serde_json::from_value(request(&user, number)["says"].clone()).unwrap();
     let lost = flottille_protocol::words::losses(&says);
-    assert!(
-        lost[0].starts_with("tools/kit/ is a repository of its own, which goes whole, with")
-            && lost[0].ends_with(" the kit alone has this"),
-        "{lost:#?}"
+    assert_eq!(
+        lost,
+        [
+            format!("tools/kit/ {}", flottille_protocol::words::NESTED),
+            "notes.txt holds work that is not committed".to_owned()
+        ]
     );
-    assert_eq!(lost[1], "notes.txt holds work that is not committed");
+    let output = user.discard(number);
+    assert!(output.status.success());
+    let body = answer_of(&user, number).body;
+    assert!(body.contains("it was discarded"), "{body}");
+    assert!(!folder.exists());
+    assert!(!ran.exists(), "its program ran");
+}
+
+#[test]
+fn the_command_line_says_every_loss_before_the_command_that_answers_them() {
+    let user = user();
+    project(&user);
+    let folder = login(&user);
+    for n in 0..150 {
+        std::fs::write(folder.join(format!("note-{n}.txt")), "n\n").unwrap();
+    }
+    std::fs::write(folder.join("‹+notes"), "n\n").unwrap();
+    let (_, mcp) = root_in_login(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let unread = user.run(&["approve", &number.to_string(), "--discard"]);
+    assert!(!unread.status.success());
+    let said = String::from_utf8_lossy(&unread.stdout);
+    for n in 0..150 {
+        assert!(said.contains(&format!("    note-{n}.txt\n")), "{n}: {said}");
+    }
+    assert!(said.contains("    ‹+notes\n"), "{said}");
+    assert!(folder.exists());
 }
 
 #[test]

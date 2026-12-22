@@ -582,7 +582,7 @@ class SessionPageTest {
     @Test
     fun a_removal_that_would_lose_something_is_confirmed_on_the_words_shown() {
         val card = request(4, tool = "workspace", kind = "action").copy(
-            says = listOf("Remove the workspace login"),
+            says = listOf("Remove the workspace login", "Teardown step, checked: “Drop”: run `drop`"),
             losses = listOf(Loss("Lost for good", "Not committed", listOf("folder-1/ · 2 files"))),
             allLosses = listOf(
                 Loss("Lost for good", "Not committed", (1..10).map { "folder-$it/ · 2 files" }),
@@ -600,6 +600,8 @@ class SessionPageTest {
         rule.onNodeWithTag("remove:4").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Remove the workspace login?").assertIsDisplayed()
+        assertHas("request:4", "“Drop”")
+        assertHas("removal-says", "“Drop”")
         assertHas("removal-losses", "folder-10/")
         assertHas("removal-losses", "Kept on this machine")
 

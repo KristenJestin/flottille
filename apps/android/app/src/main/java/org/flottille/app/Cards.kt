@@ -182,15 +182,18 @@ fun RemovalConfirm(
             onConfirm(request)
         },
         onCancel = { onAsk(null) },
-        enabled = !reworded && (!request.cut || read),
+        enabled = !reworded && request.allLosses.isNotEmpty() && (!request.cut || read),
     ) {
         Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
+            // What else it runs or stops, under the title.
+            if (request.says.size > 1) Label(request.says.drop(1).joinToString("\n"), style = Type.Label, modifier = Modifier.testTag("removal-says"))
             Losses(request.allLosses, Modifier.testTag("removal-losses"))
             if (request.cut) Missing(request, all = "Show all", onRead = { read = true }) { whole(request) }
         }
         Message(
             when {
                 reworded -> "The request says something else now: read it before you answer."
+                request.allLosses.isEmpty() -> "It says nothing it would lose: answer its card."
                 request.cut && !read -> "Not all of it is here: open the rest first."
                 else -> null
             },

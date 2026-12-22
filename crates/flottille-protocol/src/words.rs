@@ -96,8 +96,13 @@ pub fn loss_groups(lines: &[String]) -> Vec<LossGroup> {
         cause,
         lines: Vec::new(),
     });
-    // Where a list was cut its last line says how many more there are, which is said apart.
-    for line in lines.iter().filter(|line| !line.starts_with("‹+")) {
+    // A list that was cut says in its last line how many more there are, which is said apart. No
+    // other line is left out, whatever it is named.
+    let lines = match lines.split_last() {
+        Some((last, rest)) if is_cut_mark(last) => rest,
+        _ => lines,
+    };
+    for line in lines {
         let (at, said, commits) = loss(line);
         groups[at].lines.push(Loss {
             said,
@@ -110,71 +115,72 @@ pub fn loss_groups(lines: &[String]) -> Vec<LossGroup> {
         .collect()
 }
 
+/// Exactly `‹+N more›`, the mark a cut list ends with.
+fn is_cut_mark(line: &str) -> bool {
+    line.strip_prefix("‹+")
+        .and_then(|rest| rest.strip_suffix(" more›"))
+        .is_some_and(|count| !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// What a removal says of a repository standing untracked in the workspace, after its path.
+pub const NESTED: &str = "is a repository of its own, which goes whole, its commits with it";
+
 /// The group a line of [`losses`] is of, how it is said there, and the commits it names. One of
-/// words this does not know is said as it is, among what is lost.
+/// words this does not know is said as it is, among what is lost. A name is read from its end, so
+/// that none passes for another line, and says its control characters (a line break) as `�`.
 fn loss(line: &str) -> (usize, String, &str) {
-    let files = |named: &str| match named.rsplit_once(": ") {
-        Some((path, files)) => format!("{path} · {files}"),
-        None => named.to_owned(),
-    };
-    for (at, ends) in [
-        (0, " holds work that is not committed"),
-        (0, " hold work that is not committed"),
-        (1, " is in no repository"),
-        (1, " are in no repository"),
-        (0, " would be lost"),
+    let (at, said, commits) = loss_said(line);
+    let said = said
+        .chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect();
+    (at, said, commits)
+}
+
+fn loss_said(line: &str) -> (usize, String, &str) {
+    let nested = format!(" {NESTED}");
+    if let Some(path) = line.strip_suffix(nested.as_str()) {
+        let said = format!("{path} · a repository of its own, its commits with it");
+        return (2, said, "");
+    }
+    for (at, one, many) in [
+        (
+            0,
+            " holds work that is not committed",
+            " hold work that is not committed",
+        ),
+        (1, " is in no repository", " are in no repository"),
     ] {
-        if let Some(named) = line.strip_suffix(ends) {
-            return (at, files(named), "");
+        if let Some(path) = line.strip_suffix(one) {
+            return (at, path.to_owned(), "");
+        }
+        if let Some((path, files)) = line
+            .strip_suffix(many)
+            .and_then(|named| named.rsplit_once(": "))
+        {
+            return (at, format!("{path} · {files}"), "");
         }
     }
-    let (named, commits) = line.split_once(": ").unwrap_or((line, ""));
-    let count = commits_of(commits);
-    if let Some((path, _)) = named.split_once(" is a repository of its own, which goes whole") {
-        let alone = match commits.is_empty() {
-            true => String::new(),
-            false => format!(", {count} nowhere else"),
-        };
-        return (
-            2,
-            format!("{path} · a repository of its own{alone}"),
-            commits,
-        );
+    if let Some(more) = line.strip_suffix(" would be lost") {
+        return (0, more.to_owned(), "");
     }
+    let (named, commits) = line.split_once(": ").unwrap_or((line, ""));
     if let Some((path, rest)) = named.split_once(" has commits on ") {
         let path = if path == "." { "the project" } else { path };
+        // How many there are is said before their names, which may be cut.
+        let (rest, count) = rest
+            .strip_suffix(')')
+            .and_then(|rest| rest.rsplit_once(" ("))
+            .unwrap_or((rest, "commits"));
         if let Some((_, branch)) = rest.split_once(", kept on its branch ") {
-            return (
-                3,
-                format!("{path} · {count} on its branch {branch}"),
-                commits,
-            );
+            let said = format!("{path} · {count} on its branch {branch}");
+            return (3, said, commits);
         }
         if rest.contains(", on no branch") {
             return (2, format!("{path} · {count} on no branch"), commits);
         }
     }
     (2, line.to_owned(), "")
-}
-
-/// `2 commits`: those `named` says, `<hash> <subject>, …`, and the more it counts.
-fn commits_of(named: &str) -> String {
-    let mut count = 0;
-    for piece in named.split(", ") {
-        let first = piece.split(' ').next().unwrap_or_default();
-        if first.len() >= 7 && first.chars().all(|c| c.is_ascii_hexdigit()) {
-            count += 1;
-        } else if let Some(more) = piece
-            .strip_prefix("and ")
-            .and_then(|rest| rest.strip_suffix(" more"))
-        {
-            count += more.replace(',', "").parse::<u64>().unwrap_or(0);
-        }
-    }
-    match count {
-        1 => "1 commit".to_owned(),
-        count => format!("{} commits", thousands(count)),
-    }
 }
 
 /// The first lines of `groups` a card shows, [`LINES_SHOWN`] or little more, and how many it leaves
@@ -885,10 +891,9 @@ mod loss_tests {
 
     fn lines() -> Vec<String> {
         [
-            "api has commits on no remote, kept on its branch app/login: 4e1f2a9 one, two, 9b03c1d x",
-            "web has commits on no remote, on no branch (detached at 77aa012): 77aa012 alone",
-            "api/tools/kit/ is a repository of its own, which goes whole, with its commits on no \
-             remote: 77aa012 start the kit",
+            "api has commits on no remote, kept on its branch app/login (2 commits): 4e1f2a9 one, two, 9b03c1d x",
+            "web has commits on no remote, on no branch (detached at 77aa012) (1 commit): 77aa012 alone",
+            "api/tools/kit/ is a repository of its own, which goes whole, its commits with it",
             "api/src/login.rs holds work that is not committed",
             "api/target-x/: 14,264 files hold work that is not committed",
             "notes.txt is in no repository",
@@ -903,9 +908,44 @@ mod loss_tests {
             losses_text(&loss_groups(&lines())),
             "Lost for good\n  Not committed\n    api/src/login.rs\n    api/target-x/ · 14,264 \
              files\n  In no repository\n    notes.txt\n    web · 1 commit on no branch\n      \
-             77aa012 alone\n    api/tools/kit/ · a repository of its own, 1 commit nowhere \
-             else\n      77aa012 start the kit\nKept on this machine\n    api · 2 commits on its \
-             branch app/login\n      4e1f2a9 one, two, 9b03c1d x\n"
+             77aa012 alone\n    api/tools/kit/ · a repository of its own, its commits with it\n\
+             Kept on this machine\n    api · 2 commits on its branch app/login\n      4e1f2a9 \
+             one, two, 9b03c1d x\n"
+        );
+    }
+
+    #[test]
+    fn no_name_hides_nor_passes_for_another_line() {
+        let named = |lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+            loss_groups(&lines)
+                .into_iter()
+                .flat_map(|group| {
+                    let heading = group.heading;
+                    group.lines.into_iter().map(move |l| (heading, l.said))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            named(&["‹+notes holds work that is not committed", "‹+3 more›"]),
+            [(LOST, "‹+notes".to_owned())]
+        );
+        assert_eq!(
+            named(&["‹+3 more›", "a.txt holds work that is not committed"]).len(),
+            2,
+            "the mark is the last line alone"
+        );
+        let sly = "x has commits on y, kept on its branch z: w/";
+        assert_eq!(
+            named(&[&format!("{sly} {NESTED}")]),
+            [(
+                LOST,
+                format!("{sly} · a repository of its own, its commits with it")
+            )]
+        );
+        assert_eq!(
+            named(&["a\nKept on this machine holds work that is not committed"]),
+            [(LOST, "a\u{fffd}Kept on this machine".to_owned())]
         );
     }
 

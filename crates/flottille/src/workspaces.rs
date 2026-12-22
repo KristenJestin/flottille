@@ -2996,7 +2996,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             repository => format!("{repository}/"),
         };
         for path in nested {
-            commits_alone.push(nested_repository(&dir, &within, path).await);
+            commits_alone.push(nested_repository(&within, path));
         }
         tracked.extend(not_committed(&within, by_folder(&changed)));
         if !new.is_empty() {
@@ -3056,8 +3056,9 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         if !commits.is_empty() && !merged {
             unpushed += 1;
             commits_alone.push(format!(
-                "{} has commits on {nowhere}, {on}: {}",
+                "{} has commits on {nowhere}, {on} ({}): {}",
                 worktree.path,
+                counted(commits.len()),
                 first_of(&commits)
             ));
         }
@@ -3085,9 +3086,10 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             if !left.is_empty() {
                 unpushed += 1;
                 commits_alone.push(format!(
-                    "{} has commits on {nowhere}, kept on its branch {}: {}",
+                    "{} has commits on {nowhere}, kept on its branch {} ({}): {}",
                     worktree.path,
                     workspace.branch,
+                    counted(left.len()),
                     first_of(&left)
                 ));
             }
@@ -3111,30 +3113,11 @@ const LOSS_COMMITS: usize = 1_000;
 /// Past this many files of a repository, those of a folder are said together.
 const LOSS_NAMES: usize = 20;
 
-/// What a removal says of the repository `path`, untracked in the copy at `dir`: it goes whole,
-/// with the commits it alone has.
-async fn nested_repository(dir: &Path, within: &str, path: &str) -> String {
-    let log = [
-        "log",
-        "--format=%h %s",
-        "HEAD",
-        "--branches",
-        "--not",
-        "--remotes",
-    ];
-    // One with no commit yet, or that git cannot read, still goes whole.
-    let commits = git::output(&dir.join(path), &log, Class::Read)
-        .await
-        .unwrap_or_default();
-    let commits: Vec<&str> = commits.lines().filter(|line| !line.is_empty()).collect();
-    let said = format!("{within}{path} is a repository of its own, which goes whole");
-    match commits.is_empty() {
-        true => said,
-        false => format!(
-            "{said}, with its commits on no remote: {}",
-            first_of(&commits)
-        ),
-    }
+/// What a removal says of the repository `path`, untracked in a workspace's copy. No git runs in
+/// it, here nor for the digest: its settings are whatever made it, an agent's as well, and may name
+/// a program (`gpg.program`, `core.fsmonitor`) that would run as the daemon does.
+fn nested_repository(within: &str, path: &str) -> String {
+    format!("{within}{path} {}", flottille_protocol::words::NESTED)
 }
 
 /// The files of a repository a removal would lose, as its lines name them: a file, or a folder
@@ -3229,7 +3212,7 @@ fn grouped(paths: &[&str], folder: impl Fn(&str) -> Option<String>) -> Lost {
 }
 
 /// A repository standing untracked in another, as `digest` reads it: the path, the size and the
-/// time of each of its files, and the last line of what its `HEAD` was.
+/// time of each of its files, and those of the log of its `HEAD`, never opened: it may be anything.
 fn repository_state(dir: &Path) -> std::io::Result<String> {
     use std::os::unix::fs::MetadataExt as _;
     let mut read = String::new();
@@ -3241,8 +3224,14 @@ fn repository_state(dir: &Path) -> std::io::Result<String> {
             let (path, meta) = (entry.path(), entry.metadata()?);
             // What git writes of its own as it is read says nothing of the work.
             if entry.file_name() == ".git" {
-                let log = std::fs::read_to_string(path.join("logs/HEAD")).unwrap_or_default();
-                read.push_str(log.lines().last().unwrap_or_default());
+                if let Ok(log) = std::fs::symlink_metadata(path.join("logs/HEAD")) {
+                    read.push_str(&format!(
+                        "{}.{}.{}\0",
+                        log.len(),
+                        log.mtime(),
+                        log.mtime_nsec()
+                    ));
+                }
             } else if meta.is_dir() {
                 folders.push(path);
             } else {
@@ -3257,6 +3246,14 @@ fn repository_state(dir: &Path) -> std::io::Result<String> {
         }
     }
     Ok(crate::files::sha256(read.as_bytes()))
+}
+
+/// `1 commit`, `1,204 commits`.
+fn counted(commits: usize) -> String {
+    match commits {
+        1 => "1 commit".to_owned(),
+        commits => format!("{} commits", thousands(commits)),
+    }
 }
 
 /// The first [`LOSS_COMMITS`] of the commits `lines`, then how many more there are.

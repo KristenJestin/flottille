@@ -56,18 +56,18 @@ pub fn approve(
         // What goes for good is read first: said here, with the command that answers it.
         (None, true) => {
             let request = request_of(&mut client, number)?;
-            let losses = lost_by(&request);
-            if losses.is_empty() {
-                None
-            } else {
-                print!("{}", losses_text(&losses));
-                let words = request["words"].as_str().unwrap_or_default();
+            let words = request["words"].as_str().map(str::to_owned);
+            // One that loses nothing is just removed.
+            if !lost_by(&request).is_empty() {
+                let (whole, words) = whole_of(&mut client, number)?;
+                print!("{whole}");
                 return Err(format!(
-                    "nothing was discarded: read what is above (`flottille approvals {number}` \
-                     says it whole), then run `flottille approve {number} --discard --read {words}`"
+                    "nothing was discarded: read what is above, then run `flottille approve \
+                     {number} --discard --read {words}`"
                 )
                 .into());
             }
+            words
         }
         (None, false) => request_of(&mut client, number)?["words"]
             .as_str()
@@ -98,6 +98,24 @@ pub fn deny(paths: &Paths, number: u64) -> Result<()> {
     let agent = decided["request"]["agent"].as_str().unwrap_or("?");
     println!("Request #{number} is denied; agent {agent} is told nothing was done.");
     Ok(())
+}
+
+/// The request `number` whole, as text, and the words it says.
+fn whole_of(client: &mut Client, number: u64) -> Result<(String, String)> {
+    let (mut whole, mut words, mut from) = (String::new(), String::new(), Some(0));
+    while let Some(at) = from {
+        let part = client.request("approval.show", json!({"number": number, "from": at}))?;
+        let now = part["words"].as_str().unwrap_or_default();
+        if at > 0 && now != words {
+            return Err(
+                format!("request #{number} was said again as it was read: try again").into(),
+            );
+        }
+        words = now.to_owned();
+        whole.push_str(part["text"].as_str().unwrap_or_default());
+        from = part["next"].as_u64();
+    }
+    Ok((whole, words))
 }
 
 /// The request `number`, as the list of those that wait gives it; `null` for one that is not there.

@@ -253,6 +253,7 @@ pub const SENDING: &str = "Sending…";
 
 /// Why the confirmation of a removal is not answered yet.
 const REMOVAL_REWORDED: &str = "The request says something else now: read it before you answer.";
+const REMOVAL_EMPTY: &str = "It says nothing it would lose: answer its card.";
 const REMOVAL_UNREAD: &str = "Not all of it is here: open the rest first.";
 /// What a page says while its follow cannot start again though Flottille answers (#2143).
 pub const BEHIND: &str = "This conversation may be behind, trying again";
@@ -3791,6 +3792,9 @@ impl SessionPage {
         let now = self.card(&removal.key).and_then(|card| card.words);
         if now != removal.card.words {
             return Some(REMOVAL_REWORDED);
+        }
+        if flottille_protocol::words::loss_groups(removal.card.losses()).is_empty() {
+            return Some(REMOVAL_EMPTY);
         }
         let read = self.read_whole.get(&removal.key);
         (removal.card.cut && read.is_none_or(|read| Some(read) != removal.card.words.as_ref()))

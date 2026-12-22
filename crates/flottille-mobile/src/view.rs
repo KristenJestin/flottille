@@ -1667,7 +1667,9 @@ impl View {
         let groups = words::loss_groups(lines);
         let (first, hidden) = words::first_losses(&groups);
         let says = match words::losses_in(&held.says).filter(|_| !lines.is_empty()) {
-            Some((_, lines)) => std::iter::once(held.removal.clone())
+            // The title for the first sentence; the steps it runs and the commands it stops stay.
+            Some((heading, lines)) => std::iter::once(held.removal.clone())
+                .chain(held.says[..heading].iter().skip(1).cloned())
                 .chain(held.says[lines.end..].iter().cloned())
                 .collect(),
             None => held.says.clone(),
@@ -3024,13 +3026,23 @@ mod tests {
             "server",
             &serde_json::json!({"agents": []}),
             &serde_json::json!({"requests": [
-                removal(4, serde_json::json!(["Remove login", words::LOSES,
+                removal(4, serde_json::json!(["Remove login",
+                    "Stop the commands of this session running in it: pnpm dev",
+                    "Teardown step, checked: “Drop”: run `drop`", words::LOSES,
                     "a.txt holds work that is not committed"])),
                 removal(5, serde_json::json!(["Remove docs", "Nothing would be lost"])),
             ]}),
         );
         let state = view.state();
-        assert_eq!(state.requests[0].says, ["Remove its own workspace"]);
+        assert_eq!(
+            state.requests[0].says,
+            [
+                "Remove its own workspace",
+                "Stop the commands of this session running in it: pnpm dev",
+                "Teardown step, checked: “Drop”: run `drop`"
+            ],
+            "what else it runs stays on the card"
+        );
         let lost = LossView {
             heading: words::LOST.into(),
             cause: "Not committed".into(),
