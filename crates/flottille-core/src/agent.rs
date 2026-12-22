@@ -6,6 +6,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// The `quiet_turns` of a session that said, with its report, that it waits for its lead's own act
+/// (`report`'s `waits_for`): neither reminded nor said idle until new work reaches it.
+pub const WAITS_FOR_ITS_LEAD: u32 = 4;
+
 /// An agent as the store keeps it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Agent {

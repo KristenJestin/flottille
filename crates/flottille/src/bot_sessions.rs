@@ -3,11 +3,14 @@
 //! bot, and the bot is woken only when one reports, asks, ends or fails, never at a plain end of a
 //! turn. One that ends a turn with neither a report nor a question and then sits idle is reminded
 //! once to end with `report` or `ask`; a second such turn wakes the bot, saying what the user
-//! wrote to it meanwhile. The session works for the bot, and is told so by its name (#2049).
+//! wrote to it meanwhile. One that waits for something ([`waits_for`]) is not idle: neither
+//! reminded nor said idle (#2231). The session works for the bot, and is told so by its name
+//! (#2049).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use flottille_core::agent::{Agent, AgentState};
+use flottille_core::agent::{Agent, AgentState, WAITS_FOR_ITS_LEAD};
 use flottille_core::approval;
 use flottille_core::secrets;
 use flottille_core::store::{AgentChange, Store, now_ms};
@@ -15,6 +18,7 @@ use serde_json::json;
 
 use crate::daemon::Daemon;
 use crate::deliveries;
+use crate::going_on::{self, Asks};
 
 /// How long a session a bot leads sits idle after a turn that neither reported nor asked, before
 /// it is reminded to end with `report` or `ask`.
@@ -28,14 +32,46 @@ const WENT_QUIET: &str = "agent.went_quiet";
 pub fn reminder(bot: &str) -> String {
     format!(
         "Your last turns ended with neither report nor ask. When your work is done, end with \
-         report; when you need an answer to go on, ask with ask: the bot {bot} hears of your \
-         work only then."
+         report (its waits_for says what you wait for of {bot} itself, a merge); when you need an \
+         answer to go on, ask with ask: the bot {bot} hears of your work only then."
     )
 }
 
-/// What the bot is told of a session that went idle twice.
-pub const WENT_IDLE: &str = "went idle without reporting: it ended a turn with neither report nor \
-    ask, then another after a reminder.";
+/// What the bot is told of a session that went idle twice, with `running`, what it left running
+/// that is no wait (its server).
+fn went_idle(running: &[String]) -> String {
+    let running = match running {
+        [] => String::new(),
+        running => format!(" ({} still running)", running.join(", ")),
+    };
+    format!(
+        "went idle without reporting{running}: it ended a turn with neither report nor ask, then \
+         another after a reminder."
+    )
+}
+
+/// How often the waits of a session that went quiet are looked at again.
+const LOOKED_AT_MS: u64 = 60_000;
+
+/// The quiet sessions whose waits were looked at: when, and whether one waited then.
+static LOOKED: crate::locks::Lock<BTreeMap<String, (u64, bool)>> =
+    crate::locks::Lock::named("LOOKED", BTreeMap::new());
+
+/// Whether `session`, quiet long enough, waits for nothing: looked at once a minute, and twice
+/// once it waited, since the news that ends a wait may be on its way to it.
+fn waits_no_more(daemon: &Daemon, session: &Agent, now: u64, asks: &Asks) -> bool {
+    let before = LOOKED.lock().unwrap().get(&session.id).copied();
+    if before.is_some_and(|(at, _)| now.saturating_sub(at) < LOOKED_AT_MS) {
+        return false;
+    }
+    let waits =
+        deliveries::wakes_soon(daemon, &session.id) || waits_for(daemon, session, asks).is_some();
+    LOOKED
+        .lock()
+        .unwrap()
+        .insert(session.id.clone(), (now, waits));
+    !waits && !before.is_some_and(|(_, waited)| waited)
+}
 
 /// The user's messages a wake says at most, each cut.
 const USER_MESSAGES: usize = 5;
@@ -89,6 +125,25 @@ fn asked_or_reported(daemon: &Daemon, session: &str) -> bool {
     .any(|name| seq_of(name) > prompted)
 }
 
+/// Whether a report this turn's end says to the bot, its last, waits for the bot's own act.
+fn act_said(daemon: &Daemon, session: &str) -> bool {
+    let last = |name: &str| {
+        daemon
+            .read(|store| store.last_agent_events(session, name, 1))
+            .ok()
+            .and_then(|events| events.into_iter().next())
+    };
+    let Some(report) = last("agent.reported").filter(|event| event.data["waits_for"].is_string())
+    else {
+        return false;
+    };
+    let prompted = last("agent.prompted").map_or(0, |event| event.seq);
+    // One of a turn cut to take a message is said at the end of the next.
+    report.seq > prompted
+        || last(crate::subscriptions::REPORTS_SAID)
+            .is_some_and(|said| said.seq > prompted && said.data["upto"] == report.seq)
+}
+
 fn quiet(daemon: &Daemon, id: &str, turns: u32) {
     let _ = daemon.write(|store| {
         let (_, event) = store.change_agent(
@@ -103,29 +158,68 @@ fn quiet(daemon: &Daemon, id: &str, turns: u32) {
     });
 }
 
+/// The bot's own act the last report of `session` waits for (`report`'s `waits_for`), if any.
+fn act_awaited(daemon: &Daemon, session: &str) -> Option<String> {
+    let reports = daemon
+        .read(|store| store.last_agent_events(session, "agent.reported", 1))
+        .ok()?;
+    Some(reports.first()?.data["waits_for"].as_str()?.to_owned())
+}
+
+/// What `session`, one a bot leads, waits for at the end of a turn, in a few words (`waiting for
+/// #12: checks`, `waiting for its agents: Tests`): its row for the bot says it. `None` when it
+/// waits for nothing: it is idle.
+pub fn waits_for(daemon: &Daemon, session: &Agent, asks: &Asks) -> Option<String> {
+    let mut waits = going_on::asked(daemon, session, true, asks);
+    waits.extend(
+        going_on::left_going(daemon, session, asks)
+            .into_iter()
+            .map(|wait| wait.what),
+    );
+    // Said with the report: it holds from the end of that turn, the count written or not yet.
+    if (session.quiet_turns == WAITS_FOR_ITS_LEAD || act_said(daemon, &session.id))
+        && let Some(act) = act_awaited(daemon, &session.id)
+    {
+        waits.push(format!("its bot: {act}"));
+    }
+    (!waits.is_empty()).then(|| format!("waiting for {}", waits.join("; ")))
+}
+
 /// A turn of a session ended: for one a bot leads, a report or a question starts the count of
 /// idle turns again; a plain turn with nothing to wait for counts, and the one after the reminder
-/// wakes the bot.
+/// wakes the bot. One that waits for something is not idle ([`waits_for`]).
 pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
     if !led_by_bot(daemon, session) {
         return;
     }
     if asked_or_reported(daemon, &session.id) {
-        if session.quiet_turns != 0 {
-            quiet(daemon, &session.id, 0);
+        let turns = match act_said(daemon, &session.id) {
+            true => WAITS_FOR_ITS_LEAD,
+            false => 0,
+        };
+        if session.quiet_turns != turns {
+            quiet(daemon, &session.id, turns);
         }
         return;
     }
     if stop_reason != "end_turn" {
         return;
     }
-    let queued = daemon
-        .read(|store| store.deliveries(&session.id, "queued"))
-        .is_ok_and(|queued| !queued.is_empty());
-    let asking = daemon
-        .read(|store| store.pending_requests_of(&session.id))
-        .is_ok_and(|requests| !requests.is_empty());
-    if queued || asking || session.waiting_on_answer {
+    if deliveries::wakes_soon(daemon, &session.id) {
+        return;
+    }
+    // What it asked is always answered by a delivery: nothing counts until then.
+    let asks = Asks::new();
+    if !going_on::asked(daemon, session, true, &asks).is_empty() {
+        if matches!(session.quiet_turns, 1 | 2) {
+            quiet(daemon, &session.id, 0);
+        }
+        return;
+    }
+    // What it follows may end without a word to it (the user cancels it): the count stays where
+    // the sweep reminds it once nothing is left to wait for.
+    if session.quiet_turns == 2 && !going_on::left_going(daemon, session, &asks).is_empty() {
+        quiet(daemon, &session.id, 1);
         return;
     }
     match session.quiet_turns {
@@ -147,7 +241,8 @@ pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
                 )])
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            crate::subscriptions::wake_pilots(daemon, session, WENT_IDLE, &said);
+            let what = went_idle(&going_on::no_wait(daemon, &session.id));
+            crate::subscriptions::wake_pilots(daemon, session, &what, &said);
         }
         // Waits for the reminder, its clock started again by this turn; or the bot was told.
         _ => {}
@@ -190,15 +285,19 @@ fn user_meanwhile(daemon: &Daemon, session: &str) -> Option<String> {
     ))
 }
 
-/// The sessions bots lead that went quiet and sat idle [`IDLE_MS`] since their last turn: each is
-/// reminded once. Looked at by the sweep, on the store's clock.
+/// The sessions bots lead that went quiet and sat idle [`IDLE_MS`] since their last turn, waiting
+/// for nothing: each is reminded once. Looked at by the sweep, on the store's clock.
 pub fn remind_idle(daemon: &Arc<Daemon>) {
     let now = now_ms();
-    for session in daemon.read(Store::live_agents).unwrap_or_default() {
-        if session.quiet_turns != 1
-            || session.state != AgentState::Idle
-            || !led_by_bot(daemon, &session)
-        {
+    let mut sessions = daemon.read(Store::live_agents).unwrap_or_default();
+    sessions.retain(|session| session.quiet_turns == 1 && session.state == AgentState::Idle);
+    LOOKED
+        .lock()
+        .unwrap()
+        .retain(|id, _| sessions.iter().any(|session| session.id == *id));
+    let asks = Asks::new();
+    for session in sessions {
+        if !led_by_bot(daemon, &session) {
             continue;
         }
         let ended = daemon
@@ -206,7 +305,7 @@ pub fn remind_idle(daemon: &Arc<Daemon>) {
             .ok()
             .and_then(|events| events.first().map(|event| event.at))
             .unwrap_or(session.updated_at);
-        if now.saturating_sub(ended) < IDLE_MS {
+        if now.saturating_sub(ended) < IDLE_MS || !waits_no_more(daemon, &session, now, &asks) {
             continue;
         }
         quiet(daemon, &session.id, 2);

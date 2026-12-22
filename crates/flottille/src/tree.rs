@@ -893,7 +893,7 @@ impl Drop for Slot<'_> {
     }
 }
 
-/// Launches an agent an extension asked for, as a child of `parent`, in its place and its tree's
+/// Launches an agent an extension asked for in `project`, as a child of `parent`, in its place and its tree's
 /// mode (`docs/extensions.md`, "Agents an extension launches"): only a root or an agent the same
 /// extension launched has one, 2 deep at most, and it counts in the project's children cap,
 /// refused above it, never queued. `before` runs once the agent is made and before it is written,
@@ -903,6 +903,7 @@ impl Drop for Slot<'_> {
 pub fn launch_for_extension(
     daemon: &Arc<Daemon>,
     extension: &'static str,
+    project: &str,
     parent: &Agent,
     kind: &'static str,
     title: &str,
@@ -931,7 +932,7 @@ pub fn launch_for_extension(
             named(parent)
         )));
     }
-    let project = projects::load_project(daemon, &parent.project)?;
+    let project = projects::load_project(daemon, project)?;
     // The cap is a refusal of now, `unavailable`: once a child ends, the launch can be asked again.
     let _slot = Slot::take(daemon, &project.name, project.max_children).map_err(|refusal| {
         Failure::new(
@@ -2295,7 +2296,12 @@ fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
 #[serde(deny_unknown_fields)]
 struct Report {
     text: String,
+    /// The bot's own act a session it leads waits for, its work done.
+    waits_for: Option<String>,
 }
+
+/// The longest act a report waits for, in characters: `merge #12`, not a brief.
+const WAITS_FOR_CHARS: usize = 200;
 
 async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value) -> Done {
     let asked: Report = arguments("report", args)?;
@@ -2333,8 +2339,29 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
             "refused: you reported already: your session ends with this turn, end it now",
         ));
     }
+    let waits_for = asked.waits_for.as_deref().map(str::trim);
+    if let Some(act) = waits_for {
+        if !crate::bot_sessions::led_by_bot(daemon, caller) {
+            return Err(refused(
+                "refused: waits_for is for a session a bot leads: report without it",
+            ));
+        }
+        if act.is_empty()
+            || act.chars().count() > WAITS_FOR_CHARS
+            || act.contains(|c: char| c.is_control())
+        {
+            return Err(refused(format!(
+                "refused: waits_for is one line of {WAITS_FOR_CHARS} characters at most: the act \
+                 of the bot you wait for (merge #12)"
+            )));
+        }
+    }
     let env = std::env::vars_os().collect();
     let text = secrets::mask(&asked.text, &env);
+    let mut said = json!({"agent": caller.id, "text": text});
+    if let Some(act) = waits_for {
+        said["waits_for"] = secrets::mask(act, &env).into();
+    }
     daemon
         .write(|store| {
             let (_, event) = store.change_agent(
@@ -2343,13 +2370,19 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
                     reported_at: parented.then_some(Some(now_ms())),
                     ..AgentChange::default()
                 },
-                Some(("agent.reported", json!({"agent": caller.id, "text": text}))),
+                Some(("agent.reported", said)),
             )?;
             Ok(((), event))
         })
         .map_err(failed)?;
     if !parented {
-        return Ok(Outcome::Done(report_went(daemon, caller)));
+        let mut went = report_went(daemon, caller);
+        if waits_for.is_some() {
+            went.push_str(
+                " What you wait for is said with it: end your turn, you are woken after.",
+            );
+        }
+        return Ok(Outcome::Done(went));
     }
     // Its words are data: only the daemon names a ref its commits came back into.
     let mut body = format!(
@@ -3756,6 +3789,8 @@ pub(crate) struct Known {
     requests: HashMap<String, Vec<Request>>,
     usage: HashMap<String, flottille_core::protocol::Event>,
     facts: HashMap<String, Value>,
+    /// The vault asks open, once one of them needs them.
+    asks: crate::going_on::Asks,
 }
 
 impl Known {
@@ -3860,6 +3895,7 @@ pub(crate) fn summary_known(
         .unwrap_or((Value::Null, Value::Null));
     let hushed = agent.role == crate::roles::BOT.name
         && crate::compaction::bot::at_rest_meanwhile(daemon, &agent.id);
+    let bot = crate::bot_sessions::bot_of(daemon, agent);
     json!({
         "id": agent.id,
         "provider": agent.provider,
@@ -3889,7 +3925,7 @@ pub(crate) fn summary_known(
         "led_by": agent.launched_by.as_ref().filter(|_| agent.led),
         // The bot that leads it, of this machine or of another: its only mark, its avatar on
         // its row (`docs/bots.md`, "The sessions it launches").
-        "bot": crate::bot_sessions::bot_of(daemon, agent),
+        "bot": bot,
         // The agent the user detached it from, kept for the record (`docs/tools.md`, "Detach").
         "detached_from": agent.detached_from,
         // The routine whose run it is, while the user did not write to it: no row of theirs.
@@ -3911,6 +3947,14 @@ pub(crate) fn summary_known(
         // At rest, it waits on a person through a subscription (`blocked`): who, what for,
         // since when; `null` otherwise.
         "blocked": crate::blocked::of(daemon, agent),
+        // At rest, for one an agent of another machine launched: until when it goes on
+        // (`going_on`), which that agent's machine counts on; `null` when it does not.
+        "goes_on_until": (agent.state == AgentState::Idle
+            && crate::launches::launched_from_of(known.launches.get(&agent.id)) != Value::Null)
+            .then(|| crate::going_on::until(daemon, agent, &known.asks)),
+        // At rest, what a session a bot leads waits for, in words; `null` when it is idle.
+        "waits_for": (agent.state == AgentState::Idle && bot.is_some())
+            .then(|| crate::bot_sessions::waits_for(daemon, agent, &known.asks)),
         "gate_mode": known.mode(daemon, agent),
         "resumable": agent.state.is_final() && resume_refusal(daemon, agent).is_none(),
         "stopping": agent.state.is_final() && agents::stopping(daemon, &agent.id),
@@ -4082,7 +4126,8 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
 }
 
 /// A root whose question waits for the user's answer, whatever it asked its pilot since; a root
-/// that ended waits for nothing.
+/// that ended waits for nothing, and a question they answered from its card waits for the agent
+/// (#2240).
 pub fn asks_the_user(daemon: &Daemon, agent: &Agent) -> bool {
     daemon
         .read(|store| Ok(asks_the_user_in(store, agent)))
@@ -4092,7 +4137,7 @@ pub fn asks_the_user(daemon: &Daemon, agent: &Agent) -> bool {
 /// [`asks_the_user`], read from `store`.
 pub fn asks_the_user_in(store: &Store, agent: &Agent) -> bool {
     waits_on_answer(agent)
-        && (unanswered_in(store, &agent.id, "user", &[]).is_ok_and(|open| !open.is_empty())
+        && (waiting_in(store, &agent.id).is_ok_and(|open| !open.is_empty())
             || asks_a_parent_away(store, agent))
 }
 
@@ -4106,6 +4151,31 @@ fn asks_a_parent_away(store: &Store, agent: &Agent) -> bool {
                 .first()
                 .is_none_or(|event| event.data["to"] == "parent")
         })
+}
+
+/// The asks of the root the user answered from their card, whose answers the root has not taken
+/// yet, each with the delivery that holds them. Taken back, the ask waits for the user again.
+fn given(store: &Store, id: &str) -> flottille_core::Result<Vec<(u64, String)>> {
+    Ok(store
+        .deliveries(id, "queued")?
+        .into_iter()
+        .filter(|delivery| delivery.kind == "user")
+        .filter_map(|delivery| Some((question::answered_ask(&delivery.id)?, delivery.id)))
+        .collect())
+}
+
+/// The questions the root asked the user that wait for them: [`unanswered`], without those they
+/// answered from the card, whose answers the root has not taken yet.
+pub fn waiting_for_the_user(daemon: &Daemon, id: &str) -> Result<Vec<Value>, Failure> {
+    Ok(daemon.read(|store| waiting_in(store, id))?)
+}
+
+/// [`waiting_for_the_user`], read from `store`.
+fn waiting_in(store: &Store, id: &str) -> flottille_core::Result<Vec<Value>> {
+    let given = given(store, id)?;
+    let mut open = unanswered_in(store, id, "user", &[])?;
+    open.retain(|question| given.iter().all(|(seq, _)| question["seq"] != *seq));
+    Ok(open)
 }
 
 fn waits_on_answer(agent: &Agent) -> bool {
@@ -4127,10 +4197,11 @@ fn waits_on_pilot(daemon: &Daemon, agent: &Agent) -> bool {
 }
 
 /// The questions a root asked the user that wait for the answer, the oldest first, each with
-/// when it was asked: none while it does not wait (`waiting_on_answer`), else [`unanswered`].
+/// when it was asked: none while it does not wait (`waiting_on_answer`), else
+/// [`waiting_for_the_user`].
 pub fn open_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
     match waits_on_answer(agent) {
-        true => unanswered(daemon, &agent.id),
+        true => waiting_for_the_user(daemon, &agent.id),
         false => Ok(Vec::new()),
     }
 }
@@ -4355,6 +4426,8 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             (_, false) => Value::Null,
             (Some(_), true) => "parent".into(),
             (None, true) if !asking && waits_on_pilot(daemon, &agent) => "pilot".into(),
+            // Every question answered from its card: it waits for its own turn to end.
+            (None, true) if !asking && !asks_the_user(daemon, &agent) => Value::Null,
             (None, true) => "user".into(),
         };
         let needs_user = agent.parent_here().is_none()
@@ -4369,7 +4442,7 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             None => daemon
                 .read(|store| store.deliveries(&agent.id, "queued"))?
                 .into_iter()
-                // The answer of a question's card waits on the card, which says so.
+                // The answer of a question's card is said apart (`answering`).
                 .filter(|delivery| {
                     delivery.kind == "user" && question::answered_ask(&delivery.id).is_none()
                 })
@@ -4420,12 +4493,22 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
             None => &elsewhere,
             Some(_) => &HashMap::new(),
         };
+        // The asks answered from their card, whose answers it has not taken.
+        let answering: Vec<Value> = match agent.parent_here() {
+            Some(_) => Vec::new(),
+            None => daemon
+                .read(|store| given(store, &agent.id))?
+                .into_iter()
+                .map(|(seq, delivery)| json!({"question": seq, "delivery": delivery}))
+                .collect(),
+        };
         out.push(json!({
             "agent": summary_known(daemon, &agent, browsers, &known),
             "doing": doing(daemon, &agent),
             "waiting_on": waiting_on,
             "needs_user": needs_user,
             "questions": open_questions(daemon, &agent)?,
+            "answering": answering,
             "context": percent_used(tokens),
             "context_tokens": tokens.map(|(used, _)| used),
             "queued": queued,
@@ -4531,6 +4614,7 @@ pub(crate) mod tests {
         let piloted = launch_for_extension(
             &daemon,
             "review",
+            &child.project,
             &child,
             "pilot",
             "Review",

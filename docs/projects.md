@@ -499,7 +499,8 @@ run.
   `--squash` or `--no-commit`); a `git commit-tree`'s (its `-m` or `-F`); and the same through
   the user's own git alias of one of them (`alias.ci = commit` makes `git ci -m …` a commit;
   a command git has, built in or a `git-<command>` it finds, is never an alias, as git follows
-  none; a command that is neither, nor an alias, is refused, since git could run another in its
+  none, and one that makes no commit (`git diff`, `git push`) reads no check; a command that is
+  neither, nor an alias, is refused, since git could run another in its
   place, `help.autocorrect`). Options are read as git reads
   them, an abbreviated long one too (`--m` is `--message`; one git finds ambiguous is
   refused). Flottille makes no commit of its own for an agent. A commit whose message cannot be

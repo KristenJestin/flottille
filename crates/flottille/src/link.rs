@@ -1420,7 +1420,8 @@ fn offer_poll() -> Duration {
 
 /// Whether what this machine offers, or its list of sessions, may have changed with the event
 /// `name`: a project added, edited or removed, a provider changed, a session that started,
-/// ended, was written to, answered or asked; never what an agent streams during a turn.
+/// ended, was written to, answered or asked, or whose answer was taken back; never what an agent
+/// streams during a turn.
 fn moves_offer(name: &str) -> bool {
     (name.starts_with("agent.")
         && !matches!(
@@ -1442,7 +1443,10 @@ fn moves_offer(name: &str) -> bool {
         // A project's private words, and its workspaces' branches, are in `words`.
         || matches!(
             name,
-            "memory.settings_changed" | "workspace.created" | "workspace.removed"
+            "memory.settings_changed"
+                | "workspace.created"
+                | "workspace.removed"
+                | "delivery.withdrawn"
         )
         || matches!(
             name,
@@ -4667,6 +4671,13 @@ pub(crate) fn remote_of(daemon: &Daemon) -> Result<Arc<Remote>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_taken_back_is_said_to_the_other_machines_at_once() {
+        assert!(moves_offer("agent.answered"));
+        assert!(moves_offer("delivery.withdrawn"));
+        assert!(!moves_offer("delivery.sent"));
+    }
 
     #[test]
     fn a_listed_session_carries_only_what_is_read_of_what_its_tree_follows() {
