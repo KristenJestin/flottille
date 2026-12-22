@@ -2117,7 +2117,7 @@ pub struct SessionRow {
 }
 
 /// How far the ink of a session whose machine is off fades.
-const GREYED: f32 = 0.45;
+pub(crate) const GREYED: f32 = 0.45;
 
 /// What a session's row offers under the pointer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

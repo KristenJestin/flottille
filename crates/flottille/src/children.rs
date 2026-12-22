@@ -311,6 +311,67 @@ pub fn session_members(leader: u32) -> Vec<u32> {
         .collect()
 }
 
+/// A child that leads a process group of its own (`process_group(0)`), ended whole on every path. The
+/// group is ended before the child is waited for: until then its number is nobody else's.
+pub struct Group {
+    child: std::process::Child,
+    waited: bool,
+}
+
+impl Group {
+    pub fn spawn(command: &mut std::process::Command) -> io::Result<Group> {
+        use std::os::unix::process::CommandExt;
+        spawn_std(command.process_group(0)).map(|child| Group {
+            child,
+            waited: false,
+        })
+    }
+
+    pub fn child(&mut self) -> &mut std::process::Child {
+        &mut self.child
+    }
+
+    /// Waits for the child to end by itself, killed after `limit`; then ends what it left.
+    pub fn end(&mut self, limit: Duration) -> io::Result<std::process::ExitStatus> {
+        let deadline = std::time::Instant::now() + limit;
+        while !self.ended() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // SAFETY: kill has no memory precondition; the group is the child's own, not waited for yet.
+        unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
+        let _ = self.child.kill();
+        self.waited = true;
+        self.child.wait()
+    }
+
+    /// Whether it ended, looked at without waiting for it.
+    fn ended(&self) -> bool {
+        // SAFETY: `info` is a plain C struct that the call fills, valid for the whole call.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, self.child.id(), &mut info, how) != 0 || info.si_pid() != 0
+        }
+    }
+
+    /// The program files its processes run.
+    pub fn programs(&self) -> Vec<PathBuf> {
+        processes()
+            .into_iter()
+            .filter(|pid| stat(*pid).is_some_and(|process| process.group == self.child.id()))
+            .filter_map(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
+            .collect()
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if !self.waited {
+            let _ = self.end(Duration::ZERO);
+        }
+    }
+}
+
 fn processes() -> Vec<u32> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();

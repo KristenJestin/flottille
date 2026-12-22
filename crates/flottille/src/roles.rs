@@ -469,7 +469,7 @@ mod tests {
         assert!(
             before.contains(
                 "Reading is not work: read yourself what the user names and your projects' files \
-                 (`project`)."
+                 (`fs_read` with `project`)."
             ),
             "{before}"
         );

@@ -505,7 +505,9 @@ pub fn withdraw(daemon: &Daemon, agent: &str, id: &str, images: bool) -> Result<
     // Its pasted texts and its files go too, unless it comes back to be edited and sent again with them.
     if !images {
         discard_pasted(&daemon.paths, agent, &delivery.body);
-        crate::attached::forget(&daemon.paths, agent, &delivery.body);
+        // In the user's own words: a passage quoted may name a file of another message.
+        let own = delivery.typed.as_deref().unwrap_or(&delivery.body);
+        crate::attached::forget(&daemon.paths, agent, own);
     }
     // What the user wrote comes back, not the commands' text it was sent with, and the passages
     // it quoted apart from it.

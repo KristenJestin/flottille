@@ -454,7 +454,7 @@ fn picked(daemon: &Daemon, loaded: Settings) -> Result<(Settings, bool), Failure
         return Ok((settings, false));
     }
     let providers = flottille_core::provider::Settings::load(&daemon.paths).unwrap_or_default();
-    let Some((provider, model)) = providers::smallest_ready(&providers) else {
+    let Some((provider, model)) = providers::smallest_ready(&daemon.paths, &providers) else {
         return Ok((settings, false));
     };
     let compactor = Compactor {
@@ -617,12 +617,13 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             if params["compactor"] == "pick" {
                 let providers = flottille_core::provider::Settings::load(&daemon.paths)
                     .map_err(|error| Failure::new("invalid-config", error))?;
-                let (provider, model) = providers::ready_pick(&providers).ok_or_else(|| {
-                    Failure::new(
-                        "unavailable",
-                        "no provider is enabled, installed and signed in to pick a model from",
-                    )
-                })?;
+                let (provider, model) = providers::ready_pick(&daemon.paths, &providers)
+                    .ok_or_else(|| {
+                        Failure::new(
+                            "unavailable",
+                            "no provider is enabled, installed and signed in to pick a model from",
+                        )
+                    })?;
                 params["compactor"] = json!({"provider": provider, "model": model});
             }
             let asked = Asked::of(&params)?;

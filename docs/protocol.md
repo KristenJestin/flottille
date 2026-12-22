@@ -373,6 +373,9 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.set` | drive |
 | `bot.send` | drive |
 | `bot.remove` | drive |
+| `bot.hide` | local |
+| `bot.unhide` | local |
+| `bot.hidden` | local |
 | `approval.list` | read |
 | `approval.approve` | drive |
 | `approval.deny` | drive |
@@ -418,6 +421,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `provider.list` | read |
 | `provider.enable` | drive |
 | `provider.disable` | drive |
+| `provider.check` | drive |
 | `provider.set_judge` | drive |
 | `provider.set_new_session` | drive |
 | `provider.set_new_session_mode` | drive |
@@ -2765,16 +2769,24 @@ agent at the same time.
 its parent writes to it, and the sentence names its root. A question it asks its parent the user
 answers with `agent.answer` (#1537).
 
-`quotes` are the passages of the conversation the user quoted to answer them (#1933), in the order
-they were added, each `{"text", "answer"?, "from"?}`: the passage, the user's answer to it, and
-where it was written, `{"agent", "seq"}` (the agent whose conversation holds it and the number of
-the event that made its row). The agent reads plain Markdown: each quote as a block quote (each line
-of the passage after `> `), its answer under it when it has one, in that order, then the message's
-own text, a blank line between each (`> q1\n\na1\n\n> q2\n\ntext`); `from` is never in its
-prompt, nor anything else of the window. The delivery keeps the quotes and the user's own text
-beside what the agent read (`typed` of `agent.prompted`), and the window draws each quote as a
-block quote above that text, a click on it showing where it was written. With quotes, the message
-may be empty. `refused` for more than 20 quotes, an empty passage, a passage or an answer over 64
+`quotes` are the passages of the conversation the user quoted to answer them (#1933), each
+`{"text", "answer"?, "from"?}`: the passage, an answer (an older window's), and where it was
+written, `{"agent", "seq"}` (the agent whose conversation holds it and the number of the event that
+made its row). A quote stands in `message` where the user put it, as a picture does: the marker
+`[Quote <n>]` (#2122), `n` its place in `quotes` from 1; the first marker of a number is its place,
+another copy or a number past the list stays text. The agent reads the message in the order it was
+written, each marker the passage as a block quote (each line after `> `) on lines of its own,
+followed by a blank line so that what comes after is never read as part of the quote
+(`I agree with [Quote 1] but not` reads `I agree with\n> passage\n\nbut not`), its answer after it
+when it has one. A `[Quote <n>]` the user typed by hand is sent with a word joiner after its `[`,
+which the agent does not see: it stays words, as a pasted text's marker does. A quote whose marker is not in the message (an older window's) comes before the
+text, followed by its answer, a blank line between each (`> q1\n\na1\n\ntext`), as it always
+did: an older daemon given a new window's message reads its quotes so, then the text with its
+`[Quote 1]` words. `from` is never in the prompt, nor anything else of the window. The delivery keeps
+the quotes and the user's own text beside what the agent read (`typed` of `agent.prompted`), and the
+window draws each placed quote as a chip where it stood, a click on it showing where it was written
+(an unplaced one as a block quote above the text). `refused` for more than 20 quotes, an empty
+passage, a passage or an answer over 64
 KiB, or a `from` with no agent; `invalid-params` for another field.
 
 `delivery` is the id the client chooses for its delivery, `user-` and 1 to 64 hexadecimal digits
@@ -3423,6 +3435,8 @@ when they name none:
                   "version": "2.1.295", "checked": "2.1.295"},
       "login": {"present": true, "path": "/home/user/.claude/.credentials.json", "api_key": null},
       "override": null,
+      "check": null,
+      "checking": false,
       "models": [{"id": "sonnet", "name": "Sonnet", "efforts": ["low", "medium", "high"], "default": true},
                  {"id": "opus", "name": "Opus", "efforts": null}],
       "models_outdated": false,
@@ -3452,11 +3466,24 @@ sign-in line of the provider (`Codex's login expired: sign in again (run codex l
 agent refused to list its models for no login: it stays while its program, its API keys and its
 sign-in file are those the listing was refused in, and goes once a listing is read (`models`
 stays `null` until then). For Codex, also the switches of its bare mode it said it ignores at its
-last start.
+last start, the tools it offers and the addresses it asks for that the user accepted, and `allow_unqualified_version` when it is set,
+which no longer counts for it.
+`check` is what the start check of Codex found (`docs/agents.md`, "The start check"):
+`{"passed", "refused_tools", "accepted_tools", "refused_addresses", "accepted_addresses", "consent",
+"unknown_features"}`: the tools it offers that Flottille does not control, and those the user accepted by
+name in `providers.toml` (`accept_tools`); the same of the addresses it asks for (`accept_addresses`); the
+lines that would accept what is refused, empty when nothing can; and, for
+information, the features that are on and that Flottille does not know; `null` for another provider, and while it is not known. When it failed, `why` says
+what was found (`is not ready: Codex offers `x`, which Flottille does not control (…)`). `checking`
+is `true` while the check runs: the list never waits for it, starts it when it is not known, and an
+agent started meanwhile waits for it, so that `ready` is not `false` for that alone.
+`provider.checking` says when it starts and ends. `program.checked` is `null` for Codex: no version
+of it is known to be right or wrong.
 `warning_kinds` is an array as long as `warnings`, in the same order, that tells what each
 warning is about: `version` (a version other than the one Flottille was checked against),
-`sign_in` (no sign-in it can see, or the sign-in line of a refused listing) or `switches` (the
-switches of its bare mode that Codex ignores). The kind is told
+`sign_in` (no sign-in it can see, or the sign-in line of a refused listing), `switches` (the
+switches of its bare mode that Codex ignores) or `bare_mode` (a tool or an address of Codex's that the user
+accepted, or a consent that no longer counts). The kind is told
 by the daemon, never read from the text; `warnings` stays an array of strings, so a client that
 knows no kinds keeps working. The window says the `sign_in` warnings under the composer's
 pickers, and the others only where the providers are looked at (Settings, `flottille providers`).
@@ -3515,6 +3542,14 @@ on it go on, and each fails at the next start of its process, saying why (`agent
 `not-found` when there is no provider of that name (the sentence names the providers);
 `invalid-config` when `providers.toml` cannot be read (the sentence names the key at fault), and
 the file is then left as it is.
+
+### `provider.check`
+
+`{"name"}`. Makes the start check of Codex again (`docs/agents.md`, "The start check"), whatever the
+last one found: the window's **Check again**. It answers `{"name", "checking": true}` at once; the end
+is said by `provider.checking` (`docs/events.md`), and `provider.list` then says what was found.
+`not-found` for an unknown provider; `refused` for one that has no start check, or that cannot run
+for another reason (not enabled, not on `PATH`), with the sentence that says it.
 
 ### `provider.set_new_session`
 
@@ -3915,11 +3950,15 @@ result:
   `{"kind": "icon", "icon", "colour"}` (`colour` `null` for an icon kept before it had one),
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
 - `expression`: what the window's face of the bot shows now, by the window's own mapping
-  (`flottille_core::bot::face_expression`): `awake` at rest, `thinking` in a turn, `asking` while a
-  question of its waits for the user (as the bell says it), `offline`; `loading` for a state not
-  read. Given whatever its look; `bot.state` says each change of it. The face's other
-  expressions (`asleep`, `busy`, `done`, `error`, `blocked`) are said by no state of a bot today
-  (`docs/reference/face.md`).
+  (`flottille_core::bot::face_expression`): `awake` at rest, `busy` in a turn or while a session
+  it launched works (its own agent or a sub-agent, on any machine), `thinking` while its turn
+  streams a thought, `asking` while something of its tree waits for the user (a question, a
+  request held for them, a vault entry asked, as the bell counts them), `offline`; `loading` for a
+  state not read. The one answer every client shows, and computes none. A bot of another machine
+  has the one its machine says; `null` for one of a machine of before, which says none: a client
+  gives it by its state and what its bell counts of it. Given
+  whatever its look; `bot.state` says each change of it. The face's other expressions (`asleep`, `done`,
+  `error`, `blocked`) are said by no state of a bot today (`docs/reference/face.md`).
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.
@@ -4003,6 +4042,17 @@ covers) are given to its live process at once.
 
 `{"bot"}` → `{"bot": "<id>"}`: its process stops, and its settings, its conversation and its
 agent record go.
+
+#### `bot.hide`, `bot.unhide`, `bot.hidden`
+
+`{"bot": "<id>"}` → `{"hidden": [<id>]}`: which bots this machine's window does not show (#2101),
+kept as the hidden projects are (`project.hide`), under their own key of the window's state
+(`hidden_bots`, in the order they were hidden). The bot is named by its id, the key of its row, and
+not looked up: one of another machine not reached for now is hidden or shown all the same. Hiding
+twice is hiding once; `bot.hidden` (`{}`) answers the same list. The three are of the machine alone
+(`Local`): the bot is left as it is, nothing is sent to its machine, and a device that follows over
+a link reads and changes none of it. A window reads it when it opens (`window.get`, `hidden_bots`)
+and asks the daemon at each change it makes.
 
 ### The routine methods
 

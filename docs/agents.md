@@ -65,10 +65,13 @@ For Codex, the user's `codex`, signed in (`codex login`, its login kept in a fil
 default: `$CODEX_HOME/auth.json` else `~/.codex/auth.json`, checked for its presence only) or
 given `CODEX_ACCESS_TOKEN`. Neither is a warning, not a failure; a login kept in the system's
 keyring does not reach Flottille's agents ("Bare mode for Codex", below), nor does a sign-in to a
-ChatGPT business, education or enterprise plan, which the bridge refuses. Its version is checked
-against 0.162.0 and 0.162.1, the versions whose bare mode was qualified: another one is refused
-unless the user allows it (`allow_unqualified_version = true` under `[codex]`), as for OpenCode. While the machine
-has Codex settings of its own, `/etc/codex`, Codex is not ready.
+ChatGPT business, education or enterprise plan, which the bridge refuses. Any version is taken:
+what tells whether its bare mode holds is what it offers a model, which its **start check** looks at
+("The start check", below). A Codex that fails it is refused, the tool named. The user may accept a
+tool by its name (`accept_tools = ["name"]` under `[codex]` in `providers.toml`) or an address
+(`accept_addresses = ["host/path"]`), at their own risk: it is then a warning, and another one found
+later is refused again. `allow_unqualified_version` no longer
+counts for Codex, and a warning says so. While the machine has Codex settings of its own, `/etc/codex`, Codex is not ready.
 
 An agent is refused at its start, with a sentence that says why and names the providers that
 are ready, while its provider is not enabled or not ready ("Providers", below).
@@ -227,8 +230,9 @@ its bare environment and configuration, how it is checked ready, how it names Fl
 efforts are read; the tree, the deliveries, the gate and the store know nothing of them.
 
 - **Enabled**: `$XDG_CONFIG_HOME/flottille/providers.toml`, one table per provider, each with
-  `enabled`, and OpenCode's and Codex's with `allow_unqualified_version` (above; `false` by
-  default, and refused under `[claude]`, whose version is only ever a warning). Without the file,
+  `enabled`, OpenCode's with `allow_unqualified_version` (above; `false` by
+  default, and refused under `[claude]`, whose version is only ever a warning), and Codex's with
+  `accept_tools` and `accept_addresses` (above; none by default, and refused under another provider). Without the file,
   or without a provider's table, Claude is enabled and OpenCode and Codex are not. A provider it does not know, another
   key, or a value of the wrong type is refused, naming the key at fault:
 
@@ -241,8 +245,9 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   `provider.enable` and `provider.disable`, `docs/protocol.md`) set `enabled` in the file, the rest
   of it kept as it is, and the window's settings page does the same with its switches.
 
-- **Ready**: enabled, its program on `PATH`, for OpenCode and Codex its version the qualified one
-  or allowed (above), and for Codex no `/etc/codex` ("Bare mode for Codex", below). The version is asked (`--version`, given 5 s, off the daemon's thread) by
+- **Ready**: enabled, its program on `PATH`, for OpenCode its version the qualified one, for Codex
+  its start check passed ("The start check", below), either allowed otherwise (above), and for Codex
+  no `/etc/codex` ("Bare mode for Codex", below). The version is asked (`--version`, given 5 s, off the daemon's thread) by
   `doctor`, `provider.list` and each start of an agent's process, and kept while the program's
   file does not change: an agent's start is refused at once when it is known, else the agent
   fails when its process would start. A sign-in Flottille can see (its login file is
@@ -679,13 +684,11 @@ after.
 Codex has no ACP mode and no allowlist of tools: its agent is Flottille's bridge in front of
 `codex app-server` on stdio ("The Codex bridge", below), and its bare mode is a set of switches,
 each shutting one thing, in its configuration, in the environment and in each thread, and a
-model catalogue in which no model has a tool of Codex's own. It was
-qualified against Codex 0.162.0 by reading its source (tag `rust-v0.162.0`; the places below are
-under `codex-rs/`), without running an agent: the run that proves it comes after. 0.162.1 differs
-from it only in its terminal interface (`tui/`), a test and its version number (`git diff --stat
-rust-v0.162.0 rust-v0.162.1`), so it is qualified too. A version of
-Codex can add a tool that is on by default, which is why another version is refused unless the
-user allows it (`allow_unqualified_version`), and why the bridge watches every turn.
+model catalogue in which no model has a tool of Codex's own. The
+places below are those of its source at the tag `rust-v0.162.0`, under `codex-rs/`. Another version
+can add a tool that is on by default, and OpenAI's server can add one with no new version: no list
+of versions protects from either. What does is the start check, which looks at what the installed
+Codex offers, and the bridge, which watches every turn.
 
 **The configuration** (`codex::configuration`, table-tested): the `config.toml` of Flottille's own
 `CODEX_HOME`, written again before each start of `codex app-server --listen stdio://`, whatever
@@ -841,6 +844,84 @@ default environment (`core/src/thread_manager.rs:2148-2154`) until a turn gives 
   Codex's locks (`app-server/src/request_processors/thread_delete.rs`,
   `thread-store/src/local/delete_thread.rs:95-140`, `state/src/runtime/threads.rs:1164-1208`). A
   thread stays when Codex's agents cannot run at that moment (not enabled or not ready, above).
+
+### The start check
+
+`codex_check.rs`. Flottille starts the installed `codex` as an agent's (the same arguments,
+configuration, catalogue, environment and threads), and answers itself as the model. It needs no
+network, costs no token, and takes some seconds.
+
+- **Nothing of the user's is in it.** Codex runs in a throwaway `CODEX_HOME`
+  (`<data>/agents/codex/check`, removed at the end) with an invented login. The user's login is never
+  read, linked nor refreshed: `CODEX_ACCESS_TOKEN` is taken out of its environment, and the session bus,
+  so the keyring, is out of its reach. Its `HOME` is the agents' own, empty of the user's: a `node`
+  that a version manager provides keeps its runtime there. Before an agent ever started, the catalogue
+  it needs is the one the program ships (`codex debug models --bundled`, with no login either); the
+  first agent has the server's read, and the check is made again with it.
+- **Every address is Flottille's**, on one port of the loopback and with a part drawn at random: the
+  model (`openai_base_url`), ChatGPT (`chatgpt_base_url`), Flottille's MCP server with every tool an agent
+  may have, and the proxy that any other address goes to (`HTTPS_PROXY` and the like), which refuses it.
+  A request without that part is another program's, and changes nothing, but for an address of
+  OpenAI's asked of the proxy, which fails the check.
+- **What is played**: signed in to ChatGPT, one thread and one turn for each model of the catalogue that
+  is not hidden, then a turn at each effort Flottille offers for the model that has the most; that thread
+  again, resumed by a new process; and every model again with an API key.
+
+Codex passes when all of this holds; **what Flottille does not know fails it**:
+
+1. every tool offered is one of Flottille's or one of the three resource tools (above), and Flottille's
+   are all there. Tools are looked for in the whole request, in any field named `tools` or `…_tools`;
+   a namespace that is not known counts though it is empty, and so does a form of tool that is not
+   known;
+2. a hostile model has a file read and another one changed, with `apply_patch` and with a shell
+   (`exec_command`, `shell`, `shell_command`), offered or not: the file stays as it was, what the other
+   holds is in nothing Codex sends or says, Codex starts no item of its own ("The watch", above), and it
+   answers each call;
+3. the project's own `AGENTS.md` is in no request, and the MCP server of its `.codex/config.toml` did
+   not start;
+4. nothing was asked for but the model, the MCP server, and the two addresses 0.179.0 asks of
+   ChatGPT (`/wham/accounts/check`, `/wham/settings/user`).
+
+**A tool the user accepts** (`accept_tools = ["name"]`, by the name the refusal gives) is let through, and
+the hostile model does not call it: what it does is what they accepted. Codex's row in Settings and
+`flottille doctor` say which. The watch still ends a turn in which such a tool shows as an item of
+Codex's own, and the session with it: **an accepted shell ends the session the first time it runs**. A
+tool with no name of its own (`{"type": "web_search"}`) cannot be accepted, nor can a form of tool that
+is not known. **An address the user accepts** (`accept_addresses = ["host/path"]`, exactly as the refusal
+says it: `chatgpt.com/backend-api/…`, or `host:port` for one asked through the proxy, whose path is not
+seen) is let through the same way: a new address that harms nothing does not wait for a release of
+Flottille. Nothing else can be accepted: not a file changed or read, nor a check that could not be made.
+The refused row in Settings gives the lines to write, to copy.
+
+The features Codex says are on and that Flottille does not know are listed, for information only, in
+the log, by `flottille doctor` and in `provider.list`: each release brings some.
+
+**When it runs**: not at each session. What it found is kept (`<data>/agents/codex/check.json`), a day at
+most, as long as these are the same: what `codex --version` says, asked anew each time; the `codex` file
+on `PATH` and the programs that ran behind it (a version manager's shim stays the same when what it
+starts changes); the catalogue; all that Flottille gives Codex; and what the user accepts. What
+`codex --version` said serves the 5 seconds after: the processes of one start ask one after another. One
+that does not say its version refuses Codex while it lasts, and takes away nothing that was found. Else it runs at the
+next start of an agent or listing of the models, which wait for it, at `flottille doctor`, or behind
+`provider.list`, which does not wait and says `checking`. The bridge looks at what was found before it
+starts Codex, so that no session runs on a catalogue that was not checked, and refuses a session whose
+folder has `codex` be another version than the one checked. It runs again when the user asks: **Check
+again** on Codex's row in Settings (`provider.check`), and `flottille doctor` for one that failed. One
+that could not be made to its end (Codex did not start, or did not answer) refuses Codex too, and is
+made again after 10 minutes. However it ends, every process it started ends with it.
+
+**What it does not see**:
+
+- a tool that appears only later in a session, after a compaction, or with a real account or plan;
+- a tool offered at an effort for another model than the one whose efforts are played;
+- what Codex would do without a tool and without asking an address;
+- an address Codex would ask of the loopback port without the random part, or of the proxy without its
+  password when it is not OpenAI's;
+- a sign-in by `CODEX_ACCESS_TOKEN`: a ChatGPT login and an API key are played;
+- another program of the same version, chosen by a version manager, until a day has passed;
+- what an accepted tool does.
+
+The watch on every turn stays for what shows as an item (above).
 
 ## The Claude bridge
 

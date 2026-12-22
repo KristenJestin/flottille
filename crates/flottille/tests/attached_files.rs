@@ -435,6 +435,35 @@ fn two_files_of_one_name_stay_two_files() {
     assert_eq!((read(1), read(2)), ("one".to_owned(), "two".to_owned()));
 }
 
+/// #2122 puts a quote's passage where its marker stands: a marker the passage holds is the
+/// passage's words, never the place of this message's file.
+#[test]
+fn a_file_s_marker_inside_a_quoted_passage_takes_no_file() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let agent = idle_agent(&user);
+    user.call(
+        "agent.send",
+        json!({"agent": agent, "message": "[Quote 1] so read [File 1: new.csv]",
+            "quotes": [{"text": "you sent [File 1: old.csv]"}],
+            "files": [file("new.csv", b"alder,40\n")]}),
+    )
+    .unwrap();
+    eventually("the agent got the message", || {
+        user.received_requests("session/prompt").len() == 2
+    });
+    let text = text_of(
+        user.received_requests("session/prompt")[1]["params"]["prompt"]
+            .as_array()
+            .unwrap(),
+    );
+    assert!(text.contains("> you sent [File 1: old.csv]\n"), "{text}");
+    assert!(
+        text.contains("so read [File 1: new.csv · 9 bytes · read it at "),
+        "{text}"
+    );
+}
+
 #[test]
 fn a_bot_is_given_a_file_as_a_session_is() {
     let user = User::with_fake_agent();

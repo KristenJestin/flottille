@@ -812,6 +812,18 @@ fn doctor_text(report: &Value) -> String {
                 )
             });
         }
+        let unknown: Vec<&str> = provider["check"]["unknown_features"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !unknown.is_empty() {
+            shown.push_str(&format!(
+                "ok   {title} has features on that Flottille does not know, for information: {}\n",
+                unknown.join(", ")
+            ));
+        }
         shown.push_str(&match provider["why"].as_str() {
             None => format!("{title} agents can run.\n"),
             Some(why) => format!(

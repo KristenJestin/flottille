@@ -89,7 +89,7 @@ detail and each argument's sentence.
 
 - **What is listed**: the description's first part (what the family is, each rule the agent must
   know before its first call, such as `project`'s `set_rules` replacing the whole text, what an
-  object argument without declared fields holds, one example) and the sentence `Its guide, each action and each argument: {"action":
+  object argument without declared fields holds, one example) and the sentence `Full guide: {"action":
   "guide"}, or with your first call.`; the schema whole but for the sentence of each argument
   (names, types, enums, `required` and bounds stay), with `guide` added to its actions.
   `agent_launch` has no `action`, and its `required` arguments are the call's: it says `Argument guide: with your first call.` and lists, besides its kinds and its
@@ -109,7 +109,8 @@ detail and each argument's sentence.
   its own `history`, are listed short for it alone, each with a short
   description of its own and its guide given the same way. The guides of `run`, `fs_write` and
   `fs_edit` end with what the gate always holds for the user and what it refuses, which a bot's
-  instructions point to rather than hold.
+  instructions point to rather than hold. It is not listed what it can never use (`docs/bots.md`,
+  "Its process"): its `project` has `machines` alone, whole, with no guide.
 - **Once is per process**: a new process of the agent (a reload, a resume, a daemon started again)
   is given it again at its first call; an agent whose conversation lost it (a compaction) asks
   for it with `guide`.

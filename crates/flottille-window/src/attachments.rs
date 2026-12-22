@@ -812,7 +812,17 @@ impl Attachments {
     /// after the text, where the daemon marks it. A chip copied again in the text is its label:
     /// the picture goes once, at its first chip.
     pub fn message(&self, cx: &gpui_kit::App) -> String {
-        self.marked(true, cx)
+        self.marked(true, &mut |_| None, cx)
+    }
+
+    /// [`Attachments::message`], each chip `quote` gives a marker for put as it (a quote's,
+    /// `crate::quotes`).
+    pub fn message_with(
+        &self,
+        quote: &mut dyn FnMut(&str) -> Option<String>,
+        cx: &gpui_kit::App,
+    ) -> String {
+        self.marked(true, quote, cx)
     }
 
     /// What the composer holds as a draft, to be kept by the daemon: the text with its pictures'
@@ -820,6 +830,15 @@ impl Attachments {
     /// marker is left out, the text it stands for is not kept), nor is an attached file, but one
     /// the daemon has already.
     pub fn draft(&self, cx: &gpui_kit::App) -> (String, Vec<Picture>) {
+        self.draft_with(&mut |_| None, cx)
+    }
+
+    /// [`Attachments::draft`], each chip `quote` gives a marker for put as it.
+    pub fn draft_with(
+        &self,
+        quote: &mut dyn FnMut(&str) -> Option<String>,
+        cx: &gpui_kit::App,
+    ) -> (String, Vec<Picture>) {
         let pictures = self
             .images
             .iter()
@@ -828,10 +847,15 @@ impl Attachments {
                 bytes: a.image.bytes.clone(),
             })
             .collect();
-        (self.marked(false, cx), pictures)
+        (self.marked(false, quote, cx), pictures)
     }
 
-    fn marked(&self, with_pasted: bool, cx: &gpui_kit::App) -> String {
+    fn marked(
+        &self,
+        with_pasted: bool,
+        quote: &mut dyn FnMut(&str) -> Option<String>,
+        cx: &gpui_kit::App,
+    ) -> String {
         let Some(field) = &self.field else {
             return String::new();
         };
@@ -840,6 +864,10 @@ impl Attachments {
         let mut texts = Vec::new();
         let mut said = Vec::new();
         tokens::sent_text(&pieces, |id| {
+            // A quote's chip is its marker, as its composer numbers it (#2122).
+            if let Some(marker) = quote(id) {
+                return Some(marker);
+            }
             // A pasted text's chip is its marker, numbered in the order of the chips.
             if let Some(id) = tokens::pasted_of(id) {
                 if !with_pasted {

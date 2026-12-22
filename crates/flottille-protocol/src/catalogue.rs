@@ -150,6 +150,10 @@ pub const METHODS: &[(&str, Class)] = &[
     ("project.hide", Local),
     ("project.unhide", Local),
     ("project.hidden", Local),
+    // Which bots this machine's window hides, as for the projects (#2101).
+    ("bot.hide", Local),
+    ("bot.unhide", Local),
+    ("bot.hidden", Local),
     ("vault.list", Read),
     ("vault.set", Drive),
     ("vault.remove", Drive),
@@ -336,6 +340,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("provider.list", Read),
     ("provider.enable", Drive),
     ("provider.disable", Drive),
+    ("provider.check", Drive),
     ("provider.set_judge", Drive),
     ("provider.set_new_session", Drive),
     ("provider.set_new_session_mode", Drive),
@@ -470,6 +475,9 @@ mod tests {
             "project.hide",
             "project.unhide",
             "project.hidden",
+            "bot.hide",
+            "bot.unhide",
+            "bot.hidden",
         ] {
             assert_eq!(class(method), Some(Local), "{method}");
         }

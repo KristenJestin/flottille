@@ -172,8 +172,9 @@ OpenCode, set in its environment: every tool denied but Flottille's, its own age
 its prompt the agent's instructions, and no configuration of the user's or the project's. For
 Codex, set by the bridge on `codex app-server`: its own folder, a list of switches that turn its
 tools off, a model catalogue that gives no model any, no environment in any thread, the agent's instructions in place of Codex's, and
-Flottille's server alone; Codex has no allowlist, so the bridge also fails a turn in which a tool
-of Codex's own starts.
+Flottille's server alone; Codex has no allowlist, so the installed one is checked by what it offers a
+model, whatever its version (`docs/agents.md`, "The start check"), and the bridge also fails a turn in
+which a tool of Codex's own starts.
 
 Nor does it reach the web but through Flottille: no fetch or search tool of its provider's, only
 `web`, which the daemon performs under the gate, never to this machine nor a private network,
@@ -1499,9 +1500,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   a project is chosen (the quick switcher's Projects, a vault entry's project, a task's copy),
   but its sessions are still found by the switcher, and **a session of it that needs the user is
   still in the notification centre and rings as it would**: hiding hides the project from view,
-  never a question waiting for the user. Settings, General, has **Hidden projects** (this machine
-  only): one list of the one pattern, each row with a **Show** that brings the project back, its
-  row unfolding in the sidebar. `flottille project hide|unhide <name>` and
+  never a question waiting for the user. A bot is hidden the same way, from its row's menu or its
+  page's "⋯" (`docs/bots.md`, #2101). Settings, General, has **Hidden** (this machine
+  only): one list of the one pattern for the projects and the bots, each row with a **Show** that
+  brings the project or the bot back, its row unfolding in the sidebar. `flottille project hide|unhide <name>` and
   `project list --hidden` are the same methods. The order and the groups are the user's, so they are kept by the
   daemon under their own key (`arrangement`: `order`, `groups`, `docs/protocol.md`), apart from the
   sidebar's folds so that one window's fold never erases another's groups, read by a window when
@@ -1966,7 +1968,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   Flottille's data folder`, `Beside each project` and `A folder you choose`, each line the folder
   it gives relative to `~`; the last opens the dialog its **Folder** is typed in, and once kept
   the page says the folder under the radios with **Change** (`docs/projects.md`, "Where the
-  workspaces go"). Then **Hidden projects** and **Projects from other machines**, whose folder is
+  workspaces go"). Then **Hidden** and **Projects from other machines**, whose folder is
   said on the page with **Change**, its dialog, and Use the data folder. Then **Check
   Flottille**, then **Version** (`releases.md`, "Updating"): the build, the **Channel** as a
   Stable, Beta or Next choice that acts at once, the line saying what Next is under it (an alpha
@@ -2141,15 +2143,29 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   this says to update it, and the message stays to be sent again. A passage of a message of the conversation (the
   agent's, the user's own, a led session's) is answered in place (#1933): selecting it shows a
   **Quote** button by the end of the selection, fading in and away, and standing while it is
-  pressed however long (`Ctrl+Shift+Q` does the same), and Quote puts it above the field as a chip (its first words, a × that removes it), the
-  selection cleared and the caret left in the field. Each chip opens into a small field for its
-  answer, which may stay empty; several passages, of one message or several, can be quoted
-  before sending, and the message's own text stays free. The agent receives plain Markdown, each
-  quote as a block quote followed by its answer, in the order they were added, then the text,
-  and nothing of the window (`docs/protocol.md`, `agent.send`). The message sent shows each quote
-  as a block quote with its answer under it; a click on one glides the conversation to the
-  message it was written in and lights it briefly, reading the pages before when it is no longer
-  loaded. A draft keeps its quotes and their answers, and a message taken back brings them back.
+  pressed however long, clickable from the first frame of its fade-in where it stands (it never
+  moves under the pointer, and a press on its edge is its click), and kept while a click goes on
+  a sequence (the triple click that selects the sentence after the double click that selected a
+  word), standing for the final selection (`Ctrl+Shift+Q` does the same). Quote puts the passage
+  in the field as a chip where the caret is, as a picture's (#2122): `Quote 1`, its first words
+  between guillemets, a × that removes it as Backspace over it does, an undo bringing it back;
+  several are numbered in the order of the field. The selection is cleared and the caret goes
+  right after the chip, ready to answer. A quote is in the message as a picture is: its chip is
+  its marker where it stands (`[Quote 1]`), and the agent receives plain Markdown in the order the
+  user wrote, each marker the passage whole as a block quote on lines of its own with a blank line
+  after it (`I agree with` / `> passage` / `` / `but not with`), and nothing of the window
+  (`docs/protocol.md`, `agent.send`). A `[Quote 1]` typed by hand stays words.
+  What works in a message works after a chip: a command, a picture, a large paste. Several
+  passages, of one message or several, can be quoted before sending. A chip copied and pasted
+  in another session's composer, or in the same one after its message was sent, still quotes its
+  passage; pasted in the new-session composer, which takes no quotes, it is its words (`Quote 1`).
+  The message sent and a waiting one show each quote as its chip where it was put; a click on one
+  glides the conversation to the message it was written in and lights it briefly, reading the
+  pages before when it is no longer loaded. A message of an older window, whose quotes carried an
+  answer and no marker, is read and drawn as it was: each block quote with its answer under it,
+  above the text. A draft keeps its chips where they were, and a message taken back brings them
+  back there; an older draft or message brings its quotes back first, each answer after its chip,
+  as the agent read them.
   A click on a picture, in a message or in the
   composer, opens it in the large modal: at its own size, scaled down to fit the window and never
   up (a diagram sized by its view box), with the arrows (keys and buttons, "2 of 3") through the

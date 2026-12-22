@@ -1,57 +1,80 @@
-//! The passages of a conversation the user quoted into a session's composer, each with its answer
-//! (#1933): a selection in a message is Quoted, and comes here as a chip above the field (the kit's
-//! `QuoteChip`), which opens into a small field for the answer. The agent receives each quote as a
-//! block quote followed by its answer, then the message (`docs/protocol.md`, `agent.send`); the
-//! window keeps where each was written, so that the message sent shows the quote as a link back
-//! to it.
+//! The passages of a conversation the user quoted into a composer (#1933), each a chip in the field
+//! where the caret was (#2122), as a picture's is: `Quote 1` with the passage's first words,
+//! numbered in the order of the field, removed by Backspace or its ×. A quote is sent as a picture
+//! is: its chip is its marker in the message's text (`[Quote 1]`, `flottille_core::quote`), and the
+//! passages go beside the text in that order; the agent reads each passage where its chip stood,
+//! in the order the user wrote (`docs/protocol.md`, `agent.send`). The window keeps where each was
+//! written, so that the message sent shows the quote as a link back to it.
+//!
+//! A chip's id is unique across composers, and its passage is kept by the window for as long as
+//! it runs: a chip copied and pasted in another composer, or in the same one after a send, still
+//! quotes its passage.
 
-use flottille_protocol::{Quote, QuoteSource};
-use gpui_design_system::{Item, Listing, QuoteChip, follow_theme, space};
-use gpui_kit::base::input::{InputEvent, TextareaState};
-use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Styled, Subscription, TestSupportExt as _, Window, div, px,
-};
+use std::collections::HashMap;
 
-/// What the field of an answer says while it is empty.
-pub const ANSWER_PLACEHOLDER: &str = "Your answer to this (optional)";
+use flottille_protocol::Quote;
+use gpui_design_system::{Icon, Piece, Token, TokenEvent, TokenField, TokenLook};
+use gpui_kit::{App, Context, Entity, Global, SharedString, Window};
 
-/// The id of the chip of the quote `key`: `quote-<key>`, its line `quote-<key>-line`, its remove
-/// button `quote-<key>-remove`, its answer's field `quote-<key>-answer`.
+/// The id of the chip of the quote `key`: `quote-<key>`; in the field `<field>`, its remove button
+/// is `<field>-quote-<key>-remove`.
 pub fn chip_id(key: u64) -> String {
     format!("quote-{key}")
 }
 
-/// One passage quoted into the composer.
-struct Quoted {
-    key: u64,
-    text: String,
-    from: Option<QuoteSource>,
-    answer: Entity<TextareaState>,
-    open: bool,
-    _changes: Subscription,
+/// The quote a chip's id stands for, when it is a quote's.
+pub fn quote_of(id: &str) -> Option<u64> {
+    id.strip_prefix("quote-")?.parse().ok()
 }
 
-/// What a chip draws, kept by the list while it folds away once removed.
-#[derive(Clone)]
-struct Shown {
-    text: String,
-    answer: Entity<TextareaState>,
-    open: bool,
+/// How many of the passage's words its chip says.
+const FIRST_WORDS: usize = 3;
+
+/// How the chip of a quote is drawn: its glyph, `Quote <number>`, the first words of the passage
+/// between guillemets.
+pub fn look(number: usize, passage: &str) -> TokenLook {
+    let words: Vec<&str> = passage.split_whitespace().collect();
+    let first = words[..words.len().min(FIRST_WORDS)].join(" ");
+    let cut = if words.len() > FIRST_WORDS { "…" } else { "" };
+    TokenLook::new(format!("Quote {number}"))
+        .glyph(Icon::Quote)
+        .detail(format!("«{first}{cut}»"))
 }
 
-/// The quotes of a composer, in the order they were added.
+/// The passages of the chips the window made, by key, for as long as it runs.
+#[derive(Default)]
+struct Passages(HashMap<u64, Quote>);
+
+impl Global for Passages {}
+
+/// A key no other chip of the window has: a chip pasted in another composer is never taken for
+/// one of its own.
+fn next_key() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Keeps `quote` under a new key. Its answer, a word of an older window's, is not kept: what the
+/// user writes is in the text.
+fn keep(quote: Quote, cx: &mut App) -> u64 {
+    let key = next_key();
+    let quote = Quote {
+        answer: String::new(),
+        ..quote
+    };
+    cx.default_global::<Passages>().0.insert(key, quote);
+    key
+}
+
+/// The passage of the chip `key`, when the window knows it.
+pub fn passage(key: u64, cx: &App) -> Option<Quote> {
+    cx.try_global::<Passages>()?.0.get(&key).cloned()
+}
+
+/// The quotes of a composer, in the order of their chips in its field.
 #[derive(Default)]
 pub struct Quotes {
-    list: Vec<Quoted>,
-    rows: Listing<(u64, Shown)>,
-    next: u64,
-}
-
-/// What a composer that holds quotes is told: a quote or an answer changed, its draft too.
-pub trait HoldsQuotes: Sized + 'static {
-    fn quotes(&mut self) -> &mut Quotes;
-    fn quotes_changed(&mut self, cx: &mut Context<Self>);
+    list: Vec<u64>,
 }
 
 impl Quotes {
@@ -59,173 +82,262 @@ impl Quotes {
         self.list.is_empty()
     }
 
-    /// The passages, in order, with their answers as typed and where each was written.
-    pub fn quotes(&self, cx: &gpui_kit::App) -> Vec<Quote> {
-        self.list
-            .iter()
-            .map(|quoted| Quote {
-                text: quoted.text.clone(),
-                answer: quoted.answer.read(cx).value().trim().to_owned(),
-                from: quoted.from.clone(),
-            })
-            .collect()
-    }
-
-    /// The keys of the quotes, in order: a test finds their chips by them.
+    /// The keys of the quotes, in the order of their chips: a test finds their chips by them.
     pub fn keys(&self) -> Vec<u64> {
-        self.list.iter().map(|quoted| quoted.key).collect()
+        self.list.clone()
     }
 
-    /// Adds `quote` after the others, its answer already typed when it has one, and opens its
-    /// answer when `open`. Its key.
-    pub fn add<T: HoldsQuotes>(
-        this: &mut T,
+    /// Puts `quote` in `field` as a chip in place of its selection, its caret right after it.
+    pub fn add<T: 'static>(
+        &mut self,
         quote: Quote,
-        open: bool,
+        field: &Entity<TokenField>,
         window: &mut Window,
         cx: &mut Context<T>,
-    ) -> u64 {
-        let answer = cx.new(|cx| {
-            let mut field = TextareaState::new(window, cx)
-                .auto_grow(1, 6)
-                .placeholder(ANSWER_PLACEHOLDER);
-            follow_theme(&mut field, cx);
-            field
-        });
-        if !quote.answer.is_empty() {
-            answer.update(cx, |field, cx| {
-                field.set_value(quote.answer.as_str(), window, cx)
-            });
-        }
-        let changes = cx.subscribe(&answer, |this: &mut T, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.quotes_changed(cx);
-            }
-        });
-        let quotes = this.quotes();
-        let key = quotes.next;
-        quotes.next += 1;
-        quotes.list.push(Quoted {
-            key,
-            text: quote.text,
-            from: quote.from,
-            answer,
-            open,
-            _changes: changes,
-        });
-        this.quotes_changed(cx);
-        cx.notify();
-        key
+    ) {
+        let text = quote.text.clone();
+        let key = keep(quote, cx);
+        // Its number is its place among the chips before the caret; those after it follow.
+        let before = {
+            let input = field.read(cx).input().read(cx);
+            let caret = input.selected_range().start;
+            input
+                .tokens()
+                .iter()
+                .filter(|span| span.range().end <= caret)
+                .filter(|span| quote_of(span.token().id()).is_some())
+                .count()
+        };
+        let token = Token::new(chip_id(key), look(before + 1, &text).removable());
+        field.update(cx, |field, cx| field.insert(token, window, cx).ok());
+        self.follow(field, cx);
     }
 
-    /// The quote `key` goes: its chip folds away.
-    pub fn remove<T: HoldsQuotes>(this: &mut T, key: u64, cx: &mut Context<T>) {
-        let quotes = this.quotes();
-        let before = quotes.list.len();
-        quotes.list.retain(|quoted| quoted.key != key);
-        if quotes.list.len() != before {
-            this.quotes_changed(cx);
+    /// What the user did to the chips: the quotes follow the chips (a removed one goes, one pasted
+    /// or brought back by an undo comes).
+    pub fn chip_changed<T: 'static>(
+        &mut self,
+        event: &TokenEvent,
+        field: &Entity<TokenField>,
+        cx: &mut Context<T>,
+    ) {
+        let (TokenEvent::Removed(id) | TokenEvent::Added(id)) = event;
+        if quote_of(id).is_some() {
+            self.follow(field, cx);
             cx.notify();
         }
     }
 
-    /// The answer of the quote `key` opens, its caret in it, or folds away.
-    pub fn toggle<T: HoldsQuotes>(
-        this: &mut T,
-        key: u64,
-        open: bool,
-        window: &mut Window,
-        cx: &mut Context<T>,
-    ) {
-        let Some(quoted) = this.quotes().list.iter_mut().find(|q| q.key == key) else {
-            return;
-        };
-        quoted.open = open;
-        if open {
-            let focus = quoted.answer.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-        }
-        cx.notify();
-    }
-
-    /// Takes every quote out, as a message sent takes them: the chips fold away.
-    pub fn take(&mut self, cx: &gpui_kit::App) -> Vec<Quote> {
-        let quotes = self.quotes(cx);
-        self.list.clear();
-        quotes
-    }
-
-    /// The chips, one under the other above the field, each folding its gap with it. The rows of
-    /// a column whose gap is `gap`.
-    pub fn render<T: HoldsQuotes>(
-        this: &mut T,
-        gap: gpui_kit::Pixels,
-        cx: &mut Context<T>,
-    ) -> Vec<AnyElement> {
-        let now = cx.background_executor().now();
-        let reduce = cx.reduce_motion();
-        let quotes = this.quotes();
-        let items: Vec<(String, (u64, Shown))> = quotes
-            .list
+    /// The quotes in the order of their chips, and each chip numbered by its place. A chip still
+    /// folding away waits: the numbers are not set under it.
+    pub fn follow<T: 'static>(&mut self, field: &Entity<TokenField>, cx: &mut Context<T>) {
+        let value = field.read(cx).value(cx);
+        let chips = value
             .iter()
-            .map(|quoted| {
-                (
-                    chip_id(quoted.key),
-                    (
-                        quoted.key,
-                        Shown {
-                            text: quoted.text.clone(),
-                            answer: quoted.answer.clone(),
-                            open: quoted.open,
-                        },
-                    ),
-                )
-            })
+            .filter(|piece| matches!(piece, Piece::Token(_)))
+            .count();
+        if field.read(cx).input().read(cx).tokens().len() != chips {
+            return;
+        }
+        let mut list: Vec<u64> = Vec::new();
+        let mut renumbered: Vec<(SharedString, TokenLook)> = Vec::new();
+        for piece in value {
+            let Piece::Token(token) = piece else { continue };
+            let Some(key) = quote_of(&token.id) else {
+                continue;
+            };
+            let Some(quote) = passage(key, cx) else {
+                continue;
+            };
+            if !list.contains(&key) {
+                list.push(key);
+            }
+            let number = list.iter().position(|k| *k == key).unwrap_or(0) + 1;
+            // Renumbered in place, the ink fading out and back: no undo step of its own.
+            let look = look(number, &quote.text).removable();
+            if look != token.look {
+                renumbered.push((token.id, look));
+            }
+        }
+        self.list = list;
+        field.update(cx, |field, cx| {
+            for (id, look) in renumbered {
+                field.relabel(&id, look, cx);
+            }
+        });
+    }
+
+    /// Forgets the chips, as a message sent takes them: their passages stay known.
+    pub fn take(&mut self) {
+        self.list.clear();
+    }
+
+    /// The marker of the chip `id` in the message `quotes` is being made for, and its passage added
+    /// to them, when it is a quote's chip whose passage is known: numbered in the order of the
+    /// chips, a copy of a chip is its first's. Any other chip is left to its caller (its words).
+    pub fn mark(id: &str, quotes: &mut Vec<(u64, Quote)>, cx: &App) -> Option<String> {
+        let key = quote_of(id)?;
+        if let Some(at) = quotes.iter().position(|(seen, _)| *seen == key) {
+            return Some(flottille_core::quote::marker(at + 1));
+        }
+        let quote = passage(key, cx)?;
+        quotes.push((key, quote));
+        Some(flottille_core::quote::marker(quotes.len()))
+    }
+
+    /// The text of a draft or of a message taken back with its quotes, each quote's marker to be
+    /// made its chip by [`Quotes::chips`]: the keys the quotes are kept under, in their order. A
+    /// quote of an older window, whose marker is not in the text, goes before it on a line of its
+    /// own, its answer after it, as the agent would have read it.
+    pub fn restore(text: &str, quotes: Vec<Quote>, cx: &mut App) -> (String, Vec<u64>) {
+        let placed: Vec<usize> = flottille_core::quote::placed(text, quotes.len())
+            .iter()
+            .map(|found| found.number)
             .collect();
-        quotes.rows.sync(items, now, reduce);
-        let rows: Vec<(u64, Shown, gpui_design_system::Placement)> = quotes
-            .rows
-            .rows()
-            .map(|row| (row.value.0, row.value.1.clone(), row.placement))
-            .collect();
-        rows.into_iter()
-            .map(|(key, shown, placement)| {
-                let id = chip_id(key);
-                let gone = placement.is_gone();
-                let mut chip = QuoteChip::new(ElementId::Name(id.clone().into()), shown.text)
-                    .open(shown.open)
-                    .slot(
-                        div()
-                            .id(ElementId::Name(format!("{id}-answer").into()))
-                            .min_h(px(30.))
-                            .px(space::MD)
-                            .py(space::XS)
-                            .rounded(px(8.))
-                            .bg(gpui_design_system::palette(cx).field)
-                            .border_1()
-                            .border_color(gpui_design_system::palette(cx).line2)
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .child(shown.answer.clone())
-                            .test_support(),
-                    );
-                // A chip folding away takes no more clicks.
-                if !gone {
-                    let toggled = cx.entity().downgrade();
-                    chip = chip
-                        .on_toggle(move |open, window, cx| {
-                            toggled
-                                .update(cx, |this, cx| Quotes::toggle(this, key, open, window, cx))
-                                .ok();
-                        })
-                        .on_remove(
-                            cx.listener(move |this, _, _, cx| Quotes::remove(this, key, cx)),
-                        );
+        let mut lines: Vec<String> = Vec::new();
+        let mut keys = Vec::new();
+        for (at, quote) in quotes.into_iter().enumerate() {
+            if !placed.contains(&(at + 1)) {
+                let marker = flottille_core::quote::marker(at + 1);
+                lines.push(match quote.answer.trim() {
+                    "" => marker,
+                    answer => format!("{marker} {answer}"),
+                });
+            }
+            keys.push(keep(quote, cx));
+        }
+        if !text.trim().is_empty() || lines.is_empty() {
+            lines.push(text.to_owned());
+        }
+        (lines.join("\n"), keys)
+    }
+
+    /// The pieces of a field with each marker of a quote `keys` holds its chip, numbered in their
+    /// order; a marker of no quote stays text.
+    pub fn chips(pieces: Vec<Piece>, keys: &[u64], cx: &App) -> Vec<Piece> {
+        let mut out = Vec::new();
+        let mut used: Vec<u64> = Vec::new();
+        for piece in pieces {
+            let Piece::Text(text) = piece else {
+                out.push(piece);
+                continue;
+            };
+            let mut at = 0;
+            for found in flottille_core::quote::placed(&text, keys.len()) {
+                let key = keys[found.number - 1];
+                let Some(quote) = passage(key, cx) else {
+                    continue;
+                };
+                if found.range.start > at {
+                    out.push(Piece::Text(text[at..found.range.start].to_owned().into()));
                 }
-                Item::new(ElementId::Name(format!("{id}-row").into()), placement, chip)
-                    .gap(gap)
-                    .into_any_element()
-            })
+                if !used.contains(&key) {
+                    used.push(key);
+                }
+                let number = used.iter().position(|k| *k == key).unwrap_or(0) + 1;
+                out.push(Piece::Token(Token::new(
+                    chip_id(key),
+                    look(number, &quote.text).removable(),
+                )));
+                at = found.range.end;
+            }
+            if at < text.len() {
+                out.push(Piece::Text(text[at..].to_owned().into()));
+            }
+        }
+        out
+    }
+
+    /// A message's text as pieces with its quotes' markers made chips that say their passage's
+    /// first words, for a message shown (sent, waiting): `sent-quote-<n>` (from 0), which a click
+    /// opens where it was written. The others stay as they are.
+    pub fn shown(pieces: Vec<Piece>, quotes: &[Quote]) -> Vec<Piece> {
+        let mut out = Vec::new();
+        for piece in pieces {
+            let Piece::Text(text) = piece else {
+                out.push(piece);
+                continue;
+            };
+            let mut at = 0;
+            for found in flottille_core::quote::placed(&text, quotes.len()) {
+                if found.range.start > at {
+                    out.push(Piece::Text(text[at..found.range.start].to_owned().into()));
+                }
+                let quote = &quotes[found.number - 1];
+                out.push(Piece::Token(Token::new(
+                    shown_id(found.number - 1),
+                    look(found.number, &quote.text),
+                )));
+                at = found.range.end;
+            }
+            if at < text.len() {
+                out.push(Piece::Text(text[at..].to_owned().into()));
+            }
+        }
+        out
+    }
+
+    /// Which quotes of a message shown stand in its text: the others, an older window's, are
+    /// drawn above it.
+    pub fn placed_in(text: &str, quotes: &[Quote]) -> Vec<bool> {
+        let placed = flottille_core::quote::placed(text, quotes.len());
+        (1..=quotes.len())
+            .map(|n| placed.iter().any(|found| found.number == n))
             .collect()
+    }
+}
+
+/// The id of the chip of the quote `at` (from 0) in a message shown.
+pub fn shown_id(at: usize) -> String {
+    format!("sent-quote-{at}")
+}
+
+/// The quote a chip of a message shown stands for, by its id.
+pub fn shown_of(id: &str) -> Option<usize> {
+    id.strip_prefix("sent-quote-")?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chip_says_quote_and_the_passage_s_first_words() {
+        let shown = look(2, "Which port should the preview server listen on");
+        assert_eq!(shown.label.as_ref(), "Quote 2");
+        assert_eq!(shown.detail.as_deref(), Some("«Which port should…»"));
+        assert_eq!(look(1, "lead").detail.as_deref(), Some("«lead»"));
+    }
+
+    #[test]
+    fn a_message_shown_makes_its_placed_markers_chips_and_leaves_the_rest() {
+        let quotes = vec![
+            Quote {
+                text: "first passage".into(),
+                answer: String::new(),
+                from: None,
+            },
+            Quote {
+                text: "second".into(),
+                answer: "old".into(),
+                from: None,
+            },
+        ];
+        let pieces = Quotes::shown(
+            vec![Piece::Text("I agree with [Quote 1] and [Quote 3]".into())],
+            &quotes,
+        );
+        let reads: Vec<String> = pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Text(text) => text.to_string(),
+                Piece::Token(token) => format!("[{}]", token.id),
+            })
+            .collect();
+        assert_eq!(reads, ["I agree with ", "[sent-quote-0]", " and [Quote 3]"]);
+        assert_eq!(
+            Quotes::placed_in("I agree with [Quote 1]", &quotes),
+            [true, false]
+        );
     }
 }

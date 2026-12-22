@@ -827,7 +827,9 @@ pub(crate) const fn expression_def(expression: super::Expression) -> ExpressionD
                 ..REST
             },
             idle: Idle::Scan,
-            blink: Some(([1.8, 4.8], 0.2)),
+            // As thinking's: busy is a working bot's face, in every row of working bots, and
+            // each blink is a frame (`docs/bots.md`, "Its face").
+            blink: Some(([2.4, 6.5], 0.15)),
             ..lively
         },
         E::Asking => ExpressionDef {

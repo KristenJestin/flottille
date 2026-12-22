@@ -450,6 +450,30 @@ fn every_message_the_user_wrote_is_in_the_new_context_word_for_word() {
 }
 
 #[test]
+fn a_message_that_quotes_is_in_the_new_context_with_its_passage_where_it_was() {
+    let user = user();
+    let id = bot(&user);
+    talked_to(&user, &id);
+    user.call(
+        "bot.send",
+        json!({"bot": id, "message": "keep [Quote 1] as it is", "quotes": [
+            {"text": "the zebracorn columns stay in this order"}
+        ]}),
+    )
+    .unwrap();
+    eventually("its answer", || turns_ended(&user, &id) == 2);
+    send(&user, &id, "FULL now");
+    compacted(&user, &id);
+
+    let first = new_context(&user);
+    assert!(
+        first.contains("keep\n> the zebracorn columns stay in this order\n\nas it is"),
+        "the passage where it was quoted: {first}"
+    );
+    assert!(!first.contains("[Quote 1]"), "never its marker: {first}");
+}
+
+#[test]
 fn past_their_budget_the_new_context_keeps_the_most_recent_user_messages_and_history_finds_older() {
     // Nothing of the latest messages is given again: only the user's messages block holds them.
     // The fake bot's window is 200k tokens: a tenth of it, the budget, is 80k characters.

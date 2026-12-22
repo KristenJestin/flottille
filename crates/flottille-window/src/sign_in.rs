@@ -517,7 +517,8 @@ impl SignInSection {
 
     /// What a row offers: its state, said once (its ink and text cross-fade when it changes),
     /// the line to type when it signs in only in a terminal, and its buttons. `line` is false
-    /// where the row already says that line (a provider's own sign-in block). Made with the
+    /// where the row already says that line (a provider's own sign-in block), `again` where it has a
+    /// Check again of its own (a provider that has a start check). Made with the
     /// section read, `this` its entity: what draws it writes nothing of it, as a provider's row
     /// of Settings draws it (#2019).
     pub fn controls(
@@ -525,6 +526,7 @@ impl SignInSection {
         this: &Entity<Self>,
         program: &str,
         line: bool,
+        again: bool,
         window: &Window,
         cx: &App,
     ) -> AnyElement {
@@ -589,7 +591,7 @@ impl SignInSection {
             ))
             .child(presence(
                 format!("sign-in-check-{program}-block"),
-                row.found,
+                row.found && again,
                 Button::quiet(
                     ElementId::Name(format!("sign-in-check-{program}").into()),
                     "Check again",
@@ -840,7 +842,7 @@ impl Render for SignInSection {
             if let Some(host) = &row.host {
                 item = item.tag(SharedString::from(host.clone()));
             }
-            let controls = self.controls(&this, &key, true, window, cx);
+            let controls = self.controls(&this, &key, true, true, window, cx);
             list = list.item(
                 ElementId::Name(format!("sign-in-item-{key}").into()),
                 placement,
