@@ -246,12 +246,10 @@ const QUOTE_KEYS: Modifiers = Modifiers {
     function: false,
 };
 
-/// A bot's status as its marks show it: the state they follow, the icon of its row and the one
-/// of its page's header.
+/// A bot's status as its row's mark shows it: the state it follows, and its icon.
 struct BotMarks {
     status: Entity<Status>,
     row: Entity<crate::state::StateIcon>,
-    page: Entity<crate::state::StateIcon>,
 }
 
 pub struct Shell {
@@ -7187,10 +7185,6 @@ impl Shell {
                     if node.read(cx).commands() != commands {
                         node.update(cx, |node, cx| node.set_commands(commands, cx));
                     }
-                    let routines = snapshot.routines_said(&project.name, Some(&home.machine));
-                    if node.read(cx).routines() != routines.as_deref() {
-                        node.update(cx, |node, cx| node.set_routines(routines, cx));
-                    }
                     let homes = std::slice::from_ref(home);
                     if !node
                         .read(cx)
@@ -7269,10 +7263,6 @@ impl Shell {
                 }
                 if node.read(cx).commands() != project.commands {
                     node.update(cx, |node, cx| node.set_commands(project.commands, cx));
-                }
-                let routines = snapshot.routines_said(&project.name, None);
-                if node.read(cx).routines() != routines.as_deref() {
-                    node.update(cx, |node, cx| node.set_routines(routines, cx));
                 }
                 if !node
                     .read(cx)
@@ -10830,14 +10820,12 @@ impl Shell {
         let menu = self.bot_menu(&bot.id, false, cx);
         let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
         let status = bot.status(waiting, self.snapshot.launched_by_bot(&bot.id));
-        let icon = self.bot_marks_of(&bot.id, &status, cx).page.clone();
         crate::session::BotHead {
             bot: bot.clone(),
             picture: self.bot_pictures.get(&bot.id).cloned(),
             menu,
             waiting,
             status,
-            icon,
         }
     }
 
@@ -10898,9 +10886,8 @@ impl Shell {
         } else {
             let status = cx.new(|_| Status::new(state));
             let row = cx.new(|cx| crate::state::StateIcon::new(status.clone(), cx));
-            let page = cx.new(|cx| crate::state::StateIcon::new(status.clone(), cx));
             self.bot_marks
-                .insert(id.to_owned(), BotMarks { status, row, page });
+                .insert(id.to_owned(), BotMarks { status, row });
         }
         &self.bot_marks[id]
     }
@@ -10911,6 +10898,17 @@ impl Shell {
         let bots = self.snapshot.bots.clone();
         self.bot_marks
             .retain(|id, _| bots.iter().any(|bot| &bot.id == id));
+        // A message a bot told that the user has not seen, on any machine's bell: the bell's
+        // unread, counted once, which its page read when seen (#2112).
+        let unread: HashSet<String> = self
+            .bell_items()
+            .into_iter()
+            .filter(|(_, item)| !item.read && item.kind == "told")
+            .filter_map(|(machine, item)| {
+                let session = item.session.as_deref()?;
+                Some(self.snapshot.bot_of_session(machine, session)?.id.clone())
+            })
+            .collect();
         let mut shown = HashMap::new();
         for bot in &bots {
             let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
@@ -10923,6 +10921,7 @@ impl Shell {
                 crate::bots::Shown {
                     status,
                     launched,
+                    unread: unread.contains(&bot.id),
                     icon,
                     menu,
                 },

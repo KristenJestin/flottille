@@ -37,31 +37,46 @@ pub fn file(paths: &Paths) -> PathBuf {
     codex::folder(paths).join("models.json")
 }
 
-/// The file of the edited catalogue, read again from `program` first when it changed or the copy
-/// is old. A reading that fails keeps the last copy; with none at all, Codex cannot run bare.
+/// The file of the edited catalogue, read again from `program` first when it or the login changed,
+/// or the copy is old. A reading that fails keeps the last copy; with none at all, Codex cannot
+/// run bare. One process reads at a time: the others wait for it, and use what it read.
 pub fn refreshed(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
     let root = codex::folder(paths);
     let file = file(paths);
     let stamp = root.join("models-read.json");
-    let last: Value = std::fs::read_to_string(&stamp)
-        .ok()
-        .filter(|_| file.exists())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
     let made_of = json!([identity(program), bare()]);
-    let same = last["made_of"] == made_of;
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let serves = if last["reached"] == true {
-        EVERY
-    } else {
-        AGAIN
+    // Before the reading: a login that changes meanwhile has the catalogue read again.
+    let login = login(paths);
+    let last = || -> Value {
+        std::fs::read_to_string(&stamp)
+            .ok()
+            .filter(|_| file.exists())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
     };
-    let age = last["at"].as_u64().and_then(|at| now.checked_sub(at));
-    if same && age.is_some_and(|age| age < serves.as_secs()) {
+    let recent = |last: &Value| {
+        let serves = match last["reached"] == true {
+            true => EVERY,
+            false => AGAIN,
+        };
+        let age = last["at"].as_u64().and_then(|at| now().checked_sub(at));
+        last["made_of"] == made_of
+            && last["login"] == login
+            && age.is_some_and(|age| age < serves.as_secs())
+    };
+    if recent(&last()) {
         return Ok(file);
     }
+    let lock = root.join("models.lock");
+    // Held until the function returns; the system lets it go with a process that dies.
+    let _held = std::fs::File::create(&lock)
+        .and_then(|held| held.lock().map(|()| held))
+        .map_err(|e| format!("cannot lock {}: {e}", lock.display()))?;
+    let last = last();
+    if recent(&last) {
+        return Ok(file);
+    }
+    let same = last["made_of"] == made_of;
 
     let read = read(paths, program);
     let reached = matches!(read, Ok((_, true)));
@@ -84,9 +99,25 @@ pub fn refreshed(paths: &Paths, program: &Path) -> Result<PathBuf, String> {
         codex::replace(&file, &catalogue.to_string())?;
         served.into()
     };
-    let read = json!({"made_of": made_of, "at": now, "reached": reached, "served": served});
+    let read = json!({"made_of": made_of, "login": login, "at": now(), "reached": reached,
+        "served": served});
     codex::replace(&stamp, &read.to_string())?;
     Ok(file)
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// What tells a login from another, or from none: its file's metadata, never what it holds, and
+/// whether a sign-in variable is set.
+fn login(paths: &Paths) -> Value {
+    let file = identity(&codex::folder(paths).join("codex/auth.json"));
+    let keys = codex::PROVIDER.api_keys.iter();
+    let set = keys.filter(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
+    json!([file, set.collect::<Vec<_>>()])
 }
 
 fn strip(catalogue: &mut Value) {
@@ -97,7 +128,7 @@ fn strip(catalogue: &mut Value) {
     }
 }
 
-/// What tells a program from the one that took its place. Its times are not enough: npm gives
+/// What tells a file from the one that took its place, a program first of all. Its times are not enough: npm gives
 /// every file it installs the same one.
 pub fn identity(program: &Path) -> Value {
     let file = std::fs::canonicalize(program).unwrap_or_else(|_| program.to_owned());
