@@ -3406,8 +3406,9 @@ pub fn menu(
                 true => SHOW_HERE,
                 false => crate::tree::HIDE_LABEL,
             },
+            // "Show its work" has the eye: this machine's own icon tells this one apart.
             Some(match hidden {
-                true => crate::glyphs::SHOW,
+                true => crate::glyphs::device("desktop"),
                 false => crate::glyphs::HIDE,
             }),
             move |window, cx| {
