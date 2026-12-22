@@ -1415,19 +1415,20 @@ pub fn load(projects: &Projects, name: &str) -> std::result::Result<Project, Fai
 pub fn rewrite(
     daemon: &Daemon,
     name: &str,
-    edit: impl FnOnce(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
+    edit: impl FnMut(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
 ) -> std::result::Result<Project, Failure> {
     rewrite_checked(daemon, name, edit, |_| Ok(()))
 }
 
 /// As [`rewrite`], with `check` given the edited project before anything is written: a refusal
 /// from it leaves the file as it was. Both are played with no lock held, since they may read the
-/// user's folders; a file changed meanwhile is left as it is, and the change refused.
+/// user's folders: on a file changed meanwhile, both are played once more, then the change is
+/// refused and the file left as it is.
 pub fn rewrite_checked(
     daemon: &Daemon,
     name: &str,
-    edit: impl FnOnce(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
-    check: impl FnOnce(&Project) -> std::result::Result<(), Failure>,
+    mut edit: impl FnMut(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
+    mut check: impl FnMut(&Project) -> std::result::Result<(), Failure>,
 ) -> std::result::Result<Project, Failure> {
     let registry = registry(daemon);
     if registry.load(name)?.is_none() {
@@ -1438,34 +1439,37 @@ pub fn rewrite_checked(
     let unavailable = |error: std::io::Error| {
         Failure::new("unavailable", format!("projects/{name}.toml: {error}"))
     };
-    let before = std::fs::read_to_string(&file).map_err(unavailable)?;
-    let mut document: toml_edit::DocumentMut =
-        before.parse().map_err(|error: toml_edit::TomlError| {
-            Failure::new(
-                "invalid-config",
-                format!("projects/{name}.toml: {}", error.message()),
-            )
-        })?;
-    let project = registry
-        .parse(name, &before)
-        .map_err(|error| Failure::new("invalid-config", error.to_string()))?;
-    edit(&project, &mut document)?;
-    let text = document.to_string();
-    let edited = registry
-        .parse(name, &text)
-        .map_err(|error| Failure::new("invalid-config", error.to_string()))?;
-    check(&edited)?;
-    let mut projects = daemon.projects.lock().unwrap();
-    refuse_removing(daemon, name)?;
-    crate::turn::still_asked()?;
-    if std::fs::read_to_string(&file).map_err(unavailable)? != before {
-        return Err(Failure::refused(format!(
-            "projects/{name}.toml changed meanwhile: nothing was saved, ask again"
-        )));
+    for _ in 0..2 {
+        let before = std::fs::read_to_string(&file).map_err(unavailable)?;
+        let mut document: toml_edit::DocumentMut =
+            before.parse().map_err(|error: toml_edit::TomlError| {
+                Failure::new(
+                    "invalid-config",
+                    format!("projects/{name}.toml: {}", error.message()),
+                )
+            })?;
+        let project = registry
+            .parse(name, &before)
+            .map_err(|error| Failure::new("invalid-config", error.to_string()))?;
+        edit(&project, &mut document)?;
+        let text = document.to_string();
+        let edited = registry
+            .parse(name, &text)
+            .map_err(|error| Failure::new("invalid-config", error.to_string()))?;
+        check(&edited)?;
+        let mut projects = daemon.projects.lock().unwrap();
+        refuse_removing(daemon, name)?;
+        crate::turn::still_asked()?;
+        if std::fs::read_to_string(&file).map_err(unavailable)? != before {
+            continue;
+        }
+        crate::providers::write_in_place(&file, &text).map_err(unavailable)?;
+        announce_edits(daemon, &mut projects)?;
+        return Ok(edited);
     }
-    crate::providers::write_in_place(&file, &text).map_err(unavailable)?;
-    announce_edits(daemon, &mut projects)?;
-    Ok(edited)
+    Err(Failure::refused(format!(
+        "projects/{name}.toml changed meanwhile: nothing was saved, ask again"
+    )))
 }
 
 /// At start, every project's file is brought to the keys of this version (`former_keys_renamed`),
@@ -2340,6 +2344,52 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    /// Another change of the file comes between its reading and its writing: the edit is played
+    /// once more on what it is now, and refused when that happens again.
+    #[tokio::test]
+    async fn an_edit_of_a_file_changed_meanwhile_is_played_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let project = Project::new("app", dir.path().join("app"), vec![".".into()], dir.path());
+        let registry = daemon.projects.lock().unwrap().registry().clone();
+        registry.create(&project).unwrap();
+        let file = registry.file("app");
+        let other = |n: usize| {
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, format!("# other {n}\n{text}")).unwrap();
+        };
+        let mut played = 0;
+
+        rewrite(&daemon, "app", |_, document| {
+            played += 1;
+            if played == 1 {
+                other(played);
+            }
+            document["branch_prefix"] = toml_edit::value("mine");
+            Ok(())
+        })
+        .map_err(|failure| failure.message)
+        .unwrap();
+
+        assert_eq!(played, 2);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("# other 1") && text.contains("\"mine\""),
+            "{text}"
+        );
+
+        let mut played = 0;
+        let refused = rewrite(&daemon, "app", |_, document| {
+            played += 1;
+            other(played + 1);
+            document["branch_prefix"] = toml_edit::value("late");
+            Ok(())
+        });
+        assert_eq!(played, 2);
+        assert!(refused.unwrap_err().message.contains("changed meanwhile"));
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("late"));
+    }
 
     const FORMER: &str =
         include_str!("../../flottille-core/tests/fixtures/multi-repo-case-former-keys.toml");

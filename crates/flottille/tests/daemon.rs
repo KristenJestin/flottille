@@ -700,6 +700,74 @@ fn a_project_s_folder_that_never_answers_holds_no_other_project_nor_change() {
     assert!(file.contains("echo hello"), "{file}");
 }
 
+/// A project `far` in the folder that can go away, with a command of its `.claude` imported.
+fn a_far_project(user: &User) {
+    let far = user.path("work/far");
+    user.git_init(&far);
+    std::fs::create_dir_all(far.join(".claude/commands")).unwrap();
+    std::fs::write(
+        far.join(".claude/commands/greet.md"),
+        "---\ndescription: Greet\n---\nSay hello.\n",
+    )
+    .unwrap();
+    user.git(&far, &["add", "."]);
+    user.git(&far, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": far, "name": "far"}))
+        .unwrap();
+    user.call("command.import", json!({"project": "far"}))
+        .unwrap();
+}
+
+/// `method`, held by the far project's folder, lets another change go on; its own answer.
+fn held_by_the_far_project(
+    user: &User,
+    method: &str,
+    params: serde_json::Value,
+) -> serde_json::Value {
+    goes_away(user);
+    let held = ask_with(user, method, params);
+    std::thread::sleep(Duration::from_millis(300));
+    let asked = std::time::Instant::now();
+    user.call("about.set", json!({"name": "Alix"})).unwrap();
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "{method} holds the other changes: {:?}",
+        asked.elapsed()
+    );
+    let answer = answer_on(&held);
+    assert_eq!(answer["error"]["code"], "unavailable", "{answer}");
+    comes_back(user);
+    std::thread::sleep(Duration::from_millis(500));
+    answer
+}
+
+#[test]
+fn the_folder_for_other_machines_projects_waits_for_a_project_s_folder_and_holds_no_change() {
+    let user = user_with_a_far_folder(4000);
+    a_far_project(&user);
+
+    let folder = json!({"folder": user.path("work/others")});
+    held_by_the_far_project(&user, "travelled_folder.set", folder);
+
+    // Its client was told: nothing is written afterwards.
+    assert!(!user.path("config/flottille/travelled.toml").exists());
+}
+
+#[test]
+fn an_imported_command_edited_waits_for_its_file_and_holds_no_change() {
+    let user = user_with_a_far_folder(4000);
+    a_far_project(&user);
+
+    let edit = json!({"project": "far", "name": "greet", "description": "Greet twice"});
+    let answer = held_by_the_far_project(&user, "command.edit", edit);
+
+    // The file was written before its instructions were read: the answer never says otherwise.
+    let why = answer["error"]["message"].as_str().unwrap();
+    assert!(why.contains("may have been done"), "{why}");
+    let file = std::fs::read_to_string(user.path("config/flottille/projects/far.toml")).unwrap();
+    assert!(file.contains("Greet twice"), "{file}");
+}
+
 #[test]
 fn a_folder_picker_that_waits_for_a_folder_holds_no_change() {
     let user = user_with_a_far_folder(4000);

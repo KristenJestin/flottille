@@ -265,6 +265,7 @@ pub fn import(daemon: &Daemon, kind: Kind, params: Value) -> Result<Value, Failu
     projects::rewrite(daemon, &asked.project, |project, document| {
         // The project may have changed since it was read: the plan is made again on it.
         let plan = crate::turn::outside(|| plan(kind, project, names))?;
+        done.clear();
         for entry in &plan.import {
             let name = entry.name.as_deref().unwrap_or_default();
             let description = entry.description.clone().unwrap_or_default();

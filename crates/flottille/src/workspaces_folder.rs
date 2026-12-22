@@ -164,7 +164,7 @@ fn set_project(daemon: &Daemon, name: &str, own: Option<String>) -> Result<(), F
         daemon,
         name,
         |_, document| {
-            match own {
+            match &own {
                 Some(own) => document["workspaces_root"] = toml_edit::value(own),
                 None => {
                     document.remove("workspaces_root");

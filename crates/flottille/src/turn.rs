@@ -111,6 +111,12 @@ pub fn outside<T>(read: impl FnOnce() -> T) -> T {
     read
 }
 
+/// Gives the turn up for good: what the request changes is written, and what is left of its answer
+/// reads a folder of the user's.
+pub fn done() {
+    drop(PLAYED.with_borrow_mut(|played| played.as_mut()?.1.take()));
+}
+
 /// Whether the client of the request this thread plays was told it did not answer: it may have
 /// asked again since, so what is not written yet is not.
 pub fn lost() -> bool {

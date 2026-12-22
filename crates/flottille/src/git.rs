@@ -56,7 +56,7 @@ pub async fn run_with<S: AsRef<OsStr>>(
 ) -> Result<Output, String> {
     let mut command = command(dir, args);
     command.envs(env.iter().copied());
-    let command = confined_aside(command, false, class.limit()).await?;
+    let command = confined_aside(command, false).await?;
     bounded(command, dir, args, class.limit(), OUTPUT_LIMIT, None).await
 }
 
@@ -64,9 +64,8 @@ pub async fn run_with<S: AsRef<OsStr>>(
 async fn confined_aside(
     mut command: tokio::process::Command,
     lent: bool,
-    limit: Duration,
 ) -> Result<tokio::process::Command, String> {
-    of_ssh(&CONFINING, limit, move || {
+    of_ssh(&CONFINING, Class::Read.limit(), move || {
         match lent {
             true => crate::landlock::confined_lent(&mut command),
             false => crate::landlock::confined(&mut command),
@@ -147,7 +146,7 @@ pub async fn output_remote(
     // Not lent while what its `ssh` reads could have been written by a confined command, and
     // only to the `git` found at the start, never one a run put first in the `PATH`.
     let lendable = protocol == "ssh"
-        && of_ssh(&CONFINING, class.limit(), || {
+        && of_ssh(&CONFINING, Class::Read.limit(), || {
             crate::pushed::ssh_unlent().is_none()
         })
         .await?;
@@ -163,7 +162,7 @@ pub async fn output_remote(
     if let Some(socket) = lent {
         git.env(crate::ssh_agent::VARIABLE, socket);
     }
-    let git = confined_aside(git, lent.is_some(), class.limit()).await?;
+    let git = confined_aside(git, lent.is_some()).await?;
     said(bounded(git, dir, &args, class.limit(), OUTPUT_LIMIT, None).await?)
 }
 

@@ -22,7 +22,8 @@ blocking pool (`daemon::aside`), 20 s at most: past it its client is told (`unav
 answer within …`), and only that thread still waits. The changes among them take turns (`turn`), one at a time, as when
 the runtime's thread answered them all; what only reads takes none, whatever its class
 (`daemon::only_reads`). A user's folder is read with the turn let go (`turn::outside`), so one that
-never answers holds no other change. A change held by a file of Flottille's own keeps its turn: those
+never answers holds no other change, or once the change is written and the turn given up
+(`turn::done`). A change held by a file of Flottille's own keeps its turn: those
 that wait for it past their limit are told which method holds it and that nothing was changed, and
 the log says so too. A change of a project, of `providers.toml` or of the workspaces' folder whose
 client was told it did not answer writes nothing afterwards (`turn::still_asked`). A method that
@@ -31,9 +32,10 @@ there whole, 120 s at most. `daemon.status` always answers: the sandbox's state,
 last one known when it does not come in 3 s, with a warning that says so. The
 projects' lock is not held while these requests read a user's folder: `projects::call` and
 `projects::rewrite_checked` look at it first, then take the lock and write only if the project's file
-is still the one they read, else the change is refused and asked again. What confines each git the
-daemon runs reads the user's `ssh` configuration, off the thread too: within the limit of the git
-call, on 16 threads at most.
+is still the one they read, else the change is played once more on it, then refused. What confines each git the
+daemon runs reads the user's `ssh` configuration, off the thread too: 30 s at most, on 16
+threads at most. `git::run_in`, which reads for a line an agent asked, still confines on its caller's
+thread.
 
 What stays on the runtime's thread (`daemon::on_the_runtime`, and the methods answered by a task of
 their own that act on sessions: `agent.*`, `workspace.*`, `run.*`…) changes the sessions between two
