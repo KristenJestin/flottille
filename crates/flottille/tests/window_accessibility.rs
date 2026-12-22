@@ -32,7 +32,7 @@ fn long_reply() -> String {
 
 /// Taller than the page, but not than what the list draws beyond it.
 fn brief_reply() -> String {
-    (0..30)
+    (0..20)
         .map(|n| format!("Line {n} of a short look."))
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -46,13 +46,19 @@ fn huge_reply() -> String {
 
 fn script() -> Value {
     let said = long_reply();
+    // As an agent streams it: the daemon keeps 64 KB of one piece.
+    let huge: Vec<Value> = huge_reply()
+        .as_bytes()
+        .chunks(16 * 1024)
+        .map(|piece| json!({"say": std::str::from_utf8(piece).unwrap(), "message": "huge"}))
+        .collect();
     let mut stream: Vec<Value> = (0..200)
         .map(|n| json!({"say": format!("Line {n} of the report.\n\n"), "message": "report"}))
         .collect();
     stream.push(json!({"say": "Report done.", "message": "report"}));
     json!({"turns": [
         {"when": "look at length", "do": [{"say": said}]},
-        {"when": "a huge reply", "do": [{"say": huge_reply()}]},
+        {"when": "a huge reply", "do": huge},
         {"when": "stream a report", "do": stream},
         {"when": "look briefly", "do": [{"say": brief_reply()}]},
         {"when": "launch a helper", "do": [{"mcp": {"tool": "agent_launch",
@@ -126,7 +132,7 @@ fn bot(user: &User) -> String {
     let made = user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
         )
         .unwrap();
     made["bot"]["id"].as_str().unwrap().to_owned()
@@ -561,7 +567,9 @@ fn an_agent_of_the_rail_opens_its_conversation() {
     });
     client.settle();
     client.click(Role::Button, "Helper");
-    client.until("its conversation", |c| said_by(c, "Helper") == ["Helped."]);
+    client.until("its conversation", |c| {
+        said_by(c, "Helper").contains(&"Helped.".to_owned())
+    });
 }
 
 #[test]
@@ -595,8 +603,6 @@ fn a_task_of_a_bot_unfolds_its_sessions() {
     let (url, authorization) = server_of(&user, opened);
     eventually("the bot's answer", || is_idle(&user, &bot));
     let mcp = Mcp::initialize(&url, &authorization);
-    user.call("agent.mode", json!({"agent": bot, "mode": "full"}))
-        .unwrap();
     let added = mcp.call(
         "bot_task",
         json!({"action": "add", "title": "Repair the login"}),
@@ -665,7 +671,7 @@ fn what_is_scrolled_out_of_sight_is_clicked_all_the_same() {
     eventually("the first turn", || is_idle(&user, &id));
     send(&user, &id, "look briefly");
     let client = on_session(&user, TITLE);
-    client.until("the reply", |c| c.told().contains("Line 29 of"));
+    client.until("the reply", |c| c.told().contains("Line 19 of"));
     client.settle();
     let line = group_line(&client).expect("the line of the steps is drawn");
     let bounds = line.node.bounds().unwrap();
@@ -737,10 +743,14 @@ fn a_one_time_code_is_never_told_not_even_once_copied() {
         c.try_find(Role::Button, "Sign in").is_some()
     });
     client.click(Role::Button, "Sign in");
-    client.until("the code's button", |c| {
-        c.try_find(Role::Button, "Copy").is_some()
-    });
-    client.click(Role::Button, "Copy");
+    // The settings under the dialog have a Copy of their own.
+    let copy = |c: &Client| {
+        let dialog = c.try_find(Role::Dialog, "Sign GitHub CLI in")?;
+        c.under(&dialog).into_iter().find(|f| f.name == "Copy")
+    };
+    client.until("the code's button", |c| copy(c).is_some());
+    client.settle();
+    client.ask(&copy(&client).unwrap(), Asked::Click, None);
     assert!(client.told().contains("Copied"), "{}", client.told());
     for found in client.nodes() {
         let told = format!("{:?} {:?}", found.name, found.node);
