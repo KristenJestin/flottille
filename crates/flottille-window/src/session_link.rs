@@ -539,6 +539,9 @@ pub enum SessionUpdate {
         events: Vec<Event>,
         earlier: bool,
     },
+    /// What of the page its machine could not answer, each with why; empty once everything was read
+    /// (#2217). The rest is followed as ever.
+    Unread(Vec<(&'static str, String)>),
     /// The history could not be read, with why: the link goes on trying.
     HistoryFailed(String),
     /// The page's follow broke and could not start again while Flottille answers, with why: the
@@ -605,6 +608,7 @@ impl SessionUpdate {
             SessionUpdate::Ghost(_) => "ghost".into(),
             SessionUpdate::Tree(_) => "tree".into(),
             SessionUpdate::History { events, .. } => format!("history of {} events", events.len()),
+            SessionUpdate::Unread(parts) => format!("{} parts unread", parts.len()),
             SessionUpdate::HistoryFailed(_) => "history failed".into(),
             SessionUpdate::Behind(_) => "behind".into(),
             SessionUpdate::Earlier { .. } => "earlier".into(),
@@ -923,6 +927,7 @@ pub fn spawn(
         conversation_only: false,
         requests_only: false,
         bot: Arc::new(AtomicBool::new(false)),
+        unread: Mutex::default(),
     };
     start(link, connect, updates, shown)
 }
@@ -962,6 +967,7 @@ pub fn spawn_conversation(
         conversation_only: true,
         requests_only: false,
         bot: Arc::new(AtomicBool::new(false)),
+        unread: Mutex::default(),
     };
     start(link, connect, updates, agent)
 }
@@ -1003,6 +1009,7 @@ pub fn spawn_requests(
         conversation_only: true,
         requests_only: true,
         bot: Arc::new(AtomicBool::new(false)),
+        unread: Mutex::default(),
     };
     start(link, connect, updates, agent)
 }
@@ -1061,6 +1068,8 @@ struct Link {
     requests_only: bool,
     /// The page is a bot's: its tasks are read too ([`SessionLink::for_bot`]).
     bot: Arc<AtomicBool>,
+    /// What its machine could not answer when it was last read ([`SessionUpdate::Unread`]).
+    unread: Mutex<Vec<(&'static str, String)>>,
 }
 
 /// What outlives a connection: the last event seen, to resume after it, whether the
@@ -1113,6 +1122,9 @@ impl Stale {
     }
 }
 
+/// What a machine says of an answer a link cannot carry (`docs/remote.md`).
+const PAST_A_LINK: &str = "more than a link to another machine carries";
+
 impl Link {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
@@ -1127,6 +1139,39 @@ impl Link {
                     update,
                 })
                 .is_ok()
+    }
+
+    /// One part of the page, asked alone: a machine that refuses it (an answer past what a link
+    /// carries) is said on the page, and the rest is read (#2217). Only the connection's own
+    /// failure is an error.
+    fn part(
+        &self,
+        conn: &mut Conn,
+        what: &'static str,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<Value>, String> {
+        let answer = conn.ask(method, params)?;
+        let refused = answer.as_ref().err().map(|why| format!("{method}: {why}"));
+        self.said_of(what, refused);
+        Ok(answer.ok())
+    }
+
+    /// Says on the page that `what` could not be read, with why, or that it is again.
+    fn said_of(&self, what: &'static str, refused: Option<String>) {
+        let mut unread = self.unread.lock().unwrap();
+        let before = unread.clone();
+        match (unread.iter().position(|(part, _)| *part == what), refused) {
+            (Some(at), Some(why)) => unread[at].1 = why,
+            (Some(at), None) => {
+                unread.remove(at);
+            }
+            (None, Some(why)) => unread.push((what, why)),
+            (None, None) => {}
+        }
+        if *unread != before {
+            self.send(SessionUpdate::Unread(unread.clone()));
+        }
     }
 
     /// How the log names it: the page's agent, and the agent shown when it is another.
@@ -1237,7 +1282,10 @@ impl Link {
         let after = *resume
             .last
             .get_or_insert(started["after"].as_u64().unwrap_or(0));
-        let mut tree = self.read_tree(&mut conn)?;
+        // Without its tree, the page is still its session's and its shown agent's.
+        let mut tree = self
+            .read_tree(&mut conn)?
+            .unwrap_or_else(|| HashSet::from([self.root.clone(), self.shown.clone()]));
         if !self.conversation_only || self.requests_only {
             self.read_requests(&mut conn, &tree)?;
         }
@@ -1247,7 +1295,15 @@ impl Link {
             self.read_browsers(&mut conn)?;
         }
         if !resume.read && !self.requests_only {
-            let (events, earlier) = self.read_history(&mut conn, after)?;
+            // A machine of before gives no page that holds an event larger than the link: the
+            // conversation opens without it, and goes on from here (#2217).
+            let (events, earlier) = match self.read_history(&mut conn, after) {
+                Err(why) if why.contains(PAST_A_LINK) => {
+                    self.said_of("earlier messages", Some(why));
+                    (Vec::new(), false)
+                }
+                read => read?,
+            };
             self.log.info(format!(
                 "{}: caught up: {} events of {} up to event {after}",
                 self.said(),
@@ -1298,7 +1354,7 @@ impl Link {
             };
             let Some(event) = conn.next_event(wait)? else {
                 if stale.tree {
-                    tree = self.read_tree(&mut conn)?;
+                    tree = self.read_tree(&mut conn)?.unwrap_or(tree);
                 }
                 if stale.requests {
                     self.read_requests(&mut conn, &tree)?;
@@ -1550,7 +1606,7 @@ impl Link {
             let event = conn.next_event(Some(wait))?;
             if event.is_none() {
                 if stale.take().is_some() {
-                    tree = self.read_tree(conn)?;
+                    tree = self.read_tree(conn)?.unwrap_or(tree);
                 }
                 if std::mem::take(&mut requests) {
                     self.read_requests(conn, &tree)?;
@@ -1710,44 +1766,53 @@ impl Link {
         Ok((events, earlier))
     }
 
-    /// The tree, sent; the ids of its agents.
-    fn read_tree(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
-        let answer = conn.request("agent.tree", json!({"agent": self.root}))?;
+    /// The tree, sent; the ids of its agents, none when its machine could not answer it.
+    fn read_tree(&self, conn: &mut Conn) -> Result<Option<HashSet<String>>, String> {
+        let asked = json!({"agent": self.root});
+        let Some(answer) = self.part(conn, "agents", "agent.tree", asked)? else {
+            return Ok(None);
+        };
         let agents = tree_of(&answer["agents"]);
         let ids = agents.iter().map(|a| a.id.clone()).collect();
         self.send(SessionUpdate::Tree(agents));
-        Ok(ids)
+        Ok(Some(ids))
     }
 
     fn read_requests(&self, conn: &mut Conn, tree: &HashSet<String>) -> Result<(), String> {
-        let answer = conn.request("approval.list", json!({"tree": self.root}))?;
-        let requests = answer["requests"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(Request::of)
-            .collect();
-        self.send(SessionUpdate::Requests(requests));
+        let asked = json!({"tree": self.root});
+        if let Some(answer) = self.part(conn, "requests", "approval.list", asked)? {
+            let requests = answer["requests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(Request::of)
+                .collect();
+            self.send(SessionUpdate::Requests(requests));
+        }
         // The requests for a vault entry wait for the user too; the daemon lists every open one.
-        let answer = conn.request("vault.asks", json!({}))?;
-        let asks = answer["asks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|ask| {
-                ask["agent"]
-                    .as_str()
-                    .is_some_and(|agent| tree.contains(agent))
-            })
-            .map(|ask| VaultAsk::of(ask["ask"].as_u64().unwrap_or_default(), ask))
-            .collect();
-        self.send(SessionUpdate::VaultAsks(asks));
+        if let Some(answer) = self.part(conn, "vault requests", "vault.asks", json!({}))? {
+            let asks = answer["asks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|ask| {
+                    ask["agent"]
+                        .as_str()
+                        .is_some_and(|agent| tree.contains(agent))
+                })
+                .map(|ask| VaultAsk::of(ask["ask"].as_u64().unwrap_or_default(), ask))
+                .collect();
+            self.send(SessionUpdate::VaultAsks(asks));
+        }
         Ok(())
     }
 
     /// The commands of the session's tree, sent.
     fn read_commands(&self, conn: &mut Conn) -> Result<Vec<CommandRow>, String> {
-        let answer = conn.request("run.list", json!({"tree": self.root, "ended": true}))?;
+        let asked = json!({"tree": self.root, "ended": true});
+        let Some(answer) = self.part(conn, "commands", "run.list", asked)? else {
+            return Ok(Vec::new());
+        };
         let rows: Vec<CommandRow> = answer["commands"]
             .as_array()
             .into_iter()
@@ -1778,7 +1843,10 @@ impl Link {
     /// The subscriptions of the session's tree, sent; the sessions its followings follow, and
     /// every agent below them, whose requests the followings say too.
     fn read_subscriptions(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
-        let answer = conn.request("subscription.list", json!({"tree": self.root}))?;
+        let asked = json!({"tree": self.root});
+        let Some(answer) = self.part(conn, "subscriptions", "subscription.list", asked)? else {
+            return Ok(HashSet::new());
+        };
         let listed = answer["subscriptions"]
             .as_array()
             .cloned()
@@ -1803,7 +1871,10 @@ impl Link {
 
     /// The leaves that name the session's root, sent.
     fn read_leaves(&self, conn: &mut Conn) -> Result<(), String> {
-        let answer = conn.request("leave.list", json!({"session": self.root}))?;
+        let asked = json!({"session": self.root});
+        let Some(answer) = self.part(conn, "leaves", "leave.list", asked)? else {
+            return Ok(());
+        };
         let rows = answer["leaves"]
             .as_array()
             .into_iter()
@@ -1816,10 +1887,10 @@ impl Link {
 
     /// The exceptions of the session's tree, its root's and its sub-agents', sent.
     fn read_exceptions(&self, conn: &mut Conn) -> Result<(), String> {
-        let answer = conn.request(
-            "exception.list",
-            json!({"session": self.root, "tree": true}),
-        )?;
+        let asked = json!({"session": self.root, "tree": true});
+        let Some(answer) = self.part(conn, "exceptions", "exception.list", asked)? else {
+            return Ok(());
+        };
         let rows = answer["exceptions"]
             .as_array()
             .into_iter()

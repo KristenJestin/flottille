@@ -945,6 +945,10 @@ impl View {
                 },
             );
         }
+        // A list that could not be read says nothing of the requests known.
+        if requests.is_null() {
+            return;
+        }
         // A request decided while the link was down never sends its event: what the fresh list no
         // longer holds leaves, this machine's only.
         let held: Vec<u64> = requests["requests"]
@@ -2937,6 +2941,28 @@ mod tests {
             pilot_machine.into(),
             pilot.into(),
         )
+    }
+
+    #[test]
+    fn a_list_of_requests_not_read_keeps_the_sessions_and_the_requests_known() {
+        let mut view = View::default();
+        let agents = serde_json::json!({"agents": [{"id": "a1", "parent": null, "depth": 0,
+            "title": "Fix the login", "project": "app"}]});
+        let mut held = serde_json::json!({"number": 4, "agent": "a1", "tool": "workspace",
+            "call": {"action": "remove"}, "created_at": 1});
+        // Cut, as the machine of a request larger than the link gives it.
+        held["says"] = serde_json::json!(["Remove the workspace login", "‹+14185 more›"]);
+        held["cut"] = serde_json::json!({"chars": 0, "items": 14_185});
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [held]}),
+        );
+        view.load("server", &agents, &Value::Null);
+        let state = view.state();
+        assert_eq!(state.projects[0].sessions.len(), 1);
+        assert_eq!(state.requests.len(), 1);
+        assert_eq!(state.requests[0].says[1], "‹+14185 more›");
     }
 
     /// Two runners: a lead `r1` of the laptop, and on the server the sessions it launched there

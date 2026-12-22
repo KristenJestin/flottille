@@ -281,6 +281,8 @@ struct Proxy {
     befores: Arc<Mutex<Vec<u64>>>,
     /// How many bytes the daemon answered to the reads of a history.
     read: Arc<AtomicUsize>,
+    /// The method answered as a machine of before answers what its link cannot carry.
+    refused: Arc<Mutex<Option<&'static str>>>,
     /// How many times a link of the window began to follow the events (`events.watch`).
     watches: Arc<AtomicUsize>,
 }
@@ -292,6 +294,7 @@ impl Proxy {
             asked: Arc::default(),
             befores: Arc::default(),
             read: Arc::default(),
+            refused: Arc::default(),
             watches: Arc::default(),
         }
     }
@@ -351,6 +354,23 @@ impl Proxy {
                     let asked: Value = serde_json::from_slice(&line).unwrap_or_default();
                     if asked["method"] == "events.watch" {
                         proxy.watches.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let refused = *proxy.refused.lock().unwrap();
+                    if let Some(method) = refused.filter(|method| asked["method"] == *method) {
+                        let answer = json!({"id": asked["id"], "error": {"code": "unavailable",
+                            "message": format!("{method}: its answer is 1790702 bytes, more than \
+                                a link to another machine carries (1048576 bytes)")}});
+                        let said = format!("{answer}\n");
+                        if to_window
+                            .lock()
+                            .unwrap()
+                            .write_all(said.as_bytes())
+                            .is_err()
+                        {
+                            break;
+                        }
+                        line.clear();
+                        continue;
                     }
                     if asked["method"] == "agent.show" && !asked["params"]["before"].is_null() {
                         proxy.asked.fetch_add(1, Ordering::SeqCst);
@@ -552,6 +572,52 @@ fn a_history_that_cannot_be_read_says_so_with_try_again(cx: &mut TestAppContext)
     assert!(proxy.asked() > asked, "it was read again");
     settle(cx);
     assert!(!present(cx, &unread), "the error folded away");
+}
+
+#[gpui_kit::test]
+fn a_part_that_cannot_be_read_leaves_the_conversation(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let proxy = Proxy::new(History::Through);
+    let (shell, cx) = opened(&user, &lead, &proxy, cx);
+    until(&shell, cx, "the messages", |cx| rows(&shell, cx) > 0);
+    for (method, part) in [
+        ("approval.list", "requests"),
+        ("vault.asks", "vault requests"),
+        ("run.list", "commands"),
+        ("subscription.list", "subscriptions"),
+        ("agent.tree", "agents"),
+        ("agent.show", "earlier messages"),
+    ] {
+        *proxy.refused.lock().unwrap() = Some(method);
+        let page = session_page(&shell, cx).unwrap();
+        page.update(cx, |page, cx| page.read_again(cx));
+        until(&shell, cx, method, |cx| present(cx, "session-unread"));
+        settle(cx);
+        let said = label(cx, "session-unread").unwrap();
+        assert!(
+            said.contains(part) && said.contains("1790702 bytes"),
+            "{said}"
+        );
+        assert!(
+            !present(cx, &format!("conversation-unread-{lead}")),
+            "{method}: the page is open"
+        );
+        if method != "agent.show" {
+            assert!(rows(&shell, cx) > 0, "{method}: its conversation is there");
+        }
+
+        *proxy.refused.lock().unwrap() = None;
+        assert_eq!(
+            label(cx, "session-unread-again").as_deref(),
+            Some("Try again")
+        );
+        cx.update(|window, cx| window.click("session-unread-again", cx));
+        settle(cx);
+        until(&shell, cx, "all of it", |cx| {
+            !present(cx, "session-unread") && rows(&shell, cx) > 0
+        });
+    }
 }
 
 #[gpui_kit::test]

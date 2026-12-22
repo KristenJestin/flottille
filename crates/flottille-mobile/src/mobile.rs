@@ -108,6 +108,9 @@ pub struct Reply {
 const PICTURES_MOST: usize = 20;
 const PICTURE_MOST: usize = 5 * 1024 * 1024;
 const PICTURE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// What a machine says of an answer a link cannot carry (`docs/remote.md`).
+const PAST_A_LINK: &str = "more than a link to another machine carries";
+
 /// What the daemon says of a request or a question that is decided already (`approvals.rs`,
 /// `agents.rs`, `agent_command.rs`): the card that asked for the answer folds.
 const GONE: [&str; 3] = [
@@ -1368,9 +1371,21 @@ impl Inner {
     /// projects.
     async fn load(&self, machine: &str, link: &Link) -> Result<(), MobileError> {
         let agents = self.call_on(machine, link, "agent.list", json!({})).await?;
-        let requests = self
+        // A machine of before may hold a request larger than the link: its sessions still show,
+        // with the requests the phone knew, and the app says so (#2217).
+        let requests = match self
             .call_on(machine, link, "approval.list", json!({}))
-            .await?;
+            .await
+        {
+            Ok(requests) => requests,
+            Err(error) if error.to_string().contains(PAST_A_LINK) => {
+                self.state().view.say(format!(
+                    "The requests of {machine} could not be read: {error}"
+                ));
+                Value::Null
+            }
+            Err(error) => return Err(error),
+        };
         // The sheet's list only: a machine that will not list its projects still shows its
         // sessions, and the projects it listed last.
         let projects = self

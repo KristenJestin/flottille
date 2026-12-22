@@ -16,7 +16,7 @@
 use crate::glyphs;
 use crate::state::{AgentState, Pill, StateIcon, Status};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -686,6 +686,9 @@ pub struct SessionPage {
     /// The page's follow broke and cannot start again while Flottille answers: its conversation
     /// may be behind, and why (#2143).
     behind: Option<SharedString>,
+    /// What of the page could not be read, by the link that read it: the page's own (`None`), or
+    /// that of a launch of its tree on another machine (#2217).
+    unread: BTreeMap<Option<String>, Vec<(&'static str, String)>>,
     /// A reload of the root's tools was asked and not answered yet.
     reloading: bool,
     /// It was opened by a switch to its machine: its sections enter, one after the other.
@@ -942,6 +945,7 @@ impl SessionPage {
             resuming: false,
             resume_error: None,
             behind: None,
+            unread: BTreeMap::new(),
             reloading: false,
             arrived: false,
             renders: 0,
@@ -2106,6 +2110,7 @@ impl SessionPage {
         self.read = false;
         // What the link before said of its follow goes with it (#2143).
         self.behind = None;
+        self.unread.remove(&None);
         self.link = Some(session_link::spawn(
             self.follow.connect.clone(),
             self.follow.updates.clone(),
@@ -2891,6 +2896,36 @@ impl SessionPage {
             aside.follow.heard.clone(),
         );
         self.behind = None;
+        self.unread.remove(&None);
+    }
+
+    /// The line that says what of the page could not be read, and why.
+    pub fn unread_line(&self) -> Option<SharedString> {
+        let parts: Vec<_> = self
+            .unread
+            .iter()
+            .filter(|(key, _)| {
+                key.as_ref()
+                    .is_none_or(|key| self.watches.contains_key(key))
+            })
+            .flat_map(|(_, parts)| parts)
+            .collect();
+        let (_, why) = parts.first()?;
+        let mut names: Vec<&str> = parts.iter().map(|(part, _)| *part).collect();
+        names.dedup();
+        Some(format!("Not read here: {} ({why})", names.join(", ")).into())
+    }
+
+    /// What could not be read is asked again, the conversation shown staying as it is.
+    pub fn read_parts_again(&mut self, cx: &mut Context<Self>) {
+        let unread = std::mem::take(&mut self.unread);
+        // A launch's link is made again as the page is drawn.
+        self.watches
+            .retain(|key, _| !unread.contains_key(&Some(key.clone())));
+        if unread.contains_key(&None) {
+            self.relink_shown();
+        }
+        cx.notify();
     }
 
     /// Opens the place in the user's editor, with the system's default handler.
@@ -3001,6 +3036,7 @@ impl SessionPage {
                 | SessionUpdate::EarlierFailed(_)
                 | SessionUpdate::HistoryFailed(_)
                 | SessionUpdate::Behind(_)
+                | SessionUpdate::Unread(_)
                 | SessionUpdate::Live(_)
         );
         // While a launch of another machine is shown, its link fills the conversation; it says
@@ -3084,6 +3120,10 @@ impl SessionPage {
                     self.behind = why;
                     cx.notify();
                 }
+            }
+            SessionUpdate::Unread(parts) => {
+                self.unread.insert(None, parts);
+                cx.notify();
             }
             SessionUpdate::HistoryFailed(why) => {
                 self.shown_started(true, cx);
@@ -3196,6 +3236,11 @@ impl SessionPage {
                 for update in updates {
                     self.apply_watch(key, update, cx);
                 }
+                return;
+            }
+            SessionUpdate::Unread(parts) => {
+                self.unread.insert(Some(key.to_owned()), parts);
+                cx.notify();
                 return;
             }
             SessionUpdate::Tree(tree) => watch.tree = tree,
@@ -4771,6 +4816,39 @@ impl Render for SessionPage {
                         .into_any_element()
                 },
             ))
+            // What could not be read is said once, the rest of the page there, and is asked again
+            // from here (#2217).
+            .child(presence_of("session-unread-line", self.unread_line(), {
+                let page = cx.entity().downgrade();
+                move |said| {
+                    div()
+                        .id("session-unread")
+                        .flex_none()
+                        .w_full()
+                        .max_w(px(780.))
+                        .mx_auto()
+                        .px(if narrow { space::LG } else { space::XXL })
+                        .pb(space::SM)
+                        .flex()
+                        .items_center()
+                        .gap(space::MD)
+                        .text_size(px(12.5))
+                        .text_color(p.fail)
+                        .aria_label(said.clone())
+                        .child(div().flex_1().min_w_0().child(changing(
+                            "session-unread-said",
+                            said,
+                            |said| div().child(said).into_any_element(),
+                        )))
+                        .child(Button::quiet("session-unread-again", "Try again").on_click(
+                            move |_, _, cx| {
+                                page.update(cx, |page, cx| page.read_parts_again(cx)).ok();
+                            },
+                        ))
+                        .test_support()
+                        .into_any_element()
+                }
+            }))
             // A review says what it waits for under its steps, and the line folds away with it.
             .child(presence_of(
                 "session-waiting-checks-line",
