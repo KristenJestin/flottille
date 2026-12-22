@@ -286,7 +286,7 @@ const SERVED: [Definition; 42] = [
                 "params": {"type": "object", "description": "By name, within the bounds tasks lists."},
                 "line": {"type": "string", "description": "One command line, split on spaces, quotes kept whole."},
                 "repository": {"type": "string", "description": "As fs_read's: a program takes a folder inside one as an argument."},
-                "project": {"type": "string", "description": "A bot's: a project of its scope, run in as in its main checkout; its own folder when left out."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope, run in as in its main checkout; its own folder when left out. machine: that project's."},
                 "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
                 "notify": {"type": "string", "enum": ["ready"]},
                 "why": {"type": "string", "description": "One sentence."},
@@ -313,7 +313,7 @@ const SERVED: [Definition; 42] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "run": {"type": "string"},
-                "project": {"type": "string", "description": "A bot's: the project it ran in, for a run of another machine."},
+                "project": {"type": "string", "description": "A bot's: the project it ran in, for a run of another machine. machine: that project's."},
                 "action": {"type": "string", "enum": ["output", "stop", "notify"]},
                 "when": {"type": "string", "enum": ["ready"]},
                 "tail": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -758,7 +758,7 @@ const SERVED: [Definition; 42] = [
                 "description": {"type": "string", "description": "propose: what the entry is for, as agents read it."},
                 "for": {"type": "string", "description": "ask, propose: its one use: connection:<name> (a login)."},
                 "project": {"type": "string", "enum": ["this", "every"], "description": "ask: whose it is, this project's when left out; an entry a connection's server is given is every project's. propose: whose it becomes."},
-                "in_project": {"type": "string", "description": "A bot's: the project of its scope that this project, and the entries it sees, are."},
+                "in_project": {"type": "string", "description": "A bot's: the project of its scope that this project, and the entries it sees, are. machine: that project's."},
                 "connection": {"type": "string", "description": "ask: the connection it is for, declared or that your request asks to add: the entry is every project's, at the connection's address."},
                 "group": {"type": "string", "description": "list: only this group's entries; ask: the group to list the new entry under; propose: its group (empty: none)."}
             }, "required": ["action"], "additionalProperties": false})
@@ -1583,7 +1583,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 5] = [
+const BOT_ON_DEMAND: [(&str, &str); 6] = [
     (
         "run",
         "Runs one line, without a shell: shell syntax is refused. {\"line\": \"git -C <folder> \
@@ -1602,6 +1602,14 @@ const BOT_ON_DEMAND: [(&str, &str); 5] = [
         "fs_edit",
         "Replaces texts in a file read with fs_read: each old text found exactly once, every edit \
          applied or none.",
+    ),
+    (
+        "vault",
+        "The secrets the user keeps for agents, never shown to you: a tool that needs one takes \
+         the entry's name. list gives the entries; ask offers the user the form of one the vault \
+         lacks; propose, propose_remove and propose_merge show them your change of one (a browser \
+         login's URL is its sign-on page's, never an application's). {\"action\": \"ask\", \
+         \"in_project\": \"app\", \"name\": \"staging-login\", \"why\": \"to sign in to staging\"}.",
     ),
     (
         "history",
@@ -1688,10 +1696,12 @@ pub fn bot_tool(definition: &Definition) -> Tool {
                 }
                 _ => "With project: its machine.",
             };
-            fields.insert(
-                "machine".into(),
-                json!({"type": "string", "description": said}),
-            );
+            // Said in the guide of those a bot calls now and then.
+            let field = match definition.name {
+                "run" | "run_status" | "vault" => json!({"type": "string"}),
+                _ => json!({"type": "string", "description": said}),
+            };
+            fields.insert("machine".into(), field);
         }
         if let Value::Object(schema) = schema {
             tool.input_schema = Arc::new(schema);
