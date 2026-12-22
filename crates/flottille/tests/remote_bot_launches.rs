@@ -154,6 +154,10 @@ fn a_launch_in_a_new_workspace_of_a_project_of_another_machine_makes_it_there() 
         listed["workspaces"][0]["branch"], "docs/install",
         "{listed:#}"
     );
+    done(&mcp.call("agent_stop", json!({"agent_id": session})));
+    eventually("the session ended there", || {
+        server.agent(&session)["state"] == "ended"
+    });
     // It is that session's: the bot removes it naming the machine alone.
     done(&mcp.call(
         "workspace",
@@ -209,8 +213,8 @@ fn its_report_and_its_question_reach_the_bot() {
                 {"mcp": {"tool": "ask", "arguments": {"question": "Which archive ships first?"}}},
                 {"say": "Waiting."}]},
             {"when": "The tar one.", "times": 1, "do": [
-                {"mcp": {"tool": "report", "arguments": {"text": "The install page is done."}}},
-                {"say": "Done."}]}
+                {"mcp": {"tool": "report", "arguments": {"text": "Done."}}},
+                {"say": "The install page is done."}]}
         ]),
     );
     let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
@@ -229,6 +233,7 @@ fn its_report_and_its_question_reach_the_bot() {
         .find(|prompt| prompt.contains("The install page is done."))
         .unwrap();
     assert!(woken.contains("[flottille:session-turn-ended]"), "{woken}");
+    assert!(woken.contains("it reported"), "{woken}");
     assert!(woken.contains(&session), "{woken}");
 }
 
