@@ -274,9 +274,9 @@ pub struct Folds {
     /// Each bot's rail, by the bot's id: whether it is open (#2124). Read from keys of their own
     /// (`rail:<bot>`), which a window writes one at a time, never with the sidebar's.
     pub rails: HashMap<String, bool>,
-    /// Each bot's rail, by the bot's id: whether each of its sections is unfolded, by its name
-    /// (#2251). Read from keys of their own too (`rail-sections:<bot>`).
-    pub sections: HashMap<String, HashMap<String, bool>>,
+    /// Whether each section of each bot's rail is unfolded, by the bot's id and the section's name
+    /// (#2251). Read from keys of their own too (`rail-section:<bot>:<section>`).
+    pub sections: HashMap<(String, String), bool>,
 }
 
 /// The key of the window's state that keeps the rail of the bot `bot` (#2124): one per bot, so
@@ -290,16 +290,18 @@ pub fn rail_bot(key: &str) -> Option<&str> {
     key.strip_prefix("rail:").filter(|bot| !bot.is_empty())
 }
 
-/// The key of the window's state that keeps which sections of the rail of the bot `bot` are folded
-/// (#2251): beside its rail's own, which an older window reads as a flag.
-pub fn sections_key(bot: &str) -> String {
-    format!("rail-sections:{bot}")
+/// The key of the window's state that keeps whether the section `section` of the rail of the bot
+/// `bot` is unfolded (#2251): one per bot and section, so that two windows never erase each
+/// other's.
+pub fn section_key(bot: &str, section: &str) -> String {
+    format!("rail-section:{bot}:{section}")
 }
 
-/// The bot whose rail's sections `key` keeps, when it is such a key.
-pub fn sections_bot(key: &str) -> Option<&str> {
-    key.strip_prefix("rail-sections:")
-        .filter(|bot| !bot.is_empty())
+/// The bot and the section `key` keeps, when it is such a key.
+pub fn section_of(key: &str) -> Option<(&str, &str)> {
+    key.strip_prefix("rail-section:")?
+        .rsplit_once(':')
+        .filter(|(bot, section)| !bot.is_empty() && !section.is_empty())
 }
 
 /// What the state keeps a project of a machine's section under.
@@ -310,8 +312,8 @@ pub fn machine_key(machine: &str, project: &str) -> String {
 impl Folds {
     /// The sidebar as the daemon keeps it (`window.get`'s `state`).
     pub fn of(state: &Value) -> Folds {
-        let flags_of = |value: &Value| -> HashMap<String, bool> {
-            value
+        let flags = |key: &str| -> HashMap<String, bool> {
+            state["sidebar"][key]
                 .as_object()
                 .map(|map| {
                     map.iter()
@@ -320,7 +322,6 @@ impl Folds {
                 })
                 .unwrap_or_default()
         };
-        let flags = |key: &str| flags_of(&state["sidebar"][key]);
         Folds {
             projects: flags("projects"),
             ended: state["sidebar"]["ended"].as_bool(),
@@ -337,7 +338,10 @@ impl Folds {
                 .as_object()
                 .into_iter()
                 .flatten()
-                .filter_map(|(key, open)| Some((sections_bot(key)?.to_owned(), flags_of(open))))
+                .filter_map(|(key, open)| {
+                    let (bot, section) = section_of(key)?;
+                    Some(((bot.to_owned(), section.to_owned()), open.as_bool()?))
+                })
                 .collect(),
             starts: state["sidebar"]["starts"]
                 .as_object()
@@ -391,14 +395,17 @@ mod tests {
     }
 
     #[test]
-    fn the_sections_of_a_bot_s_rail_are_kept_beside_it_under_a_key_of_their_own() {
-        let key = sections_key("bot-1");
-        let folds = Folds::of(&json!({"rail:bot-1": true, key.clone(): {"tasks": false}}));
+    fn each_section_of_a_bot_s_rail_is_kept_under_a_key_of_its_own() {
+        let key = section_key("bot-1", "tasks");
+        let folds = Folds::of(&json!({"rail:bot-1": true, key.clone(): false}));
         assert_eq!(folds.rails, HashMap::from([("bot-1".to_owned(), true)]));
-        assert!(!folds.sections["bot-1"]["tasks"]);
+        assert_eq!(
+            folds.sections,
+            HashMap::from([(("bot-1".to_owned(), "tasks".to_owned()), false)])
+        );
         // Neither key is read as the other: an older window ignores this one.
         assert_eq!(rail_bot(&key), None);
-        assert_eq!(sections_bot("rail:bot-1"), None);
+        assert_eq!(section_of("rail:bot-1"), None);
         assert!(folds.to_json().get("sections").is_none());
     }
 }

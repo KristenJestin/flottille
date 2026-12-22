@@ -5125,11 +5125,11 @@ impl SessionPage {
     }
 
     /// Whether the section `section` of the bot's rail is unfolded, as the user left it for the
-    /// bot.
-    fn bot_section_open(&self, section: &str, cx: &App) -> bool {
+    /// bot; `None` until the window read what the daemon keeps.
+    fn bot_section_open(&self, section: &str, cx: &App) -> Option<bool> {
         match (self.bot_id(), self.shell.upgrade()) {
             (Some(bot), Some(shell)) => shell.read(cx).bot_section_open(bot, section),
-            _ => true,
+            _ => Some(true),
         }
     }
 
@@ -12859,6 +12859,10 @@ fn remote_row(
     .into_any_element()
 }
 
+/// How far from the edges of its section a task shown from its card stops: what the kit's
+/// `ScrollArea` fades there.
+const SECTION_EDGE: Pixels = px(16.);
+
 /// A section of a bot's rail: its name in what the window keeps, its heading, its list and where
 /// it scrolls.
 struct BotSection<'a> {
@@ -13845,9 +13849,10 @@ impl Render for SessionRail {
             match tasks.update(cx, |tasks, _| tasks.scroll_target(now)) {
                 Some(Some(line)) => {
                     let view = self.tasks_scroll.bounds();
-                    let margin = px(8.);
+                    // Clear of the fade of either edge.
+                    let margin = SECTION_EDGE;
                     let offset = self.tasks_scroll.offset();
-                    if line.top() < view.top() + margin || line.bottom() > view.bottom() {
+                    if line.top() < view.top() + margin || line.bottom() > view.bottom() - margin {
                         let max = self.tasks_scroll.max_offset().y;
                         let y = (offset.y + (view.top() + margin - line.top())).clamp(-max, px(0.));
                         // It moves there, on the window's own easing.
@@ -13892,6 +13897,17 @@ impl Render for SessionRail {
                 ))
                 .children(rows)
                 .test_support();
+            // Until the window read which sections are folded, none is drawn: one the user folded
+            // never shows unfolded first, in a drawer opened at once either.
+            let known = self.page.upgrade().is_none_or(|page| {
+                let page = page.read(cx);
+                page.bot_section_open(crate::bot_tasks::TASKS_SECTION, cx)
+                    .is_some()
+            });
+            let shown = fade("rail-sections-known", known, PANEL, window, cx);
+            if !known {
+                return div().id("rail").size_full().test_support();
+            }
             use crate::bot_tasks as ids;
             let sections = [
                 BotSection {
@@ -13917,7 +13933,8 @@ impl Render for SessionRail {
                 let open = self
                     .page
                     .upgrade()
-                    .is_none_or(|page| page.read(cx).bot_section_open(section.name, cx));
+                    .and_then(|page| page.read(cx).bot_section_open(section.name, cx))
+                    .unwrap_or(true);
                 section.drawn(open, &self.page, &rail, window, cx)
             });
             return div()
@@ -13926,6 +13943,7 @@ impl Render for SessionRail {
                 .px(space::MD)
                 .pt(space::SM)
                 .pb(space::LG)
+                .opacity(shown)
                 .child(crate::rail_layout::Sections {
                     sections: sections.into(),
                     gap: space::MD,

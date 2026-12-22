@@ -283,9 +283,14 @@ fn counted(shell: &Entity<Shell>, cx: &mut VisualTestContext, tasks: &str, agent
     settle(shell, cx);
 }
 
-/// Which sections of the rail of the bot `id` the daemon keeps folded or unfolded.
+/// What the daemon keeps of the sections Tasks and Agents of the rail of the bot `id`, null for one
+/// never folded.
 fn kept_sections(user: &User, id: &str) -> Value {
-    user.call("window.get", json!({})).unwrap()["state"][format!("rail-sections:{id}")].clone()
+    let state = user.call("window.get", json!({})).unwrap()["state"].clone();
+    json!([
+        state[format!("rail-section:{id}:tasks")],
+        state[format!("rail-section:{id}:agents")]
+    ])
 }
 
 #[gpui_kit::test]
@@ -462,7 +467,7 @@ fn a_section_folded_stays_so_for_its_bot_after_a_restart(
     );
     assert_eq!(expanded(cx, TASKS_HEADING), Some(false));
     eventually("the fold kept", || {
-        kept_sections(&user, &id) == json!({"tasks": false})
+        kept_sections(&user, &id) == json!([false, null])
     });
     // The rail's own choice is untouched.
     let state = user.call("window.get", json!({})).unwrap()["state"].clone();
@@ -487,8 +492,98 @@ fn a_section_folded_stays_so_for_its_bot_after_a_restart(
     toggled(&shell, cx, TASKS_HEADING);
     assert_eq!(height(cx, TASKS_AREA), full);
     eventually("the unfold kept", || {
-        kept_sections(&user, &id) == json!({"tasks": true})
+        kept_sections(&user, &id) == json!([true, null])
     });
+}
+
+#[gpui_kit::test]
+fn two_windows_that_fold_a_section_each_keep_both(
+    first: &mut TestAppContext,
+    second: &mut TestAppContext,
+) {
+    let user = user();
+    let (id, mcp) = bot(&user);
+    add(&mcp, "Fix the login");
+    let (one, cx_one) = window(&user, first);
+    its_page(&one, cx_one);
+    let (two, cx_two) = window(&user, second);
+    its_page(&two, cx_two);
+    // Neither knows of the other's fold.
+    toggled(&one, cx_one, TASKS_HEADING);
+    eventually("the first's fold kept", || {
+        kept_sections(&user, &id) == json!([false, null])
+    });
+    toggled(&two, cx_two, AGENTS_HEADING);
+    eventually("both kept", || {
+        kept_sections(&user, &id) == json!([false, false])
+    });
+
+    // The bot removed takes them with it.
+    user.call("bot.remove", json!({"bot": id})).unwrap();
+    assert_eq!(kept_sections(&user, &id), json!([null, null]));
+}
+
+#[gpui_kit::test]
+fn a_drawer_opened_at_once_never_shows_a_folded_section_unfolded(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, mcp) = bot(&user);
+    add(&mcp, "Fix the login");
+    user.call(
+        "window.set",
+        json!({"key": format!("rail-section:{id}:tasks"), "value": false}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(1000.), px(900.)));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut clicked = false;
+    while label(cx, format!("{TASKS_HEADING}-count")).as_deref() != Some("1") {
+        assert!(Instant::now() < deadline, "its tasks never came");
+        step(&shell, cx);
+        // The drawer opens with the first frame that has its toggle.
+        if !clicked && present(cx, rail_toggle_id()) {
+            cx.update(|window, cx| window.click(rail_toggle_id(), cx));
+            clicked = true;
+        }
+        assert!(!present(cx, TASKS_AREA));
+    }
+    settle(&shell, cx);
+    assert_eq!(expanded(cx, TASKS_HEADING), Some(false));
+    assert!(!present(cx, TASKS_AREA));
+    assert!(height(cx, AGENTS_AREA) > 0.);
+}
+
+#[gpui_kit::test]
+fn a_task_shown_from_its_card_stops_clear_of_the_fades(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let ids: Vec<u64> = (1..=20)
+        .map(|n| add(&mcp, &format!("Task number {n}")))
+        .collect();
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(1280.), px(600.)));
+    let page = its_page(&shell, cx);
+    counted(&shell, cx, "20", "");
+    // From the top down, then back up: one in the middle each time, whichever edge it comes from.
+    for id in [ids[9], ids[19], ids[8]] {
+        page.update(cx, |page, cx| page.reveal_task(id, cx));
+        for _ in 0..120 {
+            step(&shell, cx);
+        }
+        let (area, line) = (bounds_of(cx, TASKS_AREA), bounds_of(cx, task_line_id(id)));
+        let faded = |edge: &str, cx: &mut VisualTestContext| match present(
+            cx,
+            format!("{TASKS_AREA}-edge-{edge}"),
+        ) {
+            true => px(16.),
+            false => px(0.),
+        };
+        let (above, below) = (faded("top", cx), faded("bottom", cx));
+        assert!(
+            line.top() >= area.top() + above && line.bottom() <= area.bottom() - below,
+            "{line:?} in {area:?}, {above:?} and {below:?} of it faded"
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -530,10 +625,10 @@ fn another_bot_keeps_its_own(cx: &mut TestAppContext) {
     assert_eq!(folds(cx), (true, false));
     show(cx, &ada);
     assert_eq!(folds(cx), (false, true));
-    // A key each: neither window's write of one erases the other.
+    // A key each: no write of one erases the other.
     eventually("both kept", || {
-        kept_sections(&user, &ada) == json!({"tasks": false})
-            && kept_sections(&user, &bo) == json!({"agents": false})
+        kept_sections(&user, &ada) == json!([false, null])
+            && kept_sections(&user, &bo) == json!([null, false])
     });
 }
 

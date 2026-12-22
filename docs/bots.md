@@ -879,7 +879,7 @@ what waits for it waits there; it comes back by itself with its machine.
   what the sections hold and the window in one movement, in the same frame (`rail_layout.rs`). An
   empty section says so in one quiet line. A click on a heading folds its section or gives it back,
   **kept for the bot** in the window's state, beside the rail's own open or closed
-  (`rail-sections:<bot>`, `{"tasks": false}`): it holds after Flottille starts again, for a bot of
+  (`rail-section:<bot>:tasks`, a key for each section, gone with the bot): it holds after Flottille starts again, for a bot of
   another machine too, and another bot has its own. What is unfolded inside a section is kept while
   the page lives. The drawer and the phone's sheet follow the same rule, the phone keeping its own
   folds:

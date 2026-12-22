@@ -327,9 +327,9 @@ pub struct Shell {
     /// Each bot's rail, by the bot's id: whether it is open (`window.get`, #2124); open when left
     /// unsaid.
     rails: HashMap<String, bool>,
-    /// Which sections of each bot's rail are unfolded, by the bot's id then the section's name;
+    /// Whether each section of each bot's rail is unfolded, by the bot's id and the section's name;
     /// one that is not in it is (#2251).
-    rail_sections: HashMap<String, HashMap<String, bool>>,
+    rail_sections: HashMap<(String, String), bool>,
     /// The rows this machine hides (`project.hidden`, #1526): the user's view of this machine
     /// alone, which hides a project from the sidebar and the pickers and nothing else, in the
     /// order they were hidden.
@@ -4892,6 +4892,12 @@ impl Shell {
                 self.rail_sections = folds.sections.clone();
                 self.kept = folds;
                 self.kept_read = true;
+                // A bot's rail waits for it to draw its sections.
+                let page = self.main.read(cx).session_page().cloned();
+                if let Some(page) = page {
+                    let rail = page.read(cx).rail().clone();
+                    rail.update(cx, |_, cx| cx.notify());
+                }
                 // What the daemon keeps of how the projects are shown comes after the first rows.
                 // It is read once, as the window opens: another window's later changes are seen by
                 // the windows opened after them.
@@ -11725,10 +11731,11 @@ impl Shell {
             let open = self.rails.get(bot).copied().unwrap_or(true);
             return Some(serde_json::json!(open));
         }
-        let bot = crate::kept::sections_bot(key)?;
-        Some(serde_json::json!(
-            self.rail_sections.get(bot).cloned().unwrap_or_default()
-        ))
+        let (bot, section) = crate::kept::section_of(key)?;
+        let kept = self
+            .rail_sections
+            .get(&(bot.to_owned(), section.to_owned()));
+        Some(serde_json::json!(kept.copied().unwrap_or(true)))
     }
 
     /// The daemon answered a write of a bot's rail: one it could not take is asked again, later,
@@ -11812,28 +11819,47 @@ impl Shell {
     }
 
     /// Whether the section `section` of the rail of the bot `id` is unfolded, as the user left it
-    /// for the bot: unfolded at first (#2251).
-    pub fn bot_section_open(&self, id: &str, section: &str) -> bool {
-        self.rail_sections
-            .get(id)
-            .and_then(|sections| sections.get(section).copied())
-            .unwrap_or(true)
+    /// for the bot: unfolded at first (#2251); `None` until the window read what the daemon keeps.
+    pub fn bot_section_open(&self, id: &str, section: &str) -> Option<bool> {
+        let key = (id.to_owned(), section.to_owned());
+        self.kept_read
+            .then(|| self.rail_sections.get(&key).copied().unwrap_or(true))
     }
 
     /// Unfolds or folds the section `section` of the rail of the bot `id`: the daemon keeps it for
     /// the bot, under a key of its own.
     pub fn set_bot_section(&mut self, id: &str, section: &str, open: bool, cx: &mut Context<Self>) {
-        if self.bot_section_open(id, section) == open {
+        if self.bot_section_open(id, section).unwrap_or(true) == open {
             return;
         }
-        let sections = self.rail_sections.entry(id.to_owned()).or_default();
-        sections.insert(section.to_owned(), open);
-        let value = serde_json::json!(sections);
+        self.rail_sections
+            .insert((id.to_owned(), section.to_owned()), open);
         self.perform_here(Command::WindowSet {
-            key: crate::kept::sections_key(id),
-            value,
+            key: crate::kept::section_key(id, section),
+            value: serde_json::json!(open),
         });
         cx.notify();
+    }
+
+    /// The bot `id` was removed from this window: what it kept of its rail goes, wherever the bot
+    /// ran.
+    fn forget_bot_rail(&mut self, id: &str) {
+        let mut keys = Vec::new();
+        if self.rails.remove(id).is_some() {
+            keys.push(crate::kept::rail_key(id));
+        }
+        self.rail_sections.retain(|(bot, section), _| {
+            if bot == id {
+                keys.push(crate::kept::section_key(bot, section));
+            }
+            bot != id
+        });
+        for key in keys {
+            self.perform_here(Command::WindowSet {
+                key,
+                value: serde_json::Value::Null,
+            });
+        }
     }
 
     /// How many routines the bot `id` owns, as its menus say.
@@ -11995,6 +12021,7 @@ impl Shell {
                     .update(cx, |settings, cx| settings.answered(refused.clone(), cx));
                 let asked = self.bot_removals.remove(&id);
                 if refused.is_none() {
+                    self.forget_bot_rail(&id);
                     let (name, then) = asked.unwrap_or_else(|| ("The bot".to_owned(), None));
                     toast(
                         Toast::success(format!("{name} removed. Its sessions stay yours.")),

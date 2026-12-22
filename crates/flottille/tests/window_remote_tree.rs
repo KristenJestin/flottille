@@ -3323,8 +3323,8 @@ fn a_bot_of_another_machine_has_its_rail(first: &mut TestAppContext, second: &mu
     settle(&shell, cx);
     assert!(!present(cx, task_line_id(task)));
     eventually("the fold kept", || {
-        pc.user.call("window.get", json!({})).unwrap()["state"][format!("rail-sections:{bot}")]
-            == json!({"tasks": false})
+        pc.user.call("window.get", json!({})).unwrap()["state"][format!("rail-section:{bot}:tasks")]
+            == false
     });
     let (shell, cx) = window(&pc, second);
     on_its_page(&shell, cx);
