@@ -1855,8 +1855,9 @@ was removed on 2026-11-21).
   click, the wheel). The daemon stamps the input with its clock, keeps it, and tells the hub
   (`{active, last_input}`, seconds since 1970), which tells the runners; it answers `{}`. The
   window says it when its focus changes and at an input, every 20 seconds at most. With remote off
-  it is answered and kept nowhere. A runner tells the phone only when no client of the user had an
-  input in the last 2 minutes (`docs/remote.md`, "Notifications").
+  the hub is told nothing. The daemon counts the page of a focused window as in sight only while an
+  input is less than two minutes old (`docs/design.md`, §11). A runner tells the phone only when no
+  client of the user had an input in the last 2 minutes (`docs/remote.md`, "Notifications").
 
 - `remote.machines` answers `{"this": {"name", "key", "fingerprint", "version"}, "machines":
   [{"name", "key", "fingerprint", "state", "since", "reason", "reached", "version", "behind"}]}`:
@@ -3379,10 +3380,12 @@ sure: a version other than the one Flottille was checked against, no sign-in it 
 sign-in line of the provider (`Codex's login expired: sign in again (run codex login)`) when its
 agent refused to list its models for no login: it stays while its program, its API keys and its
 sign-in file are those the listing was refused in, and goes once a listing is read (`models`
-stays `null` until then).
+stays `null` until then). For Codex, also the switches of its bare mode it said it ignores at its
+last start.
 `warning_kinds` is an array as long as `warnings`, in the same order, that tells what each
-warning is about: `version` (a version other than the one Flottille was checked against) or
-`sign_in` (no sign-in it can see, or the sign-in line of a refused listing). The kind is told
+warning is about: `version` (a version other than the one Flottille was checked against),
+`sign_in` (no sign-in it can see, or the sign-in line of a refused listing) or `switches` (the
+switches of its bare mode that Codex ignores). The kind is told
 by the daemon, never read from the text; `warnings` stays an array of strings, so a client that
 knows no kinds keeps working. The window says the `sign_in` warnings under the composer's
 pickers, and the others only where the providers are looked at (Settings, `flottille providers`).
@@ -3679,7 +3682,7 @@ bot's conversation.
 | `question` | `Asks you a question` | the first question, as plain text | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
 | `report` | `Reported` | the start of its report, as plain text | never: it tells |
-| `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window | never: it tells |
+| `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window that had an input in the last two minutes | never: it tells |
 | `failure` | `Failed` | its reason | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
@@ -3714,12 +3717,17 @@ false` until it is decided. Every change is told by the event `notifications.cha
 ### `notifications.status`
 
 No params. What the daemon says of the desktop and of the window (#1002):
-`{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session"} | null}`. `shows` is
-`false` when the desktop shows none of Flottille's notifications (no session bus, or no notification
-server on it), and `why` says it (`no notification server answers on the session bus (…)`), which
-Settings words as "This desktop shows no notifications"; `sound` says why no sound is played (no
-sound server), `null` while there is one. `window` is the presence the daemon has: a focused
-window's, else any window's, `null` when no window is connected.
+`{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session", "active"} | null,
+"elsewhere": [{"machine", "session"}]}`. `shows` is `false` when the desktop shows none of
+Flottille's notifications (no session bus, or no notification server on it), and `why` says it (`no
+notification server answers on the session bus (…)`), which Settings words as "This desktop shows no
+notifications"; `sound` says why no sound is played (no sound server), `null` while there is one.
+`window` is the presence the daemon has: a focused window's, else any window's, `null` when no
+window is connected; `active` says whether a window of this machine had an input in the last two
+minutes: a focused page with none is not in sight. `elsewhere` lists this machine's sessions and
+bots whose page is in front in a focused window of another of the user's machines, as that machine
+says over the link (#2128, `docs/remote.md`, `in_front`): they are in sight as those of a window
+here.
 
 ### `notifications.settings`
 
@@ -3730,7 +3738,8 @@ the configuration folder says it, the defaults for what it does not:
 {"kinds": {"request": "ring", "question": "ring", "report": "ring", "failure": "ring",
            "pull_request": "centre", "ticket": "centre", "paused": "centre", "vault": "centre",
            "daemon": "centre", "routine": "centre", "incident": "centre"},
- "sound": {"on": true, "volume": 100, "kinds": {"request": true, "report": false}},
+ "sound": {"on": true, "volume": 100, "choice": "soft-chime", "own": {"request": "bell"},
+           "kinds": {"request": true, "report": false}, "desktop": true},
  "quiet": {"on": false, "from": "22:00", "to": "08:00",
            "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
  "do_not_disturb": {"on": false, "until": null},
@@ -3743,7 +3752,12 @@ toast, and a sound), **`centre`** (kept in the centre, nothing more) or **`off`*
 all). The kinds are the notification centre's, `daemon` being what the daemon says of a run's
 agent folders and of a dropped message. A kind that waits for the user (`request`, `question`,
 `vault`) is never `off`: only its ringing can be lowered to `centre`. `sound.kinds` says for every
-kind whether it rings with its sound; `sound.volume` is from 0 to 100. `quiet` is a daily range on
+kind whether it rings with its sound; `sound.volume` is from 0 to 100. `sound.choice` is the sound
+of every kind: `soft-chime`, `glass`, `pop`, `bell`, `tick`, `desktop` (the desktop's own) or
+`none`; `sound.own` holds only the kinds that have another (never `none`: `sound.kinds` says it),
+`told`, a bot's message, being one there. `sound.desktop` says whether the desktop has a sound of
+its own to play (its server says `sound`). These two are kept in `notification-sounds.toml`, where a
+sound this version does not know is the default. `quiet` is a daily range on
 the user's clock, `days` the days it starts on (Friday's `22:00`–`08:00` ends on Saturday
 morning). `do_not_disturb.on` is `true` while it holds: until turned off, or until `until`
 (milliseconds since the epoch), after which it is `false` with nobody turning it off. `projects`
@@ -3759,17 +3773,19 @@ the daemon restarting forgets none of it.
 
 ### `notifications.set_settings`
 
-What changes, each key optional, at least one given: `{"kinds": {"<kind>": "ring" | "centre" |
-"off" | "default"}, "sound": {"on", "volume", "kinds": {"<kind>": true | false}}, "quiet": {"on",
-"from", "to", "days"}, "do_not_disturb": {"on", "until"}}`, and `"project": "<name>"` with `kinds`
-alone to set that project's own levels (`default` removes its own, so that it follows the defaults
-again). `do_not_disturb` with `on: true` holds until turned off, or until `until`; with `on:
-false` it ends. Everything is checked before anything is written: an unknown kind, a level, a
-volume past 100, a time that is not `HH:MM`, a range from and to the same time, a day that is not
-`mon` … `sun`, an unknown project, and `off` for a request, a question or a vault ask are
-`invalid-params` and nothing is kept. Answers what `notifications.settings` answers, and says
-`notifications.settings_changed` (`docs/events.md`). No tool of an agent reaches these methods, and
-no proposal path: what rings is the user's alone.
+What changes, each key optional, at least one given: `{"kinds": {"<kind>": "ring" | "centre" | "off"
+| "default"}, "sound": {"on", "volume", "choice", "kinds": {"<kind>": true | false}, "own":
+{"<kind>": "<sound>" | "default"}, "preview"}, "quiet": {"on", "from", "to", "days"},
+"do_not_disturb": {"on", "until"}}`, and `"project": "<name>"` with `kinds` alone to set that
+project's own levels (`default` removes its own, so that it follows the defaults again).
+`sound.preview: true` plays once, at the volume set, what the request chose (a kind's own, else
+`choice`), even while nothing rings. `do_not_disturb` with `on: true` holds until turned off, or
+until `until`; with `on: false` it ends. Everything is checked before anything is written: an
+unknown kind, a level, a sound, a volume past 100, a time that is not `HH:MM`, a range from and to
+the same time, a day that is not `mon` … `sun`, an unknown project, and `off` for a request, a
+question or a vault ask are `invalid-params` and nothing is kept. Answers what
+`notifications.settings` answers, and says `notifications.settings_changed` (`docs/events.md`). No
+tool of an agent reaches these methods, and no proposal path: what rings is the user's alone.
 
 ### `notifications.unshown`
 
@@ -3782,14 +3798,14 @@ of this machine (`local`).
 ### `presence.set`
 
 `{"focused", "session"?}`. A window tells the daemon its presence: whether it is the window the
-user is in, and the session its page shows (its root agent's id; none for another page). Answers
-`{}`. The presence belongs to **the connection that tells it** and goes with it: a window that
-closes, or dies, is no longer there, and the daemon counts the user as away. The window says it again
-on any change, and every 30 seconds, so that a daemon that started again is told; a focus not said
-again for 75 seconds (a window that hangs) counts as away. Only a client of
-this machine (`local`). With a focused window the daemon sends no system notification: it says
-`notification.rang` (`docs/events.md`) and the window draws a toast; for the session the window
-shows, it rings nothing (`docs/design.md`, §11).
+user is in, and the session its page shows (its root agent's id, `<id>@<machine>` for one of another
+machine, which this daemon tells that machine; none for another page). Answers `{}`. The presence
+belongs to **the connection that tells it** and goes with it: a window that closes, or dies, is no
+longer there, and the daemon counts the user as away. The window says it again on any change, and
+every 30 seconds, so that a daemon that started again is told; a focus not said again for 75 seconds
+(a window that hangs) counts as away. Only a client of this machine (`local`). With a focused window
+the daemon sends no system notification: it says `notification.rang` (`docs/events.md`) and the
+window draws a toast; for the session the window shows, it rings nothing (`docs/design.md`, §11).
 
 ### The bot methods
 
@@ -3878,7 +3894,10 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pull", "ticket", "proof", "reason", "handoff", "stuck_days", "created_at", "updated_at"}`;
+"pulls", "tickets", "watches", "proof", "reason", "handoff", "stuck_days", "created_at",
+"updated_at"}`; `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
+them, in that order, and `watches` the bot's subscriptions that belong to it (`{"id", "source",
+"named"}`, `named` as `subscriptions` says it; `docs/bots.md`, "Its tasks");
 `handoff` is what the last session its bot stopped before its work was done left it, `null` when
 none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
 "at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is

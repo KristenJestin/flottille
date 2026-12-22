@@ -1354,6 +1354,50 @@ fn a_tool_call_s_stored_arguments_never_hold_part_of_a_secret() {
 }
 
 #[test]
+fn a_tool_that_panics_answers_an_error_is_recorded_and_the_next_call_is_served() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_TOOL_PANIC", "perform fs_list");
+    project(&user);
+    workspace(&user);
+    let (id, url, authorization) = agent(&user, json!({"workspace": "w"}));
+    let mcp = Mcp::initialize(&url, &authorization);
+
+    let answer = mcp.call("fs_list", json!({}));
+
+    assert!(answer.error, "{}", answer.text);
+    assert_eq!(
+        answer.text,
+        "the call failed: Flottille failed while answering fs_list; it may have been done in part"
+    );
+    let events = user.call("agent.show", json!({"agent": id})).unwrap()["events"].clone();
+    let served = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "agent.tool_served")
+        .expect("agent.tool_served");
+    assert_eq!(served["data"]["outcome"], "failed", "{served}");
+    ok(mcp.call("fs_read", json!({"path": "README.md"})));
+}
+
+#[test]
+fn a_gate_that_panics_answers_an_error_and_the_call_is_not_performed() {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_TOOL_PANIC", "judge fs_write");
+    let (mcp, _) = session(&user);
+
+    let answer = mcp.call("fs_write", json!({"path": "new.md", "content": "new\n"}));
+
+    assert!(answer.error, "{}", answer.text);
+    assert!(
+        answer
+            .text
+            .starts_with("the call failed: Flottille failed while answering fs_write"),
+        "{}",
+        answer.text
+    );
+    assert!(mcp.call("fs_read", json!({"path": "new.md"})).error);
+}
+
+#[test]
 fn a_run_s_line_is_masked_in_its_record_its_event_and_its_answers() {
     let user = User::with_fake_agent();
     let (mcp, _) = session(&user);

@@ -7,7 +7,7 @@
 use crate::remote_deliveries::script;
 use crate::remote_launch::{
     Machine, TestHub, a_while, allowing, done, eventually, id_in, launched, pc_and_server,
-    pc_and_server_with, prompted, runner_user, server_user, sign_in,
+    pc_and_server_with, prompted, runner_user, server_user, sign_in, titled,
 };
 
 use crate::common::mcp::{Mcp, server_of};
@@ -101,6 +101,41 @@ fn a_bot_launches_on_another_machine_and_its_session_s_report_wakes_it_through_t
     assert!(there["parent"].is_null(), "{there}");
     assert!(there["led_by"].is_string(), "{there}");
     assert_eq!(there["bot"], bot.as_str(), "{there}");
+}
+
+#[test]
+fn a_bot_launches_an_agent_of_its_own_on_another_machine_read_only_there_as_here() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    pc.wait_for_offer("server", 12);
+    let (_bot, mcp) = bot(&pc);
+
+    let answer = launched(
+        &mcp,
+        json!({"kind": "child", "machine": "server", "title": "Read the export",
+            "brief": "Read the export code and say where the CSV is written."}),
+    );
+
+    let text = done(&answer);
+    assert!(text.contains("on server"), "{text}");
+    let child = titled(&server, "Read the export");
+    assert_eq!(id_in(text), child["id"].as_str().unwrap(), "{text}");
+    prompted(
+        &server,
+        "Read the export code and say where the CSV is written.",
+    );
+    // Read only there, with no question to ask, as on the bot's own machine.
+    let id = child["id"].as_str().unwrap();
+    let store = Store::open_read_only(&server.user.path("state/flottille/flottille.db")).unwrap();
+    assert!(store.read_only(id).unwrap(), "{child}");
+    let tools = store.agent(id).unwrap().unwrap().tools;
+    assert!(
+        !tools.iter().any(|tool| tool.ends_with("__ask")),
+        "{tools:?}"
+    );
+    assert!(
+        tools.iter().any(|tool| tool.ends_with("__report")),
+        "{tools:?}"
+    );
 }
 
 /// The session `session` of `server`: its workspace there works on the issue #5 of GitHub
@@ -321,6 +356,52 @@ fn a_bot_of_another_machine_is_named_as_a_bot_in_session_read() {
             "said by the bot Ada (agent {ada} of pc), with session_send"
         ))
     });
+}
+
+#[test]
+fn a_bot_of_another_machine_s_message_names_it_by_its_name_alone_as_on_one_machine() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    let (ada, session, ada_mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+
+    done(&ada_mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Keep the CSV header."}),
+    ));
+
+    let written = || {
+        Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_deliveries_of(&session, "session", 8)
+            .unwrap()
+            .into_iter()
+            .map(|delivery| delivery.body)
+            .find(|body| body.contains("Keep the CSV header."))
+    };
+    eventually("Ada's message there", || written().is_some());
+    let written = written().unwrap();
+    assert!(
+        written.starts_with("Ada wrote to this session:"),
+        "{written}"
+    );
+    assert!(!written.contains(&ada), "{written}");
+    // The session works for Ada: it is not told who she is.
+    assert!(!written.contains("is the user's bot"), "{written}");
+    // Its first message there names it so too.
+    let first = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries_of(&session, "launched", 8)
+        .unwrap()
+        .remove(0)
+        .body;
+    assert!(first.starts_with("Ada started this session"), "{first}");
+    assert!(!first.contains(&ada), "{first}");
 }
 
 #[test]

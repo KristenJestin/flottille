@@ -1494,6 +1494,8 @@ pub(crate) struct ForgeCall {
     from: Option<String>,
     /// subscribe: a deadline, in minutes; none when left out.
     minutes: Option<u64>,
+    /// subscribe, a bot's: the task the watch belongs to (`bot_tasks::watch_refusal`).
+    task: Option<u64>,
     /// unsubscribe: a session the agent follows (`agent_launch` with `follow`), to stop following.
     session: Option<String>,
     /// run: what to run, as `pipelines` lists it.
@@ -2196,7 +2198,7 @@ async fn forge_subscribe(
         target,
         events,
         from: from.to_owned(),
-        seen: json!({}),
+        seen: crate::bot_tasks::watch_label(&json!({"task": asked.task})),
         created_at: now,
         expires_at: crate::subscriptions::deadline(now, asked.minutes),
     };

@@ -107,17 +107,47 @@ pub fn named(agent: &Agent) -> String {
     }
 }
 
-/// How a session hears of an agent that writes to it or started it: a bot by its name, which the
-/// window shows as the sender (`"Ada" (agent 3d6a4748503a)`), any other agent as [`named`].
+/// How a session hears of an agent that writes to it or started it: a bot by its name alone, as
+/// one names a colleague (`Ada`), never by an id (#2113); any other agent as [`named`].
 pub fn sender_named(daemon: &Daemon, agent: &Agent) -> String {
-    if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
-        return format!("\"{}\" (agent {})", bot.name, agent.id);
+    crate::bot_sessions::bot_named(daemon, &agent.id).unwrap_or_else(|| named(agent))
+}
+
+pub use flottille_protocol::words::SESSION_WROTE;
+
+/// How a session hears of a session that writes to it: as a session, so that it never takes it
+/// for the user or for a bot (`the session "Login" (agent …)`, `the session (agent …)`).
+fn session_named(agent: &Agent) -> String {
+    let named = named(agent);
+    match named.starts_with('"') {
+        true => format!("the session {named}"),
+        false => format!("the session ({named})"),
     }
-    if let Some((name, machine)) = crate::link::bot_stood_in(daemon, &agent.id) {
-        let (id, _) = agent.id.split_once('@').unwrap_or((&agent.id, ""));
-        return format!("\"{name}\" (agent {id} of {machine})");
+}
+
+/// Whether the bot `writer` leads `session`: the session works for it, and its `ask` and `report`
+/// reach it.
+fn leads_as_bot(session: &Agent, writer: &str) -> bool {
+    session.led && session.launched_by.as_deref() == Some(writer)
+}
+
+/// The line a session that does not work for the bot `name` (`writer`) gets under the bot's first
+/// message to it: who the bot is, so that it says "Ada sent me…", not "the session Ada", and how
+/// an answer reaches a bot that is not written to and that this session does not wake. Told once:
+/// a session an earlier message already told, whatever its sender's id then, is not told again.
+fn who_the_bot_is(daemon: &Daemon, session: &Agent, writer: &str, name: &str) -> String {
+    if leads_as_bot(session, writer) {
+        return String::new();
     }
-    named(agent)
+    // The line whole, at the end of a message: "Release Bot" told is not "Bot" told.
+    let line = format!("\n\n{}", flottille_protocol::words::who_the_bot_is(name));
+    let told = daemon
+        .read(|store| store.last_deliveries_of(&session.id, "session", 10_000))
+        .is_ok_and(|written| written.iter().any(|d| d.body.ends_with(&line)));
+    match told {
+        true => String::new(),
+        false => line,
+    }
 }
 
 /// One of the caller's children, or the refusal.
@@ -399,9 +429,21 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     }
     let led = asked.kind() == LaunchKind::Led;
     let by_bot = crate::bots::is_bot(daemon, &caller.id);
+    // A bot's child is one of its agents, a short read (`docs/bots.md`, "Its agents").
+    let bot_child = by_bot && !session;
     if asked.task.is_some() && !by_bot {
         return Err(refused(
             "refused: task names a bot's task: a session launches without one",
+        ));
+    }
+    if asked.task.is_some() && bot_child {
+        return Err(refused(
+            "refused: task goes with a session (led or handed): an agent of yours serves none",
+        ));
+    }
+    if bot_child && asked.role.is_some() {
+        return Err(refused(
+            "refused: role is not taken for an agent of yours: it reads, and reports to you",
         ));
     }
     let task = asked.task.filter(|_| by_bot);
@@ -412,16 +454,31 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     if let Some(task) = task {
         asked.brief = crate::bot_handoff::brief(daemon, task, &asked.brief);
     }
+    // Its own agents on its helpers' model, else the smallest of its provider when this machine's
+    // offers it.
     if asked.model.is_none() && asked.provider.is_none() {
         let models = crate::bots::of_record(daemon, &caller.id).map(|bot| bot.models);
         if let Some(models) = models {
-            asked.model = models.sessions;
+            let (model, effort) = match bot_child {
+                true => (
+                    models
+                        .helpers
+                        .or_else(|| crate::bots::smallest(daemon, &caller.provider)),
+                    models.helpers_effort,
+                ),
+                false => (models.sessions, models.sessions_effort),
+            };
+            asked.model = model;
             if asked.effort.is_none() {
-                asked.effort = models.sessions_effort;
+                asked.effort = effort;
             }
         }
     }
-    asked.elsewhere_refusal(&caller.project)?;
+    // A bot has no project of its own: its agent reads in the one of its scope it names, which
+    // its scope checked.
+    if !bot_child {
+        asked.elsewhere_refusal(&caller.project)?;
+    }
     let elsewhere = asked
         .project
         .as_deref()
@@ -440,12 +497,21 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             "refused: a child needs a title and a brief: the brief is all it will know",
         ));
     }
+    if bot_child && asked.title.trim().contains('\n') {
+        return Err(refused(
+            "refused: title is its short name, one line: \"Read the open pull requests\"",
+        ));
+    }
     // A session for the user is made as the window makes one: a lead by default.
     let role = match session {
         true => roles::LEAD,
         false => roles::WORKER,
     };
-    let role = roles::role(asked.role.as_deref().unwrap_or(role)).ok_or_else(|| {
+    let role = match bot_child {
+        true => Some(&roles::BOT_CHILD),
+        false => roles::role(asked.role.as_deref().unwrap_or(role)),
+    };
+    let role = role.ok_or_else(|| {
         refused(format!(
             "refused: there is no role {}: the roles are lead and worker",
             asked.role.as_deref().unwrap_or_default()
@@ -535,7 +601,12 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             (Some(name), true)
         }
     };
-    let child = agents::create(
+    // A bot's agent is made as any child is, its tools and its read-only flag its own.
+    let create = match bot_child {
+        true => crate::bots::child_created,
+        false => agents::create,
+    };
+    let child = create(
         daemon,
         &project,
         New {
@@ -652,6 +723,13 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
              user's, not your child: the user follows it in the window and the agent_* tools do not reach \
              it. You hear nothing more of it unless it writes to you; you can write to it with \
              session_send.{leave}",
+            named(&child)
+        )));
+    }
+    if bot_child {
+        return Ok(Outcome::Done(format!(
+            "Launched {} on {runs}, in {place}. It reads only; its report comes to you as a \
+             message, and it ends with it: go on meanwhile.",
             named(&child)
         )));
     }
@@ -924,17 +1002,14 @@ pub fn first_message(daemon: &Daemon, agent: &Agent) -> (&'static str, String) {
         }
         // Led from there, it is told where its questions go as a session led here is; the off case
         // stays inside that paragraph, which the window cuts whole.
-        // A bot of there is named as that machine lists it.
+        // A bot of there is named as that machine lists it, by its name alone as one here is.
         let bot = agent
             .launched_by
             .as_deref()
             .and_then(|pilot| crate::link::bot_stood_in(daemon, pilot))
             .map(|(name, _)| name);
         let (who, leads) = match &bot {
-            Some(name) => (
-                format!("\"{name}\" (agent {caller} of {machine})"),
-                format!("the bot {name}"),
-            ),
+            Some(name) => (name.clone(), format!("the bot {name}")),
             None => (
                 format!("agent {caller} of {machine}"),
                 format!("agent {caller} of {machine}"),
@@ -1280,9 +1355,6 @@ pub fn grant_leave(daemon: &Daemon, writer: &str, session: &str, request: u64) {
     }
 }
 
-/// What follows the sender's name on the first line of a message `session_send` delivers.
-pub const SESSION_WROTE: &str = " wrote to this session:";
-
 /// `session_send`: a message to another session of the caller's project, once the gate let it
 /// through (`Relation`), delivered as `session` under a line naming the sender: an agent's words, never the user's.
 /// The delivery's id names the sender, for the judge (`judge::session_messages`).
@@ -1320,25 +1392,39 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
              again."
         )));
     }
+    let (from, who) = match crate::bot_sessions::bot_named(daemon, &caller.id) {
+        Some(name) => {
+            let who = who_the_bot_is(daemon, &session, &caller.id, &name);
+            (name, who)
+        }
+        None => (session_named(caller), String::new()),
+    };
     let id = flottille_core::agent::new_id().map_err(failed)?;
     deliveries::deliver(
         daemon,
         &session.id,
         "session",
         Some(format!("session-{}-{id}", caller.id)),
-        &format!(
-            "{}{SESSION_WROTE}\n\n{}",
-            sender_named(daemon, caller),
-            asked.text
-        ),
+        &format!("{from}{SESSION_WROTE}\n\n{}{who}", asked.text),
         approval::URGENT,
     );
     if let Some((starter, followed)) = following {
         crate::subscriptions::exchanged(daemon, starter, followed);
     }
+    // A session does not write to a bot: what it answers comes by the bot's own ways.
+    let answer = match crate::bots::acts_as_bot(daemon, &caller.id) {
+        false => "An answer comes as a [flottille:session] message.",
+        true if leads_as_bot(&session, &caller.id) => {
+            "It does not write back to a bot: what it needs reaches you as its ask, and its work \
+             as its report, each waking you."
+        }
+        true => {
+            "It does not write back to a bot, and this session does not wake you: read its \
+             answer with session_read."
+        }
+    };
     Ok(Outcome::Done(format!(
-        "Sent to {}: it reaches it on its next tool result, or as a new turn. An answer comes \
-         as a [flottille:session] message.",
+        "Sent to {}: it reaches it on its next tool result, or as a new turn. {answer}",
         named(&session)
     )))
 }
@@ -2465,6 +2551,49 @@ pub fn questions_to_user(
     open.len()
 }
 
+/// The bot `from` that led `session` gave it back to `to`, the pilot that leads it again
+/// (#2127): its questions still open to the bot are asked again of `to` (`agent.asked` to the
+/// pilot, `moved_from` the bot), which closes the bot's, and `to` is woken by them as by any ask
+/// of a session it leads, wherever it runs. How many went.
+pub fn questions_to_pilot(daemon: &Arc<Daemon>, session: &Agent, from: &str, to: &str) -> usize {
+    if session.parent_here().is_some() || !session.waiting_on_answer || session.state.is_final() {
+        return 0;
+    }
+    let open = unanswered_to(daemon, &session.id, "pilot").unwrap_or_default();
+    for question in &open {
+        let asked = json!({"agent": session.id, "question": question["question"],
+            "questions": question["questions"], "to": "pilot", "pilot": to, "moved_from": from});
+        let _ = daemon.write(|store| {
+            let (_, event) = store.change_agent(
+                &session.id,
+                AgentChange::default(),
+                Some(("agent.asked", asked.clone())),
+            )?;
+            Ok(((), event))
+        });
+    }
+    if !open.is_empty() {
+        let said: Vec<String> = open
+            .iter()
+            .map(|question| {
+                format!(
+                    "> {}",
+                    question["question"]
+                        .as_str()
+                        .unwrap_or("(several questions)")
+                )
+            })
+            .collect();
+        crate::subscriptions::wake_pilots(
+            daemon,
+            session,
+            "asked you: its question was open to the bot that led it, which let it go.",
+            &said.join("\n"),
+        );
+    }
+    open.len()
+}
+
 /// What a session its pilot no longer reads is told of its questions that went to the user.
 pub fn moved_said(moved: usize) -> String {
     match moved {
@@ -2807,24 +2936,19 @@ pub fn tell_parent(daemon: &Arc<Daemon>, child: &Agent, kind: &str, text: &str, 
     if crate::extensions::hidden(daemon, parent, &child.id) {
         return;
     }
-    // A bot's child is its helper, and is told of as one.
-    let whose = match crate::bots::is_bot(daemon, parent) {
-        true => "helper",
-        false => "child",
-    };
     deliveries::deliver(
         daemon,
         parent,
         kind,
         None,
-        &format!("Your {whose} {} {text}", named(child)),
+        &format!("Your child {} {text}", named(child)),
         urgency,
     );
 }
 
-/// Why a bot's helper ended with a turn of no report.
-const ENDED_WITHOUT_REPORT: &str = "ended without a report: its turn ended and a helper does not \
-     wait";
+/// Why a bot's agent ended with a turn of no report.
+const ENDED_WITHOUT_REPORT: &str = "ended without a report: its turn ended and a bot's agent does \
+     not wait";
 
 /// [`stop_tree`], saying whether the agent was still running, and so ended now.
 fn stop_tree_ended(daemon: &Arc<Daemon>, id: &str, reason: &str) -> bool {
@@ -3195,9 +3319,9 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if !queued.is_empty() || asking || agent.waiting_on_answer || children_run {
         return;
     }
-    // A bot's helper is one-shot: its turn over, it ends, reported or not, and its bot, which has
+    // A bot's agent is one-shot: its turn over, it ends, reported or not, and its bot, which has
     // no tool to remind or stop it, is told.
-    if crate::bots::is_helper(daemon, &agent) {
+    if crate::bots::is_bot_child(daemon, &agent) {
         let last = last_messages(daemon, id)
             .pop()
             .map(|m| format!(" Its last message:\n\n{}", cut(&m, MESSAGE_CHARS)))
@@ -3394,15 +3518,13 @@ pub(crate) struct Known {
     requests: HashMap<String, Vec<Request>>,
     usage: HashMap<String, flottille_core::protocol::Event>,
     facts: HashMap<String, Value>,
-    /// The bots of this machine: a child of one is its helper.
-    bots: std::collections::HashSet<String>,
 }
 
 impl Known {
     /// What [`summary_known`] reads of each of `agents`.
     pub(crate) fn of_summaries(daemon: &Daemon, agents: &[Agent]) -> Result<Known, Failure> {
         let ids: Vec<String> = agents.iter().map(|agent| agent.id.clone()).collect();
-        let (subjects, launches, waits, bots) = daemon.read(|store| {
+        let (subjects, launches, waits) = daemon.read(|store| {
             Ok((
                 store.agent_subjects(&ids)?,
                 store.launches(
@@ -3411,7 +3533,6 @@ impl Known {
                     flottille_core::store::LaunchFilter::Agents(&ids),
                 )?,
                 store.quota_waits()?,
-                store.bots()?,
             ))
         })?;
         let mut first = HashMap::new();
@@ -3439,7 +3560,6 @@ impl Known {
                 .into_iter()
                 .map(|wait| (wait.agent.clone(), wait))
                 .collect(),
-            bots: bots.into_iter().map(|bot| bot.id).collect(),
             ..Known::default()
         })
     }
@@ -3572,12 +3692,6 @@ pub(crate) fn summary_known(
         // The last run its tree followed that ended, a session's root alone keeping one
         // (`forge::followed`): `null` while none ended.
         "run": held["run"],
-        // A bot's helper: the first words of its brief, its line on the bot's page; `null` for
-        // any other agent (`docs/bots.md`, "Its helpers").
-        "helper": agent
-            .parent_here()
-            .filter(|parent| known.bots.contains(*parent))
-            .map(|_| crate::bots::first_words(agent.brief.as_deref().unwrap_or_default())),
         // The browsers open for its session, a root's alone (#1691): its sidebar row's mark. Those
         // its children drive on other machines count as those of a child here (#1716).
         "browsers": match agent.parent_here() {
@@ -3635,8 +3749,8 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
             live
         }
     };
-    // A bot's helpers are no session: its parent is in no list, they would be roots of their own.
-    crate::bots::without_helpers(daemon, &mut all);
+    // A bot's agents are no session: its parent is in no list, they would be roots of their own.
+    crate::bots::without_bot_children(daemon, &mut all);
     let by_id: std::collections::HashMap<&str, &Agent> =
         all.iter().map(|agent| (agent.id.as_str(), agent)).collect();
     fn root_in<'a>(

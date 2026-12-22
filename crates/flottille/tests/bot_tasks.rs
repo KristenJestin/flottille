@@ -252,14 +252,14 @@ fn a_bot_s_launch_without_a_task_is_refused() {
     assert!(answer.text.contains("task"), "{}", answer.text);
     assert!(answer.text.contains("bot_task add"), "{}", answer.text);
     assert!(session.is_none());
-    // Its tool says it takes one.
+    // Its tool says a session takes one: its own agents take none (#2125).
     let listed = mcp.tools();
     let launch = listed
         .iter()
         .find(|tool| tool["name"] == "agent_launch")
         .unwrap();
-    let required = launch["inputSchema"]["required"].as_array().unwrap();
-    assert!(required.contains(&json!("task")), "{launch}");
+    let said = launch["description"].as_str().unwrap();
+    assert!(said.contains("task (required for led)"), "{launch}");
 }
 
 #[test]
@@ -679,6 +679,10 @@ fn a_turn_of_a_session_attached_to_it_counts_as_movement() {
         json!({"action": "attach", "task": id, "sessions": [session]}),
     );
     assert!(!attach.error, "{}", attach.text);
+    // It is told once that it works for the bot now (#2127): a turn of its own.
+    eventually("its turn told it works for the bot", || {
+        turns(&user, &session) == 2
+    });
 
     advance(&user, 2 * DAY);
     user.call(
@@ -686,7 +690,7 @@ fn a_turn_of_a_session_attached_to_it_counts_as_movement() {
         json!({"agent": session, "message": "Cover the logout."}),
     )
     .unwrap();
-    eventually("its second turn", || turns(&user, &session) == 2);
+    eventually("its third turn", || turns(&user, &session) == 3);
     advance(&user, DAY + 60_000);
 
     assert!(stale_wakes(&user, &bot).is_empty());
@@ -906,4 +910,225 @@ fn a_session_whose_request_waits_for_the_user_says_it_needs_them() {
     eventually("its line saying it needs the user", || {
         task(&user, &bot, id)["sessions"][0]["needs_you"] == true
     });
+}
+
+// A task's tickets, pull requests and watches (#2126).
+
+/// The bot's subscriptions, as the store keeps them.
+fn watches_of(user: &User, bot: &str) -> Vec<flottille_core::subscription::Subscription> {
+    store(user)
+        .subscriptions()
+        .unwrap()
+        .into_iter()
+        .filter(|subscription| subscription.agent == bot)
+        .collect()
+}
+
+/// The bot's watch of the issue #5 and of the pull request #12 for its task `task`.
+fn watch_both(mcp: &Mcp, task: u64) {
+    let ticket = mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "in_project": "app", "ticket": "#5", "task": task,
+            "events": ["commented"]}),
+    );
+    assert!(!ticket.error, "{}", ticket.text);
+    let pull = mcp.call(
+        "forge",
+        json!({"action": "subscribe", "project": "app", "repository": "api", "number": 12,
+            "task": task, "events": ["checks"]}),
+    );
+    assert!(!pull.error, "{}", pull.text);
+}
+
+#[test]
+fn a_task_with_two_tickets_and_two_watches() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Admin dashboards");
+    for change in [
+        json!({"ticket": "#5"}),
+        json!({"ticket": "#6"}),
+        json!({"pull": "#12"}),
+        json!({"pull": "https://github.com/acme/api/pull/13"}),
+    ] {
+        let mut call = json!({"action": "update", "task": id});
+        call.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let answer = mcp.call("bot_task", call);
+        assert!(!answer.error, "{}", answer.text);
+    }
+
+    watch_both(&mcp, id);
+
+    let shown = task(&user, &bot, id);
+    assert_eq!(shown["tickets"], json!(["#5", "#6"]), "{shown}");
+    assert_eq!(
+        shown["pulls"],
+        json!(["#12", "https://github.com/acme/api/pull/13"]),
+        "{shown}"
+    );
+    let watches = shown["watches"].as_array().unwrap();
+    assert_eq!(watches.len(), 2, "{shown}");
+    let named: Vec<&str> = watches
+        .iter()
+        .map(|watch| watch["named"].as_str().unwrap())
+        .collect();
+    assert!(named.iter().any(|named| named.contains("#5")), "{named:?}");
+    assert!(named.iter().any(|named| named.contains("#12")), "{named:?}");
+    // Each is the bot's, labelled with its task.
+    let kept = watches_of(&user, &bot);
+    assert_eq!(kept.len(), 2);
+    assert!(kept.iter().all(|watch| watch.seen["task"] == id));
+
+    // remove takes one off, the others stay.
+    let removed = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "remove": "#6"}),
+    );
+    assert!(!removed.error, "{}", removed.text);
+    assert_eq!(task(&user, &bot, id)["tickets"], json!(["#5"]));
+}
+
+#[test]
+fn a_bot_s_subscription_without_a_task_is_refused() {
+    let user = with_a_pull_request();
+    let (bot, mcp) = bot(&user, "Ada");
+
+    for (tool, call) in [
+        (
+            "tickets",
+            json!({"action": "subscribe", "in_project": "app", "ticket": "#5"}),
+        ),
+        (
+            "forge",
+            json!({"action": "subscribe", "project": "app", "repository": "api", "number": 12}),
+        ),
+    ] {
+        let answer = mcp.call(tool, call);
+        assert!(answer.error, "{tool}: {}", answer.text);
+        assert_eq!(
+            answer.text, "refused: a watch of yours belongs to a task: name it, or create one",
+            "{tool}"
+        );
+    }
+    // A task done takes no watch either.
+    let id = add(&mcp, "Admin dashboards");
+    let done = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "done",
+            "proof": "https://github.com/acme/api/pull/12"}),
+    );
+    assert!(!done.error, "{}", done.text);
+    let answer = mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "in_project": "app", "ticket": "#5", "task": id,
+            "events": ["commented"]}),
+    );
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("reopen it"), "{}", answer.text);
+    assert!(watches_of(&user, &bot).is_empty());
+}
+
+#[test]
+fn ending_a_task_ends_its_watches() {
+    let user = with_a_pull_request();
+    // A second issue, #6, which the other task watches.
+    let issue = |number: u64, title: &str| {
+        json!({"number": number, "title": title, "state": "OPEN", "body": "What it is.",
+            "url": format!("https://github.com/acme/api/issues/{number}"),
+            "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+            "comments": []})
+    };
+    user.gh_script(json!({
+        "issues": {"acme/api": {"5": issue(5, "The login fails"), "6": issue(6, "The export")}},
+        "pulls": {"acme/api": {"app/login": {
+            "number": 12, "title": "Add the login page", "state": "OPEN", "isDraft": false,
+            "headRefName": "app/login", "headRefOid": "aaaaaaa1", "baseRefName": "main",
+            "url": "https://github.com/acme/api/pull/12", "statusCheckRollup": [],
+            "comments": [], "reviews": [], "updatedAt": "2999-01-01T00:00:01Z"
+        }}}
+    }));
+    let (bot, mcp) = bot(&user, "Ada");
+    let id = add(&mcp, "Admin dashboards");
+    let other = add(&mcp, "Export the reports");
+    watch_both(&mcp, id);
+    let kept = mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "in_project": "app", "ticket": "#6", "task": other,
+            "events": ["closed"]}),
+    );
+    assert!(!kept.error, "{}", kept.text);
+    assert_eq!(watches_of(&user, &bot).len(), 3);
+
+    let dropped = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": id, "state": "dropped",
+            "reason": "the team took it"}),
+    );
+    assert!(!dropped.error, "{}", dropped.text);
+
+    // Only the other task's watch is left.
+    let left = watches_of(&user, &bot);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].seen["task"], other);
+    assert_eq!(task(&user, &bot, id)["watches"], json!([]));
+}
+
+#[test]
+fn a_ticket_is_refused_in_a_second_open_task_with_the_first_named() {
+    let user = user();
+    let (bot, mcp) = bot(&user, "Ada");
+    let first = add(&mcp, "Admin dashboards");
+    let linked = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": first, "ticket": "ABC-12", "pull": "#7"}),
+    );
+    assert!(!linked.error, "{}", linked.text);
+
+    let second = add(&mcp, "Export the reports");
+    let refused = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": second, "ticket": "ABC-12"}),
+    );
+    assert!(refused.error, "{}", refused.text);
+    assert_eq!(
+        refused.text,
+        "refused: ABC-12 is in \"Admin dashboards\": add to it"
+    );
+    // A pull request alike, and a new task that names it is not made.
+    let refused = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Review the dashboards", "pull": "#7"}),
+    );
+    assert_eq!(
+        refused.text,
+        "refused: #7 is in \"Admin dashboards\": add to it"
+    );
+    assert_eq!(open(&user, &bot).len(), 2);
+    assert_eq!(task(&user, &bot, second)["tickets"], json!([]));
+
+    // Once the first is done, the ticket may go to another.
+    let done = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": first, "state": "done",
+            "proof": "https://forge.example/app/pull/7"}),
+    );
+    assert!(!done.error, "{}", done.text);
+    let taken = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": second, "ticket": "ABC-12"}),
+    );
+    assert!(!taken.error, "{}", taken.text);
+}
+
+#[test]
+fn the_role_s_fixed_part_says_to_reuse_a_subject_s_task_and_that_a_watch_belongs_to_one() {
+    let user = user();
+    let (bot, _) = bot(&user, "Ada");
+
+    let record = store(&user).agent(&bot).unwrap().unwrap();
+    let (fixed, _) = record.instructions.split_once(BOUNDARY).unwrap();
+    assert!(fixed.contains("reuse its task"), "{fixed}");
+    assert!(fixed.contains("each watch to a task"), "{fixed}");
 }

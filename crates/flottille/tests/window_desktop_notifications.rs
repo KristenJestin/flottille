@@ -126,7 +126,7 @@ fn with_the_window_focused_the_notification_is_a_toast_not_a_system_one(cx: &mut
     assert_eq!(label("toast-1-action", cx).as_deref(), Some("Allow"));
     assert_eq!(label("toast-1-action-2", cx).as_deref(), Some("Deny"));
     // The desktop is told nothing, and the sound plays, once, in the daemon.
-    eventually("the sound", || desktop::played(&played) == ["needs-you"]);
+    eventually("the sound", || desktop::played(&played) == ["soft-chime"]);
     assert!(server.notified().is_empty(), "{:?}", server.notified());
 
     // Allow answers the request, and the toast folds away; nothing is drawn at rest.
@@ -330,7 +330,9 @@ fn a_bot_s_held_session_read_is_a_card_with_allow_in_the_rail_and_no_toast(
     settle(cx);
     cx.update(|window, cx| window.click(flottille_window::bots::bot_row_id(&id), cx));
     until(&shell, cx, "the window says the bot's page is open", |_| {
-        presence(&user)["focused"] == true && presence(&user)["session"] == id
+        presence(&user)["focused"] == true
+            && presence(&user)["session"] == id
+            && presence(&user)["active"] == true
     });
 
     let number = held_number(mcp.call("session_read", json!({"session": target, "last": 6})));
@@ -365,7 +367,7 @@ fn a_session_s_held_session_read_is_a_card_with_allow_in_the_rail_and_no_toast(
     cx.update(|window, _| window.activate_window());
     crate::window_notifications::open_session(&shell, &open, cx);
     until(&shell, cx, "the window says which session is open", |_| {
-        presence(&user)["session"] == open
+        presence(&user)["session"] == open && presence(&user)["active"] == true
     });
 
     let number = held_number(mcp.call("session_read", json!({"session": target, "last": 6})));

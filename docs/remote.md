@@ -1141,6 +1141,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `addresses` | Sent by a machine of before 2026-11-21, whose direct link was removed then: answered `{}` and ignored, so that it still links while the other machine is updated. No machine sends it since. |
 | `sessions` | A runner's live root sessions, light: each one's id, title, project, state, last exchange, and the session leading it there; 500 at most, a title 200 characters at most, no id twice and no cycle of pilots. Kept by the receiver, in place of the one before ("One list of every machine"). |
 | `routines` | What a runner's routines hold for the user (#1893): the ids of the sessions of its `sessions` that are routines' runs the user did not write to, and each project whose routines have runs under way or results with something to say not opened, by its name with the two counts; 500 sessions and as many projects as `projects` at most, every id 1 to 64 letters, digits, dashes or underscores, every name one a client shows as it is. Sent after the sessions and again when they change, kept by the receiver beside them: its windows make no row of those runs, as the runner's own window does ("Machines are one"), and its phone says the counts. A machine of before refuses it as a kind it does not know: there the runs stay rows. |
+| `in_front` | The receiver's sessions and bots whose page is in front of the user on the sender (a focused window, and an input there in the last two minutes), by their ids there (#2128, "Machines are one"); 64 at most, every id 1 to 64 letters, digits, dashes or underscores. Sent when it changes (a page opened or left, the focus gained or lost, two minutes with no input and the first input after them, a window closed or silent for 75 seconds), only what is the receiver's, and nothing before one of its pages was in front. Kept by the receiver in memory while the link lasts, and counted there as a page in front in a window of its own: what such a session notifies rings nothing, what such a bot tells is read as it arrives, and what a page said before it came in front is read then (`design.md` §10 and §11). A viewer's is taken and changes nothing, that of a machine that became a viewer since included: a viewer marks nothing read. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link: what that page tells rings there, as before. |
 | `pilots` | The pilots of another machine of a runner's led sessions: for each session of its `sessions` led by an agent of another machine, that machine's name and the agent's id there; 500 at most, each session once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the sessions and again when they change, kept by the receiver beside them ("One list of every machine"). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `words` | What is proper to each of a runner's projects that a global entry of the memory may not name (`memory.md`, "Global or project"): each project's name, its private words, its tracker's keys, its workspaces' branches, its repositories' base branches (never looked for) and its folder's name when it is not the project's; 1024 projects at most, 200 words of each kind of 256 characters at most each. Sent after the projects and again when they change (at once when the memory's settings change or a workspace is made or removed), kept by the receiver beside them for its clean check alone (and read only while that machine is among the user's), never shown to a client and never through the hub in plain text (the link is sealed end to end). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
@@ -1159,7 +1160,8 @@ user's request does so on the `client` side, with the device's signature.
 
 `agent_launch {kind: "child" | "led", machine?, title, brief, model?, role?, …}`. **No other tool**:
 the agent has the same `agent_launch`, with one more optional field, `machine`, the name of a
-runner; left out, this machine, and nothing changes. `handed` takes it too.
+runner; left out, this machine, and nothing changes. `handed` takes it too. `project {"action":
+"machines"}` lists the names it takes (`docs/tools.md`, "The project").
 
 **The transport is the daemons', never the agent's.** The agent gets no network, no remote git and
 no tool to move code: bare mode is unchanged. Its daemon sends the code and brings the commits back.
@@ -2147,14 +2149,15 @@ core reads what each notice is about and the app draws it.
   notification, on a channel of the lowest importance (silent, which the user may hide), says
   **Flottille is connected**, **Reconnecting to your hub…** with the last reason while the core dials
   again, or **Not connected to your hub** with the refusal of a hub that refused the phone.
-- **The notifications**: on a channel of their own (high importance), one per notice, tagged with
-  its machine and numbered with the runner's number, drawn once for the life of the process (a
-  notice swiped away or tapped is not drawn again), removed once dismissed. Its title is the row's,
-  its text the machine and the excerpt; it is private on the lock screen, which shows the title and
-  the machine, never the excerpt. A tap opens its session through the app's own `OpenSession` (#826);
-  a request has **Allow** and **Deny** (**Deny** only for a proposal to write a connection, as the
-  window; neither on a `viewer`, nor while its `request` is 0), each asking for the phone's unlock
-  before it is sent (`setAuthenticationRequired`): a phone left on a table answers nothing.
+- **The notifications**: on a channel of their own (high importance; "Notification sound" below),
+  one per notice, tagged with its machine and numbered with the runner's number, drawn once for the
+  life of the process (a notice swiped away or tapped is not drawn again), removed once dismissed.
+  Its title is the row's, its text the machine and the excerpt; it is private on the lock screen,
+  which shows the title and the machine, never the excerpt. A tap opens its session through the
+  app's own `OpenSession` (#826); a request has **Allow** and **Deny** (**Deny** only for a proposal
+  to write a connection, as the window; neither on a `viewer`, nor while its `request` is 0), each
+  asking for the phone's unlock before it is sent (`setAuthenticationRequired`): a phone left on a
+  table answers nothing.
 - **Allow and Deny** go to `AnswerReceiver`, not exported: with the app killed, the process starts
   for it, the service comes back, the receiver holds the connection, waits for the machine to be
   linked and answers, both within 8 seconds (the ten Android gives), signed by the core as any
@@ -2165,6 +2168,13 @@ core reads what each notice is about and the app draws it.
   optimisation; otherwise what is missing, each with its way: **Allow notifications** (the system's
   page of the app's notifications) and **Keep it awake** (the system's question to exempt it). The
   app asks for the notifications' permission once it joined.
+- **Settings, Notification sound** (#2139): this phone's own choice, whatever its computers': **The
+  phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same
+  files) or **None**; the one tapped is heard once. Android fixes a channel's sound when it is made,
+  and gives a channel made again under an old name its old settings, so each change of sound makes a
+  channel of a new name (`needs-you`, then `needs-you-bell-1`, …), of which only the last is kept,
+  with the importance the user gave the one before; a channel that still shows a notification goes
+  once it shows none.
 - **Tested** on the emulator against a played core (`NotificationsOnThePhoneTest`, one test per
   scenario of the issue), the core against a hub and a runner on loopback (`mobile_core`). Not
   proved by them: a whole night in Doze on a real phone, and its battery (#823).
@@ -3601,7 +3611,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   in the mode the launch took, its role the caller's choice (`worker` for a child, `lead` for a
   session by default). A child's first message is its brief; a session's says `agent <id> of
   <machine> started this session for the user with this message:` above the brief, never the
-  user's words; a bot's, `"Ada" (agent <id> of <machine>) started …`. A bot's machine sends its
+  user's words; a bot's, by its name alone as on one machine, `Ada started …`. A bot's machine sends its
   list of bots on the link, answered, before it forwards a launch or a call of a bot (#2049), so
   the other machine always knows the bot by its name first: the session it starts works for that
   bot, as on one machine.

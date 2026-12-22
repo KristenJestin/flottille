@@ -1,5 +1,5 @@
-//! The sounds of a notification that rings (#1002, `docs/design.md`, §11): Flottille's own, two
-//! short ones committed under `assets/sounds/`, played by the daemon through the sound server
+//! The sounds of a notification that rings (#1002, `docs/design.md`, §11): Flottille's own, a
+//! few short ones committed under `assets/sounds/`, played by the daemon through the sound server
 //! (PulseAudio's protocol, which PipeWire answers too) so that they sound when the window is
 //! closed. Never by running `paplay` or `aplay`. Without a sound server the daemon says it once
 //! and plays nothing.
@@ -8,12 +8,13 @@
 //! keeps a thread that ends only once its server closes the connection, so a client made for
 //! each sound would leave one behind each time. A sound is given [`PLAYS_WITHIN`]; one that rings
 //! while another plays is dropped rather than queued, and a server that stalls holds no later
-//! sound up.
+//! sound up. The desktop's own sound, which its server plays, follows the same rule
+//! ([`Sounds::desktop_plays`]).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flottille_core::paths::Paths;
 
@@ -26,28 +27,18 @@ const CHOICE: &str = "audio.toml";
 /// How long a sound has to be played, its connection made: they last half a second.
 const PLAYS_WITHIN: Duration = Duration::from_secs(5);
 
-/// Which sound a notification makes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sound {
-    /// What needs the user: a request, a question.
-    NeedsYou,
-    /// The rest.
-    Tell,
-}
+/// How long the desktop's own sound is taken to last: its server does not say when it ends.
+const DESKTOP_LASTS: Duration = Duration::from_secs(2);
 
-impl Sound {
-    pub fn name(self) -> &'static str {
-        match self {
-            Sound::NeedsYou => "needs-you",
-            Sound::Tell => "tell",
-        }
-    }
-
-    fn wav(self) -> &'static [u8] {
-        match self {
-            Sound::NeedsYou => include_bytes!("../../../assets/sounds/needs-you.wav"),
-            Sound::Tell => include_bytes!("../../../assets/sounds/tell.wav"),
-        }
+/// The WAV file of a sound of Flottille's (`SOUNDS`): the default's for the desktop's own, which
+/// comes here only where the desktop does not play it.
+fn wav(sound: &str) -> &'static [u8] {
+    match sound {
+        "glass" => include_bytes!("../../../assets/sounds/glass.wav"),
+        "pop" => include_bytes!("../../../assets/sounds/pop.wav"),
+        "bell" => include_bytes!("../../../assets/sounds/bell.wav"),
+        "tick" => include_bytes!("../../../assets/sounds/tick.wav"),
+        _ => include_bytes!("../../../assets/sounds/soft-chime.wav"),
     }
 }
 
@@ -121,6 +112,8 @@ pub struct Sounds {
     /// The sound server's client while one plays, kept for the next: a second sound in the same
     /// instant is dropped rather than mixed into the first or queued behind it.
     playing: tokio::sync::Mutex<Option<pulseaudio::Client>>,
+    /// When the desktop was last asked to play its own sound.
+    desktop: Mutex<Option<Instant>>,
     /// What was last said of the device, for Settings.
     why: Mutex<Option<String>>,
 }
@@ -135,8 +128,29 @@ impl Sounds {
             backend,
             said: AtomicBool::new(false),
             playing: tokio::sync::Mutex::new(None),
+            desktop: Mutex::new(None),
             why: Mutex::new(None),
         }
+    }
+
+    /// Whether the desktop may play its own sound now: not while a sound plays, its own or one of
+    /// Flottille's. It is then taken to play.
+    pub fn desktop_plays(&self) -> bool {
+        let free = self.playing.try_lock().is_ok() && !self.desktop_is_playing();
+        if free {
+            *self.desktop.lock().unwrap() = Some(Instant::now());
+        }
+        free
+    }
+
+    /// The desktop played nothing after all.
+    pub fn desktop_did_not(&self) {
+        *self.desktop.lock().unwrap() = None;
+    }
+
+    fn desktop_is_playing(&self) -> bool {
+        let last = *self.desktop.lock().unwrap();
+        last.is_some_and(|at| at.elapsed() < DESKTOP_LASTS)
     }
 
     /// Why no sound is played, when it is the case.
@@ -145,10 +159,13 @@ impl Sounds {
     }
 
     /// Plays `sound` at `volume`, and says once, in the daemon's log, why when it cannot.
-    pub async fn play(&self, sound: Sound, volume: f32) {
+    pub async fn play(&self, sound: &str, volume: f32) {
         let Ok(mut client) = self.playing.try_lock() else {
             return;
         };
+        if self.desktop_is_playing() {
+            return;
+        }
         let played = match &self.backend {
             Backend::Fake(file) => record(file, sound, volume),
             Backend::System => {
@@ -200,16 +217,16 @@ fn choice(paths: &Paths) -> Option<PathBuf> {
     }
 }
 
-/// One line a sound: its name, and the volume when it is not full (`needs-you 0.5`).
-fn record(file: &std::path::Path, sound: Sound, volume: f32) -> Result<(), String> {
+/// One line a sound: its name, and the volume when it is not full (`soft-chime 0.5`).
+fn record(file: &std::path::Path, sound: &str, volume: f32) -> Result<(), String> {
     use std::io::Write as _;
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(file)
         .and_then(|mut file| match volume < 1.0 {
-            true => writeln!(file, "{} {volume}", sound.name()),
-            false => writeln!(file, "{}", sound.name()),
+            true => writeln!(file, "{sound} {volume}"),
+            false => writeln!(file, "{sound}"),
         })
         .map_err(|error| format!("the fake sink cannot be written: {error}"))
 }
@@ -218,12 +235,12 @@ fn record(file: &std::path::Path, sound: Sound, volume: f32) -> Result<(), Strin
 /// made when there is none.
 async fn play_on_the_system(
     client: &mut Option<pulseaudio::Client>,
-    sound: Sound,
+    sound: &str,
     volume: f32,
 ) -> Result<(), String> {
     use pulseaudio::{AsPlaybackSource as _, Client, protocol};
 
-    let pcm = Pcm::of(sound.wav()).ok_or("a sound of Flottille's is not a WAV file")?;
+    let pcm = Pcm::of(wav(sound)).ok_or("a sound of Flottille's is not a WAV file")?;
     let samples = pcm.at(volume);
     if client.is_none() {
         let made = crate::timings::spawn_blocking(|| Client::from_env(c"Flottille"))
@@ -264,17 +281,21 @@ async fn play_on_the_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flottille_core::notification_settings::{DEFAULT_SOUND, SOUNDS};
 
     #[test]
-    fn a_sound_is_short_mono_and_quiet() {
-        for sound in [Sound::NeedsYou, Sound::Tell] {
-            let pcm = Pcm::of(sound.wav()).expect("a WAV file");
+    fn each_sound_is_short_mono_quiet_and_a_file_of_its_own() {
+        for (at, (sound, _)) in SOUNDS.iter().enumerate() {
+            assert!(
+                SOUNDS[..at]
+                    .iter()
+                    .all(|(other, _)| wav(other) != wav(sound)),
+                "{sound} has no file of its own"
+            );
+            let pcm = Pcm::of(wav(sound)).expect("a WAV file");
             let samples = pcm.bytes.len() / 2;
             let seconds = samples as f32 / pcm.rate as f32;
-            assert!(
-                seconds > 0.1 && seconds < 0.6,
-                "{sound:?} lasts {seconds} s"
-            );
+            assert!(seconds > 0.1 && seconds < 0.6, "{sound} lasts {seconds} s");
             let peak = pcm
                 .bytes
                 .as_chunks::<2>()
@@ -283,7 +304,12 @@ mod tests {
                 .map(|pair| i16::from_le_bytes(*pair).unsigned_abs())
                 .max()
                 .unwrap();
-            assert!(peak > 3_000 && peak < 16_384, "{sound:?} peaks at {peak}");
+            assert!(peak > 3_000 && peak < 6_600, "{sound} peaks at {peak}");
+            // It starts and ends at silence: it does not click.
+            let samples = pcm.bytes.as_chunks::<2>().0;
+            for edge in [samples.first(), samples.last()] {
+                assert_eq!(edge, Some(&[0, 0]), "{sound} clicks");
+            }
         }
     }
 
@@ -317,7 +343,7 @@ mod tests {
     #[test]
     fn what_is_not_a_mono_16_bit_wav_is_refused() {
         assert_eq!(Pcm::of(b"not a wav file at all"), None);
-        let mut stereo = Sound::Tell.wav().to_vec();
+        let mut stereo = wav(DEFAULT_SOUND).to_vec();
         stereo[22] = 2;
         assert_eq!(Pcm::of(&stereo), None);
     }

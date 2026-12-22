@@ -1396,7 +1396,7 @@ pub fn reads(tool: &str, args: &Value) -> bool {
         }
         "setup" | "vault" => action == "list",
         crate::routine_tool::TOOL => crate::routine_tool::reads(args),
-        "project" => matches!(action, "settings" | "rules"),
+        "project" => matches!(action, "settings" | "rules" | "machines"),
         // A note is a write; recall, show and types read (`docs/memory.md`, "The gate").
         crate::memory_tool::TOOL => matches!(action, "recall" | "show" | "types"),
         // A bodiless GET of no one's: headers can make it another method
@@ -1439,15 +1439,15 @@ pub fn refuses(daemon: &Daemon, agent: &str, tool: &str, args: &Value) -> Option
             Some(action) => format!("{action} "),
             None => String::new(),
         };
-        // A bot's helper has the same flag: said as what it is.
+        // A bot's agent has the same flag: said as what it is.
         let helper = daemon
             .read(|store| store.agent(agent))
             .ok()
             .flatten()
-            .is_some_and(|agent| crate::bots::is_helper(daemon, &agent));
+            .is_some_and(|agent| crate::bots::is_bot_child(daemon, &agent));
         match helper {
             true => format!(
-                "refused: you are a bot's helper: you read, and write nothing, in every mode \
+                "refused: you are a bot's agent: you read, and write nothing, in every mode \
                  ({tool} {action}writes or acts): say in your report what should change"
             ),
             false => format!(
@@ -1591,6 +1591,7 @@ mod tests {
             ("tickets", json!({"action": "show", "id": "7"})),
             ("forge", json!({"action": "runs"})),
             ("web", json!({"url": "https://example.com"})),
+            ("project", json!({"action": "machines"})),
             (TOOL, json!({"summary": "x"})),
         ] {
             assert!(reads(tool, &args), "{tool} {args}");

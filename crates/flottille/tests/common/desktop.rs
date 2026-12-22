@@ -303,7 +303,7 @@ impl Notifications {
 }
 
 /// The sounds this user's daemon plays are written to a file, one name a line, rather than
-/// played: `needs-you` or `tell`. The daemon's configuration says so, in a test build only.
+/// played: `soft-chime`, `bell`…. The daemon's configuration says so, in a test build only.
 pub fn with_fake_audio(user: &User) -> std::path::PathBuf {
     let played = user.path("played.txt");
     std::fs::write(
@@ -334,13 +334,23 @@ pub struct Window {
 }
 
 impl Window {
-    /// Connects as a window does and says it is `focused`, showing `session` when one is.
+    /// Connects as a window does and says it is `focused`, showing `session` when one is; the user
+    /// just gave a focused one an input, by which they opened it.
     pub fn open(user: &User, focused: bool, session: Option<&str>) -> Window {
         user.status();
         let stream = UnixStream::connect(user.path("runtime/flottille/daemon.sock")).unwrap();
         let mut window = Window { stream };
         window.tell(focused, session);
+        if focused {
+            Window::input(user);
+        }
         window
+    }
+
+    /// The user gives the window an input: a key, a click, the wheel.
+    pub fn input(user: &User) {
+        user.call("client.presence", json!({"focused": true, "input": true}))
+            .unwrap();
     }
 
     /// Says its presence again.

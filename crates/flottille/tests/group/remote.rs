@@ -29,6 +29,8 @@ mod mcp;
 mod remote_accounts;
 #[path = "../remote_asks.rs"]
 mod remote_asks;
+#[path = "../remote_bot_attached_sessions.rs"]
+mod remote_bot_attached_sessions;
 #[path = "../remote_bot_scope.rs"]
 mod remote_bot_scope;
 #[path = "../remote_bot_sessions.rs"]
@@ -57,6 +59,8 @@ mod remote_global_memory_trust;
 mod remote_hub;
 #[path = "../remote_hub_only.rs"]
 mod remote_hub_only;
+#[path = "../remote_in_front.rs"]
+mod remote_in_front;
 #[path = "../remote_keys.rs"]
 mod remote_keys;
 #[path = "../remote_launch.rs"]
@@ -67,6 +71,8 @@ mod remote_led;
 mod remote_link;
 #[path = "../remote_listed_state.rs"]
 mod remote_listed_state;
+#[path = "../remote_machines_told.rs"]
+mod remote_machines_told;
 #[path = "../remote_memory.rs"]
 mod remote_memory;
 #[path = "../remote_phone.rs"]
