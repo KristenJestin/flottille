@@ -99,14 +99,15 @@ pub fn ask(
         return (Outcome::Refused(format!("refused: {}", left(&place))), None);
     }
     let leave = gate::asks_leave(&ask);
+    // The call as the bot made it, its project named again: the card says where it reads or acts.
+    let arguments = crate::bots::unplaced(daemon, grant, tool, args);
     let asked = Request {
         number: 0,
         agent: grant.agent.clone(),
         call_key: key.map(str::to_owned),
         tool: tool.to_owned(),
-        arguments: crate::bots::unplaced(daemon, grant, tool, args),
         shown: {
-            let mut shown = mcp::record_of(args, &grant.place);
+            let mut shown = mcp::record_of(&arguments, &grant.place);
             // What the window signs on Allow is the card's, whole.
             if actions::sets_about_for_all(tool, args) {
                 for (key, text) in actions::about_fields(args) {
@@ -115,6 +116,7 @@ pub fn ask(
             }
             shown
         },
+        arguments,
         reasons: ask
             .reasons
             .iter()

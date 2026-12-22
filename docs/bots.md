@@ -51,6 +51,19 @@ unblock what went wrong (a stuck workspace, a session that died mid-way), never 
 itself nor as routine housekeeping. Before an action that would lose anything (a workspace whose
 work is on no remote), it tells the user first and lets them decide.
 
+**Reading is not work** (#2130). To understand, a bot reads itself: a file or a folder the user
+points to, a file of a project of its scope, a log, with `fs_read`, `fs_list` and `search`,
+judged by the gate in its mode as any agent's read. A read that names a project of its scope
+(`project`, as `forge` takes it), or a full path in one (`~` is the home; of nested projects, the
+deepest), is made in that project's main checkout, exactly as that project's sessions read there:
+what passes for them passes, what they are asked for (a sensitive place, a link that leads out of
+the project) is asked for. A full path anywhere else is outside its folder, asked for as any read
+outside a place (the user's card in Ask, the judge in Auto). A `project` out of its scope, or a
+`search` whose `repository` is a folder of no project of its scope, is refused. A project of its
+scope that lives on another machine is not read from here yet: the read is refused, naming it.
+Its instructions say it in one line; a long read goes to a helper. It still never writes the work
+itself.
+
 ## What the user sees
 
 A bot thinks and acts in every turn, but **it speaks to the user only through `tell {text}`**
