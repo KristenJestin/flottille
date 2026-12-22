@@ -125,7 +125,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     }
     ensure_private_dir(&paths.runtime)?;
     ensure_private_dir(&paths.state)?;
-    let Some(_lock) = take_lock(paths)? else {
+    let Some(_lock) = wait_for_lock(paths)? else {
         // What was asked for is there: a service that starts it is no failed unit.
         println!(
             "A Flottille daemon is already running (pid {}): this one is not needed.",
@@ -299,6 +299,42 @@ fn start_again(paths: &Paths, binary: &std::path::Path) -> Box<dyn std::error::E
         eprintln!("flottille daemon: cannot keep why the restart failed: {error}");
     }
     why.into()
+}
+
+/// The daemon's lock, or `None` when the daemon that holds it serves. A held lock alone is no such
+/// daemon: one that starts or stops holds it, and so does an update while it replaces the binary
+/// (`keep_from_starting`). It is waited for, as long as a store's migration may take.
+fn wait_for_lock(paths: &Paths) -> Result<Option<File>> {
+    let wait = std::env::var("FLOTTILLE_START_WAIT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(crate::client::UPDATE_WAIT, std::time::Duration::from_millis);
+    let deadline = Instant::now() + wait;
+    let mut said = false;
+    loop {
+        if let Some(lock) = take_lock(paths)? {
+            return Ok(Some(lock));
+        }
+        if std::os::unix::net::UnixStream::connect(paths.socket()).is_ok() {
+            return Ok(None);
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "another process holds the lock {} and no daemon answered in {} s: not started",
+                paths.lock().display(),
+                wait.as_secs()
+            )
+            .into());
+        }
+        if !said {
+            said = true;
+            eprintln!(
+                "flottille daemon: waiting for the lock, held by a daemon that starts or stops, \
+                 or by an update"
+            );
+        }
+        std::thread::sleep(crate::client::POLL);
+    }
 }
 
 /// The lock is held for the daemon's whole life: the kernel lets go of it when the process ends,

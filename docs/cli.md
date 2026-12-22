@@ -70,8 +70,11 @@ installed from them.
 
 Runs the daemon in the foreground, as a user service would. Any other command starts one in the
 background by itself, its output in `$XDG_STATE_HOME/flottille/daemon.log`. A second daemon finds
-the lock taken, says which one runs and ends with exit code 0, so that the unit of a service
-started meanwhile does not fail:
+the lock taken and, once the first answers on its socket, says which one runs and ends with exit
+code 0: the unit of a service started meanwhile does not fail with `Restart=on-failure` or no
+`Restart=`, while `Restart=always` starts it again each time. A lock held with no daemon that
+answers (one that starts or stops, an update replacing the binary) is waited for, 5 minutes at
+most (`FLOTTILLE_START_WAIT_MS`): the daemon then runs, or fails saying so.
 
 ```
 $ flottille daemon
