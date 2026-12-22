@@ -4,7 +4,7 @@
 //! settings of a bot, from its page's "⋯" or its row's menu: role, mode, models,
 //! scope, look, Mark as default and Remove bot…. There is no Stop and no Start: a bot is always on.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_design_system::color::mix;
@@ -278,17 +278,29 @@ fn on_colour() -> gpui_kit::Hsla {
     gpui_design_system::color::parse_hex("#141414").unwrap_or_else(|| shade("grey"))
 }
 
+/// Whether two reads of the bots' pictures hold the same ones: the same bots, each with the same
+/// image.
+pub fn same_pictures(
+    a: &HashMap<String, Arc<gpui_kit::Image>>,
+    b: &HashMap<String, Arc<gpui_kit::Image>>,
+) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .all(|(id, picture)| b.get(id).is_some_and(|other| other.id() == picture.id()))
+}
+
 /// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, still, at
-/// the avatar's size.
+/// the avatar's size, asking while a request of the bot's waits for the user (`waiting`).
 pub fn avatar(
     bot: &Bot,
     size: f32,
     picture: Option<Arc<gpui_kit::Image>>,
+    waiting: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let id = avatar_face_id(&bot.id);
-    if let Some(face) = face(bot, id, FaceSize::of_side(size), false, window, cx) {
+    if let Some(face) = face(bot, id, FaceSize::of_side(size), waiting, window, cx) {
         return face;
     }
     let p = palette(cx);
@@ -534,6 +546,11 @@ impl BotsSection {
         &self.bots
     }
 
+    /// The picture the row of the bot `id` draws.
+    pub fn picture(&self, id: &str) -> Option<&Arc<gpui_kit::Image>> {
+        self.pictures.get(id)
+    }
+
     /// The bot whose row is chosen.
     pub fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
@@ -554,7 +571,7 @@ impl BotsSection {
         if !self.read
             || self.bots != bots
             || self.selected != selected
-            || self.pictures.len() != pictures.len()
+            || !same_pictures(&self.pictures, &pictures)
         {
             self.read = true;
             self.bots = bots;
@@ -583,6 +600,15 @@ impl BotsSection {
     /// How many requests of the bot `id` wait for the user.
     pub fn waiting(&self, id: &str) -> usize {
         self.questions.get(id).copied().unwrap_or(0)
+    }
+
+    /// The bots a request of which waits for the user.
+    pub fn all_waiting(&self) -> HashSet<String> {
+        self.questions
+            .iter()
+            .filter(|(_, waiting)| **waiting > 0)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// How many requests of each bot wait for the user.
@@ -639,7 +665,7 @@ impl Render for BotsSection {
                 window,
                 cx,
             )
-            .unwrap_or_else(|| avatar(&bot, ROW_AVATAR, picture, window, cx));
+            .unwrap_or_else(|| avatar(&bot, ROW_AVATAR, picture, waiting > 0, window, cx));
             // 4 px inside the chosen fill, as the prototype's bot row: the row's own inset less
             // a step.
             let leading = div()
@@ -3199,7 +3225,7 @@ pub fn header(
         true => -space::XS,
         false => gpui_kit::Pixels::ZERO,
     };
-    let avatar = face.unwrap_or_else(|| avatar(bot, PAGE_AVATAR, picture, window, cx));
+    let avatar = face.unwrap_or_else(|| avatar(bot, PAGE_AVATAR, picture, waiting, window, cx));
     let fade = changed(&"bot-title".into(), &name, window, cx);
     let id = bot.id.clone();
     let settings = Button::icon(bot_settings_button_id(), Icon::Settings, "Settings").on_click(

@@ -463,6 +463,19 @@ mod tests {
     }
 
     #[test]
+    fn a_bots_instructions_say_it_reads_to_understand_itself() {
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, Path::new("/data/bots/b1"), "");
+        let (before, _) = text.split_once(BOUNDARY).unwrap();
+        assert!(
+            before.contains(
+                "Reading is not work: read yourself what the user names and your projects' files \
+                 (`project`)."
+            ),
+            "{before}"
+        );
+    }
+
+    #[test]
     fn a_bot_passes_on_the_user_s_decision_as_its_own_instruction() {
         let folder = Path::new("/data/bots/b1");
         let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");

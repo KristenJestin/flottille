@@ -292,6 +292,8 @@ pub enum WarningKind {
     Version,
     /// A sign-in the provider lacks, or refused its models for.
     SignIn,
+    /// Switches of its bare mode its program ignores.
+    Switches,
 }
 
 impl WarningKind {
@@ -299,6 +301,7 @@ impl WarningKind {
         match self {
             WarningKind::Version => "version",
             WarningKind::SignIn => "sign_in",
+            WarningKind::Switches => "switches",
         }
     }
 }
@@ -473,6 +476,13 @@ impl Check {
         warnings
     }
 
+    /// What its program said at its last start of the switches of the bare mode it ignores.
+    fn ignored_switches(&self, paths: &Paths) -> Option<String> {
+        let program = self.program.as_deref()?;
+        (self.enabled && self.provider.name == codex::PROVIDER.name)
+            .then(|| codex::ignored_warning(paths, program))?
+    }
+
     /// The provider as `flottille doctor` and `provider.list` report it.
     pub fn to_json(&self) -> Value {
         let provider = self.provider;
@@ -516,6 +526,7 @@ pub fn doctor(paths: &Paths) -> Value {
     };
     let checks = checks(&settings, Version::Ask);
     warnings.extend(checks.iter().flat_map(Check::warnings));
+    warnings.extend(checks.iter().filter_map(|c| c.ignored_switches(paths)));
     let ready = checks.iter().any(|c| c.enabled) && checks.iter().all(|c| !c.enabled || c.ready());
     json!({
         "providers": checks.iter().map(Check::to_json).collect::<Vec<_>>(),
@@ -2201,6 +2212,8 @@ fn list(daemon: &Daemon, project: Option<&Project>) -> Result<Value, Failure> {
             let mut warnings = check.warnings_of_kind();
             // A listing of its models the provider refused for no login.
             warnings.extend(crate::models::refused(check).map(|line| (WarningKind::SignIn, line)));
+            let ignored = check.ignored_switches(&daemon.paths);
+            warnings.extend(ignored.map(|line| (WarningKind::Switches, line)));
             entry["warnings"] = json!(warnings.iter().map(|(_, w)| w).collect::<Vec<_>>());
             entry["warning_kinds"] =
                 json!(warnings.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());

@@ -171,7 +171,7 @@ the session's Flottille tools, a custom system prompt, and the two MCP timeouts 
 OpenCode, set in its environment: every tool denied but Flottille's, its own agents disabled,
 its prompt the agent's instructions, and no configuration of the user's or the project's. For
 Codex, set by the bridge on `codex app-server`: its own folder, a list of switches that turn its
-tools off, no environment in any thread, the agent's instructions in place of Codex's, and
+tools off, a model catalogue that gives no model any, no environment in any thread, the agent's instructions in place of Codex's, and
 Flottille's server alone; Codex has no allowlist, so the bridge also fails a turn in which a tool
 of Codex's own starts.
 
@@ -1409,20 +1409,25 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
   the focus goes back to what had it. It finds, in groups with their headings, **Sessions** (by
   title; each with its project and place and its state as the tree shows it, `NEEDS YOU` or
-  running, else how long ago), **Projects** (a project and each of its workspaces, which open
-  the project's page) and **Actions** (New session, Add a project, Notifications, Settings
-  and each tab of it, each project's settings: one list in code, `actions()` of the switcher,
-  where a new screen adds its entry). It
+  running, else how long ago), **Bots** (by name and by the first words of their role, those of
+  every machine alike; each with its look and, on another machine, `bot on server` and that
+  machine's mark; it opens the bot's page, and a bot is never listed as a session), **Projects** (a
+  project and each of its workspaces, which open the project's page) and **Actions** (New
+  session, Add a project, New bot, Notifications, Settings and each tab of it, each project's
+  settings, each bot's: one list in code, `actions()` of the switcher, where a new screen adds
+  its entry). It
   matches each word typed, ignoring case, accents and ligatures, in the title (its letters in
   order, close together, are enough) or as a whole in the words around it (the project and
-  the place a session is in), the best match first and the most recently active among equal
-  ones, and draws what matched in the accent; the best match of all groups is the marked one.
-  With nothing typed it lists the recent sessions and the actions. While it is open, a read of
+  the place a session is in), a name typed whole first whatever its group, then the best match,
+  and the most recently active among equal ones, and draws what matched in the accent; the best
+  match of all groups is the marked one.
+  With nothing typed it lists the recent sessions, the bots whose page was opened since the window
+  started, the last one first, and the actions. While it is open, a read of
   the daemon changes what the results say (a state, how long ago) but not their order: nothing
   moves under the pointer until something is typed. The arrows move the marked result, Enter
   chooses it, and the pointer marks the row it is on and a click chooses it. Ctrl K waits while
   a dialog or a list is open. It searches what the window already holds from the daemon (the
-  tree, the projects), never the content of conversations (that needs an index);
+  tree, the bots, the projects), never the content of conversations (that needs an index);
 - left: the sidebar, each project and, under it, **its sessions in one flat list**, those of every
   machine of the user together (a session of another machine carries that machine's mark alone on
   its second line, never its name: its icon in its colour and the badge of its state, saying
