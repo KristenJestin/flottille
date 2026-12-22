@@ -441,7 +441,9 @@ the agent, in the store (`session_files`), so it holds across restarts; the text
 - changed since: `refused: X changed since this session read it; read it again before writing.
   What changed:` and the lines that differ (at most 20, each cut, masked), or a sentence saying
   the version read is no longer kept;
-- removed since: `refused: X was removed since this session read it; nothing was written`.
+- removed since: nothing is left to protect, so `fs_write` makes the file and says so: `made X
+  (N bytes); the file this session knew there had been removed`. One that someone else made there
+  again is a file that changed. `fs_edit` is refused, as on any file that does not exist.
 
 The check and the write of a file are one step: `fs_write` and `fs_edit` hold the file (its real
 path, whoever the agent) from the check to the end of the write, so that two calls at once on the
