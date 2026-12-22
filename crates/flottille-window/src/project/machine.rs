@@ -7,7 +7,7 @@ use gpui_design_system::motion::PANEL;
 use gpui_design_system::{FlatRow, Item, Listing, Type, fade, palette, space};
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, px,
+    Styled, TestSupportExt as _, Window, div, px,
 };
 
 use super::{

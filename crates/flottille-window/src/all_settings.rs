@@ -20,8 +20,8 @@ use gpui_design_system::{
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, TestSupportExt as _, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Map, Value, json};
 

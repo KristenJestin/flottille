@@ -21,8 +21,8 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 use zeroize::Zeroizing;
 

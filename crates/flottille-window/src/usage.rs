@@ -29,7 +29,7 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, px,
+    SharedString, Styled, TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 

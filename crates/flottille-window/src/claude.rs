@@ -9,7 +9,7 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, px,
+    Styled, TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 

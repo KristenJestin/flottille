@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui_design_system::{Card, Disclosure, SetHere, Switch, Toast, enter, palette, space, toast};
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, px,
+    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 

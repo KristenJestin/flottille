@@ -6,8 +6,7 @@ use crate::state::Status;
 use gpui_design_system::{Modal, Type, palette, presence_of, space};
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window,
-    div, px,
+    SharedString, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::composer::Composer;

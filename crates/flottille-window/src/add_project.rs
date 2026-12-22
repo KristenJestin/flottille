@@ -15,8 +15,8 @@ use gpui_design_system::{
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px,
+    ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use serde_json::Value;
 

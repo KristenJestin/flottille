@@ -9,8 +9,8 @@ use gpui_design_system::{
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt as _, WeakEntity,
+    Window, div, px,
 };
 use serde_json::{Value, json};
 

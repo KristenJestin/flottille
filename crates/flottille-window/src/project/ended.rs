@@ -6,8 +6,7 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _, WeakEntity,
-    Window, div, px,
+    Render, SharedString, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::a11y::Told as _;

@@ -17,8 +17,8 @@ use gpui_design_system::{
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 

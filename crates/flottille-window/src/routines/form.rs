@@ -13,8 +13,7 @@ use gpui_design_system::{
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _,
-    Window, div, px,
+    Render, SharedString, Styled, Subscription, TestSupportExt as _, Window, div, px,
 };
 use jiff::tz::TimeZone;
 use serde_json::Value;

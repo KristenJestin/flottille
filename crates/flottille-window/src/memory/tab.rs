@@ -26,8 +26,8 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    TestSupportExt as _, Window, div, px,
+    ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _, Window, div,
+    px,
 };
 use serde_json::{Value, json};
 

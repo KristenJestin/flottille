@@ -20,8 +20,8 @@ use gpui_design_system::{
     awaiting, changing, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::{
-    App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, div, px,
+    App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    TestSupportExt as _, WeakEntity, div, px,
 };
 use serde_json::{Value, json};
 

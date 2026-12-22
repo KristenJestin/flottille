@@ -21,8 +21,7 @@ use gpui_design_system::{
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    TestSupportExt as _, Window, div, px,
+    IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 

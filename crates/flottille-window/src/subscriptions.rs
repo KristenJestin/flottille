@@ -17,8 +17,7 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt as _,
-    WeakEntity, Window, div, px,
+    ScrollHandle, SharedString, Styled, Task, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use serde_json::Value;
 

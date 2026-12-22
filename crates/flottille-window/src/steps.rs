@@ -9,7 +9,7 @@ use gpui_design_system::{Type, changed, hoverable, palette, tint, tipped_when_cu
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+    RenderOnce, SharedString, Styled, TestSupportExt, Window, div, px,
 };
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;

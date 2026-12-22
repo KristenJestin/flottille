@@ -924,7 +924,6 @@ impl PlaceBlock {
                     .flex()
                     .gap(space::XS)
                     .children(self.facts.pulls.iter().map(|pull| {
-                        let label = repository_label(&self.project, &pull.repository);
                         let (shell, url) = (self.shell.clone(), pull.url.clone());
                         let row = crate::session::pull_row(
                             ElementId::Name(format!("pull-{name}-{}", pull.repository).into()),

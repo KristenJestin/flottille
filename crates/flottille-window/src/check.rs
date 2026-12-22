@@ -15,7 +15,7 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, px,
+    Styled, TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 

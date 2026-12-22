@@ -37,8 +37,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ElementId, Entity, Hsla, InteractiveElement,
-    IntoElement, ParentElement, PathBuilder, Pixels, Render, RenderOnce, Rgba,
-    StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, canvas, div, point, px,
+    IntoElement, ParentElement, PathBuilder, Pixels, Render, RenderOnce, Rgba, Styled, Task,
+    TestSupportExt, Window, canvas, div, point, px,
 };
 
 use crate::a11y::Told as _;
