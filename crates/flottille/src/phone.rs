@@ -58,14 +58,19 @@ struct State {
     since: Option<u64>,
     /// Each row decided: the notice told for it until it is dismissed, `None` when nothing waits.
     decided: HashMap<u64, Option<Notice>>,
+    /// The row of each bot's message last told, by the bot: a bot's messages stand as one notice,
+    /// its newest, the one before dismissed.
+    told_by_bot: HashMap<String, u64>,
 }
 
-/// The kind a row of the centre is told as, when it is one the phone is told.
+/// The kind a row of the centre is told as, when it is one the phone is told. A bot's message
+/// rings as a report does, and is told as one: a kind the hub does not know would end the
+/// runner's session to a hub of before it, and the phone reads the row's own words anyway.
 fn kind_of(row: &str) -> Option<NoticeKind> {
     match row {
         "request" => Some(NoticeKind::Request),
         "question" => Some(NoticeKind::Question),
-        "report" => Some(NoticeKind::Report),
+        "report" | "told" => Some(NoticeKind::Report),
         "failure" => Some(NoticeKind::Failure),
         _ => None,
     }
@@ -150,6 +155,12 @@ pub fn check(daemon: &Daemon) {
     state
         .decided
         .retain(|id, notice| notice.is_some() || listed.contains(id));
+    // The newest message of each bot: the older ones are never told on their own.
+    let newest_told: HashMap<&str, u64> = rows
+        .iter()
+        .filter(|row| row.kind == "told")
+        .filter_map(|row| Some((row.session.as_deref()?, row.id)))
+        .collect();
     // Read once, when a row is due.
     let mut tells = None;
     for row in &rows {
@@ -157,6 +168,11 @@ pub fn check(daemon: &Daemon) {
             continue;
         };
         if state.decided.contains_key(&row.id) {
+            continue;
+        }
+        let bot = row.session.as_deref().filter(|_| row.kind == "told");
+        if bot.is_some_and(|bot| newest_told.get(bot) != Some(&row.id)) {
+            state.decided.insert(row.id, None);
             continue;
         }
         if row.at < since || row.read_at.is_some() {
@@ -185,6 +201,20 @@ pub fn check(daemon: &Daemon) {
             };
             send(&daemon.phone, notifier.clone(), notice.clone()).then_some(notice)
         });
+        // The bot's message told before gives way to this one.
+        if let (Some(bot), Some(_)) = (bot, &told) {
+            let before = state.told_by_bot.insert(bot.to_owned(), row.id);
+            if let Some(was) = before.and_then(|id| state.decided.get_mut(&id))
+                && let Some(was) = was.take()
+                && let Some(notifier) = &notifier
+            {
+                let dismissed = Notice {
+                    kind: NoticeKind::Dismissed,
+                    ..was
+                };
+                send(&daemon.phone, notifier.clone(), dismissed);
+            }
+        }
         state.decided.insert(row.id, told);
     }
 }

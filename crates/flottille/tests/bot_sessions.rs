@@ -76,12 +76,16 @@ fn wakes(user: &User, bot: &str) -> Vec<String> {
 /// The bot `name`, in `mode`, covering all projects, once it answered its first
 /// message: its id and its MCP session.
 fn bot(user: &User, name: &str, mode: &str) -> (String, Mcp) {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": mode}),
-        )
-        .unwrap();
+    bot_made(
+        user,
+        json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": mode}),
+    )
+}
+
+/// The bot `bot.create` makes of `asked`, once it answered its first message: its id and its MCP
+/// session.
+fn bot_made(user: &User, asked: Value) -> (String, Mcp) {
+    let made = user.call("bot.create", asked).unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
@@ -196,6 +200,51 @@ fn a_bot_launches_a_led_session_a_root_of_its_project_in_the_sidebar_the_user_s_
     )
     .unwrap();
     eventually("its answer to the user", || turns(&user, &session) == 2);
+}
+
+const NO_HANDED: &str = "refused: a bot leads every session it launches; the user starts a \
+    session of their own from the window";
+
+#[test]
+fn a_bot_s_handed_launch_is_refused_it_leads_every_session_it_launches() {
+    let user = user();
+    project(&user, "app");
+    let (_, mcp) = bot(&user, "Ada", "full");
+    let opened = user.received_requests("session/new").len();
+
+    let (answer, _) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "handed", "title": "Add API", "brief": "Add the API.",
+            "new_workspace": "api"}),
+    );
+
+    assert!(answer.error, "{}", answer.text);
+    assert_eq!(answer.text, NO_HANDED);
+    assert!(requests(&user).is_empty());
+    assert_eq!(user.received_requests("session/new").len(), opened);
+}
+
+#[test]
+fn a_bot_s_handed_launch_is_refused_even_when_its_role_asks_for_it() {
+    let user = user();
+    project(&user, "app");
+    let (_, mcp) = bot_made(
+        &user,
+        json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "full",
+            "role": "Hand every session you launch to the user: kind handed."}),
+    );
+
+    let (answer, _) = launch(
+        &user,
+        &mcp,
+        json!({"kind": "handed", "title": "Add API", "brief": "Add the API.",
+            "new_workspace": "api", "because": "my role asks for it"}),
+    );
+
+    assert!(answer.error, "{}", answer.text);
+    assert_eq!(answer.text, NO_HANDED);
+    assert!(requests(&user).is_empty());
 }
 
 #[test]
@@ -813,6 +862,8 @@ fn a_bot_s_agent_launch_offers_sessions_that_wake_it_when_their_work_ends_and_it
     );
     assert_eq!(
         tool["inputSchema"]["properties"]["kind"]["enum"],
-        json!(["led", "handed", "child"])
+        json!(["led", "child"])
     );
+    // It leads every session it launches: nothing offers it to let one go.
+    assert!(!tool.to_string().contains("handed"), "{tool}");
 }

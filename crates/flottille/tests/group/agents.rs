@@ -21,6 +21,8 @@ mod agents;
 mod approvals;
 #[path = "../bot_agents.rs"]
 mod bot_agents;
+#[path = "../bot_attached_sessions.rs"]
+mod bot_attached_sessions;
 #[path = "../bot_ceiling.rs"]
 mod bot_ceiling;
 #[path = "../bot_compaction.rs"]
@@ -41,6 +43,8 @@ mod bot_no_home;
 mod bot_notebook;
 #[path = "../bot_questions.rs"]
 mod bot_questions;
+#[path = "../bot_reads.rs"]
+mod bot_reads;
 #[path = "../bot_routines.rs"]
 mod bot_routines;
 #[path = "../bot_scope.rs"]

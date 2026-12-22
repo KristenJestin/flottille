@@ -612,6 +612,11 @@ pub fn forget_stand_ins(daemon: &Daemon) {
     }
 }
 
+/// What a bot's launch of a `handed` session is refused with, whatever its role or reason says
+/// (#2121): a session handed over reports and asks to no one the bot hears.
+const NO_HANDED: &str = "refused: a bot leads every session it launches; the user starts a \
+    session of their own from the window";
+
 /// The refusal of a call outside the scope.
 fn outside(scope: &Scope, project: &str) -> String {
     let said = scope.said();
@@ -626,7 +631,7 @@ fn outside(scope: &Scope, project: &str) -> String {
 fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
     let key = match tool {
         "forge" | "workspace" | "routine" | "sessions" | "session_read" | "session_send"
-        | "agent_launch" => "project",
+        | "agent_launch" | "fs_read" | "fs_list" | "search" => "project",
         "tickets" => "in_project",
         _ => return None,
     };
@@ -656,7 +661,8 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             return Some(NOT_A_BOT.to_owned());
         }
         // A session acts in its own project: another is a bot's to name.
-        return (matches!(tool, "forge" | "workspace" | "tickets" | "routine")
+        return ((matches!(tool, "forge" | "workspace" | "tickets" | "routine")
+            || READS.contains(&tool))
             && project_named(tool, args).is_some())
         .then(|| {
             format!(
@@ -671,6 +677,9 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
         && let Some(why) = beyond(&creator, args)
     {
         return Some(why);
+    }
+    if tool == "agent_launch" && args["kind"] == "handed" {
+        return Some(NO_HANDED.to_owned());
     }
     // A session a bot launches serves one of its tasks, which it is attached to; its own agents
     // serve none.
@@ -699,6 +708,12 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     {
         return Some(outside(&scope, project));
     }
+    if READS.contains(&tool)
+        && let Some(project) = project_named(tool, args)
+        && let Err(failure) = projects::load_project(daemon, project)
+    {
+        return Some(unread(daemon, project, &failure));
+    }
     let field = match tool {
         "session_read" | "session_send" => "session",
         "agent_stop" => "agent_id",
@@ -707,6 +722,27 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     let id = args[field].as_str()?.trim();
     let project = project_of_session(daemon, id)?;
     (!scope.covers(&project)).then(|| outside(&scope, &project))
+}
+
+/// Why a bot's read of `project`, which `failure` kept from loading here, is refused: no such
+/// project, a project file that cannot be used, or a project of another machine, where a read is
+/// not carried yet.
+fn unread(daemon: &Daemon, project: &str, failure: &projects::Failure) -> String {
+    if failure.code != "not-found" {
+        return format!("refused: {}", failure.message);
+    }
+    let elsewhere = crate::link::lists_elsewhere(daemon).iter().any(|list| {
+        list["projects"]
+            .as_array()
+            .is_some_and(|listed| listed.iter().any(|p| p["name"] == project))
+    });
+    match elsewhere {
+        true => format!(
+            "refused: {project} is on another machine, where a read is not carried yet: a \
+             session of {project} reads it there"
+        ),
+        false => format!("refused: no project named {project}"),
+    }
 }
 
 /// What a call that acts in a project is refused with while the user's machines have none.
@@ -725,6 +761,9 @@ pub fn placed(
     tool: &str,
     args: &Value,
 ) -> Option<(crate::mcp::Grant, Value)> {
+    if READS.contains(&tool) {
+        return read_placed(daemon, grant, tool, args);
+    }
     if !matches!(tool, "forge" | "workspace" | "tickets" | "routine") {
         return None;
     }
@@ -748,11 +787,79 @@ pub fn placed(
     ))
 }
 
+/// The tools a bot reads with, which take a project of its scope as `forge` does (#2130).
+const READS: [&str; 3] = ["fs_read", "fs_list", "search"];
+
+/// A bot's read (`fs_read`, `fs_list`, `search`) that names a project of its scope, or a full path
+/// in one (`path`, or `search`'s `repository`; `~` is its home): in that project's main checkout,
+/// so that the gate judges it as that project's sessions' reads (#2130). A full path anywhere else
+/// stays outside its folder, judged as any read outside an agent's place.
+fn read_placed(
+    daemon: &Daemon,
+    grant: &crate::mcp::Grant,
+    tool: &str,
+    args: &Value,
+) -> Option<(crate::mcp::Grant, Value)> {
+    let mut args = args.clone();
+    let project = match args.as_object_mut()?.remove("project") {
+        Some(named) => projects::load_project(daemon, named.as_str()?.trim()).ok()?,
+        None => {
+            let field = if tool == "search" {
+                "repository"
+            } else {
+                "path"
+            };
+            let given = args[field].as_str()?;
+            let named = match (given.strip_prefix('~'), &grant.place.home) {
+                (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+                    home.join(rest.trim_start_matches('/'))
+                }
+                _ => std::path::PathBuf::from(given),
+            };
+            if !named.is_absolute() {
+                return None;
+            }
+            // The path without `..` only chooses the project: the tool resolves the path as
+            // written, a link before the `..` after it followed first.
+            let chosen = crate::place::lexical(&named);
+            let scope = of_record(daemon, &grant.agent)?.scope;
+            // The deepest: a project nested in another is its own.
+            let project = projects_in(daemon, &scope)
+                .iter()
+                .filter_map(|name| projects::load_project(daemon, name).ok())
+                .filter(|project| chosen.starts_with(&project.folder))
+                .max_by_key(|project| project.folder.components().count())?;
+            if tool == "search" {
+                // A repository is named by its path in the project, which a `..` is not.
+                match named.strip_prefix(&project.folder).ok()?.to_str()? {
+                    // The project's top: the place's own, whatever its repositories.
+                    "" => args.as_object_mut()?.remove(field),
+                    inside if !inside.split('/').any(|part| part == "..") => {
+                        args.as_object_mut()?.insert(field.into(), json!(inside))
+                    }
+                    _ => return None,
+                };
+            } else {
+                args[field] = json!(named);
+            }
+            project
+        }
+    };
+    let place = crate::place::Place::main(&project, project.folder.clone());
+    Some((
+        crate::mcp::Grant {
+            place,
+            ..grant.clone()
+        },
+        args,
+    ))
+}
+
 /// A bot's call as `placed` had it, its project named again: what a request held for the user
 /// keeps, so that it is played in that project once allowed (`approvals`). Any other call as it is.
 pub fn unplaced(daemon: &Daemon, grant: &crate::mcp::Grant, tool: &str, args: &Value) -> Value {
     let mut args = args.clone();
-    if matches!(tool, "forge" | "workspace" | "tickets" | "routine")
+    if (matches!(tool, "forge" | "workspace" | "tickets" | "routine") || READS.contains(&tool))
         && !grant.place.project.is_empty()
         && project_named(tool, &args).is_none()
         && is_bot(daemon, &grant.agent)
@@ -1482,6 +1589,15 @@ fn beyond(creator: &Creator, args: &Value) -> Option<String> {
 /// (`TAKE_A_PROJECT`); for `bot_create`, its creator's scope and mode, and the look of a bot
 /// created with none. Any other call as it is.
 pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value) -> Value {
+    // A read naming no project, empty or null, is a read of the agent's own place.
+    if READS.contains(&tool)
+        && let Some(given) = args.as_object_mut()
+        && given
+            .get("project")
+            .is_some_and(|project| project.as_str().is_none_or(|name| name.trim().is_empty()))
+    {
+        given.remove("project");
+    }
     if TAKE_A_PROJECT.contains(&tool)
         && project_named(tool, &args).is_none()
         && let Some(scope) = scope_of(daemon, caller)
@@ -1625,7 +1741,10 @@ mod tests {
         // on demand, and the gate's lists on a command or a write are in their guides: 11,500 and
         // 47,219, 72,719 in all. A change that grows them past the bound is
         // seen here: weigh what it adds against what every call of every bot pays for it.
-        const BOUND: usize = 73_000;
+        // Raised from 73,000 to 74,500 for the approved pull requests of 0.7 that all add to this
+        // text (#2126 at 73,045 once dev was merged in): a ticket brings it back down once they
+        // are all in.
+        const BOUND: usize = 74_500;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));

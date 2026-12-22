@@ -34,6 +34,8 @@ fn user() -> User {
             {"mcp": {"tool": "ask", "arguments": {"question": "CSV or JSON first?"}}},
             {"say": "Asked the user."}]},
         {"when": "slow", "do": [{"wait": 2500}, {"say": "Slow done."}]},
+        // A step that lasts until it is cut.
+        {"when": "long job", "do": [{"hang": true}]},
         // Before the helper's turn: the report that wakes the bot names the helper by its brief.
         {"when": "line 40", "do": [{"say": "Noted where the CSV is written."}]},
         {"when": "Read the export code", "times": 1, "do": [{"hold": "release"}]}
@@ -328,6 +330,29 @@ fn a_user_message_goes_ahead_of_every_delivery_waiting_for_the_bot() {
         prompt.find("status").unwrap() < prompt.find("line 40").unwrap(),
         "{prompt}"
     );
+}
+
+#[test]
+fn a_user_message_to_a_bot_in_a_step_is_taken_at_once_and_never_waits() {
+    let user = user();
+    let id = bot(&user);
+    let _mcp = greeted(&user, &id);
+    send(&user, &id, "long job");
+    eventually("its long step", || state(&user, &id) == "working");
+
+    send(&user, &id, "status");
+
+    // The step under way is cut, as Send now cuts it, and the bot's next turn starts with the
+    // message: nothing waits for the step to end, which never would.
+    eventually("the step to be cut", || {
+        !user.received_requests("session/cancel").is_empty()
+    });
+    eventually("the message read", || {
+        prompts(&user)
+            .iter()
+            .any(|prompt| prompt.contains("status"))
+    });
+    eventually("its answer", || told(&user, &id).len() == 2);
 }
 
 #[test]

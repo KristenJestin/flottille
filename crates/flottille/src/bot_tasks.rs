@@ -68,6 +68,7 @@ enum Action {
     Add,
     Update,
     Attach,
+    Detach,
     Reopen,
 }
 
@@ -88,9 +89,10 @@ fn line(text: Option<String>) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
-/// `bot_task`: the bot adds a task, moves it, attaches sessions to it, or reopens one done or
-/// dropped. Answered at once; another bot's task is refused.
-pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
+/// `bot_task`: the bot adds a task, moves it, attaches sessions to it or detaches them, or reopens
+/// one done or dropped. Answered at once; another bot's task is refused. A session attached that
+/// the bot did not launch works for it until it is detached or the task ends (#2127).
+pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     let asked: Call = match crate::mcp::arguments(TOOL, args) {
         Ok(asked) => asked,
         Err(refused) => return refused,
@@ -163,7 +165,7 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
                 updated_at: now_ms(),
             }
         }
-        Action::Update | Action::Attach | Action::Reopen => {
+        Action::Update | Action::Attach | Action::Detach | Action::Reopen => {
             let Some(id) = asked.task else {
                 return Outcome::Invalid("refused: name the task by its id, as task".into());
             };
@@ -173,7 +175,11 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
             }
         }
     };
-    if let Some(unknown) = sessions.iter().find(|id| !known_session(daemon, id)) {
+    // What is detached is the task's: a session that left every list is detached too.
+    if let Some(unknown) = sessions
+        .iter()
+        .find(|id| asked.action != Action::Detach && !known_session(daemon, id))
+    {
         return Outcome::Refused(format!(
             "refused: there is no session {unknown}: sessions lists those of your scope"
         ));
@@ -182,6 +188,9 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     match asked.action {
         Action::Attach if sessions.is_empty() => {
             return Outcome::Invalid("refused: attach takes the sessions to attach".into());
+        }
+        Action::Detach if sessions.is_empty() => {
+            return Outcome::Invalid("refused: detach takes the sessions to detach".into());
         }
         Action::Reopen if task.state.is_open() => {
             return Outcome::Refused(format!(
@@ -200,7 +209,7 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
             task.proof = None;
             task.reason = None;
         }
-        Action::Update | Action::Attach if !task.state.is_open() => {
+        Action::Update | Action::Attach | Action::Detach if !task.state.is_open() => {
             return Outcome::Refused(format!(
                 "refused: task {} is {}: reopen it first",
                 task.id,
@@ -240,9 +249,23 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
     if let Some(reason) = mask(asked.reason) {
         task.reason = Some(reason);
     }
-    for session in sessions {
-        if !task.sessions.contains(&session) {
-            task.sessions.push(session);
+    if asked.action == Action::Detach {
+        if let Some(stray) = sessions.iter().find(|id| !task.sessions.contains(id)) {
+            return Outcome::Refused(format!(
+                "refused: session {stray} is not attached to task {}: its sessions are {}",
+                task.id,
+                match task.sessions.is_empty() {
+                    true => "none".to_owned(),
+                    false => task.sessions.join(", "),
+                }
+            ));
+        }
+        task.sessions.retain(|id| !sessions.contains(id));
+    } else {
+        for session in &sessions {
+            if !task.sessions.contains(session) {
+                task.sessions.push(session.clone());
+            }
         }
     }
     if task.state.is_open()
@@ -260,6 +283,22 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
         Ok(task) => task,
         Err(error) => return Outcome::Failed(error),
     };
+    for session in task.sessions.iter().filter(|id| !was.sessions.contains(id)) {
+        lead(daemon, bot, &task.title, session);
+    }
+    // What the task lets go: the sessions detached, all of them once it ends.
+    let gone: Vec<&String> = match task.state.is_open() {
+        true => was
+            .sessions
+            .iter()
+            .filter(|id| !task.sessions.contains(id))
+            .collect(),
+        false if was.state.is_open() => task.sessions.iter().collect(),
+        false => Vec::new(),
+    };
+    for session in gone {
+        let_go(daemon, bot, session);
+    }
     Outcome::Done(match asked.action {
         Action::Add => format!(
             "Task {} \"{}\" added, {}. Give its id as task when you launch a session for it.",
@@ -268,11 +307,23 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
             said(task.state)
         ),
         Action::Attach => format!(
-            "Task {} \"{}\" has {} session(s) attached: {}.",
+            "Task {} \"{}\" has {} session(s) attached: {}. One you did not launch works for \
+             you until you detach it or the task ends.",
             task.id,
             task.title,
             task.sessions.len(),
             task.sessions.join(", ")
+        ),
+        Action::Detach => format!(
+            "Task {} \"{}\" has {} session(s) attached{}. One you did not launch that no other \
+             open task of yours holds is back with whoever had it before.",
+            task.id,
+            task.title,
+            task.sessions.len(),
+            match task.sessions.is_empty() {
+                true => String::new(),
+                false => format!(": {}", task.sessions.join(", ")),
+            }
         ),
         Action::Reopen => format!(
             "Task {} \"{}\" is back in your list, {}.",
@@ -291,6 +342,35 @@ pub fn tool(daemon: &Daemon, grant: &Grant, args: Value) -> Outcome {
             said(task.state)
         ),
     })
+}
+
+/// The bot leads `session`, attached to its task titled `task`, on the machine it runs on: here, or
+/// on another, told by the same call as any of the bot's (#2127).
+fn lead(daemon: &Arc<Daemon>, bot: &str, task: &str, session: &str) {
+    match daemon.read(|store| store.agent(session)) {
+        Ok(Some(agent)) => {
+            crate::bot_sessions::take(daemon, &agent, bot, task);
+        }
+        _ => crate::across::take_there(daemon, bot, task, session),
+    }
+}
+
+/// The bot lets `session` go, unless another open task of its holds it: given back where it runs.
+fn let_go(daemon: &Arc<Daemon>, bot: &str, session: &str) {
+    let held = daemon
+        .read(|store| store.bot_tasks(bot))
+        .unwrap_or_default()
+        .iter()
+        .any(|task| task.state.is_open() && task.sessions.iter().any(|id| id == session));
+    if held {
+        return;
+    }
+    match daemon.read(|store| store.agent(session)) {
+        Ok(Some(agent)) => {
+            crate::bot_sessions::give_back(daemon, &agent, bot);
+        }
+        _ => crate::across::give_back_there(daemon, bot, session),
+    }
 }
 
 /// Whether two names of a ticket or a pull request are the same one (`abc-12` is `ABC-12`).

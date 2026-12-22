@@ -682,6 +682,10 @@ fn a_turn_of_a_session_attached_to_it_counts_as_movement() {
         json!({"action": "attach", "task": id, "sessions": [session]}),
     );
     assert!(!attach.error, "{}", attach.text);
+    // It is told once that it works for the bot now (#2127): a turn of its own.
+    eventually("its turn told it works for the bot", || {
+        turns(&user, &session) == 2
+    });
 
     advance(&user, 2 * DAY);
     user.call(
@@ -689,7 +693,7 @@ fn a_turn_of_a_session_attached_to_it_counts_as_movement() {
         json!({"agent": session, "message": "Cover the logout."}),
     )
     .unwrap();
-    eventually("its second turn", || turns(&user, &session) == 2);
+    eventually("its third turn", || turns(&user, &session) == 3);
     advance(&user, DAY + 60_000);
 
     assert!(stale_wakes(&user, &bot).is_empty());

@@ -21,6 +21,8 @@ mod window_about_all_machines;
 mod window_bot_conversation;
 #[path = "../window_bot_create.rs"]
 mod window_bot_create;
+#[path = "../window_bot_no_queue.rs"]
+mod window_bot_no_queue;
 #[path = "../window_bot_questions.rs"]
 mod window_bot_questions;
 #[path = "../window_bot_rail.rs"]
