@@ -63,7 +63,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
 /// the folder its workspaces are made in, the one the default would give it, and why the default
 /// is not followed (`null` when it is, or when the project has a folder of its own).
 fn show(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure> {
-    let read = daemon.projects.lock().unwrap().registry().place_read();
+    let read = crate::projects::registry(daemon).place_read();
     let Some(name) = project else {
         let (place, error) = match read {
             Ok(place) => (place, None),
@@ -120,7 +120,7 @@ fn set_default(daemon: &Daemon, word: Option<String>, path: Option<String>) -> R
             place::checked_default(&path, &avoid, "path").map_err(invalid)?;
             // The folder each project would get must keep out of that project's repositories.
             let place = Place::Own(path);
-            let loaded = daemon.projects.lock().unwrap().registry().load_all()?;
+            let loaded = crate::projects::registry(daemon).load_all()?;
             for project in &loaded.projects {
                 let folder = place.resolve(
                     &project.name,
@@ -147,6 +147,7 @@ fn set_default(daemon: &Daemon, word: Option<String>, path: Option<String>) -> R
             return Err(Failure::new("invalid-params", "place: data, beside or own"));
         }
     };
+    crate::turn::still_asked()?;
     let paths = &daemon.paths;
     std::fs::create_dir_all(&paths.config)
         .map_err(|e| Failure::new("unavailable", format!("{}: {e}", paths.config.display())))?;
@@ -163,7 +164,7 @@ fn set_project(daemon: &Daemon, name: &str, own: Option<String>) -> Result<(), F
         daemon,
         name,
         |_, document| {
-            match own {
+            match &own {
                 Some(own) => document["workspaces_root"] = toml_edit::value(own),
                 None => {
                     document.remove("workspaces_root");
@@ -185,6 +186,11 @@ fn set_project(daemon: &Daemon, name: &str, own: Option<String>) -> Result<(), F
 /// permissions: a mount, a read-only file system or an ACL says no all the same. The reason is
 /// the sentence a refusal gives: `/srv/nowhere/app: permission denied`.
 pub fn usable(folder: &Path) -> Result<(), String> {
+    crate::turn::outside(|| probed(folder))
+}
+
+fn probed(folder: &Path) -> Result<(), String> {
+    crate::test_time::may_hang(folder);
     static PROBES: AtomicU64 = AtomicU64::new(0);
     let mut made: Vec<&Path> = Vec::new();
     for ancestor in folder.ancestors() {

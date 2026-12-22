@@ -237,7 +237,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
             }
             // Read before the target's file is rewritten: both take the projects' lock.
             let source = projects::load_project(daemon, &asked.project)?;
-            let mut task = find(&source, &asked.name)?.clone();
+            let copied = find(&source, &asked.name)?.clone();
             let name = asked.name.clone();
             let project = projects::rewrite(daemon, &asked.to, |project, document| {
                 if project.tasks.contains_key(&name) {
@@ -246,6 +246,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Answer {
                         project.name
                     )));
                 }
+                let mut task = copied.clone();
                 // Where it runs follows the repository's name; without one of that name here, the
                 // task runs in the place's folder.
                 task.repository

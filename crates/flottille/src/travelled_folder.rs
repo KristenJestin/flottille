@@ -72,7 +72,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             let Set { folder } = serde_json::from_value(params)?;
             match folder.map(|folder| folder.trim().to_owned()) {
                 Some(folder) if !folder.is_empty() => {
-                    let folder = checked(daemon, &folder)?;
+                    let folder = crate::turn::outside(|| checked(daemon, &folder))?;
+                    crate::turn::still_asked()?;
                     let text = format!(
                         "# Where the projects of other machines' launches are made.\nfolder = {}\n",
                         toml_edit::value(folder.to_string_lossy().as_ref())
@@ -81,15 +82,18 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                         .and_then(|()| crate::providers::write_in_place(&file(daemon), &text))
                         .map_err(|e| Failure::new("unavailable", format!("travelled.toml: {e}")))?;
                 }
-                _ => match std::fs::remove_file(file(daemon)) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(Failure::new(
-                            "unavailable",
-                            format!("travelled.toml: {error}"),
-                        ));
+                _ => {
+                    crate::turn::still_asked()?;
+                    match std::fs::remove_file(file(daemon)) {
+                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                            return Err(Failure::new(
+                                "unavailable",
+                                format!("travelled.toml: {error}"),
+                            ));
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                }
             }
             Ok(show(daemon))
         }
@@ -186,6 +190,7 @@ fn checked(daemon: &Daemon, typed: &str) -> Result<PathBuf, Failure> {
         }
     }
     for project in projects::all(daemon) {
+        crate::test_time::may_hang(&project.folder);
         let of = std::fs::canonicalize(&project.folder).unwrap_or(project.folder.clone());
         if folder.starts_with(&of) {
             return Err(refused(format!(
