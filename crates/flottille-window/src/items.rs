@@ -264,7 +264,10 @@ fn utc_ms(text: &str) -> Option<u64> {
     let mut day = day.split('-').map(|n| n.parse::<i64>().ok());
     let (year, month, mday) = (day.next()??, day.next()??, day.next()??);
     let (clock, millis) = match clock.split_once('.') {
-        Some((clock, fraction)) => (clock, format!("{fraction:0<3}")[..3].parse::<i64>().ok()?),
+        Some((clock, fraction)) => (
+            clock,
+            format!("{fraction:0<3}").get(..3)?.parse::<i64>().ok()?,
+        ),
         None => (clock, 0),
     };
     let mut clock = clock.split(':').map(|n| n.parse::<i64>().ok());
@@ -1758,6 +1761,11 @@ mod tests {
         assert_eq!(utc_ms("1970-01-02T00:00:01.5Z"), Some(86_401_500));
         assert_eq!(utc_ms("2026-11-01T10:00:00Z"), Some(1_793_527_200_000));
         assert_eq!(utc_ms("2026-11-01"), None);
+    }
+
+    #[test]
+    fn an_updated_at_whose_fraction_holds_an_accent_is_no_time() {
+        assert_eq!(utc_ms("2026-11-01T10:00:00.12éZ"), None);
     }
 
     #[test]
