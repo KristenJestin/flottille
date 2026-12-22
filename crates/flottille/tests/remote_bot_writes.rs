@@ -570,7 +570,7 @@ fn a_bot_removed_leaves_its_routine_on_another_machine_unowned_and_its_watch_end
 fn a_bot_of_several_projects_removes_the_workspace_of_its_session_by_its_machine() {
     let (_hub, pc, server) = machines();
     pc.wait_for_offer("server", 12);
-    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let (id, mcp) = bot(&pc, "full", json!(["app", "site"]));
     let task = task_for(&mcp, "Finish the export");
     let launched = mcp.call(
         "agent_launch",
@@ -583,10 +583,26 @@ fn a_bot_of_several_projects_removes_the_workspace_of_its_session_by_its_machine
         .as_str()
         .unwrap()
         .to_owned();
+    // The server's `app` is another project: it runs the session in one of its own for pc's.
+    let there = server.agent(&session)["project"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(there, "app");
+    let scoped = |scope: Value| {
+        eventually("the scope taken", || {
+            pc.user
+                .call("bot.set", json!({"bot": id, "scope": scope}))
+                .is_ok()
+        });
+    };
+    scoped(json!(["app", "site", there]));
     done(&mcp.call("agent_stop", json!({"agent_id": session})));
     eventually("the session ended", || {
         server.agent(&session)["state"] == "ended"
     });
+    // Whatever that project is called there, the workspace is that session's.
+    scoped(json!(["app", "site"]));
 
     let removed = mcp.call(
         "workspace",
