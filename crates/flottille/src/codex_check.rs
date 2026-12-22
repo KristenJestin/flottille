@@ -217,8 +217,7 @@ pub fn ask(paths: &Paths, program: &Path) -> Found {
         at: now(),
     };
     let root = codex::folder(paths);
-    let locked = ensure_private_dir(&root)
-        .map_err(|e| e.to_string())
+    let locked = codex::make_folders(paths)
         .and_then(|()| codex_catalogue::refreshed(paths, program))
         .and_then(|catalogue| {
             let file = std::fs::File::create(root.join("check.lock"));

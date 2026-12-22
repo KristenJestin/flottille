@@ -111,13 +111,20 @@ pub fn folder(paths: &Paths) -> PathBuf {
     paths.data.join("agents/codex")
 }
 
-/// The folders made, and the user's login linked in Codex's own: Codex reads and refreshes it
-/// there itself, Flottille never opens it. The bare mode is the bridge's to set on `codex`.
-fn env(paths: &Paths, _agent: &Agent) -> Result<Env, String> {
+/// The two folders made.
+pub fn make_folders(paths: &Paths) -> Result<(), String> {
     let root = folder(paths);
     for sub in ["codex", "home"] {
         ensure_private_dir(&root.join(sub)).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+/// The folders made, and the user's login linked in Codex's own: Codex reads and refreshes it
+/// there itself, Flottille never opens it. The bare mode is the bridge's to set on `codex`.
+fn env(paths: &Paths, _agent: &Agent) -> Result<Env, String> {
+    make_folders(paths)?;
+    let root = folder(paths);
     if let Some(login) = login_file() {
         link_login(&root.join("codex/auth.json"), &login)
             .map_err(|e| format!("cannot link Codex's login: {e}"))?;
@@ -280,10 +287,8 @@ pub fn configuration(catalogue: Option<&Path>) -> String {
 /// the configuration that names it, whatever Codex wrote there since. Refused unless the program
 /// was found bare with exactly these (`codex_check.rs`).
 pub fn prepare(paths: &Paths, program: &Path) -> Result<(), String> {
+    make_folders(paths)?;
     let root = folder(paths);
-    for sub in ["codex", "home"] {
-        ensure_private_dir(&root.join(sub)).map_err(|e| e.to_string())?;
-    }
     let catalogue = crate::codex_catalogue::refreshed(paths, program)?;
     replace(
         &root.join("codex/config.toml"),
