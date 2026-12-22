@@ -70,7 +70,13 @@ installed from them.
 
 Runs the daemon in the foreground, as a user service would. Any other command starts one in the
 background by itself, its output in `$XDG_STATE_HOME/flottille/daemon.log`. A second daemon finds
-the lock taken and refuses to start.
+the lock taken, says which one runs and ends with exit code 0, so that the unit of a service
+started meanwhile does not fail:
+
+```
+$ flottille daemon
+A Flottille daemon is already running (pid 2638022): this one is not needed.
+```
 
 ### `flottille daemon stop`
 
