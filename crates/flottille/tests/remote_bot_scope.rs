@@ -19,9 +19,9 @@ use flottille_link::{BotScope, Call, MachineMessage};
 use serde_json::{Value, json};
 
 /// The session the user started on the server in its project `app`.
-const NIGHT: &str = "Night lead of the export";
+pub(crate) const NIGHT: &str = "Night lead of the export";
 /// The session the user started on the server in its project `site`, which pc has not.
-const DOCS: &str = "Publish the docs";
+pub(crate) const DOCS: &str = "Publish the docs";
 
 /// A session the user starts on `machine` in `project`, idle after its first turn, titled
 /// `title`: its id.
@@ -58,7 +58,12 @@ fn listed_on(machine: &Machine, id: &str) {
 /// `pc` and `server` linked. Both have `app`, and the server alone has `site`. On the server, a
 /// session the user started in each, which pc lists: their ids.
 fn machines() -> (TestHub, Machine, Machine, String, String) {
-    let (hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    machines_with(server_user(allowing()))
+}
+
+/// [`machines`], the server being `server`'s machine.
+pub(crate) fn machines_with(server: common::User) -> (TestHub, Machine, Machine, String, String) {
+    let (hub, pc, server) = pc_and_server(server, Some(""));
     let folder = server.folder();
     server.user.git_init(&folder);
     std::fs::write(folder.join("README.md"), "app\n").unwrap();
@@ -82,7 +87,7 @@ fn machines() -> (TestHub, Machine, Machine, String, String) {
 
 /// The bot Ada of `pc`, in `mode`, its scope `scope` (set once pc knows the
 /// projects the server has), once it answered its first message: its id and its MCP session.
-fn bot(pc: &Machine, mode: &str, scope: Value) -> (String, Mcp) {
+pub(crate) fn bot(pc: &Machine, mode: &str, scope: Value) -> (String, Mcp) {
     let made = pc
         .user
         .call(
@@ -105,11 +110,11 @@ fn bot(pc: &Machine, mode: &str, scope: Value) -> (String, Mcp) {
     (id, Mcp::initialize(&url, &authorization))
 }
 
-fn no_request(machine: &Machine) -> bool {
+pub(crate) fn no_request(machine: &Machine) -> bool {
     machine.requests().is_empty()
 }
 
-fn passed(answer: &Answer) -> &str {
+pub(crate) fn passed(answer: &Answer) -> &str {
     let text = done(answer);
     assert!(!text.contains("request #"), "held: {text}");
     text

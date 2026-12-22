@@ -37,8 +37,8 @@ fn needs_a_live_session(tool: &str) -> bool {
 }
 
 /// The other project a `session_send` or `session_read` names (`project`), when it is not the
-/// caller's: a title is then matched among that project's root sessions. A project that is not
-/// registered is refused, naming the registered ones.
+/// caller's: a title is then matched among that project's root sessions. A project that is
+/// registered on no machine of the user's is refused, naming the ones registered here.
 fn named_project(
     daemon: &Daemon,
     tool: &str,
@@ -55,7 +55,9 @@ fn named_project(
     else {
         return Ok(None);
     };
-    if !crate::projects::exists(daemon, project) {
+    if !crate::projects::exists(daemon, project)
+        && crate::link::holder_of(daemon, project).is_none()
+    {
         let mut names: Vec<String> = crate::projects::all(daemon)
             .into_iter()
             .map(|project| project.name)

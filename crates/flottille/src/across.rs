@@ -3540,6 +3540,45 @@ pub(crate) async fn forward(
     forward_to(daemon, grant, tool, args, aim).await
 }
 
+/// A call of the grant's bot that names `project`, a project of its scope only the machine
+/// `(key, name)` has: sent to that machine, which plays it in that project's main checkout as a
+/// call of one of its own bots, the caller's scope and mode carried (`docs/bots.md`, "Its scope").
+pub(crate) async fn forward_in_project(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    tool: &str,
+    args: &Value,
+    (project, (machine, name)): &(String, (String, String)),
+) -> Outcome {
+    let aim = Aim {
+        machine,
+        name,
+        agent: &grant.agent,
+        launch: "",
+        session: format!("the project {project}"),
+        woken: false,
+    };
+    older_project(forward_to(daemon, grant, tool, args, aim).await, name)
+}
+
+/// What `outcome`, the answer of `name` to a call in a project of its own, says to the bot: a
+/// machine of before knows no project in another machine's call, and says its arguments do not fit.
+fn older_project(outcome: Outcome, name: &str) -> Outcome {
+    match outcome {
+        Outcome::Refused(text)
+            if ["project", "in_project"]
+                .iter()
+                .any(|field| text.contains(&format!("unknown field `{field}`"))) =>
+        {
+            Outcome::Refused(format!(
+                "refused: {name} needs updating to serve its projects to a bot of another \
+                 machine: update {name}, then call again"
+            ))
+        }
+        other => other,
+    }
+}
+
 /// A `bot_create` of the grant's bot naming `machine`: sent to that machine, which plays the same
 /// call through the same code, its creator's scope and mode carried (`docs/bots.md`, "The bots it
 /// creates").
@@ -4215,6 +4254,28 @@ mod tests {
             !told.contains("is not a tool another machine calls"),
             "{told}"
         );
+    }
+
+    #[test]
+    fn a_released_older_machine_asked_for_a_project_is_told_to_be_updated() {
+        // As 0.7.1 answers a call that names one of its projects.
+        for (tool, field) in [("fs_read", "project"), ("tickets", "in_project")] {
+            let said = format!(
+                "refused: the arguments do not fit {tool}: unknown field `{field}`, expected one \
+                 of `repository`, `path`; see its input schema"
+            );
+
+            let told = text_of(older_project(Outcome::Refused(said), "server"));
+
+            assert_eq!(
+                told,
+                "refused: server needs updating to serve its projects to a bot of another \
+                 machine: update server, then call again"
+            );
+        }
+        let said = "refused: site is not in this bot's scope (app)".to_owned();
+        let told = text_of(older_project(Outcome::Refused(said.clone()), "server"));
+        assert_eq!(told, said);
     }
 
     #[test]

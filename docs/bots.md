@@ -36,7 +36,7 @@ of: it has no child (`agent_send`, `agent_status`; `agent_launch` starts session
 sessions it launches"), answers none of the gate's requests (they stay the user's), titles no
 session and reports to nobody. It has `sessions`, and `agent_stop` for the sessions of its scope
 (below); `bot_create`, the bots it creates ("The bots it creates"); `forge` and `tickets` when
-a project of its scope declares a forge or a tracker.
+a project of its scope declares a forge or a tracker, or is another machine's ("Its scope").
 
 Its process starts when it has something to answer and is released at rest, as an idle
 session's.
@@ -60,7 +60,8 @@ what passes for them passes, what they are asked for (a sensitive place, a link 
 the project) is asked for. A full path anywhere else is outside its folder, asked for as any read
 outside a place (the user's card in Ask, the judge in Auto). A `project` out of its scope, or a
 `search` whose `repository` is a folder of no project of its scope, is refused. A project of its
-scope that lives on another machine is not read from here yet: the read is refused, naming it.
+scope that lives on another machine is read there, by its name, as one of this machine is ("Its
+scope"); a full path is always this machine's.
 Its instructions say it in one line; a long read goes to a helper. It still never writes the work
 itself.
 
@@ -147,6 +148,16 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   no leave per pair there either, and a refusal for what is out of it. `sessions` lists the
   sessions other machines list, `on <machine>`, and a project only another machine has may be in
   the scope.
+  **A call that names such a project** (#2171: every tool above that takes `project`, or
+  `in_project`, and acts in its main checkout, with no list of its own for another machine) goes
+  to the machine that lists it and is played there as it is here, in that project's main
+  checkout, judged by that machine's gate in the bot's scope and mode; its answer comes back as a
+  local one, and a call held there is a card of the user's as any, played once allowed. A project
+  of both machines is the one here. While its machine is off the call is refused, saying so
+  (`refused: server is offline since 22:14: the project site runs there, and cannot be reached
+  now; call again once server is back`). A bot has `forge` and `tickets` as soon as its scope
+  covers a project of another machine: whether that project declares a forge or a tracker, its
+  machine alone knows, and answers.
 - **The gate's requests stay the user's**: a bot has no `approval_answer`, and what the gate holds
   for the user (a session's own requests, every base call) reaches the user as ever.
 

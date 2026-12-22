@@ -2410,6 +2410,8 @@ impl Remote {
                     .map(|()| ((), None))
             })
             .map_err(|error| error.to_string())?;
+        // A bot whose scope covers one of them may gain or lose the forge and the tracker.
+        crate::mcp::projects_elsewhere_changed(&daemon);
         self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
         Ok(json!({}))
@@ -2816,6 +2818,29 @@ impl Remote {
             .filter(|(machine, _, _, _)| peers.iter().any(|peer| hex_of(&peer.key) == *machine))
             .map(|(_, _, list, _)| list)
             .collect()
+    }
+
+    /// The machine whose list holds the project `project`: its key, as hex, and its name, one
+    /// linked now before one that is off.
+    pub(crate) fn holder_of(&self, daemon: &Daemon, project: &str) -> Option<(String, String)> {
+        let kept = daemon
+            .read(|store| store.machine_sessions())
+            .unwrap_or_default();
+        let mut holders: Vec<(String, String)> = self
+            .peers()
+            .machines
+            .into_iter()
+            .map(|peer| (hex_of(&peer.key), peer.name))
+            .filter(|(key, _)| {
+                kept.iter()
+                    .any(|(machine, _, list, _)| machine == key && lists_project(list, project))
+            })
+            .collect();
+        let linked = holders
+            .iter()
+            .position(|(_, name)| self.link_to(name).is_ok())
+            .unwrap_or(0);
+        (!holders.is_empty()).then(|| holders.swap_remove(linked))
     }
 
     /// `remote.sessions`: this machine's live root sessions, and each other machine's as it last
@@ -4118,6 +4143,19 @@ pub(crate) fn lists_elsewhere(daemon: &Daemon) -> Vec<Value> {
     remote_of(daemon)
         .map(|remote| remote.lists_elsewhere(daemon))
         .unwrap_or_default()
+}
+
+/// Whether `list`, what another machine last told of itself, holds the project `project`.
+fn lists_project(list: &Value, project: &str) -> bool {
+    list["projects"]
+        .as_array()
+        .is_some_and(|projects| projects.iter().any(|listed| listed["name"] == project))
+}
+
+/// The machine whose list holds the project `project` ([`Remote::holder_of`]); none while remote
+/// is off or its link is not up.
+pub(crate) fn holder_of(daemon: &Daemon, project: &str) -> Option<(String, String)> {
+    remote_of(daemon).ok()?.holder_of(daemon, project)
 }
 
 pub(crate) fn remote_of(daemon: &Daemon) -> Result<Arc<Remote>, Failure> {

@@ -1468,6 +1468,13 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   stand-in has the one it calls. A machine stands in 64 callers of one other machine at most
   (one more is refused, saying so), forgets one idle for 30 days, and those of a machine that left
   the members, with their leaves.
+- **A project of another machine** (#2171): a bot's call that names a project of its scope this
+  machine has not is sent to the machine whose list holds it (one linked now before one that is
+  off) as a `call` whose `agent` is the caller, and played there in that project's main checkout
+  through the code that plays that machine's own bots' calls (`docs/bots.md`, "Its scope"). Its
+  answer is not cut there but on the caller's machine, which keeps the whole for `run_status`. A
+  machine of before (0.7.1) does not know a project in such a call: it refuses the call, and the
+  bot is told that machine needs updating.
 - **The mode** is the caller's tree's, Full included, as a launch's ("Starting a session on
   another machine").
 - **Only two differences, said in one machine's terms.** A machine that cannot be reached: its

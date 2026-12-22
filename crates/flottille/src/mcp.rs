@@ -2776,6 +2776,22 @@ pub fn project_changed(daemon: &Daemon, project: &Project) {
     }
 }
 
+/// The projects another machine lists changed: this machine's bots get the tools their scopes
+/// have now (`bots::bot_tools`).
+pub fn projects_elsewhere_changed(daemon: &Daemon) {
+    let _projects = daemon.projects.lock().unwrap();
+    for bot in daemon
+        .read(|store| store.bot_records())
+        .unwrap_or_default()
+        .iter()
+        .filter(|bot| !bot.state.is_final())
+    {
+        if let Some(own) = crate::bots::place_of_record(daemon, bot) {
+            with_tools_now(daemon, bot, &own);
+        }
+    }
+}
+
 /// Says that the agent's session runs an older list of tools than its role has, or no longer.
 fn say_outdated(daemon: &Daemon, agent: &str, outdated: bool) {
     let data = json!({"agent": agent, "outdated": outdated});
@@ -3427,6 +3443,11 @@ async fn played_whole(
         None => (None, args),
     };
     let grant = placed.as_ref().unwrap_or(grant);
+    // One that names a project only another machine has is played there, by the same code.
+    let holder =
+        (grant.tools.contains(&tool) && !replaced && removed.is_none() && scoped_out.is_none())
+            .then(|| crate::bots::placed_there(daemon, &grant.agent, tool, &args))
+            .flatten();
     // A line that only prints part of a file is the read it is, served and recorded as such, once
     // nothing refuses the call as the run it was sent as.
     let read = if replaced || removed.is_some() || !matches!(asking, Ok(None)) {
@@ -3447,7 +3468,7 @@ async fn played_whole(
     let reads = Reads::default();
     // A run that names no branch says the one it will run on, to the card and the judge.
     let (args, branch_refused) = match tool {
-        "forge" if !replaced && removed.is_none() => {
+        "forge" if !replaced && removed.is_none() && holder.is_none() => {
             crate::forge::with_branch(daemon, &grant.agent, &grant.place, args).await
         }
         _ => (args, None),
@@ -3460,6 +3481,7 @@ async fn played_whole(
         && !replaced
         && removed.is_none()
         && scoped_out.is_none()
+        && holder.is_none()
         && crate::across::aimed(daemon, &grant.agent, tool, &args).is_none()
     {
         match crate::session_name::resolve(daemon, grant, tool, args.clone()) {
@@ -3491,7 +3513,12 @@ async fn played_whole(
         false => None,
     };
     // Its answer comes as that machine shaped it: masked, escaped and cut there; masked here too.
-    let shaped = away.is_some() || launch_read.is_some() || removal_there.is_some();
+    let shaped =
+        away.is_some() || launch_read.is_some() || removal_there.is_some() || holder.is_some();
+    // But a long answer of a call in a project comes whole, and is cut and kept on the machine of
+    // its caller, which reads the rest there with `run_status`.
+    let cut_there =
+        shaped && holder.is_none() || placed.is_some() && crate::across::is_stand_in(&grant.agent);
     let recorded = record_of(&args, &grant.place);
     let reads_a_result = reads_a_result(tool, &args);
     let mut verdict = None;
@@ -3529,6 +3556,9 @@ async fn played_whole(
     } else if let Some(away) = &away {
         // Judged by the machine it runs on, as a call of its own agents is: nothing of it here.
         crate::across::forward(daemon, grant, tool, &args, away).await
+    } else if let Some(holder) = &holder {
+        // Judged by the machine the project is on, as its own bots' calls are.
+        crate::across::forward_in_project(daemon, grant, tool, &args, holder).await
     } else if let Some(launch) = &launch_read {
         crate::across::read_launch(daemon, grant, tool, &args, launch).await
     } else if let Some(removal) = removal_there {
@@ -3749,7 +3779,7 @@ async fn played_whole(
         (Outcome::Done(text), Some(said)) => Outcome::Done(format!("{said}\n{text}")),
         (outcome, _) => outcome,
     };
-    let (outcome, cut) = match shaped {
+    let (outcome, cut) = match cut_there {
         true => (outcome, None),
         false => cut_long(daemon, grant, tool, reads_a_result, outcome),
     };

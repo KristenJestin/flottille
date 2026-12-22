@@ -2660,8 +2660,11 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   deepest; the path without `..` chooses the project, the tool resolves it as written): the read
   is made in that project's main checkout, judged as its sessions' reads there, its card naming
   the project. An empty or null `project` is no project, for every agent. A name of no project
-  is refused as unknown, a project file that cannot be used as such, and a project of another
-  machine as not carried there yet.
+  is refused as unknown, and a project file that cannot be used as such.
+- **A project only another machine has** (#2171): each of these calls that names it is played by
+  that machine, in that project's main checkout, and answered as one played here (`docs/bots.md`,
+  "Its scope"). A long result is cut and kept on the bot's own machine, where `run_status` reads
+  the rest. `session_read` and `session_send` find a session by its title in such a project too.
 - **Outside the scope, refused before anything is asked**, nothing of that project read or listed
   and no request made: `refused: kit is not in this bot's scope (app, site): the user changes it
   in the bot's settings`.
