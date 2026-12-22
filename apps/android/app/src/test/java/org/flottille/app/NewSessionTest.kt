@@ -292,10 +292,9 @@ class NewSessionTest {
         )
         start(phone)
         pick("server", "atlas")
-        rule.onNodeWithTag("new-session-limits")
-            .assertTextContains("5-hour limit: 67% used · Weekly limit: 11% used, resets on ", substring = true)
+        says("new-session-limits", "5-hour limit: 67% used · Weekly limit: 11% used, resets on ")
 
-        rule.onNodeWithTag("agent:claude").performClick()
+        tap("agent:claude")
         rule.waitForIdle()
         assertTrue(!exists("new-session-limits"))
     }
