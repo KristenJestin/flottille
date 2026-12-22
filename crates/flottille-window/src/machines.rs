@@ -1714,9 +1714,9 @@ pub fn note_builds(machines: &Machines, cx: &mut gpui_kit::App) {
     }
 }
 
-/// Whether the machine in front was seen to take it.
+/// Whether the machine in front takes it: this one, or another seen to.
 pub fn front_takes_seen(cx: &gpui_kit::App) -> bool {
-    shown_machine(cx).is_some_and(|name| {
+    shown_machine(cx).is_none_or(|name| {
         cx.try_global::<TakesSeen>()
             .is_some_and(|takes| takes.0.contains(&name))
     })

@@ -2461,7 +2461,9 @@ A question a session asked the user is also answered by **a bot that passes on w
 it**, when its message says so: `session_send {session, text, answers: <the question's number>}`, the
 number as `session_read` gives it. The question then leaves the page and the bell. Without
 `answers` the message answers nothing, and what `session_send` answers says it: `Its question #33 to
-the user still waits`. `answers` is a bot's alone, and refused for a question that does not wait.
+the user still waits`. `answers` is a bot's alone. For a question that waits no more, the words go all the same and
+the bot is told. On another machine it is the same: the bot is answered what that machine said, and
+when it was off, or slow, told it by a delivery once the message was taken.
 
 What closed a question is recorded as it happens (with the message that names it, or by
 `agent.answered`), never worked out later from who leads the session: a bot that lets the session

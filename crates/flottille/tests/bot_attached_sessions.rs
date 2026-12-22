@@ -321,11 +321,68 @@ fn a_message_of_the_bot_s_that_answers_nothing_leaves_the_question_open() {
     settle();
     assert_eq!(open(&user, &session), [asked]);
     assert_eq!(in_the_bell(&user, &session), 1);
-    let refused = mcp.call(
-        "session_send",
-        json!({"session": session, "text": "Yes.", "answers": asked + 1000}),
+    // A question that waits no more: the words go all the same, and the bot is told.
+    let said = writes(
+        &mcp,
+        json!({"session": session, "text": "Yes, both.", "answers": asked + 1000}),
     );
-    assert!(refused.error, "{}", refused.text);
+    assert!(said.contains("waited for no answer any more"), "{said}");
+    eventually("the words delivered", || {
+        delivered(&user, &session, "session")
+            .iter()
+            .any(|body| body.contains("Yes, both."))
+    });
+    assert_eq!(open(&user, &session), [asked]);
+}
+
+#[test]
+fn a_question_to_the_user_stays_theirs_once_the_session_asked_its_bot_another() {
+    let user = user();
+    script(&user);
+    let (_, mcp) = bot(&user);
+    let task = task(&mcp);
+    let session = users_session(&user);
+    let first = asks_the_user(&user, &session, 1);
+    attach(&mcp, task, &session);
+    let seen = |when: &str| {
+        assert_eq!(open(&user, &session), [first], "its card, {when}");
+        let tree = user.call("agent.tree", json!({"agent": session})).unwrap();
+        assert_eq!(tree["agents"][0]["needs_user"], true, "{when}: {tree}");
+        let read = mcp.call("session_read", json!({"session": session}));
+        assert!(
+            read.text
+                .contains(&format!("Open question #{first}, asked"))
+                && read.text.contains("waits for the user"),
+            "{when}: {}",
+            read.text
+        );
+    };
+
+    send(&user, &session, "Ask now.");
+    eventually("the question to its bot", || {
+        store(&user)
+            .last_agent_events(&session, "agent.asked", 1)
+            .unwrap()[0]
+            .data["to"]
+            == "pilot"
+    });
+    seen("while its bot has one to answer");
+
+    // The bot answers its own.
+    let said = writes(
+        &mcp,
+        json!({"session": session, "text": "Yes, the timeout."}),
+    );
+    assert!(
+        said.contains(&format!("question #{first} to the user")),
+        "{said}"
+    );
+    eventually("the bot's answered", || {
+        !mcp.call("session_read", json!({"session": session}))
+            .text
+            .contains("waits for its pilot")
+    });
+    seen("once its bot answered its own");
 }
 
 #[test]

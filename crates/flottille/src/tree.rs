@@ -1418,6 +1418,10 @@ pub fn grant_leave(daemon: &Daemon, writer: &str, session: &str, request: u64) {
     }
 }
 
+/// How what a bot is told of a question of the session it wrote to begins: its machine tells it
+/// when that comes after the bot was answered (`across::tell_answer`).
+pub const ITS_QUESTION: &str = " Its question #";
+
 /// `session_send`: a message to another session of the caller's project, once the gate let it
 /// through (`Relation`), delivered as `session` under a line naming the sender: an agent's words, never the user's.
 /// The delivery's id names the sender, for the judge (`judge::session_messages`).
@@ -1460,6 +1464,8 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         true => open_questions(daemon, &session).unwrap_or_default(),
         false => Vec::new(),
     };
+    let mut answers = asked.answers;
+    let mut late = String::new();
     if let Some(seq) = asked.answers {
         if !bot {
             return Err(refused(
@@ -1473,10 +1479,12 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             .chain(&asks_pilot)
             .any(|open| open["seq"] == seq)
         {
-            return Err(refused(format!(
-                "refused: question #{seq} of that session does not wait for an answer: nothing \
-                 was sent"
-            )));
+            // Answered since, as when the machine of the session was off: the words go all the
+            // same, and the bot is told.
+            answers = None;
+            late = format!(
+                "{ITS_QUESTION}{seq} waited for no answer any more: your message went as any other."
+            );
         }
         open.retain(|open| open["seq"] != seq);
     }
@@ -1495,9 +1503,7 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         Some(format!("session-{}-{id}", caller.id)),
         &crate::commands::Message {
             text: format!("{from}{SESSION_WROTE}\n\n{}{who}", asked.text),
-            seen: asked
-                .answers
-                .map_or(Seen::Unknown, |seq| Seen::Asks(vec![seq])),
+            seen: answers.map_or(Seen::Unknown, |seq| Seen::Asks(vec![seq])),
             ..Default::default()
         },
         approval::URGENT,
@@ -1523,13 +1529,13 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         .filter_map(|open| open["seq"].as_u64())
         .map(|seq| {
             format!(
-                " Its question #{seq} to the user still waits: a message that answers it says so \
+                "{ITS_QUESTION}{seq} to the user still waits: a message that answers it says so \
                  with answers."
             )
         })
         .collect();
     Ok(Outcome::Done(format!(
-        "Sent to {}: it reaches it on its next tool result, or as a new turn. {answer}{waits}",
+        "Sent to {}: it reaches it on its next tool result, or as a new turn. {answer}{late}{waits}",
         named(&session)
     )))
 }
@@ -4071,14 +4077,31 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
     Ok(json!({"trees": trees, "more": more, "hidden": hidden}))
 }
 
-/// A root whose question waits for the user's answer; a root that ended waits for nothing.
+/// A root whose question waits for the user's answer, whatever it asked its pilot since; a root
+/// that ended waits for nothing.
 pub fn asks_the_user(daemon: &Daemon, agent: &Agent) -> bool {
-    waits_on_answer(agent) && !waits_on_pilot(daemon, agent)
+    daemon
+        .read(|store| Ok(asks_the_user_in(store, agent)))
+        .unwrap_or(false)
 }
 
 /// [`asks_the_user`], read from `store`.
 pub fn asks_the_user_in(store: &Store, agent: &Agent) -> bool {
-    waits_on_answer(agent) && !waits_on_pilot_in(store, agent)
+    waits_on_answer(agent)
+        && (unanswered_in(store, &agent.id, "user", &[]).is_ok_and(|open| !open.is_empty())
+            || asks_a_parent_away(store, agent))
+}
+
+/// Whether the root's last question went to its parent on another machine: it has none here. One
+/// that waits with no question recorded waits for the user too.
+fn asks_a_parent_away(store: &Store, agent: &Agent) -> bool {
+    store
+        .last_agent_events(&agent.id, "agent.asked", 1)
+        .is_ok_and(|asked| {
+            asked
+                .first()
+                .is_none_or(|event| event.data["to"] == "parent")
+        })
 }
 
 fn waits_on_answer(agent: &Agent) -> bool {
@@ -4087,37 +4110,25 @@ fn waits_on_answer(agent: &Agent) -> bool {
 
 /// The questions a led session asked its pilot that wait for its answer, the oldest first.
 pub fn pilot_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
-    if agent.parent_here().is_some() || !agent.waiting_on_answer || agent.state.is_final() {
-        return Ok(Vec::new());
+    match waits_on_answer(agent) {
+        true => unanswered_to(daemon, &agent.id, "pilot"),
+        false => Ok(Vec::new()),
     }
-    unanswered_to(daemon, &agent.id, "pilot")
 }
 
-/// Whether the root's last question went to its pilot rather than to the user.
+/// Whether the root waits on its pilot, and on no answer of the user's.
 fn waits_on_pilot(daemon: &Daemon, agent: &Agent) -> bool {
-    daemon
-        .read(|store| Ok(waits_on_pilot_in(store, agent)))
-        .unwrap_or(false)
-}
-
-fn waits_on_pilot_in(store: &Store, agent: &Agent) -> bool {
-    agent.parent_here().is_none()
-        && store
-            .last_agent_events(&agent.id, "agent.asked", 1)
-            .is_ok_and(|asked| {
-                asked
-                    .first()
-                    .is_some_and(|event| event.data["to"] == "pilot")
-            })
+    !asks_the_user(daemon, agent)
+        && pilot_questions(daemon, agent).is_ok_and(|open| !open.is_empty())
 }
 
 /// The questions a root asked the user that wait for the answer, the oldest first, each with
 /// when it was asked: none while it does not wait (`waiting_on_answer`), else [`unanswered`].
 pub fn open_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
-    if !asks_the_user(daemon, agent) {
-        return Ok(Vec::new());
+    match waits_on_answer(agent) {
+        true => unanswered(daemon, &agent.id),
+        false => Ok(Vec::new()),
     }
-    unanswered(daemon, &agent.id)
 }
 
 /// The questions the root asked the user (`agent.asked`) that nothing answered since: a question
@@ -4156,20 +4167,29 @@ pub fn unanswered_without(
     to: &str,
     without: &[&str],
 ) -> Result<Vec<Value>, Failure> {
-    let limit = daemon.read(|store| store.questions_closed_at(id))?;
-    let mut asked = daemon.read(|store| store.last_agent_events(id, "agent.asked", 50))?;
+    Ok(daemon.read(|store| unanswered_in(store, id, to, without))?)
+}
+
+/// [`unanswered_without`], read from `store`.
+fn unanswered_in(
+    store: &Store,
+    id: &str,
+    to: &str,
+    without: &[&str],
+) -> flottille_core::Result<Vec<Value>> {
+    let limit = store.questions_closed_at(id)?;
+    let mut asked = store.last_agent_events(id, "agent.asked", 50)?;
     asked.reverse();
     let since = asked.iter().map(|event| event.at).min().unwrap_or(0);
-    let mut taken = daemon.read(|store| store.answering_deliveries(id, "user", since))?;
+    let mut taken = store.answering_deliveries(id, "user", since)?;
     if to == "pilot" {
         // The user answers a question to the pilot from its card too, that ask alone (#1537).
         taken.retain(|delivery| question::answered_ask(&delivery.id).is_some());
-        let pilots = daemon.read(|store| store.last_deliveries_of(id, "session", 64))?;
-        taken.extend(pilots);
+        taken.extend(store.last_deliveries_of(id, "session", 64)?);
     } else {
-        taken.extend(daemon.read(|store| store.answering_deliveries(id, "session", since))?);
+        taken.extend(store.answering_deliveries(id, "session", since)?);
     }
-    let said = daemon.read(|store| store.asks_said_answered(id))?;
+    let said = store.asks_said_answered(id)?;
     let taken: Vec<_> = taken
         .into_iter()
         .filter(|delivery| !without.contains(&delivery.id.as_str()))
@@ -4386,8 +4406,9 @@ pub fn tree(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Failure> {
         // The questions it asked its launcher, with their answers to choose: the user may answer
         // them too (`agent.answer`).
         let launcher_questions = match waiting_on.as_str() {
-            Some(to @ ("parent" | "pilot")) => unanswered_to(daemon, &agent.id, to)?,
-            _ => Vec::new(),
+            Some("parent") => unanswered_to(daemon, &agent.id, "parent")?,
+            // Beside those it asked the user, when it waits on both.
+            _ => pilot_questions(daemon, &agent)?,
         };
         let tokens = context_of(known.usage.get(&agent.id));
         // A child's row counts no browser: what a root's children drive is said on the root's.
