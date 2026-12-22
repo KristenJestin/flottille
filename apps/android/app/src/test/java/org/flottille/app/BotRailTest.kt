@@ -123,7 +123,9 @@ class BotRailTest {
         tap("rail-tasks")
         rule.onNodeWithTag("task:3").assertIsDisplayed()
         rule.onNodeWithTag("task-state:3", useUnmergedTree = true).assertTextContains("In progress")
-        rule.onNodeWithText("ABC-12, #409", useUnmergedTree = true).assertIsDisplayed()
+        // Its ticket and its pull request, each a label of its own.
+        rule.onNodeWithTag("task-ref:3:ABC-12", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("task-ref:3:#409", useUnmergedTree = true).assertIsDisplayed()
         // Its sessions are folded under it.
         rule.onNodeWithTag("task-sessions:3").assertDoesNotExist()
         tap("task:3")
