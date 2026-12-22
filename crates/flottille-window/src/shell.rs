@@ -7346,10 +7346,6 @@ impl Shell {
                     if node.read(cx).commands() != commands {
                         node.update(cx, |node, cx| node.set_commands(commands, cx));
                     }
-                    let routines = snapshot.routines_said(&project.name, Some(&home.machine));
-                    if node.read(cx).routines() != routines.as_deref() {
-                        node.update(cx, |node, cx| node.set_routines(routines, cx));
-                    }
                     let homes = std::slice::from_ref(home);
                     if !node
                         .read(cx)
@@ -7428,10 +7424,6 @@ impl Shell {
                 }
                 if node.read(cx).commands() != project.commands {
                     node.update(cx, |node, cx| node.set_commands(project.commands, cx));
-                }
-                let routines = snapshot.routines_said(&project.name, None);
-                if node.read(cx).routines() != routines.as_deref() {
-                    node.update(cx, |node, cx| node.set_routines(routines, cx));
                 }
                 if !node
                     .read(cx)

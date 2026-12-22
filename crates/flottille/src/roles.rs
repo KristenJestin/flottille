@@ -439,6 +439,14 @@ mod tests {
     }
 
     #[test]
+    fn a_bots_instructions_say_it_leads_every_session_it_launches_and_never_offer_handed() {
+        let folder = Path::new("/data/bots/b1");
+        let bot = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");
+        assert!(bot.contains("You lead every session you launch"), "{bot}");
+        assert!(!bot.contains("handed"), "{bot}");
+    }
+
+    #[test]
     fn a_bots_fixed_part_is_before_the_boundary_and_its_role_after() {
         let folder = Path::new("/data/bots/b1");
         let text = bot_instructions(
