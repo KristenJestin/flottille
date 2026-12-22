@@ -537,6 +537,18 @@ fn projects_in(daemon: &Daemon, scope: &Scope) -> Vec<String> {
     }
 }
 
+/// The projects of this machine the scope of `caller`, a bot or the stand-in of one, covers; none
+/// for any other agent.
+pub fn projects_covered(daemon: &Daemon, caller: &str) -> Vec<Project> {
+    let Some(scope) = scope_of(daemon, caller) else {
+        return Vec::new();
+    };
+    projects_in(daemon, &scope)
+        .iter()
+        .filter_map(|name| projects::load_project(daemon, name).ok())
+        .collect()
+}
+
 /// The place a bot runs in, as the runner of every agent takes one: a project of no name in the
 /// bot's own folder, with no repository and nothing set, registered nowhere. A bot has no project
 /// of its own (`docs/bots.md`, "Its process").

@@ -967,10 +967,10 @@ const SERVED: [Definition; 42] = [
         title: "Your tasks",
         description: "Your tracking of the work, which the user sees and never manages. add a task \
             per subject the user names (title; to_do). update moves its state and adds a pull or a \
-            ticket (remove takes one off): done only with proof, the link of what proves it (a \
-            merged pull, a green run, a closed ticket); dropped only with reason, one line. attach \
-            adds sessions, which work for you until detach or the task ends; one you launch with \
-            task is attached by itself. reopen puts one done or dropped back.",
+            ticket (remove takes one off). done only with proof: a link, a file's full path, the \
+            id of a session that reported or a run that ended well; dropped only with reason, \
+            one line. attach adds sessions, which work for you until detach or the task ends; \
+            one launched with task is attached. reopen puts one done or dropped back.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -3712,13 +3712,18 @@ async fn played_through(
     } else if grant.tools.contains(&tool) {
         // A removal's answer to discard covers the state the user was shown: read before its
         // card, so that anything written since tells.
-        let mut digest = match removes_a_workspace(tool, &args) {
-            true => crate::actions::removal_digest(daemon, grant, &args).await,
-            false => None,
-        };
-        // A write of the project shows what it changes; one that cannot be done is refused
-        // before the user is asked anything.
-        match crate::actions::prepared(daemon, grant, tool, &args).await {
+        let read = crate::workspaces::looked_once(async {
+            let digest = match removes_a_workspace(tool, &args) {
+                true => crate::actions::removal_digest(daemon, grant, &args).await,
+                false => None,
+            };
+            // A write of the project shows what it changes; one that cannot be done is refused
+            // before the user is asked anything.
+            let prepared = crate::actions::prepared(daemon, grant, tool, &args).await;
+            (digest, prepared)
+        });
+        let (mut digest, prepared) = read.await;
+        match prepared {
             Err(refused) => refused,
             Ok(mut says) => {
                 let (decided, first) = judged_off(daemon, grant, tool, &args).await;
@@ -5186,7 +5191,7 @@ async fn performed_once(
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
         crate::bot_tell::TOOL => crate::bot_tell::tool(daemon, grant, args),
         crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
-        crate::bot_tasks::TOOL => crate::bot_tasks::tool(daemon, grant, args),
+        crate::bot_tasks::TOOL => Box::pin(crate::bot_tasks::tool(daemon, grant, args)).await,
         crate::bot_history::TOOL => crate::bot_history::tool(daemon, grant, args),
         crate::bots::CREATE => Box::pin(crate::bots::create_tool(daemon, grant, args)).await,
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),

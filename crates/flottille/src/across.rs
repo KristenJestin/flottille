@@ -2233,7 +2233,9 @@ pub(crate) async fn serve_call(
         Ok(daemon) if call.tool == KEPT => kept_here(&daemon, &from, &call),
         Ok(daemon) if call.tool == FILE => file_here(&daemon, &from, &call).await,
         // Read again whenever it is asked: nothing of it is lost with its answer.
-        Ok(daemon) if call.tool == PATHS => session_call(&daemon, &remote, &from, *call).await,
+        Ok(daemon) if call.tool == PATHS || call.tool == PROOF => {
+            session_call(&daemon, &remote, &from, *call).await
+        }
         Ok(daemon) if call.tool == STATE => states_here(&daemon, &from, &call),
         Ok(daemon) if call.tool == TASK_ENDED => task_ended_there(&daemon, &from, &call),
         Ok(daemon) => {
@@ -4244,6 +4246,10 @@ async fn session_call(
     if tool == PATHS {
         return paths_here(daemon, &grant, &args).await;
     }
+    if tool == PROOF {
+        let id = args["id"].as_str().unwrap_or_default();
+        return Ok(crate::bot_proofs::answered(daemon, &grant, id));
+    }
     let ((played, pictures), said) = crate::mcp::with_said(crate::mcp::with_pictures(
         crate::mcp::played_for(daemon, &grant, tool, args, &key),
     ))
@@ -5172,6 +5178,11 @@ const FILE: &str = "shown-file";
 /// where the bot read them. No agent's tool, its daemon's.
 const PATHS: &str = "written-paths";
 
+/// The tool a machine asks with what a session's report or a run of another proves of a task of one
+/// of its bots, by its id (`bot_proofs`). No agent's tool, its daemon's; a machine of before does
+/// not know it.
+const PROOF: &str = "task-proof";
+
 /// The fields of an event of a file or a folder shown that another machine is told: where it is
 /// there and what it is.
 const SHOWN_FIELDS: [&str; 8] = [
@@ -5333,6 +5344,53 @@ pub(crate) async fn paths_there(
             })
         })
         .collect())
+}
+
+/// What the session or the run `id` of another machine proves for the bot `bot`: each machine of the
+/// user's is asked, and the one that has it answers as this one would.
+pub(crate) async fn proof_there(
+    daemon: &Daemon,
+    bot: &str,
+    id: &str,
+) -> Result<crate::bot_proofs::Evidence, String> {
+    let caller = daemon
+        .read(|store| store.agent(bot))
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("there is no agent {bot}"))?;
+    let machines = crate::link::remote_of(daemon)
+        .map(|remote| remote.runners())
+        .unwrap_or_default();
+    let mut silent = Vec::new();
+    for (_, name) in machines {
+        let call = call_of(
+            daemon,
+            &caller,
+            carried(daemon, &caller),
+            format!(
+                "proof-{}",
+                flottille_core::agent::new_id().unwrap_or_default()
+            ),
+            ("", bot),
+            PROOF,
+            &json!({"id": id}),
+        );
+        match asked_there(daemon, &name, call).await {
+            Ok(answer) if answer["later"].is_string() => silent.push(name),
+            Ok(answer) => {
+                if let Some(found) = crate::bot_proofs::told(&answer) {
+                    return found;
+                }
+            }
+            Err(_) => silent.push(name),
+        }
+    }
+    let silent = match silent.is_empty() {
+        true => String::new(),
+        false => format!(" ({} did not answer)", silent.join(", ")),
+    };
+    Err(format!(
+        "refused: {id} is no session nor run of your scope{silent}: sessions lists its sessions"
+    ))
 }
 
 /// What the paths a bot of another machine wrote lead to in the project it names ([`PATHS`]), the

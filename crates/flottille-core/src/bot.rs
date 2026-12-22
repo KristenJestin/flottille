@@ -430,8 +430,10 @@ pub struct BotTask {
     /// in at most one open task of its bot.
     pub pulls: Vec<String>,
     pub tickets: Vec<String>,
-    /// The link of what proves it done.
+    /// What proves it done, as it is said: a link, or the name of what `proof_file` keeps.
     pub proof: Option<String>,
+    /// The file kept of a proof that is no link (#2224).
+    pub proof_file: Option<ProofFile>,
     /// Why it was dropped.
     pub reason: Option<String>,
     /// Its card was posted in the bot's conversation: work on it started.
@@ -447,6 +449,16 @@ pub struct BotTask {
     pub handoff: Option<TaskHandoff>,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+/// What is kept of a task's proof that is no link (`docs/bots.md`, "Its tasks"): the file proved
+/// with as it was, a session's report or a run's output, served by `agent.file`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofFile {
+    /// The number of the `bot.task_proof` event that keeps it.
+    pub shown: u64,
+    /// The name its copy is opened under.
+    pub name: String,
 }
 
 /// What a session its bot stopped left its task (`docs/bots.md`, "Its tasks"): the short text it

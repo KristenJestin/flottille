@@ -617,6 +617,7 @@ fun SessionPage(
                     onOpenSession(machine, agent)
                 },
                 onLink = { url -> opening.open("rail:$url", null, url, true) },
+                onFile = opening.file,
             )
         }
         Sheet(visible = menuOpen && menu, title = "Session actions", tag = "session-menu", onClose = { menuOpen = false }) {
@@ -996,7 +997,7 @@ private fun ConversationList(
                             when (line) {
                                 is Block.Message -> when (line.entry.kind) {
                                     "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening, line.entry.files.firstOrNull())
-                                    "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession)
+                                    "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession, { url -> opening.open("task:$url", null, url, true) }, opening.file)
                                     "dropped" -> DroppedLine(line.entry)
                                     else -> MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote)
                                 }

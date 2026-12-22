@@ -2993,7 +2993,7 @@ names. `refused` while a message of the agent's names it, `not-found` for a name
 `{"agent", "shown"?, "name"?, "offset"?, "length"?}`. A chunk of a file the agent showed (`web`
 `show_link`), of a picture written in its message, or of a file whose path it wrote in its message,
 named by `shown`, the number of the `agent.link_shown`, `agent.picture_shown` or `agent.path_shown`
-event that showed it, never by a path (`docs/remote.md`, "A file an agent showed"):
+event that showed it, or of the file kept of a bot's task's proof, by its `bot.task_proof`, never by a path (`docs/remote.md`, "A file an agent showed"):
 `{"mime", "size", "offset", "data"}`, `data` at most 512 KiB (`length`, 512 KiB by default and at
 most, so that a chunk in base64 fits a link's frame) of the file from `offset` (0 by default), in
 base64; nothing past its end. `mime` is a picture's or a video's by its extension, else
@@ -4063,8 +4063,10 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pulls", "tickets", "watches", "proof", "reason", "handoff", "stuck_days", "created_at",
-"updated_at"}`; `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
+"pulls", "tickets", "watches", "proof", "proof_file", "reason", "handoff", "stuck_days", "created_at",
+"updated_at"}`; `proof` is what proves it done, a link or the words that say it (`logo.svg`, `Report of
+«Login»`), and `proof_file` the file kept of one that is no link, `null` otherwise: `{"shown",
+"name"}`, `shown` what `agent.file` serves it by and `name` its name (`docs/bots.md`, "Its tasks"); `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
 them, in that order, and `watches` the bot's subscriptions that belong to it (`{"id", "source",
 "named", "project"?, "kind"?, "key"?}`, `named` as `subscriptions` says it; a watch of a pull
 request or a ticket says what it follows, `kind` `pull` or `ticket` and its `key`, `#12`, `ABC-5`, which

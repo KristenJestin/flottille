@@ -1507,7 +1507,7 @@ pub async fn ssh_command(folder: &Path) -> Result<OsString, String> {
         None => {
             let mut own = None;
             for file in &git_files(found()) {
-                let read = crate::git::run_with(
+                let read = crate::git::run_there(
                     folder,
                     &[
                         "config",
@@ -1552,7 +1552,7 @@ pub async fn user_settings(folder: &Path) -> Result<Vec<(String, String)>, Strin
         if std::fs::metadata(file).is_err() {
             continue;
         }
-        let read = crate::git::run_with(
+        let read = crate::git::run_there(
             folder,
             &[
                 "config",
