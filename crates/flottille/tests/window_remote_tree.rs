@@ -3167,9 +3167,13 @@ fn a_bot_s_agent_on_another_machine_is_in_its_rail(cx: &mut TestAppContext) {
     });
     settle(&shell, cx);
     cx.update(|window, cx| window.click(heading, cx));
-    until(&shell, cx, "its row", |cx| {
-        cx.update(|window, _| window.try_find_by_label("Read the server's logs").is_some())
-    });
+    settle(&shell, cx);
+    // Its row, of the server's, in the bot's own list.
+    assert!(!present(cx, "rail-agents-none".into()));
+    assert_eq!(
+        label(cx, flottille_window::bots::rail_toggle_counts_id()).as_deref(),
+        Some("No task · 1 agent")
+    );
     std::fs::write(server.user.path("fake/release"), "").unwrap();
 }
 

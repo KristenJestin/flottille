@@ -1064,6 +1064,8 @@ fn a_task_s_session_row_says_two_lines_whole_inside_the_rail(cx: &mut TestAppCon
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
     unfold(&shell, cx, TASKS_HEADING);
+    until(&shell, cx, "its line", |cx| present(cx, task_line_id(task)));
+    settle(&shell, cx);
     click(&shell, cx, task_line_id(task));
     let row = task_session_id(task, &session);
     until(&shell, cx, "its session's row", |cx| {
@@ -1101,6 +1103,8 @@ fn a_task_s_session_detached_folds_away_and_attached_again_unfolds(cx: &mut Test
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
     unfold(&shell, cx, TASKS_HEADING);
+    until(&shell, cx, "its line", |cx| present(cx, task_line_id(task)));
+    settle(&shell, cx);
     click(&shell, cx, task_line_id(task));
     let item = format!("bot-task-{task}-item-{session}");
     until(&shell, cx, "its session", |cx| {
@@ -1155,6 +1159,8 @@ fn a_task_done_while_unfolded_folds_away_with_its_sessions(cx: &mut TestAppConte
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
     unfold(&shell, cx, TASKS_HEADING);
+    until(&shell, cx, "its line", |cx| present(cx, task_line_id(task)));
+    settle(&shell, cx);
     click(&shell, cx, task_line_id(task));
     until(&shell, cx, "its session", |cx| {
         present(cx, task_session_id(task, &session))
@@ -1204,7 +1210,8 @@ fn a_click_on_a_task_s_card_opens_the_rail_unfolds_and_rings_its_task(cx: &mut T
     click(&shell, cx, rail_toggle_id());
     assert_eq!(width(cx, "session-rail"), 0.);
 
-    click(&shell, cx, card);
+    // A click on the card, away from its sessions' rows, which open their pages.
+    click(&shell, cx, flottille_window::bot_tasks::card_rail_id(task));
     assert!(width(cx, "session-rail") > 200.);
     assert_eq!(expanded(cx, TASKS_HEADING), Some(true));
     assert_eq!(expanded(cx, task_line_id(task)), Some(true));
@@ -1215,7 +1222,7 @@ fn a_click_on_a_task_s_card_opens_the_rail_unfolds_and_rings_its_task(cx: &mut T
         page.read_with(cx, |p, cx| p.bot_task_list().read(cx).is_ringing(task))
     };
     // It rings for a while, then rests.
-    cx.update(|window, cx| window.click(flottille_window::bot_tasks::card_id(task), cx));
+    cx.update(|window, cx| window.click(flottille_window::bot_tasks::card_rail_id(task), cx));
     step(&shell, cx);
     assert!(ringing(cx));
     for _ in 0..120 {
