@@ -537,6 +537,22 @@ fn a_family_chosen_with_a_preview_plays_its_notification() {
 }
 
 #[test]
+fn a_kind_set_back_to_the_default_is_heard_as_it_now_rings() {
+    let user = User::with_fake_agent();
+    let played = desktop::with_fake_audio(&user);
+    set(&user, json!({"sound": {"own": {"report": "zen-info"}}}));
+
+    set(
+        &user,
+        json!({"sound": {"own": {"report": "default"}, "preview": true}}),
+    );
+
+    eventually("the family's sound of a report", || {
+        desktop::played(&played) == ["zen-complete"]
+    });
+}
+
+#[test]
 fn a_kind_with_its_own_sound_rings_with_it_and_the_others_with_the_default() {
     let Some(desk) = desk(User::with_fake_agent()) else {
         return;

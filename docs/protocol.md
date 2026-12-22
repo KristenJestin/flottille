@@ -3843,7 +3843,8 @@ What changes, each key optional, at least one given: `{"kinds": {"<kind>": "ring
 "do_not_disturb": {"on", "until"}}`, and `"project": "<name>"` with `kinds` alone to set that
 project's own levels (`default` removes its own, so that it follows the defaults again).
 `sound.preview: true` plays once, at the volume set, what the request chose (a kind's own, else
-`choice`, a family by its `notification`), even while nothing rings. `do_not_disturb` with `on: true` holds until turned off, or
+`choice`, a family by its `notification`, or by
+its sound for a kind set back to `default`), even while nothing rings. `do_not_disturb` with `on: true` holds until turned off, or
 until `until`; with `on: false` it ends. Everything is checked before anything is written: an
 unknown kind, a level, a sound, a volume past 100, a time that is not `HH:MM`, a range from and to
 the same time, a day that is not `mon` … `sun`, an unknown project, and `off` for a request, a

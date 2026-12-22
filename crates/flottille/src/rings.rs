@@ -233,21 +233,21 @@ fn play(daemon: &Arc<Daemon>, sound: &str, kind: &str, volume: f32) {
     tokio::spawn(async move { daemon.rings.sounds.play(&sound, volume).await });
 }
 
-/// The sound the user just chose (a family's notification), heard once at the volume set: what they asked for now is not
-/// muted by the quiet hours nor Do not disturb. The desktop's is heard with a notification of its
-/// own, which it does not keep.
-pub fn preview(daemon: &Arc<Daemon>, sound: &str, volume: f32) {
+/// The sound the user just chose for `kind` (empty for every kind: a family's notification), heard
+/// once at the volume set: what they asked for now is not muted by the quiet hours nor Do not
+/// disturb. The desktop's is heard with a notification of its own, which it does not keep.
+pub fn preview(daemon: &Arc<Daemon>, sound: &str, kind: &str, volume: f32) {
     if sound == NO_SOUND || volume <= 0.0 {
         return;
     }
     if sound != DESKTOP_SOUND || !daemon.rings.desktop_sounds() {
-        play(daemon, sound, "", volume);
+        play(daemon, sound, kind, volume);
         return;
     }
     if !daemon.rings.sounds.desktop_plays() {
         return;
     }
-    let daemon = daemon.clone();
+    let (daemon, kind) = (daemon.clone(), kind.to_owned());
     tokio::spawn(async move {
         let outgoing = Outgoing {
             summary: "Flottille".into(),
@@ -264,7 +264,7 @@ pub fn preview(daemon: &Arc<Daemon>, sound: &str, volume: f32) {
         let shown = daemon.rings.desktop.notify(&hears, &outgoing).await;
         if shown.is_none() {
             daemon.rings.sounds.desktop_did_not();
-            play(&daemon, DESKTOP_SOUND, "", volume);
+            play(&daemon, DESKTOP_SOUND, &kind, volume);
         }
     });
 }
