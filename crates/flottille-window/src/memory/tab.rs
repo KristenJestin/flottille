@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 
 use super::forms::{EntryForm, MoveForm};
 use super::{Entry, Kind, Owner, counted, entries_of, field_label, kinds_of};
+use crate::a11y::Told as _;
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced};
 use crate::shell::Selection;
 
@@ -959,7 +960,7 @@ impl MemoryTab {
                 .child(
                     div()
                         .id(id)
-                        .aria_label(label)
+                        .reads(label)
                         .text_size(px(13.))
                         .text_color(p.mute)
                         .child(label)
@@ -996,7 +997,7 @@ impl MemoryTab {
                         .child(
                             div()
                                 .id("memory-session-filter")
-                                .aria_label(said.clone())
+                                .reads(said.clone())
                                 .text_size(px(13.))
                                 .child(said)
                                 .test_support(),
@@ -1149,7 +1150,7 @@ impl MemoryTab {
                     .id(part("body"))
                     .w_full()
                     .min_w_0()
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .whitespace_normal()
@@ -1175,7 +1176,7 @@ impl MemoryTab {
                     .child(
                         div()
                             .id(part(&format!("field-{name}")))
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .flex_1()
                             .min_w_0()
                             .text_size(px(13.))
@@ -1266,7 +1267,7 @@ impl MemoryTab {
             column = column.child(
                 div()
                     .id(part("noted"))
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .pt(space::SM)
                     .text_size(px(12.5))
                     .text_color(p.mute)
@@ -1289,7 +1290,7 @@ impl MemoryTab {
                     column.child(
                         div()
                             .id(part(&format!("revision-{at}")))
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .py(space::XS)
                             .text_size(px(12.5))
                             .text_color(p.mute)
@@ -1537,7 +1538,7 @@ impl MemoryTab {
                         |said| {
                             div()
                                 .id("memory-bot-notes-waiting")
-                                .aria_label(said.clone())
+                                .reads(said.clone())
                                 .text_size(px(13.))
                                 .child(said)
                                 .test_support()
@@ -1551,7 +1552,7 @@ impl MemoryTab {
                             move |said| {
                                 div()
                                     .id("memory-bot-notes-why")
-                                    .aria_label(said.clone())
+                                    .reads(said.clone())
                                     .text_size(px(12.5))
                                     .text_color(p.mute)
                                     .child(said)
@@ -1565,7 +1566,7 @@ impl MemoryTab {
                         div()
                             .id("memory-bot-file-now-said")
                             .pt(space::XS)
-                            .aria_label(FILE_NOW_ALL)
+                            .reads(FILE_NOW_ALL)
                             .text_size(px(12.5))
                             .text_color(p.mute)
                             .child(FILE_NOW_ALL)

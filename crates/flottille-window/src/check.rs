@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::glyphs;
 use crate::programs::ProgramState;
@@ -274,7 +275,7 @@ impl Render for CheckSection {
                     move |_| {
                         div()
                             .id(ElementId::Name(format!("{id}-state").into()))
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .flex_none()
                             .whitespace_nowrap()
                             .text_size(px(13.))
@@ -333,7 +334,7 @@ impl Render for CheckSection {
             .trailing(
                 div()
                     .id("check-flottille-sandbox-state")
-                    .aria_label(SharedString::from(sandbox.0.clone()))
+                    .reads(SharedString::from(sandbox.0.clone()))
                     .flex_none()
                     .whitespace_nowrap()
                     .text_size(px(13.))
@@ -360,7 +361,7 @@ impl Render for CheckSection {
                     .trailing(
                         div()
                             .id(ElementId::Name(format!("{id}-state").into()))
-                            .aria_label(SharedString::from(mark))
+                            .reads(SharedString::from(mark))
                             .flex_none()
                             .whitespace_nowrap()
                             .text_size(px(13.))

@@ -7111,7 +7111,7 @@ fn the_workspace_section_shows_the_pull_request_and_its_checks_mark_and_opens_it
     cx.update(|window, cx| window.click(session_id(&lead), cx));
 
     until(&shell, cx, "the pull request in the rail", |cx| {
-        cx.update(|window, _| window.try_find("rail-pull-app").is_some())
+        cx.update(|window, _| window.try_find("rail-pull-.").is_some())
     });
     let page = session_page(&shell, cx);
     let pulls = page.read_with(cx, |p, cx| p.rail().read(cx).place().unwrap().pulls.clone());
@@ -7120,7 +7120,7 @@ fn the_workspace_section_shows_the_pull_request_and_its_checks_mark_and_opens_it
     assert_eq!(pulls[0].mark.as_deref(), Some("failing"));
     // The session page watches the workspace while it is open: the daemon reads it again.
     settle(cx);
-    cx.update(|window, cx| window.click("rail-pull-app", cx));
+    cx.update(|window, cx| window.click("rail-pull-.", cx));
     settle(cx);
     assert_eq!(*given.lock().unwrap(), [PathBuf::from(url)]);
 
@@ -7131,7 +7131,7 @@ fn the_workspace_section_shows_the_pull_request_and_its_checks_mark_and_opens_it
             .is_some_and(|card| card.read_with(cx, |c, _| !c.pulls().is_empty()))
     });
     settle(cx);
-    cx.update(|window, cx| window.click("pull-w-app", cx));
+    cx.update(|window, cx| window.click("pull-w-.", cx));
     settle(cx);
     assert_eq!(given.lock().unwrap().len(), 2);
 }
@@ -9672,7 +9672,7 @@ fn the_use_button_of_a_forge_proposal_stays_inside_its_repository_card(cx: &mut 
         let (card, row, forge, button) = cx.update(|window, _| {
             (
                 window.find("repository-list").bounds(),
-                window.find("repository-atlas").bounds(),
+                window.find("repository-.").bounds(),
                 window.find("repository-forge-.").bounds(),
                 window.find("repository-use-.").bounds(),
             )
@@ -9697,7 +9697,7 @@ fn a_repository_s_dialog_offers_the_remote_s_forge_and_saves_it_with_a_toast(
     let user = user().with_fake_gh();
     let (shell, cx, page) = atlas_on_github(&user, cx);
 
-    cx.update(|window, cx| window.click("repository-atlas", cx));
+    cx.update(|window, cx| window.click("repository-.", cx));
     settle(cx);
     page.read_with(cx, |page, cx| {
         assert_eq!(page.dialog(), Some(&Dialog::Repository(".".into())));
@@ -12937,7 +12937,7 @@ fn a_workspace_s_row_shows_its_chips_only_when_they_have_something(cx: &mut Test
 
     // On the row: the pull request with its checks' mark, then the ticket.
     assert_eq!(
-        text_of("pull-fix-login-app", cx).as_deref(),
+        text_of("pull-fix-login-.", cx).as_deref(),
         Some("#17 open, no checks")
     );
     assert_eq!(text_of("ticket-fix-login", cx).as_deref(), Some("#12"));
@@ -12949,7 +12949,7 @@ fn a_workspace_s_row_shows_its_chips_only_when_they_have_something(cx: &mut Test
     );
     cx.update(|window, _| {
         for gone in [
-            "pull-plain-app",
+            "pull-plain-.",
             "ticket-plain",
             "ticket-main",
             "place-facts-main",

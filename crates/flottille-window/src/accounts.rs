@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::{AccountWrite, Command};
 use crate::commands::{
     ShellOf, boxed, boxed_short, line_field, menu_of, perform_later, problem_line, section_blocks,
@@ -539,7 +540,7 @@ impl Render for AccountsSection {
                             move |said| {
                                 div()
                                     .id("accounts-api-key")
-                                    .aria_label(said.clone())
+                                    .reads(said.clone())
                                     .text_size(px(12.5))
                                     .text_color(p.wait)
                                     .child(said)

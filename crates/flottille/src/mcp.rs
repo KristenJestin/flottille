@@ -4008,10 +4008,16 @@ pub fn judged(
         _ => Vec::new(),
     };
     let verdict = verdict_of(daemon, grant, tool, args, &first);
-    (
-        crate::exceptions::lifted(daemon, grant, tool, args, verdict),
-        first,
-    )
+    let verdict = crate::exceptions::lifted(daemon, grant, tool, args, verdict);
+    // What drives the user's windows could answer Flottille's own cards: outside Full, where a
+    // command is the user's own, it is refused rather than asked.
+    let refused = match &verdict {
+        gate::Verdict::Ask(ask) if judge::mode(daemon, &grant.agent) != GateMode::Full => {
+            gate::drives_windows(ask)
+        }
+        _ => None,
+    };
+    (refused.map_or(verdict, gate::Verdict::Deny), first)
 }
 
 fn verdict_of(

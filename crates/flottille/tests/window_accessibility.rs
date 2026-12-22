@@ -9,6 +9,7 @@ use crate::kit_common;
 use std::time::{Duration, Instant};
 
 use common::User;
+use common::mcp::{Mcp, server_of};
 use flottille_window::shell::Selection;
 use gpui_kit::Role;
 use gpui_kit::accesskit::{Action as Asked, ActionData};
@@ -17,6 +18,8 @@ use serde_json::{Value, json};
 
 const TITLE: &str = "Fix the login";
 const OTHER: &str = "Draw the charts";
+const RELAYED: &str = "The tests pass now.\nAll 42 of them, on the branch app/w.";
+const CODE: &str = "ABCD-1234";
 const SECRET: &str = "invented-secret-41";
 
 /// A reply of several pieces of the list: each paragraph names itself.
@@ -27,6 +30,20 @@ fn long_reply() -> String {
         .join("\n\n")
 }
 
+/// Taller than the page, but not than what the list draws beyond it.
+fn brief_reply() -> String {
+    (0..30)
+        .map(|n| format!("Line {n} of a short look."))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// 200 KB, the most of a reply the window is asked to hold with ease.
+fn huge_reply() -> String {
+    let paragraph = "A paragraph of a huge reply, a few words long.\n\n";
+    paragraph.repeat(200 * 1024 / paragraph.len() + 1)
+}
+
 fn script() -> Value {
     let said = long_reply();
     let mut stream: Vec<Value> = (0..200)
@@ -35,7 +52,17 @@ fn script() -> Value {
     stream.push(json!({"say": "Report done.", "message": "report"}));
     json!({"turns": [
         {"when": "look at length", "do": [{"say": said}]},
+        {"when": "a huge reply", "do": [{"say": huge_reply()}]},
         {"when": "stream a report", "do": stream},
+        {"when": "look briefly", "do": [{"say": brief_reply()}]},
+        {"when": "launch a helper", "do": [{"mcp": {"tool": "agent_launch",
+            "arguments": {"kind": "child", "title": "Helper", "brief": "help me look"}}}]},
+        {"when": "help me look", "do": [{"say": "Helped."}]},
+        {"when": "serve the site", "do": [
+            {"mcp": {"tool": "run", "arguments": {"line": "sleep 300", "timeout": 1}}},
+            {"say": "It runs."}]},
+        {"when": "tell the session", "do": [{"mcp": {"tool": "session_send",
+            "arguments": {"session": "{prompt:agent}", "text": RELAYED}}}]},
         {"when": "read the file", "do": [
             {"think": "The readme first."},
             {"mcp": {"tool": "fs_read", "arguments": {"path": "README.md"}}},
@@ -505,4 +532,250 @@ fn a_reply_that_streams_is_told_as_it_grows() {
         .find(|words| words.contains("Report done."))
         .expect("the report");
     assert!(told.starts_with("Line 0 of the report."), "{told}");
+}
+
+/// Puts the tree of `agent` in Full: what it calls next is not asked.
+fn full(user: &User, agent: &str) {
+    user.call("agent.mode", json!({"agent": agent, "mode": "full"}))
+        .unwrap();
+}
+
+#[test]
+fn a_project_row_opens_its_page() {
+    let user = user();
+    session(&user, TITLE);
+    let client = on_session(&user, TITLE);
+    client.click(Role::TreeItem, "app");
+    client.until("its page", |c| c.try_find(Role::Tab, "Work").is_some());
+}
+
+#[test]
+fn an_agent_of_the_rail_opens_its_conversation() {
+    let user = user();
+    let id = session(&user, TITLE);
+    full(&user, &id);
+    send(&user, &id, "launch a helper");
+    let client = on_session(&user, TITLE);
+    client.until("the helper", |c| {
+        c.try_find(Role::Button, "Helper").is_some()
+    });
+    client.settle();
+    client.click(Role::Button, "Helper");
+    client.until("its conversation", |c| said_by(c, "Helper") == ["Helped."]);
+}
+
+#[test]
+fn a_run_of_the_rail_opens_its_output() {
+    let user = user();
+    let id = session(&user, TITLE);
+    full(&user, &id);
+    send(&user, &id, "serve the site");
+    let client = on_session(&user, TITLE);
+    let run = |c: &Client| {
+        let nodes = c.nodes();
+        nodes
+            .into_iter()
+            .rfind(|f| f.node.role() == Role::Button && f.name == "sleep 300")
+    };
+    client.until("the run", |c| run(c).is_some());
+    client.settle();
+    client.ask(&run(&client).unwrap(), Asked::Click, None);
+    client.until("its drawer", |c| {
+        c.try_find(Role::Button, "Close (Esc)").is_some()
+    });
+}
+
+#[test]
+fn a_task_of_a_bot_unfolds_its_sessions() {
+    let user = user();
+    let bot = bot(&user);
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || is_idle(&user, &bot));
+    let mcp = Mcp::initialize(&url, &authorization);
+    user.call("agent.mode", json!({"agent": bot, "mode": "full"}))
+        .unwrap();
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Repair the login"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "project": "app", "title": "Login",
+            "brief": "Repair it."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let client = Client::attached(&user);
+    client.until("its row", |c| c.try_find(Role::TreeItem, "Ada").is_some());
+    client.click(Role::TreeItem, "Ada");
+    let line = |c: &Client| {
+        c.nodes()
+            .into_iter()
+            .find(|f| f.node.role() == Role::Button && f.name.starts_with("Repair the login · "))
+    };
+    client.until("the task", |c| line(c).is_some());
+    client.settle();
+    let task = line(&client).unwrap();
+    assert_eq!(task.node.is_expanded(), Some(false));
+    client.ask(&task, Asked::Click, None);
+    assert_eq!(line(&client).unwrap().node.is_expanded(), Some(true));
+    assert!(
+        client.told().contains("Button \"Login · "),
+        "{}",
+        client.told()
+    );
+}
+
+#[test]
+fn a_message_of_another_session_is_read_whole_while_it_is_folded() {
+    let user = user();
+    let other = session(&user, OTHER);
+    let id = session(&user, TITLE);
+    full(&user, &other);
+    send(&user, &other, &format!("tell the session {id}"));
+    // The first message of a session to another is the user's to allow, in every mode.
+    eventually("its leave is asked", || requests(&user) == 1);
+    let asked = user.call("approval.list", json!({})).unwrap();
+    let number = asked["requests"][0]["number"].as_u64().unwrap();
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let client = on_session(&user, TITLE);
+    let from = format!("from {OTHER}");
+    client.until("the message", |c| said_by(c, &from) == [RELAYED]);
+    client.settle();
+    client.click(Role::Button, "Unfold the message");
+    client.find(Role::Button, "Fold the message");
+    assert_eq!(said_by(&client, &from), [RELAYED], "told once");
+}
+
+#[test]
+fn what_is_scrolled_out_of_sight_is_clicked_all_the_same() {
+    let user = user();
+    let id = session(&user, TITLE);
+    send(&user, &id, "read the file");
+    eventually("the first turn", || is_idle(&user, &id));
+    send(&user, &id, "look briefly");
+    let client = on_session(&user, TITLE);
+    client.until("the reply", |c| c.told().contains("Line 29 of"));
+    client.settle();
+    let line = group_line(&client).expect("the line of the steps is drawn");
+    let bounds = line.node.bounds().unwrap();
+    assert!(bounds.y1 < 40., "it is above the conversation: {bounds:?}");
+    client.ask(&line, Asked::Click, None);
+    let line = client
+        .nodes()
+        .into_iter()
+        .find(|f| f.node.role() == Role::Button && f.name == line.name)
+        .expect("the line");
+    assert_eq!(line.node.is_expanded(), Some(true), "it unfolded");
+}
+
+/// The cost of a very large reply: it is copied for the one node that tells it.
+#[test]
+fn a_huge_reply_is_told_by_one_node() {
+    let user = user();
+    let id = session(&user, TITLE);
+    send(&user, &id, "a huge reply");
+    eventually("the turn", || is_idle(&user, &id));
+    let client = on_session(&user, TITLE);
+    let whole = huge_reply();
+    let holding = |c: &Client| {
+        c.nodes()
+            .iter()
+            .filter(|f| {
+                let told = [f.node.value(), f.node.label()];
+                told.into_iter().flatten().any(|text| text.len() > 10_000)
+            })
+            .count()
+    };
+    client.until("the reply", |c| holding(c) > 0);
+    client.settle();
+    assert_eq!(holding(&client), 1);
+    let told = client.nodes();
+    let told = told.iter().find(|f| f.name.len() > 10_000).unwrap();
+    assert_eq!(told.name.trim(), whole.trim());
+    let mut turns = Vec::new();
+    for _ in 0..40 {
+        client.update(|window, _| window.refresh());
+        let turn = Instant::now();
+        client.turn();
+        turns.push(turn.elapsed());
+    }
+    turns.sort();
+    eprintln!(
+        "measure: a frame with a reply of {} bytes told: {:?} at the median, {:?} at most",
+        whole.len(),
+        turns[turns.len() / 2],
+        turns.last().unwrap(),
+    );
+}
+
+#[test]
+fn a_one_time_code_is_never_told_not_even_once_copied() {
+    let user = User::with_fake_providers().with_sign_in_programs(&["gh"]);
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    user.sign_in_script(
+        "gh",
+        json!({"signed_in": false,
+               "sign_in": {"address": "https://github.com/login/device", "code": CODE}}),
+    );
+    let client = Client::attached(&user);
+    let shell = client.shell.clone();
+    client.update(|window, cx| {
+        shell.update(cx, |s, cx| s.open_settings_tab(0, window, cx));
+    });
+    client.until("the offer to sign in", |c| {
+        c.try_find(Role::Button, "Sign in").is_some()
+    });
+    client.click(Role::Button, "Sign in");
+    client.until("the code's button", |c| {
+        c.try_find(Role::Button, "Copy").is_some()
+    });
+    client.click(Role::Button, "Copy");
+    assert!(client.told().contains("Copied"), "{}", client.told());
+    for found in client.nodes() {
+        let told = format!("{:?} {:?}", found.name, found.node);
+        assert!(!told.contains(CODE), "{told}");
+    }
+}
+
+#[test]
+fn a_repository_that_bears_the_project_s_name_is_told_beside_the_folder_s() {
+    let user = user();
+    let nested = user.path("work/app/app");
+    user.git_init(&nested);
+    std::fs::write(nested.join("README.md"), "nested\n").unwrap();
+    user.git(&nested, &["add", "."]);
+    user.git(&nested, &["commit", "--quiet", "-m", "start"]);
+    let file = std::fs::read_to_string(user.project_file("app")).unwrap();
+    user.write_project_file(
+        "app",
+        &format!("{file}\n[[repositories]]\npath = \"app\"\n"),
+    );
+    session(&user, TITLE);
+    let client = on_session(&user, TITLE);
+    let told = |c: &Client| {
+        let nodes = c.nodes();
+        nodes
+            .iter()
+            .filter(|f| f.node.role() == Role::Group && f.name == "Repository app")
+            .count()
+    };
+    client.until("both repositories", |c| told(c) == 2);
+    client.settle();
+    let shell = client.shell.clone();
+    let settings = Selection::ProjectSettings("app".into());
+    client.update(|window, cx| shell.update(cx, |s, cx| s.open(settings, window, cx)));
+    client.settle();
+    std::thread::sleep(Duration::from_millis(300));
+    client.settle();
 }

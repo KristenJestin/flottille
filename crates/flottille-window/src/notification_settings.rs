@@ -25,6 +25,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later};
 
@@ -422,7 +423,7 @@ fn waiting(
             move |why| {
                 div()
                     .id(id(format!("{section}-problem")))
-                    .aria_label(why.clone())
+                    .reads(why.clone())
                     .text_size(px(12.))
                     .text_color(p.fail)
                     .child(why)
@@ -516,7 +517,7 @@ pub fn kinds_section(
 fn hint_line(name: &str, line: &'static str, cx: &App) -> impl IntoElement + use<> {
     div()
         .id(id(name))
-        .aria_label(line)
+        .reads(line)
         .text_size(px(12.))
         .line_height(px(17.))
         .text_color(palette(cx).faint)
@@ -851,7 +852,7 @@ impl DoNotDisturb {
             .child(changing("bell-dnd-line-change", line, move |line| {
                 div()
                     .id("bell-dnd-line")
-                    .aria_label(line.clone())
+                    .reads(line.clone())
                     // Under the switch's label: past its track and the gap, on the scale.
                     .pl(space::XL + space::LG)
                     .text_size(px(12.))

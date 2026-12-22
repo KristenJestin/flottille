@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::runs::{rail_fold, rail_section};
 use crate::session::{RAIL_LIST_MAX, SessionPage, said_at};
 
@@ -158,7 +159,7 @@ impl ExceptionList {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .aria_label(SharedString::from(text.clone()))
+                .reads(SharedString::from(text.clone()))
                 .child(SharedString::from(text))
                 .test_support()
         };
@@ -190,7 +191,7 @@ impl ExceptionList {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .aria_label(SharedString::from(said.clone()))
+                            .reads(SharedString::from(said.clone()))
                             .child(SharedString::from(said))
                             .test_support(),
                     )

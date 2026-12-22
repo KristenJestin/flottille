@@ -28,6 +28,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed_short, line_field, perform_later, spaced, stack};
 use crate::modals::Modals;
@@ -606,7 +607,7 @@ impl AboutEditor {
             move |said| {
                 div()
                     .id(ElementId::Name(format!("about-{key}-value").into()))
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .text_color(ink)

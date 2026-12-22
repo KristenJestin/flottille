@@ -2760,7 +2760,7 @@ impl Render for SessionRow {
                 .flex()
                 .items_center()
                 .h(px(MARK))
-                .aria_label(self.words.clone())
+                .noted(self.words.clone())
                 // The state is its icon's to say; the dot has no other word than these.
                 .when(trailing_now == Trailing::Unread, |d| {
                     d.reads(self.words.clone())
@@ -3088,7 +3088,7 @@ impl SessionRow {
             .child(
                 div()
                     .id(session_place_icon_id(&self.id))
-                    .aria_label(said)
+                    .noted(said)
                     .flex_none()
                     .child(
                         gpui_design_system::icon(icon)
@@ -3299,7 +3299,7 @@ impl SessionRow {
                         line = line.child(
                             div()
                                 .id(session_summary_part_id(&id, name))
-                                .aria_label(words.clone())
+                                .noted(words.clone())
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
@@ -3351,7 +3351,7 @@ impl SessionRow {
             .id(ElementId::Name(
                 format!("session-machine-icon-{}", self.id).into(),
             ))
-            .aria_label(SharedString::from(look.unwrap_or_default()))
+            .noted(SharedString::from(look.unwrap_or_default()))
             .flex_none()
             .child(mark)
             .test_support()

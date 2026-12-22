@@ -58,6 +58,7 @@ const LAUNCHERS: [&str; 40] = [
     "hyprctl",
     "swaymsg",
     "i3-msg",
+    "agent-desktop",
     "niri",
     "kitty",
     "wezterm",

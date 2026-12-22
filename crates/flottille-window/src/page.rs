@@ -1,6 +1,7 @@
 //! The main area: the page of what is open, a project's ([`ProjectPage`]) or a session's
 //! ([`SessionPage`]).
 
+use crate::a11y::Told as _;
 use crate::state::Status;
 use gpui_design_system::{Modal, Type, palette, presence_of, space};
 use gpui_kit::{
@@ -634,7 +635,7 @@ impl MainArea {
                         .child(
                             div()
                                 .id("not-answering-title")
-                                .aria_label(TITLE)
+                                .reads(TITLE)
                                 .text_color(p.text)
                                 .child(TITLE)
                                 .test_support(),
@@ -642,7 +643,7 @@ impl MainArea {
                         .child(
                             div()
                                 .id("not-answering-since")
-                                .aria_label(said.clone())
+                                .reads(said.clone())
                                 .text_color(p.mute)
                                 .child(said)
                                 .test_support(),
@@ -676,7 +677,7 @@ fn silent_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoEle
         move |line| {
             div()
                 .id("machine-not-answering")
-                .aria_label(line.clone())
+                .reads(line.clone())
                 .px(space::LG)
                 .py(space::SM)
                 .bg(p.wait_bg)
@@ -702,7 +703,7 @@ fn build_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoElem
         move |line| {
             div()
                 .id("machine-build")
-                .aria_label(line.clone())
+                .reads(line.clone())
                 .px(space::LG)
                 .py(space::SM)
                 .bg(p.wait_bg)
@@ -727,7 +728,7 @@ fn held_line(line: Option<String>, cx: &mut Context<MainArea>) -> impl IntoEleme
         move |line| {
             div()
                 .id("page-held")
-                .aria_label(line.clone())
+                .reads(line.clone())
                 .px(space::LG)
                 .py(space::SM)
                 .bg(p.wait_bg)

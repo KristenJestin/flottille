@@ -3,6 +3,7 @@
 //! edits and removes them in a form with a task's fields. The window writes nothing itself:
 //! every change, start and stop is the daemon's (`service.*`).
 
+use crate::a11y::Told as _;
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
@@ -771,7 +772,7 @@ impl ServicesPage {
                             .id(ElementId::Name(format!("tunnels-machine-{machine}").into()))
                             .text_size(px(12.5))
                             .text_color(p.mute)
-                            .aria_label(SharedString::from(machine.clone()))
+                            .reads(SharedString::from(machine.clone()))
                             .child(SharedString::from(machine.clone()))
                             .test_support(),
                     )
@@ -1150,7 +1151,7 @@ impl ServicesPage {
         let icon = self.mark(info, cx);
         let mark = div()
             .id(ElementId::Name(format!("service-mark-{name}").into()))
-            .aria_label(SharedString::from(info.state_said().to_owned()))
+            .reads(SharedString::from(info.state_said().to_owned()))
             .child(ready_mark(
                 ElementId::Name(format!("service-state-{name}").into()),
                 ElementId::Name(format!("service-dot-{name}").into()),
@@ -1242,7 +1243,7 @@ impl ServicesPage {
                 move |said| {
                     div()
                         .id(outside_id.clone())
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .pt(space::XS)
                         .text_size(px(12.5))
                         .text_color(p.mute)
@@ -1267,7 +1268,7 @@ impl ServicesPage {
                 move |said| {
                     div()
                         .id(stopped_id.clone())
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .text_size(px(12.5))
                         .text_color(p.wait)
                         .child(said)
@@ -1387,7 +1388,7 @@ impl ServicesPage {
             let what = SharedString::from(what);
             div()
                 .id(SharedString::from(format!("service-stopping-needed-{at}")))
-                .aria_label(what.clone())
+                .reads(what.clone())
                 .flex()
                 .items_center()
                 .gap(space::SM)
@@ -1406,7 +1407,7 @@ impl ServicesPage {
         .child(
             div()
                 .id("service-stopping-needed")
-                .aria_label(SharedString::from(said))
+                .reads(SharedString::from(said))
                 .flex()
                 .flex_col()
                 .gap(space::XS)

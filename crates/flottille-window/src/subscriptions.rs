@@ -22,6 +22,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::project::repository_label;
 use crate::session::{RAIL_LINE, RAIL_LIST_MAX, SessionPage, clock, said_at};
 use crate::shell::now_ms;
@@ -267,7 +268,7 @@ impl SubscriptionList {
                         .id(id("paused"))
                         .text_size(px(11.5))
                         .text_color(p.faint)
-                        .aria_label(PAUSED)
+                        .reads(PAUSED)
                         .child(PAUSED)
                         .test_support(),
                 )
@@ -296,7 +297,7 @@ impl SubscriptionList {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .child(said)
                             .test_support()
                             .into_any_element()
@@ -321,7 +322,7 @@ impl SubscriptionList {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .aria_label(SharedString::from(row.pull.clone()))
+            .reads(SharedString::from(row.pull.clone()))
             .child(SharedString::from(row.pull.clone()));
         let title = tipped(title, row.details(now), RAIL_LINE, window, cx);
         div()
@@ -430,7 +431,7 @@ impl Render for SubscriptionList {
                         .py(space::XS)
                         .text_size(px(11.5))
                         .text_color(p.fail)
-                        .aria_label(error.clone())
+                        .reads(error.clone())
                         .child(error)
                         .test_support()
                         .into_any_element()

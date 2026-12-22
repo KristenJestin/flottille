@@ -17,6 +17,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::a11y::Told as _;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{Button, Icon, fade, space};
 use gpui_kit::{
@@ -442,7 +443,7 @@ impl Render for PictureViewer {
             .action(
                 div()
                     .id("picture-zoom-level")
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .flex_none()
                     .w(px(ZOOM_WORDS))
                     .h(px(32.))

@@ -6,6 +6,7 @@
 //! This is the data and the logic: what matches, in which order, which result is marked and what
 //! choosing it does. The look is `gpui_design_system::Modal::search` over `ListRow`s.
 
+use crate::a11y::Told as _;
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
@@ -1038,7 +1039,7 @@ impl Render for Switcher {
                         .id(ElementId::Name(
                             format!("switcher-heading-{}", group.key()).into(),
                         ))
-                        .aria_label(group.heading())
+                        .reads(group.heading())
                         .child(section_label(group.heading(), cx))
                         .test_support()
                         .into_any_element(),

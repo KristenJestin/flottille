@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use super::tab::Then;
 use super::{DAYS, Event, Routine, hour_of, mode_line, mode_said, schedule_said};
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later, spaced, stack};
 use crate::extensions::Then as Extension;
@@ -791,7 +792,7 @@ impl Render for RoutineForm {
             move |said| {
                 div()
                     .id("routine-summary")
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(12.5))
                     .text_color(ink)
                     .child(said)

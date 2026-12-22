@@ -20,6 +20,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::connections::{Server, ServerSecret, command_line};
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, problem_line};
 
@@ -684,7 +685,7 @@ impl ConnectionRequest {
                                 .min_w_0()
                                 .whitespace_normal()
                                 .text_color(wait)
-                                .aria_label(said.clone())
+                                .reads(said.clone())
                                 .child(said)
                                 .test_support(),
                         )
@@ -798,7 +799,7 @@ impl ConnectionRequest {
                 .id(id)
                 .min_w_0()
                 .whitespace_normal()
-                .aria_label(SharedString::from(text.clone()))
+                .reads(SharedString::from(text.clone()))
                 .child(SharedString::from(text))
         };
         let shown = div()
@@ -946,7 +947,7 @@ impl ConnectionRequest {
                     .id(SharedString::from(format!(
                         "connection-request-limit-{argument}"
                     )))
-                    .aria_label(SharedString::from(said.clone()))
+                    .reads(SharedString::from(said.clone()))
                     .child(SharedString::from(said))
                     .test_support()
             }))
@@ -970,7 +971,7 @@ impl ConnectionRequest {
                             .flex()
                             .gap(space::XS)
                             .text_color(p.faint)
-                            .aria_label(SharedString::from(said.clone()))
+                            .reads(SharedString::from(said.clone()))
                             .child("−")
                             .child(SharedString::from(said))
                             .test_support()
@@ -1005,7 +1006,7 @@ impl ConnectionRequest {
                             .id(SharedString::from(format!(
                                 "connection-request-setting-{action}"
                             )))
-                            .aria_label(SharedString::from(said.clone()))
+                            .reads(SharedString::from(said.clone()))
                             .child(SharedString::from(said))
                             .test_support()
                     }));
@@ -1054,7 +1055,7 @@ impl ConnectionRequest {
                                 true => p.wait,
                                 false => p.text,
                             })
-                            .aria_label(SharedString::from(said.clone()))
+                            .reads(SharedString::from(said.clone()))
                             .child(SharedString::from(said))
                             .test_support(),
                     )
@@ -1145,7 +1146,7 @@ impl Render for ConnectionRequest {
             Some(Err(why)) => div()
                 .id("connection-request-unread")
                 .text_color(palette(cx).fail)
-                .aria_label(SharedString::from(why.clone()))
+                .reads(SharedString::from(why.clone()))
                 .child(SharedString::from(why.clone()))
                 .test_support()
                 .into_any_element(),
@@ -1179,7 +1180,7 @@ impl Render for ConnectionRequest {
         // What a modal keeps in sight is a column without a gap: nothing to fold but the lines.
         let stale_line = div()
             .id("connection-request-stale")
-            .aria_label(stale.clone().unwrap_or_default())
+            .reads(stale.clone().unwrap_or_default())
             .child(problem_line(
                 "connection-request-stale-line",
                 stale.clone(),
@@ -1243,7 +1244,7 @@ impl Render for ConnectionRequest {
                     .child(
                         div()
                             .id("connection-request-review-said")
-                            .aria_label(SharedString::from(said.clone()))
+                            .reads(SharedString::from(said.clone()))
                             .child(SharedString::from(said))
                             .test_support(),
                     )

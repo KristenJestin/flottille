@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 
 use gpui_kit::prelude::FluentBuilder as _;
 
+use crate::a11y::Told as _;
 use crate::device::Device;
 use crate::link::{Conn, Connect, Update};
 
@@ -1437,7 +1438,7 @@ pub fn mark(
     let shown = gpui_design_system::changed(&id, &said, window, cx);
     div()
         .id(id)
-        .aria_label(said)
+        .reads(said)
         .flex_none()
         .opacity(shown)
         .child(

@@ -170,7 +170,7 @@ impl RenderOnce for StepRow {
                         // Whole, over lines: a path has no space, GPUI breaks it where the line ends.
                         true => div()
                             .id(ElementId::Name(format!("{id}-path").into()))
-                            .aria_label(verb)
+                            .noted(verb)
                             .min_w_0()
                             .max_w_full()
                             .whitespace_normal()
@@ -183,7 +183,7 @@ impl RenderOnce for StepRow {
                         d.child(tipped_when_cut(
                             div()
                                 .id(ElementId::Name(format!("{id}-object").into()))
-                                .aria_label(object.clone())
+                                .noted(object.clone())
                                 .min_w_0()
                                 .when(wrapped, |d| d.max_w_full())
                                 .overflow_hidden()

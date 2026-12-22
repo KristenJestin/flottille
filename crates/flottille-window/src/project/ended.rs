@@ -10,6 +10,7 @@ use gpui_kit::{
     Window, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::runs::{CommandRow, ended_row, mark_of};
 use crate::tasks::ProjectTasks;
 
@@ -60,7 +61,7 @@ impl Render for EndedList {
                             .id(ElementId::Name(
                                 format!("ended-run-{}-place", row.run).into(),
                             ))
-                            .aria_label(SharedString::from(place.clone()))
+                            .reads(SharedString::from(place.clone()))
                             .child(SharedString::from(place))
                             .test_support(),
                     )

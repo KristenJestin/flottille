@@ -4950,7 +4950,7 @@ impl SessionPage {
                 .presses(cx.listener(move |this, _, _, cx| this.select(&id, cx)));
             div()
                 .id(LAUNCHED_BY)
-                .aria_label(label)
+                .noted(label)
                 .child(hoverable(link, move |d, t| {
                     d.text_color(mix(p.mute, p.text, t))
                 }))
@@ -6606,7 +6606,7 @@ impl ConversationView {
                                 } else {
                                     ink
                                 })
-                                .aria_label(SharedString::from(piece.clone()))
+                                .noted(SharedString::from(piece.clone()))
                                 .child(piece.clone())
                                 .test_support(),
                         )
@@ -6918,12 +6918,13 @@ impl ConversationView {
                     row,
                 )
                 .into_any_element();
-                let row = match shown.row.read(cx).speech(cx) {
-                    Some((author, text)) => article(
+                let sent = shown.row.read(cx);
+                let row = match sent.teller(cx) {
+                    Some(author) => article(
                         pending_part(key, "article"),
                         (usize::MAX, key as usize),
                         author,
-                        || text.to_owned(),
+                        sent.words(),
                         &self.told,
                         window,
                         row,
@@ -6949,12 +6950,13 @@ impl ConversationView {
         // Named by its event, as its entrance is: what is in it keeps its state when earlier rows
         // come in.
         let (seq, same) = self.key_of(at);
-        match self.rows[at].read(cx).speech(cx) {
-            Some((author, text)) => article(
+        let row = self.rows[at].read(cx);
+        match row.teller(cx) {
+            Some(author) => article(
                 ElementId::Name(format!("article-{seq}-{same}-{piece}").into()),
                 (at, piece),
                 author,
-                || text.to_owned(),
+                row.words(),
                 &self.told,
                 window,
                 content,
@@ -7685,26 +7687,37 @@ impl Row {
             .unwrap_or_else(|| self.me.clone())
     }
 
-    /// Who says what, when the row is a message: the article an accessibility client reads.
-    fn speech(&self, cx: &App) -> Option<(SharedString, &str)> {
-        let (author, text) = match &*self.block {
-            Block::Message { from, text, .. } if from == USER => ("You".to_owned(), text),
-            Block::Message { from, text, .. } => (from.clone(), text),
-            Block::Text { text } => (self.voice(cx), text),
-            Block::Relayed {
-                peer, sent, text, ..
-            } => {
+    /// Who says it, when the row is a message: the name of the article an accessibility client
+    /// reads.
+    fn teller(&self, cx: &App) -> Option<SharedString> {
+        let author = match &*self.block {
+            Block::Message { from, .. } if from == USER => "You".to_owned(),
+            Block::Message { from, .. } => from.clone(),
+            Block::Text { .. } => self.voice(cx),
+            Block::Relayed { peer, sent, .. } => {
                 let named = self
                     .page
                     .upgrade()
                     .map_or_else(|| peer.clone(), |page| page.read(cx).peer_named(peer, cx));
                 let way = if *sent { "to" } else { "from" };
-                (format!("{way} {named}"), text)
+                format!("{way} {named}")
             }
-            Block::Report { text, .. } => (self.label()?, text),
+            Block::Report { .. } => self.label()?,
             _ => return None,
         };
-        Some((author.into(), text.as_str()))
+        Some(author.into())
+    }
+
+    /// The words of the message, copied when they are asked: the block is only held until then.
+    fn words(&self) -> impl FnOnce() -> String + 'static {
+        let block = self.block.clone();
+        move || match &*block {
+            Block::Message { text, .. }
+            | Block::Text { text }
+            | Block::Relayed { text, .. }
+            | Block::Report { text, .. } => text.clone(),
+            _ => String::new(),
+        }
     }
 
     /// The head of a compaction that runs: its label, then how long it has taken.
@@ -8885,7 +8898,7 @@ impl Row {
                             .rounded_bl(px(14.))
                             .rounded_br(px(4.))
                             .p(space::SM)
-                            .aria_label(SharedString::from(text.clone()))
+                            .noted(SharedString::from(text.clone()))
                             .when_some(self.label(), |d, from| {
                                 d.child(
                                     div()
@@ -9009,7 +9022,7 @@ impl Row {
                     .gap(space::SM)
                     .mono(11.5)
                     .text_color(p.faint)
-                    .aria_label(said_by)
+                    .noted(said_by)
                     .child(
                         icon(if *sent { Icon::Send } else { glyphs::AGENTS })
                             .size(px(12.))
@@ -9115,7 +9128,7 @@ impl Row {
                                         .text_ellipsis()
                                         .text_size(px(13.5))
                                         .text_color(p.mute)
-                                        .aria_label(first.clone())
+                                        .noted(first.clone())
                                         .child(first)
                                         .test_support(),
                                 )
@@ -9211,7 +9224,8 @@ impl Row {
                         said && self.open,
                         div()
                             .id(id("thought-text"))
-                            .reads(text.clone())
+                            // Folded, it is copied for nobody.
+                            .when(self.open, |d| d.reads(text.clone()))
                             .mt(px(8.))
                             .ml(px(6.))
                             .pl(space::LG)
@@ -9779,7 +9793,7 @@ impl Row {
                         div()
                             .id(id("report-from"))
                             .min_w_0()
-                            .aria_label(said.clone())
+                            .noted(said.clone())
                             .child(said.clone())
                             .test_support(),
                     )
@@ -10057,7 +10071,10 @@ impl Row {
                 let head = div()
                     .id(id("notice-toggle"))
                     .map(|d| match foldable {
-                        true => d.aria_label(summary.clone()).aria_expanded(self.open),
+                        true => d
+                            .role(Role::Button)
+                            .aria_label(summary.clone())
+                            .aria_expanded(self.open),
                         false => d.reads(summary.clone()),
                     })
                     .flex()
@@ -10088,7 +10105,7 @@ impl Row {
                             .when(foldable, |d| {
                                 d.overflow_hidden().whitespace_nowrap().text_ellipsis()
                             })
-                            .aria_label(summary.clone())
+                            .noted(summary.clone())
                             .child(summary)
                             .test_support(),
                     )
@@ -10192,7 +10209,8 @@ impl Row {
                                 self.open,
                                 div()
                                     .id(id("diff-lines"))
-                                    .reads(diff_text(lines))
+                                    // Folded, it is copied for nobody.
+                                    .when(self.open, |d| d.reads(diff_text(lines)))
                                     .py(space::SM)
                                     .mono(12.)
                                     .children(lines.iter().enumerate().map(|(at, line)| {
@@ -11929,7 +11947,7 @@ fn remote_row(
         });
     let named = div()
         .id(ElementId::Name(id.clone().into()))
-        .aria_label(SharedString::from(format!(
+        .noted(SharedString::from(format!(
             "{} on {}",
             remote.title, remote.machine
         )))
@@ -12438,7 +12456,7 @@ impl Render for SessionRail {
                                                 .text_ellipsis()
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
-                                                .aria_label(SharedString::from(name.clone()))
+                                                .noted(SharedString::from(name.clone()))
                                                 .flex_1()
                                                 .min_w_0()
                                                 .child(SharedString::from(name.clone())),
@@ -13099,7 +13117,7 @@ impl Render for SessionRail {
                     tipped_when_cut(
                         div()
                             .id(ElementId::Name(
-                                format!("rail-repository-{name}-branch").into(),
+                                format!("rail-repository-{path}-branch").into(),
                             ))
                             .min_w_0()
                             .text_color(p.faint)
@@ -13117,7 +13135,7 @@ impl Render for SessionRail {
             lines.push(
                 div()
                     .id(ElementId::Name(
-                        format!("rail-line-repository-{name}").into(),
+                        format!("rail-line-repository-{path}").into(),
                     ))
                     .flex()
                     .flex_col()
@@ -13127,7 +13145,7 @@ impl Render for SessionRail {
                     .aria_label(SharedString::from(format!("Repository {name}")))
                     .child(
                         div()
-                            .id(ElementId::Name(format!("rail-repository-{name}").into()))
+                            .id(ElementId::Name(format!("rail-repository-{path}").into()))
                             .flex()
                             .items_center()
                             .gap(space::SM)
@@ -13136,7 +13154,7 @@ impl Render for SessionRail {
                             .child(tipped(
                                 div()
                                     .id(ElementId::Name(
-                                        format!("rail-repository-{name}-icon").into(),
+                                        format!("rail-repository-{path}-icon").into(),
                                     ))
                                     .reads(place_said.clone())
                                     .w(px(FACT_ICON))
@@ -13152,11 +13170,11 @@ impl Render for SessionRail {
                             .child(
                                 div()
                                     .id(ElementId::Name(
-                                        format!("rail-repository-{name}-label").into(),
+                                        format!("rail-repository-{path}-label").into(),
                                     ))
                                     .flex_none()
                                     .whitespace_nowrap()
-                                    .aria_label(SharedString::from(name.clone()))
+                                    .noted(SharedString::from(name.clone()))
                                     .child(SharedString::from(name.clone()))
                                     .test_support(),
                             )
@@ -13165,7 +13183,7 @@ impl Render for SessionRail {
                             .child(
                                 div()
                                     .id(ElementId::Name(
-                                        format!("rail-repository-{name}-value").into(),
+                                        format!("rail-repository-{path}-value").into(),
                                     ))
                                     .min_w_0()
                                     .overflow_hidden()
@@ -13181,7 +13199,7 @@ impl Render for SessionRail {
                     // (a branch renamed).
                     .child(
                         presence(
-                            ElementId::Name(format!("rail-status-{name}-block").into()),
+                            ElementId::Name(format!("rail-status-{path}-block").into()),
                             status.is_some(),
                             {
                                 let said = SharedString::from(
@@ -13189,7 +13207,7 @@ impl Render for SessionRail {
                                 );
                                 let line = tipped_when_cut(
                                     div()
-                                        .id(ElementId::Name(format!("rail-status-{name}").into()))
+                                        .id(ElementId::Name(format!("rail-status-{path}").into()))
                                         .pl(space::XL)
                                         .mono(STATUS_SIZE)
                                         .text_color(p.faint)
@@ -13209,7 +13227,7 @@ impl Render for SessionRail {
                                     cx,
                                 );
                                 changing(
-                                    ElementId::Name(format!("rail-status-{name}-change").into()),
+                                    ElementId::Name(format!("rail-status-{path}-change").into()),
                                     said,
                                     move |_| line,
                                 )
@@ -13224,7 +13242,7 @@ impl Render for SessionRail {
                 let page = self.page.clone();
                 let url = pull.url.clone();
                 let row = pull_row(
-                    ElementId::Name(format!("rail-pull-{name}").into()),
+                    ElementId::Name(format!("rail-pull-{path}").into()),
                     &pull,
                     cx,
                 )
@@ -13239,7 +13257,7 @@ impl Render for SessionRail {
                     false => "Pull request".to_owned(),
                 };
                 fact_line(
-                    format!("rail-line-pull-{name}"),
+                    format!("rail-line-pull-{path}"),
                     Some(glyphs::PULL_REQUEST),
                     key,
                     pull.label(),
@@ -13253,9 +13271,9 @@ impl Render for SessionRail {
             match self.workspace.is_some() {
                 true => lines.push(
                     awaiting(
-                        ElementId::Name(format!("rail-pull-wait-{name}").into()),
+                        ElementId::Name(format!("rail-pull-wait-{path}").into()),
                         forge_pending,
-                        skeleton_line(format!("rail-pull-skeleton-{name}"), 44.),
+                        skeleton_line(format!("rail-pull-skeleton-{path}"), 44.),
                         pull_line.unwrap_or_else(|| div().into_any_element()),
                     )
                     .into_any_element(),
@@ -13267,7 +13285,7 @@ impl Render for SessionRail {
             lines.push(make_wait(
                 window,
                 cx,
-                ElementId::Name(format!("rail-wait-pull-block-{name}").into()),
+                ElementId::Name(format!("rail-wait-pull-block-{path}").into()),
                 wait_under_pull.as_deref() == Some(path.as_str()),
                 false,
             ));
@@ -14204,7 +14222,7 @@ pub(crate) fn pull_row(id: ElementId, pull: &PullRequest, cx: &App) -> Stateful<
         .gap(space::SM)
         .cursor_pointer()
         .mono(FACT_SIZE)
-        .aria_label(SharedString::from(format!("{}, {said}", pull.label())))
+        .reads(SharedString::from(format!("{}, {said}", pull.label())))
         .child(SharedString::from(pull.label()))
         .children(mark.map(|mark| icon(mark).size(px(12.)).text_color(color)))
 }

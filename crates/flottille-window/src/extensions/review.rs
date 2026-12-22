@@ -14,6 +14,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::{Listed, OnLine, Registry, Setting};
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::session::state_of;
 use crate::session_link::TreeAgent;
@@ -386,7 +387,7 @@ pub fn checks(
     let under = |key: &str, said: &'static str| {
         div()
             .id(SharedString::from(format!("{id}-{key}")))
-            .aria_label(said)
+            .reads(said)
             .text_size(px(12.))
             .text_color(p.faint)
             .child(said)

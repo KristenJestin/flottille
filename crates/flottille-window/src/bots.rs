@@ -1077,7 +1077,7 @@ fn section(
         .child(
             div()
                 .id(SharedString::from(format!("{id}-title")))
-                .aria_label(title)
+                .reads(title)
                 .text_size(px(13.5))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(p.text)
@@ -1088,7 +1088,7 @@ fn section(
         .child(
             div()
                 .id(SharedString::from(format!("{id}-sentence")))
-                .aria_label(sentence)
+                .reads(sentence)
                 .mt(space::XS)
                 .text_size(px(12.5))
                 .text_color(p.mute)
@@ -1202,7 +1202,7 @@ fn face_tiles<T: Looks>(
             let picks = cx.entity().downgrade();
             let mut tile = div()
                 .id(SharedString::from(id.clone()))
-                .aria_label(title)
+                .reads(title)
                 .aria_selected(chosen)
                 .flex_none()
                 .p(space::XS)
@@ -1210,7 +1210,7 @@ fn face_tiles<T: Looks>(
                 .border_1()
                 .child(face);
             if !chosen {
-                tile = tile.cursor_pointer().on_click(move |_, _, cx| {
+                tile = tile.cursor_pointer().presses(move |_, _, cx| {
                     picks
                         .update(cx, |this, cx| {
                             let look = this.look();
@@ -1244,7 +1244,7 @@ fn face_tiles<T: Looks>(
     // Five a row: two rows of five read as one set.
     div()
         .id(SharedString::from(format!("{scope}-face")))
-        .aria_label("The bot's face")
+        .reads("The bot's face")
         .max_w(px(5. * TILE + 4. * f32::from(space::SM)))
         .flex()
         .flex_wrap()
@@ -1272,7 +1272,7 @@ fn icon_tiles<T: Looks>(
             let picks = cx.entity().downgrade();
             let mut tile = div()
                 .id(SharedString::from(id.clone()))
-                .aria_label(*title)
+                .reads(*title)
                 .aria_selected(chosen)
                 .flex_none()
                 .size(px(32.))
@@ -1288,7 +1288,7 @@ fn icon_tiles<T: Looks>(
                         .text_color(if chosen { p.text } else { p.mute }),
                 );
             if !chosen {
-                tile = tile.cursor_pointer().on_click(move |_, _, cx| {
+                tile = tile.cursor_pointer().presses(move |_, _, cx| {
                     picks
                         .update(cx, |this, cx| {
                             this.look().icon = at + 1;
@@ -1316,7 +1316,7 @@ fn icon_tiles<T: Looks>(
         .collect();
     div()
         .id(SharedString::from(format!("{scope}-icon")))
-        .aria_label("The bot's icon")
+        .reads("The bot's icon")
         .flex()
         .flex_wrap()
         .gap(space::SM)
@@ -1480,7 +1480,7 @@ fn role_field(scope: &str, role: Entity<TextareaState>, cx: &App) -> AnyElement 
     let p = palette(cx);
     div()
         .id(SharedString::from(format!("{scope}-role-field")))
-        .aria_label("Role")
+        .reads("Role")
         .flex()
         .flex_col()
         .gap(space::SM)
@@ -1488,7 +1488,7 @@ fn role_field(scope: &str, role: Entity<TextareaState>, cx: &App) -> AnyElement 
         .child(
             div()
                 .id(SharedString::from(format!("{scope}-role-field-hint")))
-                .aria_label(GATE_STAYS_YOURS)
+                .reads(GATE_STAYS_YOURS)
                 .text_size(px(12.))
                 .line_height(px(17.))
                 .text_color(p.faint)
@@ -1532,7 +1532,7 @@ fn mode_radios<V: 'static>(
         });
     div()
         .id(SharedString::from(format!("{scope}-mode")))
-        .aria_label("Mode")
+        .reads("Mode")
         .flex()
         .flex_col()
         .gap(space::XS)
@@ -2541,7 +2541,7 @@ fn routines_field(this: &mut BotSettings, cx: &mut Context<BotSettings>) -> AnyE
         };
         let meta = div()
             .id(ElementId::Name(format!("{row_id}-meta").into()))
-            .aria_label(SharedString::from(last.clone()))
+            .reads(SharedString::from(last.clone()))
             .mono(11.)
             .text_color(p.faint)
             .whitespace_nowrap()
@@ -2572,13 +2572,13 @@ fn routines_field(this: &mut BotSettings, cx: &mut Context<BotSettings>) -> AnyE
         .id("bot-settings-routines-none")
         .text_size(px(12.5))
         .text_color(p.mute)
-        .aria_label(NO_ROUTINES)
+        .reads(NO_ROUTINES)
         .child(NO_ROUTINES)
         .test_support();
     // Under its section's title, which names it once.
     div()
         .id("bot-settings-routines-field")
-        .aria_label("Routines")
+        .reads("Routines")
         .flex()
         .flex_col()
         .child(presence(
@@ -2704,7 +2704,7 @@ impl Render for BotSettings {
             .child(
                 div()
                     .id("bot-settings-machine")
-                    .aria_label(shown.title.clone())
+                    .reads(shown.title.clone())
                     .flex()
                     .items_center()
                     .gap(space::SM)
@@ -2966,7 +2966,7 @@ impl Render for BotNotebook {
                 .text_size(px(13.))
                 .text_color(p.text)
                 .whitespace_normal()
-                .aria_label(text.clone())
+                .reads(text.clone())
                 .child(text)
                 .test_support(),
         )

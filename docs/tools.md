@@ -3238,6 +3238,11 @@ says who answers a call to judge (`docs/design.md` §7.1).
      (the first word after `uv`, `poetry`, `pipenv`, `pdm`, `hatch`, `rye`, `pixi`, `conda`,
      `mamba` `run`; `npm`, `pnpm`, `yarn`, `bundle`, `mise` `exec` or `x`; `bun x`; after `--`
      of `cargo run`). Anywhere else its name is a plain word;
+   - in Ask and Auto, a program that drives the user's windows (`agent-desktop`, `xdotool`,
+     `ydotool`, `dotool`, `wtype`, `wlrctl`, `kdotool`), as a line's program, a wrapper's, what a
+     runner runs or what `npx` and its like fetch: `refused: agent-desktop drives the user's
+     windows: in Full only`. It could answer Flottille's own cards in the user's place. It passes
+     in Full, the user's own terminal;
    - a program that opens a link on the desktop: `xdg-open`, `open`, `start`. A run has no
      graphical session, so nothing would show; it is refused in the same places as a launcher
      (a line's program, behind a wrapper, what a runner runs, a task's or a step's line) with a

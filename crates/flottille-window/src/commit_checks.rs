@@ -22,6 +22,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, section_blocks, spaced, stack};
 use crate::project::{only_at_root, repository_label};
@@ -507,7 +508,7 @@ impl CommitChecks {
                 space::MD,
                 div()
                     .id(id("name"))
-                    .aria_label(SharedString::from(label.clone()))
+                    .reads(SharedString::from(label.clone()))
                     .flex()
                     .items_center()
                     .gap(space::SM)
@@ -526,7 +527,7 @@ impl CommitChecks {
                         presence_of(id("proposed-block"), proposed, move |line| {
                             div()
                                 .id(proposed_id)
-                                .aria_label(line.clone())
+                                .reads(line.clone())
                                 .text_size(px(12.5))
                                 .text_color(p.mute)
                                 .child(line)
@@ -654,7 +655,7 @@ impl CommitChecks {
                     row = row.below(
                         div()
                             .id(row_id("left-out"))
-                            .aria_label(SharedString::from(format!(
+                            .reads(SharedString::from(format!(
                                 "Left out of {}: {why}",
                                 proposal.from
                             )))
@@ -788,7 +789,7 @@ impl Render for CommitChecks {
                     presence_of(id("unread-block"), self.unread.clone(), move |why| {
                         div()
                             .id("commit-checks-unread")
-                            .aria_label(why.clone())
+                            .reads(why.clone())
                             .text_size(px(12.5))
                             .text_color(p.fail)
                             .child(why)

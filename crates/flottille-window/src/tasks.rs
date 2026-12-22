@@ -25,6 +25,7 @@ use gpui_kit::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::a11y::Told as _;
 use crate::actions::{Command, RunAct, RunAnswer, RunFrom};
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
@@ -1727,7 +1728,7 @@ fn restart_field(
     let said = SharedString::from("No server to restart: a task that keeps running is one.");
     let none = div()
         .id("task-no-restart")
-        .aria_label(said.clone())
+        .reads(said.clone())
         .text_size(px(12.5))
         .text_color(p.faint)
         .child(said)
@@ -1802,7 +1803,7 @@ pub(crate) fn needs_field<V: 'static>(
         let said = SharedString::from(said);
         div()
             .id(ElementId::Name(format!("{prefix}-no-needs").into()))
-            .aria_label(said.clone())
+            .reads(said.clone())
             .text_size(px(12.5))
             .text_color(ink)
             .child(said)

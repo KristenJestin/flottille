@@ -566,7 +566,7 @@ impl Render for Pill {
         div()
             .id(pill_id(state))
             .test_support()
-            .aria_label(state.label().to_lowercase())
+            .noted(state.label().to_lowercase())
             .flex_none()
             .px(px(6. * scale))
             .py(px(4. * scale))

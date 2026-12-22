@@ -592,7 +592,7 @@ fn card_session_row(
             div()
                 .id(card_session_mark_id(task, &session.id))
                 .flex_none()
-                .aria_label(pill_label.clone())
+                .noted(pill_label.clone())
                 .child(icon)
                 .test_support(),
         )
@@ -620,7 +620,7 @@ fn card_session_row(
                         .whitespace_nowrap()
                         .mono(12.)
                         .text_color(p.faint)
-                        .aria_label(runs.clone())
+                        .noted(runs.clone())
                         .child(runs)
                         .test_support()
                         .into_any_element()
@@ -653,7 +653,7 @@ fn card_session_row(
                     move |said| match pilled(state) {
                         true => div()
                             .id(pill_id)
-                            .aria_label(pill_label)
+                            .noted(pill_label)
                             .child(pill)
                             .test_support()
                             .into_any_element(),
@@ -830,7 +830,7 @@ impl Render for TaskList {
                         .flex_none()
                         .text_size(px(12.))
                         .text_color(colour)
-                        .aria_label(state.clone())
+                        .noted(state.clone())
                         .child(state)
                         .test_support()
                         .into_any_element()

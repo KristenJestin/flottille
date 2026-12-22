@@ -447,7 +447,7 @@ pub fn card(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .aria_label(SharedString::from(card.line.clone()))
+                .noted(SharedString::from(card.line.clone()))
                 .child(SharedString::from(card.line.clone()))
                 .test_support(),
         )
@@ -860,7 +860,7 @@ pub fn address_link(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .aria_label(SharedString::from(shown.clone()))
+                .noted(SharedString::from(shown.clone()))
                 .child(SharedString::from(shown))
                 .test_support(),
         )
@@ -1224,7 +1224,7 @@ impl CommandList {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .aria_label(SharedString::from(row.line.clone()))
+                            .noted(SharedString::from(row.line.clone()))
                             .child(SharedString::from(row.line.clone())),
                         SharedString::from(row.line.clone()),
                         window,
@@ -1243,7 +1243,7 @@ impl CommandList {
                                         .id(id("status"))
                                         .flex_none()
                                         .text_color(color)
-                                        .aria_label(SharedString::from(said.clone()))
+                                        .noted(SharedString::from(said.clone()))
                                         .child(SharedString::from(said.clone()))
                                         .test_support(),
                                 )

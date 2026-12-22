@@ -32,6 +32,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::actions::{Pasted, Picture};
 use crate::picture_viewer::PictureViewer;
 use crate::tokens;
@@ -69,7 +70,7 @@ fn extension(format: gpui_kit::ImageFormat) -> &'static str {
 fn number(id: ElementId, key: &str, number: usize) -> AnyElement {
     let badge = div()
         .id(id)
-        .aria_label(SharedString::from(format!("Image {number}")))
+        .reads(SharedString::from(format!("Image {number}")))
         .child(Badge::count(number))
         .test_support();
     div()
@@ -949,7 +950,7 @@ impl Attachments {
                                 .cursor_pointer()
                                 .aria_label("Remove the picture")
                                 // Removing is not opening: the click stays with the button.
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                .presses(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     detach(this, at, window, cx)
                                 })),
@@ -969,7 +970,7 @@ impl Attachments {
                     let (viewer, attached) = (viewer.clone(), attached.clone());
                     // A click opens it large; its border fades in on the hover.
                     hoverable(
-                        thumb.cursor_pointer().on_click(move |_, _, cx| {
+                        thumb.cursor_pointer().presses(move |_, _, cx| {
                             viewer.update(cx, |viewer, cx| viewer.show(attached.clone(), at, cx));
                         }),
                         move |d, t| d.border_color(mix(p.line2, p.mute, t)),

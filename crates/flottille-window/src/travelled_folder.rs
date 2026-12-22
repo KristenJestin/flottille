@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, perform_later};
 use crate::modals::Modals;
@@ -275,7 +276,7 @@ impl TravelledFolder {
             move |problem| {
                 div()
                     .id("travelled-folder-problem")
-                    .aria_label(problem.clone())
+                    .reads(problem.clone())
                     .text_size(px(12.5))
                     .text_color(p.fail)
                     .child(problem)
@@ -310,7 +311,7 @@ impl Render for TravelledFolder {
         let value = changing(id("value-change"), folder, move |folder| {
             div()
                 .id("travelled-folder-value")
-                .aria_label(folder.clone())
+                .reads(folder.clone())
                 .mono(12.5)
                 .text_color(p.text)
                 .overflow_hidden()
@@ -369,7 +370,7 @@ impl Render for TravelledFolder {
             move |error| {
                 div()
                     .id(error_id())
-                    .aria_label(error.clone())
+                    .reads(error.clone())
                     .text_size(px(12.5))
                     .text_color(p.fail)
                     .child(error)
@@ -390,7 +391,7 @@ impl Render for TravelledFolder {
             changing(change_id(), line, move |line| {
                 div()
                     .id(made_id())
-                    .aria_label(line.clone())
+                    .reads(line.clone())
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(line)
@@ -407,7 +408,7 @@ impl Render for TravelledFolder {
             move |problem| {
                 div()
                     .id("travelled-folder-unknown")
-                    .aria_label(problem.clone())
+                    .reads(problem.clone())
                     .text_size(px(12.5))
                     .text_color(p.fail)
                     .child(problem)

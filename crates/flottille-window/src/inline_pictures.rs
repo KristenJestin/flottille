@@ -330,7 +330,7 @@ impl Pictures {
                             .mono(12.)
                             .text_color(p.faint)
                             .truncate()
-                            .aria_label(SharedString::from(line.clone()))
+                            .noted(SharedString::from(line.clone()))
                             .child(SharedString::from(line))
                             .test_support(),
                     )

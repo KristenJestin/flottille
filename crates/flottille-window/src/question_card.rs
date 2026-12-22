@@ -563,7 +563,7 @@ impl QuestionCard {
         let inline = {
             let frame = div()
                 .id(id(format!("answer-{n}-frame")))
-                .aria_label("Your answer")
+                .noted("Your answer")
                 .px(space::MD)
                 .py(space::XS)
                 .rounded(px(8.))
@@ -907,7 +907,7 @@ impl Render for QuestionCard {
                     .child(
                         div()
                             .id(id("answer-keys"))
-                            .aria_label("Ctrl+Enter")
+                            .noted("Ctrl+Enter")
                             .mono(11.5)
                             .text_color(p.faint)
                             .child("Ctrl+Enter")

@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::runs::{rail_fold, rail_section};
 use crate::session::{RAIL_LIST_MAX, SessionPage, said_at};
 
@@ -153,7 +154,7 @@ impl LeaveList {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .aria_label(SharedString::from(said.clone()))
+                            .reads(SharedString::from(said.clone()))
                             .child(SharedString::from(said))
                             .test_support(),
                     )
@@ -162,7 +163,7 @@ impl LeaveList {
                             .id(id("since"))
                             .text_size(px(11.5))
                             .text_color(p.faint)
-                            .aria_label(SharedString::from(since.clone()))
+                            .reads(SharedString::from(since.clone()))
                             .child(SharedString::from(since))
                             .test_support(),
                     ),

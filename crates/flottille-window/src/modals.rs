@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use gpui_design_system::Modal;
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, EntityId, FocusHandle, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    AnyView, App, AppContext as _, Context, Entity, EntityId, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 
 /// What gives a dialog's focus handle, when it has a field to take the focus.
@@ -261,6 +261,7 @@ impl Render for Modals {
             });
         }
         div()
+            .id(crate::a11y::DIALOGS)
             .absolute()
             .children(self.slots.iter().map(|slot| slot.view.clone()))
     }

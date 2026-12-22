@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::shell::Shell;
 
 /// One tunnel the window holds.
@@ -371,7 +372,7 @@ fn line(tunnel: &Tunnel, p: Palette) -> AnyElement {
         .pt(space::XS)
         .mono(11.)
         .text_color(p.faint)
-        .aria_label(SharedString::from(said.clone()))
+        .reads(SharedString::from(said.clone()))
         .child(div().min_w_0().truncate().child(SharedString::from(said)))
         .child(
             Button::quiet(

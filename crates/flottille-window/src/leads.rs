@@ -416,7 +416,7 @@ impl LedRows {
                 });
             let named = div()
                 .id(led_row_id(key))
-                .aria_label(title)
+                .noted(title)
                 .flex_1()
                 .min_w_0()
                 .child(hoverable(row, move |d, t| d.bg(p.hover.opacity(t))))
