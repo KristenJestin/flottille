@@ -1597,7 +1597,19 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
         let name = event.as_ref().map(|event| event.name.as_str());
         // A request held for the user, or a vault entry asked, that comes or is settled: the face
         // of the bot whose tree it is in asks, or no longer does.
-        if name.is_some_and(|name| name.starts_with("approval.") || name.starts_with("vault.ask")) {
+        if matches!(
+            name,
+            Some(
+                "approval.requested"
+                    | "approval.decided"
+                    | "approval.cancelled"
+                    | "approval.forwarded"
+                    | "approval.settled"
+                    | "vault.asked"
+                    | "vault.ask_joined"
+                    | "vault.ask_answered"
+            )
+        ) {
             say_states(&daemon);
             continue;
         }
