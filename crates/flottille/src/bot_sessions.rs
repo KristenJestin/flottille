@@ -251,3 +251,300 @@ pub fn release(daemon: &Arc<Daemon>, session: &Agent, bot: &str) {
     crate::across::released(daemon, session);
     let _ = daemon.write(|store| store.release_session(&session.id).map(|()| ((), None)));
 }
+
+/// The kind of what a session is told when a bot leads it from now on, or no more (#2127): its
+/// own daemon's alone.
+pub const PILOT_KIND: &str = "pilot";
+/// The kind of the line its previous launcher is told, on this machine or through its launch
+/// from another.
+pub const LAUNCHER_KIND: &str = "pilot-changed";
+/// The line of a session's conversation that says a bot leads it now, attached to one of its
+/// tasks: what led it before is kept in it, to give it back.
+pub const TOOK: &str = "bot.took";
+/// The line of a session's conversation that says the bot gave it back.
+pub const GAVE_BACK: &str = "bot.gave_back";
+/// The mark that a bot which took the session let it go while another bot led it: nothing
+/// changes for the session, but it is never given back to that bot.
+const LET_GO: &str = "bot.let_go";
+
+/// A bot that took a session, and what led the session before it.
+struct Taken {
+    bot: String,
+    before: Option<String>,
+    led: bool,
+}
+
+/// The bots that took `session` and still hold it, the one that leads it last, each with what
+/// it gives the session back to. A bot that lets it go while another leads it leaves the stack,
+/// the bot above it taking what it would have given back.
+fn taken(daemon: &Daemon, session: &str) -> Vec<Taken> {
+    let mut events: Vec<_> = [TOOK, GAVE_BACK, LET_GO]
+        .iter()
+        .flat_map(|name| {
+            daemon
+                .read(|store| store.last_agent_events(session, name, 64))
+                .unwrap_or_default()
+        })
+        .collect();
+    events.sort_by_key(|event| event.seq);
+    let mut stack: Vec<Taken> = Vec::new();
+    for event in events {
+        let bot = event.data["bot"].as_str().unwrap_or_default().to_owned();
+        if event.name == TOOK {
+            stack.push(Taken {
+                bot,
+                before: event.data["before"].as_str().map(str::to_owned),
+                led: event.data["led"] == true,
+            });
+            continue;
+        }
+        let Some(at) = stack.iter().position(|held| held.bot == bot) else {
+            continue;
+        };
+        let gone = stack.remove(at);
+        if let Some(above) = stack.get_mut(at) {
+            above.before = gone.before;
+            above.led = gone.led;
+        }
+    }
+    stack
+}
+
+/// Who `launcher` is, as a session and its lines name it: the user when none, a bot by its name,
+/// any other agent by its title.
+fn launcher_named(daemon: &Daemon, launcher: Option<&str>) -> String {
+    let Some(launcher) = launcher else {
+        return "the user".to_owned();
+    };
+    if let Some(bot) = bot_named(daemon, launcher) {
+        return format!("the bot {bot}");
+    }
+    match daemon.read(|store| store.agent(launcher)) {
+        Ok(Some(agent)) => format!("the session {}", crate::tree::named(&agent)),
+        _ => format!("agent {launcher}"),
+    }
+}
+
+/// Tells `launcher`, the agent that had `session` before, one line: one of this machine while it
+/// runs, one of another machine through its launch, as a wake crosses. The user, who had it, is
+/// told by the line of the session's conversation.
+fn tell_launcher(daemon: &Arc<Daemon>, launcher: Option<&str>, session: &str, body: &str) {
+    let Some(launcher) = launcher else {
+        return;
+    };
+    if crate::across::is_stand_in(launcher) {
+        crate::across::tell_starter(daemon, session, launcher, LAUNCHER_KIND, body);
+        return;
+    }
+    let running = daemon
+        .read(|store| store.agent(launcher))
+        .ok()
+        .flatten()
+        .is_some_and(|agent| !agent.state.is_final());
+    if running {
+        deliveries::deliver(
+            daemon,
+            launcher,
+            LAUNCHER_KIND,
+            Some(format!("{LAUNCHER_KIND}-{launcher}-{session}-{}", now_ms())),
+            body,
+            approval::BETWEEN_TURNS,
+        );
+    }
+}
+
+/// Ends the followings of `session` by `pilot`, in one write.
+fn unfollow(daemon: &Daemon, pilot: &str, session: &str) {
+    let followings = crate::subscriptions::following(daemon, pilot, Some(session));
+    let _ = daemon.write_all(|store| {
+        let mut events = Vec::new();
+        for following in &followings {
+            if store.unsubscribe(&following.id)? {
+                events.push(store.append_event(
+                    "subscription.ended",
+                    json!({"agent": following.agent, "subscription": following.id,
+                        "why": "given back"}),
+                )?);
+            }
+        }
+        Ok(((), events))
+    });
+}
+
+/// `pilot` leads `session` from now on, or no more: a pilot of this machine by its following, one
+/// of another machine by its launch here, held while another leads it.
+fn follows(daemon: &Daemon, pilot: &str, session: &Agent, on: bool) {
+    match (crate::across::is_stand_in(pilot), on) {
+        (true, true) => crate::across::hold(daemon, &session.id, pilot, Some(true)),
+        (true, false) => crate::across::hold(daemon, &session.id, pilot, None),
+        (false, true) => {
+            if let Err(error) = crate::subscriptions::lead(daemon, pilot, session) {
+                eprintln!("flottille daemon: agent {}: {error}", session.id);
+            }
+        }
+        (false, false) => unfollow(daemon, pilot, &session.id),
+    }
+}
+
+fn set_launcher(daemon: &Daemon, session: &str, launcher: Option<&str>, led: bool) -> bool {
+    match daemon.write(|store| {
+        store
+            .set_launcher(session, launcher, led)
+            .map(|()| ((), None))
+    }) {
+        Ok(()) => {
+            daemon.mcp.launched(session, launcher.is_some());
+            true
+        }
+        Err(error) => {
+            eprintln!("flottille daemon: agent {session}: {error}");
+            false
+        }
+    }
+}
+
+/// The bot `pilot` (of this machine, or the stand-in here of one of another) attached `session`,
+/// which it did not launch, to its task titled `task`: it leads it from now on, as if it had
+/// launched it (#2127, `docs/bots.md`, "Its tasks"). What led it before stops leading it until it
+/// is given back (a pilot of another machine keeps its launch, held), the session is told once,
+/// and its previous launcher in one line, wherever it runs. Played on the machine the session runs
+/// on, by this code whatever machine the bot runs on. False when the bot leads it already.
+pub fn take(daemon: &Arc<Daemon>, session: &Agent, pilot: &str, task: &str) -> bool {
+    if session.led && session.launched_by.as_deref() == Some(pilot) {
+        return false;
+    }
+    let bot = bot_named(daemon, pilot).unwrap_or_else(|| "that leads this session".to_owned());
+    let before = session.launched_by.clone();
+    if session.led
+        && let Some(before) = &before
+    {
+        follows(daemon, before, session, false);
+    }
+    if !set_launcher(daemon, &session.id, Some(pilot), true) {
+        return false;
+    }
+    // A bot of another machine is woken through its launch here; one of this machine follows it.
+    if !crate::across::is_stand_in(pilot) {
+        follows(daemon, pilot, session, true);
+    }
+    crate::agents::record(
+        daemon,
+        &session.id,
+        TOOK,
+        json!({"bot": pilot, "task": task, "before": before, "led": session.led,
+            "line": format!("{bot} leads this session now, for its task \"{task}\": its \
+                reports and questions go to {bot}.")}),
+        false,
+    );
+    let title = session.title.clone().unwrap_or_else(|| session.id.clone());
+    tell_launcher(
+        daemon,
+        before.as_deref(),
+        &session.id,
+        &format!(
+            "the bot {bot} leads the session \"{title}\" (agent {}) now, attached to its task \
+             \"{task}\": you are no longer woken by it, and it comes back to you once {bot} lets \
+             it go.",
+            session.id
+        ),
+    );
+    if !session.state.is_final() {
+        deliveries::deliver(
+            daemon,
+            &session.id,
+            PILOT_KIND,
+            Some(format!("{PILOT_KIND}-{}-{}", session.id, now_ms())),
+            &format!(
+                "You work for the bot {bot} now: it attached this session to its task \"{task}\". \
+                 Your result goes to {bot} with report, your questions to {bot} with ask, and \
+                 {bot} reads nothing else you write. The user may still look in or write to \
+                 you: when they do, answer them."
+            ),
+            approval::BETWEEN_TURNS,
+        );
+    }
+    true
+}
+
+/// The bot `pilot` lets go `session`, which it took when it attached it to a task (`take`): it is
+/// given back to what led it before, the same way whatever machine that runs on (a pilot of
+/// another machine leads it again through its launch here), told the same way; a question still
+/// open to the bot goes to whoever leads it again. Let go while another bot that took it after
+/// leads it, it is only never given back to it. A session the bot launched itself stays led by
+/// it. Played on the machine the session runs on. False when the bot holds no such session.
+pub fn give_back(daemon: &Arc<Daemon>, session: &Agent, pilot: &str) -> bool {
+    let stack = taken(daemon, &session.id);
+    let Some(at) = stack.iter().position(|held| held.bot == pilot) else {
+        return false;
+    };
+    let leads = session.led && session.launched_by.as_deref() == Some(pilot);
+    if !leads || at + 1 != stack.len() {
+        crate::agents::record(daemon, &session.id, LET_GO, json!({"bot": pilot}), false);
+        crate::across::let_go(daemon, session, pilot);
+        return true;
+    }
+    let held = &stack[at];
+    let bot = bot_named(daemon, pilot).unwrap_or_else(|| "that led this session".to_owned());
+    let before = held.before.clone();
+    let led = held.led && before.is_some();
+    unfollow(daemon, pilot, &session.id);
+    crate::across::let_go(daemon, session, pilot);
+    if !set_launcher(daemon, &session.id, before.as_deref(), led) {
+        return false;
+    }
+    let back = daemon
+        .read(|store| store.agent(&session.id))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| session.clone());
+    if led && let Some(before) = before.as_deref() {
+        follows(daemon, before, &back, true);
+    }
+    let whose = match led {
+        true => launcher_named(daemon, before.as_deref()),
+        false => "the user".to_owned(),
+    };
+    // Its questions still open to the bot go to whoever leads it now, the user when nobody does.
+    let moved = match crate::tree::pilot_of(daemon, &back) {
+        Some(to) => crate::tree::questions_to_pilot(daemon, &back, pilot, &to),
+        None => crate::tree::questions_to_user(daemon, &back, pilot, None),
+    };
+    crate::agents::record(
+        daemon,
+        &session.id,
+        GAVE_BACK,
+        json!({"bot": pilot, "before": before,
+            "line": format!("{bot} no longer leads this session: it is {whose}'s again.")}),
+        false,
+    );
+    let title = session.title.clone().unwrap_or_else(|| session.id.clone());
+    tell_launcher(
+        daemon,
+        before.as_deref(),
+        &session.id,
+        &format!(
+            "the bot {bot} let the session \"{title}\" (agent {}) go: it is back with you, as \
+             before.",
+            session.id
+        ),
+    );
+    if !session.state.is_final() {
+        let moved = match moved {
+            0 => String::new(),
+            1 => format!(" Your question still open went to {whose}."),
+            n => format!(" Your {n} questions still open went to {whose}."),
+        };
+        deliveries::deliver(
+            daemon,
+            &session.id,
+            PILOT_KIND,
+            Some(format!("{PILOT_KIND}-{}-{}", session.id, now_ms())),
+            &format!(
+                "You no longer work for the bot {bot}: it let this session go. You work for \
+                 {whose} again: your result and your questions go to them.{moved}"
+            ),
+            approval::BETWEEN_TURNS,
+        );
+    }
+    true
+}

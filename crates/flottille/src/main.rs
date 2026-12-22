@@ -36,6 +36,7 @@ mod claude_import;
 mod client;
 mod codex;
 mod codex_bridge;
+mod codex_catalogue;
 mod command_command;
 mod commands;
 mod commit_checks;
@@ -479,11 +480,12 @@ enum NotificationsAction {
         /// What a kind does, `<kind>=<ring|centre|off|default>`; repeat for several
         #[arg(long = "kind", value_name = "KIND=LEVEL")]
         kinds: Vec<String>,
-        /// The sound, for every kind: on or off
-        #[arg(long, value_parser = ["on", "off"])]
+        /// The sound, for every kind: on, off, or which one: soft-chime, glass, pop, bell, tick,
+        /// desktop (its own) or none
+        #[arg(long, value_name = "on|off|SOUND")]
         sound: Option<String>,
-        /// A kind's own sound, `<kind>=<on|off>`; repeat for several
-        #[arg(long = "sound-kind", value_name = "KIND=on|off")]
+        /// A kind's own sound, `<kind>=<on|off|default|a sound>`; repeat for several
+        #[arg(long = "sound-kind", value_name = "KIND=on|off|default|SOUND")]
         sound_kinds: Vec<String>,
         /// How loud sounds are, from 0 to 100
         #[arg(long)]
