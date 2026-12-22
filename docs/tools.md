@@ -2929,10 +2929,11 @@ agent never drives the user's desktop through a program (`run` has no graphical 
   is allowed.
 - **The gate lets an address through in every mode**, with no card: like a read it changes
   nothing, and the user decides by clicking. **A path is judged as an `fs_read` of it**, with the
-  same verdict, everywhere and for every agent, a bot's included: inside its place it passes; a
-  login, Flottille's keys or a key reached through a link are refused in every mode; a `.env` or
-  another sensitive place is held for the user; anywhere else (another project, a bot's scope
-  included) it is a card in Ask, the judge in Auto, through in Full. Once allowed, the path is
+  same verdict, everywhere and for every agent, a bot's included: inside its place it passes, and
+  so does a bot's path in a project of its scope, which it reads with no card (#2150); a login,
+  Flottille's keys or a key reached through a link are refused in every mode; a `.env` or another
+  sensitive place is held for the user (and never sent to another device); anywhere else it is a
+  card in Ask, the judge in Auto, through in Full. Once allowed, the path is
   decided again where it leads now, as the read would be: a link moved while the card waited to a
   login is refused. A link that fails the checks above is refused in every mode.
 - **In the window**: the links an agent shows one after the other, with nothing between them but
@@ -3034,7 +3035,9 @@ link that opens the file, whatever machine the session runs on and whatever devi
   its `%xx` decoded) or an absolute path (`/…`, `~/…`), with an optional `:line` (`:12`, `:12:3`),
   in a line of text, as a whole code span, or as the destination of a Markdown link
   (`[the mock-up](/w/design/mock-up.html)`, #2137), its `%xx` decoded as a link's destination
-  is written (`/w/my%20notes.md`) and a `#L12` after it taken as its line (`/w/a.rs#L12`). A path
+  is written (`/w/my%20notes.md`), a `#L12` after it taken as its line (`/w/a.rs#L12`) and any
+  other anchor (`/w/mock.html#screen-2`) dropped for the check and kept for the opening: an HTML
+  file opens at it, here and as the copy another machine sends. A path
   in a block of code, a picture or a link's label, an address of another host, a relative path:
   none is read. Nothing is guessed and nothing is fetched.
 - **When the message ends**, the daemon reads its paths with the parser the window's Markdown

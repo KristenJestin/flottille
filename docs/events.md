@@ -1211,7 +1211,7 @@ nothing to tell a row apart: the window makes the rows from the events in order.
 | `title` | The few words the agent gave, masked; `null` when it gave none. |
 | `host` | The URL's host; `null` for a file or a folder. |
 | `shown` | Only for a file or a folder: its path as the place shows it, relative to the place inside it, `~/…` or absolute outside. |
-| `dev`, `ino` | Only for a file or a folder: the device and inode of what the checks were made on, a file opened without following a link, which `agent.file` compares at each chunk (`null` when they could not be read: nothing is then served). |
+| `dev`, `ino` | Only for a file or a folder: the device and inode of what the checks were made on, a file opened without following a link: one file written several ways in a message is one event. `agent.file` no longer compares them: a document edited since is sent as it is now. |
 | `program` | `true` for a file a desktop would run (an execute bit, an extension a desktop runs): Open shows it selected in its folder and never runs it. Absent otherwise. |
 
 #### `agent.picture_shown`
@@ -1248,7 +1248,8 @@ file is read with `agent.file`, and nothing of it is in the event but where it i
 | `kind` | `file` or `folder`; absent when it is refused. |
 | `target`, `shown`, `dev`, `ino`, `program` | As in `agent.link_shown`; `dev` and `ino` are read from the file opened for the checks. |
 | `size` | A file's size in bytes. |
-| `line` | The line `src` names (`:12`), or `null`. |
+| `line` | The line `src` names (`:12`, or a Markdown link's `#L12`), or `null`. |
+| `fragment` | Only for a Markdown link with an anchor after its path (`/w/mock.html#screen-2`): the anchor, no part of the file's name, at which an HTML file opens. |
 | `refused` | Only for a Markdown link that opens nothing: why, which a click says (`~/brief.md is outside what this agent may show`); no `target` then, and nothing is served. |
 
 #### `agent.tools_changed`

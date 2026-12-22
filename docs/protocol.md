@@ -2898,9 +2898,10 @@ base64; nothing past its end. `mime` is a picture's or a video's by its extensio
 `application/octet-stream`. `not-found` when `shown` is no file the agent showed (a folder, an
 address); `refused` when a picture of a message is no picture by its extension, when a read of
 the session refuses its path in every mode where it leads now (a login, Flottille's keys), when it
-is larger than 2 GiB, or when it is no longer the file shown (a link, a folder made a link,
-another file at its path, a file with
-several hard links, a program). The machine serves 2 MiB a second, all askers together: a chunk
+is a file of secrets or of a repository's own folder (`.env`, `.git`: kept on its machine), when
+it is larger than 2 GiB, or when it is no longer a document at the path shown (a link, a folder
+made a link, a folder, a program, a file with several hard links); a document edited since is
+sent as it is now. The machine serves 2 MiB a second, all askers together: a chunk
 waits its turn up to 3 seconds, and past that, or when 8 calls are in flight, the call is `refused`
 at once with a sentence starting `busy:`: ask again.
 

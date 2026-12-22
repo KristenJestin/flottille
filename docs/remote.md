@@ -914,14 +914,18 @@ too.
   or wrote the path of in its message (`docs/tools.md`, "A path in the message", #1932, #2137),
   a picture or a video sent with its type (`.mp4`, `.m4v`, `.webm`, `.mkv`, `.mov`, `.ogv`), any
   other as bytes: an HTML file is sent as it is, its sibling files (its CSS, its pictures) not
-  fetched. What a read of that session refuses in every mode (a login, Flottille's keys,
-  `gate::forbidden`) is never served, checked where the path leads at each ask. It is opened again at each
-  chunk on the checks Open makes (no link followed, a regular file, no execute bit), and the file
-  opened must be the very path recorded when it was shown (`/proc/self/fd`): a folder of its path
-  made a link since leads elsewhere and is refused. It must also be the very file: the device and
-  inode recorded at show time are compared at each chunk (another file put at the path is
-  refused), and a file with more than one hard link is refused, since another name of it may be
-  outside the place.
+  fetched. **What stays on its machine**, whatever event showed it: a file of secrets or of a
+  repository's own folder (`.env`, `.env.*`, anything through `.git`: `kept on its machine: it
+  holds secrets`, which the card says), and what a read refuses in every mode (a login,
+  Flottille's keys, `gate::forbidden`), decided where the path leads now, once per file before its
+  first chunk. It needs no session: a finished one whose workspace is gone still serves what it
+  showed elsewhere. It is opened again at each chunk on the checks Open makes (no link followed, a
+  regular file, no execute bit), and the file opened must be at the very path recorded when it was
+  shown (`/proc/self/fd`): a folder of its path made a link since leads elsewhere and is refused.
+  **A document edited since it was shown is sent as it is now** (#2137), on every machine as on
+  its own: the path is judged again, the inode no longer decides; a link, a program or a folder
+  put in its place is refused. A file with more than one hard link is refused, since another name
+  of it may be outside the place.
 - `agent.file` is a `read` method: a `viewer` sees what a session showed as it sees the
   conversation.
 - **Bounds**: a chunk is at most 512 KiB (in base64 it fits a link's 1 MiB frame), a file at
