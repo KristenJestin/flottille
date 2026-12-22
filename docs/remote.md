@@ -1842,7 +1842,8 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   as the window's `Pick::kept` keeps them: a model the list dropped is the newest of its family,
   one of no family offered goes with its effort, an effort the model does not offer goes; the
   naming of models is `flottille_protocol::models`, shared with the daemon and the window), its
-  sign-in warnings as the window says them under its pickers, the mode (the machine's default for
+  sign-in warnings as the window says them under its pickers, the usage limits of its account on that
+  machine (`limits` of `provider.list`) in the words of the window's Settings, the mode (the machine's default for
   new sessions; Full confirmed first), where (`main`, the project's folder, or a workspace, one
   still prepared not chosen) and the first message. **New workspace…**, beside the places as in
   the window's place menu, unfolds the window's New workspace form: its name, each repository's
@@ -2237,10 +2238,13 @@ core reads what each notice is about and the app draws it.
   page of the app's notifications) and **Keep it awake** (the system's question to exempt it). The
   app asks for the notifications' permission once it joined.
 - **Settings, Notification sound** (#2139): this phone's own choice, whatever its computers': **The
-  phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same
-  files) or **None**; the one tapped is heard once. Android fixes a channel's sound when it is made,
+  phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same ones)
+  or **None**; the one tapped is heard once. The phone has one channel for them all, so a family is
+  one sound here, its *notification*. The sounds alone are in four groups (Zen, Minimal, Cinematic,
+  Kenney), each folded until a tap, but the one that holds the sound chosen. A sound this version
+  does not know is the phone's own. Android fixes a channel's sound when it is made,
   and gives a channel made again under an old name its old settings, so each change of sound makes a
-  channel of a new name (`needs-you`, then `needs-you-bell-1`, …), of which only the last is kept,
+  channel of a new name (`needs-you`, then `needs-you-zen-1`, …), of which only the last is kept,
   with the importance the user gave the one before; a channel that still shows a notification goes
   once it shows none.
 - **Tested** on the emulator against a played core (`NotificationsOnThePhoneTest`, one test per
