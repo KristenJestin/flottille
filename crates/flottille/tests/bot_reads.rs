@@ -355,3 +355,89 @@ fn in_full_a_sensitive_file_a_link_out_and_a_dotdot_path_end_as_a_sessions_reads
 
     assert!(!outcomes.contains(&"refused"), "{outcomes:?}");
 }
+
+#[test]
+fn a_held_read_naming_app_says_app_on_its_card_and_reads_apps_file_once_approved() {
+    let user = user();
+    std::fs::write(
+        user.path("work/app/.env"),
+        "# The settings of app.\nPORT=4100\n",
+    )
+    .unwrap();
+    let mcp = bot(&user);
+
+    let read = mcp.call("fs_read", json!({"project": "app", "path": ".env"}));
+
+    let number = held(&read);
+    let listed = requests(&user);
+    assert_eq!(listed.len(), 1, "{listed:#?}");
+    assert_eq!(listed[0]["call"]["project"], "app", "{:#?}", listed[0]);
+    assert_eq!(listed[0]["call"]["path"], ".env", "{:#?}", listed[0]);
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let id = format!("approval-{number}");
+    eventually("the read delivered", || {
+        store(&user).delivery(&id).unwrap().is_some()
+    });
+    let body = store(&user).delivery(&id).unwrap().unwrap().body;
+    assert!(body.contains("The settings of app."), "{body}");
+}
+
+#[test]
+fn an_empty_or_null_project_is_no_project_for_a_bot_and_for_a_session() {
+    let user = user();
+    let mcp = bot(&user);
+    let readme = user.path("work/app/README.md");
+    let session = session_in_app(&user, "ask");
+
+    for project in [json!(""), json!(null)] {
+        let by_bot = mcp.call(
+            "fs_read",
+            json!({"project": project, "path": readme.to_str().unwrap()}),
+        );
+        let by_session = session.call("fs_read", json!({"project": project, "path": "README.md"}));
+        for read in [by_bot, by_session] {
+            assert!(!read.error, "{project}: {}", read.text);
+            assert!(read.text.contains("The app readme."), "{}", read.text);
+        }
+    }
+    assert!(requests(&user).is_empty(), "{:#?}", requests(&user));
+}
+
+#[test]
+fn a_path_through_a_link_and_dotdot_is_resolved_as_written_not_read_in_app() {
+    let user = user();
+    let kit_sub = user.path("work/kit/sub");
+    std::fs::create_dir_all(&kit_sub).unwrap();
+    let app = user.path("work/app");
+    std::os::unix::fs::symlink(&kit_sub, app.join("into-kit")).unwrap();
+    let mcp = bot(&user);
+    let session = session_in_app(&user, "ask");
+    // Without the disk it is `app/README.md`; the link followed first, it is `kit/README.md`.
+    let path = app.join("into-kit/../README.md");
+    let path = path.to_str().unwrap();
+
+    let by_bot = mcp.call("fs_read", json!({"path": path}));
+    let by_session = session.call("fs_read", json!({"path": path}));
+
+    assert_eq!(outcome(&by_bot), "held", "{}", by_bot.text);
+    assert_eq!(outcome(&by_session), "held", "{}", by_session.text);
+}
+
+#[test]
+fn an_unknown_project_is_said_unknown_and_a_broken_one_broken() {
+    let user = user();
+    std::fs::write(user.project_file("kit"), "this is not = = toml\n").unwrap();
+    let mcp = bot_in(&user, "ask", json!("all"));
+
+    let unknown = mcp.call("fs_read", json!({"project": "nope", "path": "README.md"}));
+    let broken = mcp.call("fs_read", json!({"project": "kit", "path": "README.md"}));
+
+    assert!(unknown.error, "{}", unknown.text);
+    assert_eq!(unknown.text, "refused: no project named nope");
+    assert!(broken.error, "{}", broken.text);
+    assert!(broken.text.starts_with("refused: "), "{}", broken.text);
+    assert!(!broken.text.contains("no project named"), "{}", broken.text);
+    assert!(!broken.text.contains("another machine"), "{}", broken.text);
+    assert!(requests(&user).is_empty(), "{:#?}", requests(&user));
+}

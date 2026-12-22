@@ -710,14 +710,11 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     {
         return Some(outside(&scope, project));
     }
-    // A read is not carried to another machine yet: its project is read where it lives.
     if READS.contains(&tool)
         && let Some(project) = project_named(tool, args)
-        && projects::load_project(daemon, project).is_err()
+        && let Err(failure) = projects::load_project(daemon, project)
     {
-        return Some(format!(
-            "refused: {project} has no folder on this machine: a session of {project} reads it"
-        ));
+        return Some(unread(daemon, project, &failure));
     }
     let field = match tool {
         "session_read" | "session_send" => "session",
@@ -727,6 +724,27 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     let id = args[field].as_str()?.trim();
     let project = project_of_session(daemon, id)?;
     (!scope.covers(&project)).then(|| outside(&scope, &project))
+}
+
+/// Why a bot's read of `project`, which `failure` kept from loading here, is refused: no such
+/// project, a project file that cannot be used, or a project of another machine, where a read is
+/// not carried yet.
+fn unread(daemon: &Daemon, project: &str, failure: &projects::Failure) -> String {
+    if failure.code != "not-found" {
+        return format!("refused: {}", failure.message);
+    }
+    let elsewhere = crate::link::lists_elsewhere(daemon).iter().any(|list| {
+        list["projects"]
+            .as_array()
+            .is_some_and(|listed| listed.iter().any(|p| p["name"] == project))
+    });
+    match elsewhere {
+        true => format!(
+            "refused: {project} is on another machine, where a read is not carried yet: a \
+             session of {project} reads it there"
+        ),
+        false => format!("refused: no project named {project}"),
+    }
 }
 
 /// What a call that acts in a project is refused with while the user's machines have none.
@@ -810,19 +828,25 @@ fn read_placed(
             if !named.is_absolute() {
                 return None;
             }
-            let named = crate::place::lexical(&named);
+            // The path without `..` only chooses the project: the tool resolves the path as
+            // written, a link before the `..` after it followed first.
+            let chosen = crate::place::lexical(&named);
             let scope = of_record(daemon, &grant.agent)?.scope;
             // The deepest: a project nested in another is its own.
             let project = projects_in(daemon, &scope)
                 .iter()
                 .filter_map(|name| projects::load_project(daemon, name).ok())
-                .filter(|project| named.starts_with(&project.folder))
+                .filter(|project| chosen.starts_with(&project.folder))
                 .max_by_key(|project| project.folder.components().count())?;
             if tool == "search" {
+                // A repository is named by its path in the project, which a `..` is not.
                 match named.strip_prefix(&project.folder).ok()?.to_str()? {
                     // The project's top: the place's own, whatever its repositories.
                     "" => args.as_object_mut()?.remove(field),
-                    inside => args.as_object_mut()?.insert(field.into(), json!(inside)),
+                    inside if !inside.split('/').any(|part| part == "..") => {
+                        args.as_object_mut()?.insert(field.into(), json!(inside))
+                    }
+                    _ => return None,
                 };
             } else {
                 args[field] = json!(named);
@@ -1668,6 +1692,15 @@ fn beyond(creator: &Creator, args: &Value) -> Option<String> {
 /// (`TAKE_A_PROJECT`); for `bot_create`, its creator's scope and mode, and the look of a bot
 /// created with none. Any other call as it is.
 pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value) -> Value {
+    // A read naming no project, empty or null, is a read of the agent's own place.
+    if READS.contains(&tool)
+        && let Some(given) = args.as_object_mut()
+        && given
+            .get("project")
+            .is_some_and(|project| project.as_str().is_none_or(|name| name.trim().is_empty()))
+    {
+        given.remove("project");
+    }
     if TAKE_A_PROJECT.contains(&tool)
         && project_named(tool, &args).is_none()
         && let Some(scope) = scope_of(daemon, caller)
@@ -1810,10 +1843,11 @@ mod tests {
         // characters a token); since, the tools a bot uses at the margin or now and then are read
         // on demand, and the gate's lists on a command or a write are in their guides: 11,500 and
         // 47,219, 72,719 in all. A change that grows them past the bound is
-        // seen here: weigh what it adds against what every call of every bot pays for it. Raised
-        // from 73,000 for `project` on fs_read, fs_list and search (#2130, 73,241): a bot reads a
-        // project of its scope itself instead of paying a whole session for one read.
-        const BOUND: usize = 73_300;
+        // seen here: weigh what it adds against what every call of every bot pays for it.
+        // Raised from 73,000 to 74,500 for the approved pull requests of 0.7 that all add to this
+        // text (#2126 at 73,045 once dev was merged in): a ticket brings it back down once they
+        // are all in.
+        const BOUND: usize = 74_500;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));
