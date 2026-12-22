@@ -380,6 +380,59 @@ fn the_new_session_gets_the_brief_the_summary_and_the_latest_messages() {
     assert!(!first.contains("a private thought"), "{first}");
 }
 
+/// #2132: a scan attached to the first message is shown to the agent once, not again to the
+/// session that goes on from the summary.
+#[test]
+fn a_scan_of_the_brief_is_not_shown_again_to_the_new_session() {
+    let user = user();
+    let mut script = script();
+    script["pdf"] = json!(true);
+    user.fake_script(script);
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "README.md"]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    use base64::Engine as _;
+    let scan = base64::engine::general_purpose::STANDARD.encode(common::files::scan(2));
+    let agent = user
+        .call(
+            "agent.start",
+            json!({"project": "app", "message": "add the login page FULL [File 1: plan.pdf]",
+                "files": [{"name": "plan.pdf", "data": scan}]}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("the compaction", || !compacted(&user, &agent).is_empty());
+    send(&user, &agent, "go on");
+    eventually("the new session's first prompt", || {
+        prompts(&user).iter().any(|p| p.contains(SUMMARY))
+    });
+
+    let shown: Vec<usize> = user
+        .received_requests("session/prompt")
+        .iter()
+        .map(|prompt| {
+            let blocks = prompt["params"]["prompt"].as_array().unwrap();
+            blocks.iter().filter(|b| b["type"] == "resource").count()
+        })
+        .collect();
+    assert_eq!(shown[0], 1, "shown with the message: {shown:?}");
+    assert_eq!(shown.iter().sum::<usize>(), 1, "and never again: {shown:?}");
+    let told = prompts(&user)
+        .into_iter()
+        .find(|p| p.contains(SUMMARY))
+        .unwrap();
+    assert!(
+        told.contains("[File 1: plan.pdf · "),
+        "the new session is told of it: {told}"
+    );
+}
+
 #[test]
 fn a_session_that_cannot_be_loaded_starts_from_the_summary_and_the_latest_messages() {
     let user = user();

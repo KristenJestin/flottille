@@ -1369,7 +1369,8 @@ private fun Composer(
     fun attach(picked: Pictured) {
         picked.refused?.let(onToast)
         for (picture in picked.pictures) {
-            val why = PictureLimits.refusal(attached.map { it.picture }, picture)
+            val held = attached.map { it.picture }
+            val why = if (picture.file) FileLimits.refusal(held, picture) else PictureLimits.refusal(held.filter { !it.file }, picture)
             if (why != null) onToast(why) else attached += Attachment(picture)
         }
     }
@@ -1419,6 +1420,7 @@ private fun Composer(
         ) {
             IconButton(Icons.Image, "Gallery", { pictures.gallery(::attach) }, size = 40.dp)
             IconButton(Icons.Camera, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } }, size = 40.dp)
+            IconButton(Icons.Attach, "Attach files", { pictures.files(::attach) }, size = 40.dp)
             Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, { text = it }, quotes) }
             // Stop takes Send's place while a turn runs and Send has nothing to send.
             Crossfade(targetState = page.working && !canSend, animationSpec = Motion.spec(Motion.PANEL), label = "send or stop") { stop ->
@@ -1542,7 +1544,11 @@ private fun size(bytes: Int): String =
         else -> "%.1f MiB".format(bytes / 1024.0 / 1024.0)
     }
 
-/** A picture attached to the message being written: [id] is its own in the strip, [look] its thumbnail once read. */
+/** What a file's tile says of it: its type in capitals, `FILE` when its name says none. */
+internal fun typeOf(name: String): String =
+    name.substringAfterLast('.', "").takeIf { it.length in 1..5 && it.all(Char::isLetterOrDigit) }?.uppercase() ?: "FILE"
+
+/** A picture or a file attached to the message being written: [id] is its own in the strip, [look] its thumbnail once read. */
 class Attachment(val picture: Picture) {
     val id = ids.incrementAndGet()
     var look by mutableStateOf<ImageBitmap?>(null)
@@ -1596,13 +1602,16 @@ private fun AttachmentStrip(attached: List<Attachment>, onRemove: (Attachment) -
     }
 }
 
-/** An attached picture: its thumbnail, which fades in once read, with its ×, over its name and its size. */
+/**
+ * What is attached, over its name and its size, with its ×: a picture's thumbnail, which fades in
+ * once read, or a file's glyph and type (#2132).
+ */
 @Composable
 private fun AttachmentTile(attachment: Attachment, index: Int, onRemove: () -> Unit, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
     val picture = attachment.picture
     LaunchedEffect(attachment) {
-        if (attachment.look == null) {
+        if (attachment.look == null && !picture.file) {
             attachment.look = withContext(Dispatchers.Default) { runCatching { decode(picture.bytes, 256) }.getOrNull() }
         }
     }
@@ -1611,6 +1620,12 @@ private fun AttachmentTile(attachment: Attachment, index: Int, onRemove: () -> U
     Column(modifier.width(84.dp).testTag("attached:$index")) {
         Box(Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(10.dp)).background(palette.card2)) {
             if (look != null) Image(look, null, Modifier.fillMaxSize().alpha(alpha), contentScale = ContentScale.Crop)
+            if (picture.file) {
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Glyph(Icons.File, palette.faint, size = 18.dp)
+                    BasicText(typeOf(picture.name), style = Type.Small.copy(color = palette.text), maxLines = 1)
+                }
+            }
             IconButton(
                 Icons.Close,
                 "Remove",
@@ -1621,7 +1636,7 @@ private fun AttachmentTile(attachment: Attachment, index: Int, onRemove: () -> U
             )
         }
         BasicText(
-            picture.name.ifEmpty { "picture" },
+            picture.name.ifEmpty { if (picture.file) "file" else "picture" },
             Modifier.padding(top = 2.dp),
             style = Type.Small.copy(color = palette.text),
             maxLines = 1,

@@ -16,6 +16,8 @@ bytes = "1.12.1"
 brotli-decompressor = "6.2.0"
 clap = { version = "4.6.7", features = ["derive"] }
 dom_smoothie = "0.19.0"
+# Already in the tree (`office_oxide`, `pdf_oxide`): the texts attached to a message that are not UTF-8.
+encoding_rs = "0.8.42"
 flate2 = "1.1.10"
 flottille-client = { version = "0.1.0", path = "../flottille-client" }
 flottille-core = { version = "0.1.0", path = "../flottille-core" }
@@ -36,6 +38,8 @@ libc = "0.2.191"
 oo7 = { version = "0.6.0", default-features = false, features = ["async-std", "native_crypto"] }
 # Already in the tree (GPUI Fast uses it for the window): parses the Markdown an agent writes, to turn it into Jira's ADF.
 markdown = "1.0.0"
+# Already in the tree (`pdf_oxide` depends on it): the text of an office document attached to a message.
+office_oxide = { version = "0.1.16", default-features = false }
 pdf_oxide = { version = "0.3.78", default-features = false }
 # The sounds of a notification, played through the session's sound server (PulseAudio's protocol,
 # which PipeWire answers too): pure Rust over a socket, no ALSA or other C library linked into

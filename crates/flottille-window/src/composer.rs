@@ -369,7 +369,9 @@ impl Composer {
         self.keeping.answered(found.clone());
         match found {
             Some(Draft { text, pictures, .. }) if !typed => {
-                let restored = self.attached.restore_with(&text, pictures, Vec::new(), cx);
+                let restored = self
+                    .attached
+                    .restore_with(&text, pictures, Default::default(), cx);
                 self.tokens
                     .update(cx, |field, cx| field.set_value(restored, window, cx).ok());
                 let end = self.field.read(cx).value().len();
@@ -629,7 +631,7 @@ impl Composer {
         self.attached_of().attach(image, cx, Self::attached_of);
     }
 
-    /// Attaches the picture a file holds (a file dropped on the composer, or picked).
+    /// Attaches a file (dropped on the composer, or picked): a picture, or any other.
     pub fn attach_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         self.attached_of().attach_file(path, cx, Self::attached_of);
     }
@@ -785,6 +787,7 @@ impl Composer {
             message,
             images: self.attached.sending(),
             texts: self.attached.texts(cx),
+            files: self.attached.files(cx),
             mode: self.mode.read(cx).chosen().map(str::to_owned),
             stand_in: stand_in.clone(),
         };
@@ -1280,8 +1283,8 @@ impl Render for Composer {
         self.machine_off = machine_off.is_some();
         let focus = fade("composer-focus", self.focused, HOVER, window, cx);
         self.attached.place(window, cx);
-        let strip = self.attached.strip(window, cx, |this, at, window, cx| {
-            this.detach(at, window, cx)
+        let strip = self.attached.strip(window, cx, |this, tile, window, cx| {
+            this.attached.detach_tile(tile, window, cx);
         });
         let body = div()
             .id("composer-field")

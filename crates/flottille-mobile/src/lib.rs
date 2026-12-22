@@ -25,7 +25,7 @@ mod view;
 pub use bot::{BotChanges, BotSettings, MemoryEntry};
 pub use join::{HubCard, hub_card};
 pub use keys::Sealer;
-pub use mobile::{Batch, Core, Event, Listener, Picture, Quote, Reply};
+pub use mobile::{AttachedFile, Batch, Core, Event, Listener, Picture, Quote, Reply};
 pub use panic::{PANIC_FILE, keep_panics, last_panic};
 pub use start::{StartAgent, StartChoices, StartLimit, StartPlace, StartRepository};
 pub use tunnel::{Opened, TunnelEnd, TunnelView};

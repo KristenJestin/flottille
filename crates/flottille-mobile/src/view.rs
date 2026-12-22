@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flottille_link::{Members, PeerState, PublicKey, Role};
+use flottille_protocol::attached;
 use flottille_protocol::prompt::{is_replay, sections};
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
@@ -2163,8 +2164,9 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
             work: false,
         };
         out.push(match kind.as_str() {
-            "" | "user" => entry("user", body, "", String::new()),
-            "brief" if !child => entry("user", body, "", String::new()),
+            // An attached file is said by its number and its name, not by where the machine has it.
+            "" | "user" => entry("user", attached::named(&body), "", String::new()),
+            "brief" if !child => entry("user", attached::named(&body), "", String::new()),
             "subscription" => {
                 let line = woken_by(&body);
                 entry("delivery", body, "woken by", line)

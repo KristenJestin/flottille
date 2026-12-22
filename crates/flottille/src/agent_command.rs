@@ -247,6 +247,7 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                     message,
                     images: Vec::new(),
                     texts: Vec::new(),
+                    files: Vec::new(),
                     upload: None,
                 })?,
             )?;
@@ -282,6 +283,7 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                     message,
                     images: Vec::new(),
                     texts: Vec::new(),
+                    files: Vec::new(),
                     upload: None,
                     compact: (compact || no_compact).then_some(compact),
                     quotes: Vec::new(),
@@ -612,6 +614,7 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                 message,
                 images: Vec::new(),
                 texts: Vec::new(),
+                files: Vec::new(),
                 upload: None,
             },
             json,

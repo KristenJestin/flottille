@@ -2,7 +2,9 @@
 //! client speaks it without the store or the daemon.
 
 pub mod address;
+pub mod attached;
 mod catalogue;
+pub mod hidden;
 pub mod models;
 pub mod prompt;
 pub mod routines;
@@ -320,7 +322,10 @@ pub struct AgentRun {
     /// Large pasted texts, sent as files with the first message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub texts: Vec<TextUpload>,
-    /// The upload whose files are its pictures and texts, sent in chunks before it (`agent.upload`).
+    /// The other files attached, sent with the first message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileUpload>,
+    /// The upload whose files are its pictures, texts and files, sent in chunks before it (`agent.upload`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload: Option<String>,
 }
@@ -337,7 +342,10 @@ pub struct AgentSend {
     /// Large pasted texts, written as files the message names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub texts: Vec<TextUpload>,
-    /// The upload whose files are its pictures and texts, sent in chunks before it (`agent.upload`).
+    /// The other files attached, written as files the message names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileUpload>,
+    /// The upload whose files are its pictures, texts and files, sent in chunks before it (`agent.upload`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload: Option<String>,
     /// When the agent's cache expired: compact it first (true) or send to its session as it is
@@ -394,19 +402,31 @@ pub struct TextUpload {
     pub text: String,
 }
 
-/// The parameters of `agent.upload`: one chunk of a picture or a pasted text of a message to come,
+/// A file sent with a message that is neither a picture nor a pasted text: its name and its bytes
+/// in base64. The daemon writes it in the agent's folder, and the message says where ([`attached`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileUpload {
+    pub name: String,
+    pub data: String,
+}
+
+/// The parameters of `agent.upload`: one chunk of a picture, a pasted text or a file of a message,
 /// which names the upload (`docs/remote.md`, "Pictures sent to another machine").
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentUpload {
     /// The sender's name of the upload: 1 to 64 letters, digits, `_` or `-`.
     pub upload: String,
-    /// The picture's number among the message's pictures, or the text's among its texts, from 1.
+    /// Its number among the message's pictures, its texts or its files, from 1.
     pub file: u32,
     pub kind: UploadKind,
     /// A picture's type, as `agent.send` takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime: Option<String>,
+    /// The name of a file (`kind` `file`), as `agent.send` takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The whole file's size, in bytes.
     pub size: u64,
     /// Where this chunk starts in the file: where the chunks before it ended.
@@ -421,6 +441,7 @@ pub struct AgentUpload {
 pub enum UploadKind {
     Image,
     Text,
+    File,
 }
 
 /// The parameters of `agent.image`: an image of the agent's folder, by the name an event gave.
@@ -432,13 +453,18 @@ pub struct AgentImage {
 }
 
 /// The parameters of `agent.file`: a chunk of a picture or a video the agent showed
-/// (`web` `show_link`), named by the event that showed it, never by a path.
+/// (`web` `show_link`), named by the event that showed it, or of a file the user attached to a
+/// message, named as its marker does; never by a path. One of `shown` and `name`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentFile {
     pub agent: String,
     /// The number of the `agent.link_shown` or `agent.picture_shown` event.
-    pub shown: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<u64>,
+    /// The name of an attached file in the agent's folder ([`attached::file_name`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default)]
     pub offset: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

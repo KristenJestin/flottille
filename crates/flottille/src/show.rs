@@ -806,7 +806,31 @@ pub async fn serve_file(
 ) -> Result<Value, crate::projects::Failure> {
     use crate::projects::Failure;
     let agent = asked.agent.clone();
-    let shown = asked.shown;
+    let page = (asked.offset, asked.length.unwrap_or(CHUNK).min(CHUNK));
+    let shown = match (asked.shown, asked.name.clone()) {
+        (Some(shown), None) => shown,
+        // A file the user attached to one of the agent's messages (#2132), by the name the
+        // daemon gave it: it is in the agent's own folder, which no agent writes in.
+        (None, Some(name)) => {
+            let none = || Failure::new("not-found", format!("{agent} has no attached file {name}"));
+            if !flottille_core::protocol::attached::is_file_name(&name) {
+                return Err(none());
+            }
+            let folder = std::fs::canonicalize(daemon.paths.images(&agent)).map_err(|_| none())?;
+            let path = folder.join(&name);
+            if std::fs::symlink_metadata(&path).is_err() {
+                return Err(none());
+            }
+            let target = path.to_string_lossy().into_owned();
+            return serve(target, "application/octet-stream", page, |_| Ok(())).await;
+        }
+        _ => {
+            return Err(Failure::new(
+                "invalid-params",
+                "a file is named by `shown` or by `name`, one of them",
+            ));
+        }
+    };
     let none = || {
         Failure::new(
             "not-found",
@@ -842,26 +866,41 @@ pub async fn serve_file(
             )));
         }
     };
+    let key = (agent, shown);
+    let first = !SERVED.lock().unwrap().contains(&key);
+    let own = own_folders(daemon);
+    let served = serve(target, mime, page, move |target| match first {
+        // Once per file: what this machine never sends is decided before its first chunk.
+        true => never_served(&own, target, &shown_as),
+        false => Ok(()),
+    })
+    .await?;
+    SERVED.lock().unwrap().insert(key);
+    Ok(served)
+}
+
+/// A chunk of the file at `target`, once this machine has room and time for it, and `judged` lets
+/// it go.
+async fn serve(
+    target: String,
+    mime: &str,
+    (offset, length): (u64, u64),
+    judged: impl FnOnce(&str) -> Result<(), String> + Send + 'static,
+) -> Result<Value, crate::projects::Failure> {
+    use crate::projects::Failure;
     let busy = || {
         Failure::refused(
             "busy: this machine is serving as many files as it takes at once; ask again in a moment",
         )
     };
     let _held = InFlight::enter().ok_or_else(busy)?;
-    let (offset, length) = (asked.offset, asked.length.unwrap_or(CHUNK).min(CHUNK));
-    let first = !SERVED.lock().unwrap().contains(&(agent.clone(), shown));
-    let own = own_folders(daemon);
     let read = crate::timings::spawn_blocking(move || {
-        // Once per file: what this machine never sends is decided before its first chunk.
-        if first {
-            never_served(&own, &target, &shown_as)?;
-        }
+        judged(&target)?;
         read_chunk(&target, offset, length)
     })
     .await
     .map_err(|error| Failure::new("internal", error.to_string()))?
     .map_err(Failure::refused)?;
-    SERVED.lock().unwrap().insert((agent, shown));
     let (size, bytes) = read;
     let wait = wait_for(
         bytes.len() as u64,

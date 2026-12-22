@@ -289,9 +289,10 @@ impl Context<'_> {
         {
             return Err(changed(&resolved, &why));
         }
-        // The gate lets an agent read its own pasted texts, out of its place (#848).
+        // The gate lets an agent read its own pasted texts and attached files, out of its place
+        // (#848, #2132).
         if self.approved.is_some()
-            || !write && gate::own_pasted_text(&self.own(), self.agent, &resolved)
+            || !write && gate::own_attached(&self.own(), self.agent, &resolved)
         {
             return Ok(resolved);
         }

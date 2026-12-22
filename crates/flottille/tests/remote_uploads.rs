@@ -178,6 +178,72 @@ fn a_picture_larger_than_a_frame_reaches_a_session_of_another_machine() {
     assert_eq!(kept(&server), 0);
 }
 
+/// #2132, machines are one: a file attached to a session of another machine is what it is on
+/// this one, read by its agent there and given back to the window here.
+#[test]
+fn a_file_attached_to_a_session_of_another_machine_works_the_same() {
+    let (_hub, pc, server, agent) = machines(User::with_fake_agent());
+    let log = "a line of a long log\n".repeat(80_000);
+    assert!(log.len() > 1 << 20, "more than a frame of the link");
+    for (at, part) in log.as_bytes().chunks(CHUNK).enumerate() {
+        let mut params = chunk("f1", 1, ("file", None), log.len(), at * CHUNK, part);
+        params["name"] = json!("run.log");
+        let answer = ask(&pc, "agent.upload", params);
+        assert_eq!(
+            answer["result"]["received"],
+            (at * CHUNK + part.len()) as u64,
+            "{answer}"
+        );
+    }
+    let sent = ask(
+        &pc,
+        "agent.send",
+        json!({"agent": agent, "message": "why? [File 1: run.log]", "upload": "f1"}),
+    );
+    assert!(sent["result"]["delivery"].is_string(), "{sent}");
+    let deadline = Instant::now() + WAIT;
+    while server.user.received_requests("session/prompt").len() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the message never reached the agent"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let prompt = &server.user.received_requests("session/prompt")[1]["params"]["prompt"];
+    let said = prompt[0]["text"].as_str().unwrap();
+    assert!(
+        said.contains(&format!(
+            "why? [File 1: run.log · {} bytes · read it at ",
+            log.len()
+        )),
+        "{said}"
+    );
+    let path = said.split("read it at ").nth(1).unwrap();
+    let path = std::path::Path::new(path.split(']').next().unwrap());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), log);
+
+    // The chip's click on `pc` reads it back from the server, by the name its marker says.
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let mut read = Vec::new();
+    while read.len() < log.len() {
+        let answer = ask(
+            &pc,
+            "agent.file",
+            json!({"agent": agent, "name": name, "offset": read.len()}),
+        );
+        use base64::Engine as _;
+        let data = answer["result"]["data"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{answer}"));
+        read.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap(),
+        );
+    }
+    assert!(read == log.as_bytes());
+}
+
 #[test]
 fn the_limits_of_a_local_message_hold_for_one_sent_in_chunks() {
     let (_hub, pc, server, agent) = machines(User::with_fake_agent());

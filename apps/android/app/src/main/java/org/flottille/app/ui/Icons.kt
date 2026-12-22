@@ -43,6 +43,7 @@ object Icons {
     val Stop = icon("stop", "M8.5 7h7a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-7a1.5 1.5 0 0 1-1.5-1.5v-7a1.5 1.5 0 0 1 1.5-1.5z")
     val Image = icon("image", "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z", circle(9f, 10f, 1.8f), "M21 16l-5-5-9 8")
     val Camera = icon("camera", "M4 8h3l2-3h6l2 3h3v11H4z", circle(12f, 13f, 3.5f))
+    val Attach = icon("attach", "M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7L9.2 17.2a1.7 1.7 0 0 1-2.4-2.4L14.5 7")
     val Tree = icon("tree", circle(6f, 5f, 2f), circle(18f, 12f, 2f), circle(18f, 19f, 2f), "M6 7v10a2 2 0 0 0 2 2h8M6 10a2 2 0 0 0 2 2h8")
     val Report = icon("report", "M5 4h14v16H5z", "M9 9h6M9 13h6M9 17h3")
     val Bell = icon("bell", "M6 16V11a6 6 0 0 1 12 0v5l2 2H4z", "M10 20a2 2 0 0 0 4 0")

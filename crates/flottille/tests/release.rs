@@ -2982,7 +2982,7 @@ fn a_commit_on_no_line_nor_dev_is_refused() {
 
 #[test]
 fn a_line_s_commit_without_an_rc_is_refused() {
-    // Its push run published nothing (it failed, or the line moved on before): nothing says it
+    // Its push run published nothing (it failed, or a later rc was out before): nothing says it
     // passed `verify`, nor which version it is.
     let repo = a_line_ready_for_a_release();
     repo.git(&["checkout", "--quiet", "stable/0.3"]);
@@ -4897,6 +4897,8 @@ echo "$*" >> "$FAKE_GH_LOG"
 touch "$FAKE_GH_STATE"
 case "$1 $2" in
   "api repos/o/r/git/ref/heads/"* | "api repos/o/r/commits/"*) echo "$FAKE_TIP" ;;
+  # What the tip is to the commit built: ahead of it, or not on its history any more.
+  "api repos/o/r/compare/"*) echo "${FAKE_COMPARE:-ahead}" ;;
   # The tag of the release marked latest, none, or the API failing.
   "api repos/o/r/releases/latest")
     case "${FAKE_LATEST:-}" in
@@ -4911,7 +4913,12 @@ case "$1 $2" in
     else echo "release not found" >&2; exit 1; fi ;;
   "release create") echo "$3" >> "$FAKE_GH_STATE" ;;
   "release delete") sed -i "/^\(draft:\)\?$3\$/d" "$FAKE_GH_STATE" ;;
-  "release list") sed 's/^draft://' "$FAKE_GH_STATE" ;;
+  "release list")
+    if [ -n "${FAKE_LIST_FAILS:-}" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    case "$*" in
+      *--exclude-drafts*) sed '/^draft:/d' "$FAKE_GH_STATE" ;;
+      *) sed 's/^draft://' "$FAKE_GH_STATE" ;;
+    esac ;;
   *) echo "gh: unexpected $*" >&2; exit 2 ;;
 esac
 "#;
@@ -4983,18 +4990,32 @@ impl Fake {
 
     /// `publish` for a push of `branch` at its tip, building this version.
     fn publish(&self, channel: &str, branch: &str, version: &str) -> Output {
-        self.run(
-            &step_script(".github/workflows/ci.yml", "publish"),
-            &[
-                ("GH_TOKEN", "unused"),
-                ("CHANNEL", channel),
-                ("VERSION", version),
-                ("TAG", &format!("v{version}")),
-                ("GITHUB_REF_NAME", branch),
-                ("GITHUB_SHA", "abc123"),
-                ("FAKE_TIP", "abc123"),
-            ],
-        )
+        self.publish_with(channel, branch, version, &[("FAKE_TIP", "abc123")])
+    }
+
+    /// `publish` for a push of `branch` which moved on since, to `def456`.
+    fn publish_moved(&self, channel: &str, branch: &str, version: &str) -> Output {
+        self.publish_with(channel, branch, version, &[("FAKE_TIP", "def456")])
+    }
+
+    fn publish_with(
+        &self,
+        channel: &str,
+        branch: &str,
+        version: &str,
+        env: &[(&str, &str)],
+    ) -> Output {
+        let tag = format!("v{version}");
+        let mut all = vec![
+            ("GH_TOKEN", "unused"),
+            ("CHANNEL", channel),
+            ("VERSION", version),
+            ("TAG", &tag),
+            ("GITHUB_REF_NAME", branch),
+            ("GITHUB_SHA", "abc123"),
+        ];
+        all.extend_from_slice(env);
+        self.run(&step_script(".github/workflows/ci.yml", "publish"), &all)
     }
 }
 
@@ -5083,6 +5104,133 @@ fn a_branch_that_moved_on_publishes_nothing() {
         ],
     );
 
+    assert!(output.status.success(), "{output:?}");
+    assert!(!fake.log().contains("release create"), "{}", fake.log());
+}
+
+#[test]
+fn a_green_run_publishes_its_prerelease_though_the_branch_moved_on() {
+    for (channel, branch, before, version) in [
+        ("beta", "dev", "v0.7.2-beta.9", "0.7.2-beta.10"),
+        ("rc", "stable/0.6", "v0.6.3-rc.9", "0.6.3-rc.10"),
+        ("next", "next/0.8", "v0.8.0-next.9", "0.8.0-next.10"),
+    ] {
+        let fake = Fake::new();
+        fake.state(&[before]);
+
+        let output = fake.publish_moved(channel, branch, version);
+
+        assert!(output.status.success(), "{branch}: {output:?}");
+        assert_eq!(fake.tags(), [before.to_owned(), format!("v{version}")]);
+        // On the commit the run built, never on the tip.
+        assert!(created(&fake).contains("--target abc123"), "{branch}");
+        assert!(
+            created(&fake).ends_with("--prerelease --latest=false"),
+            "{branch}"
+        );
+    }
+}
+
+#[test]
+fn a_run_whose_later_prerelease_is_out_publishes_nothing_and_says_it() {
+    for (channel, branch, later, version) in [
+        // Compared as versions: 10 is after 9.
+        ("beta", "dev", "v0.7.2-beta.10", "0.7.2-beta.9"),
+        // A later commit raised the version.
+        ("beta", "dev", "v0.8.0-beta.10", "0.7.2-beta.9"),
+        ("rc", "stable/0.6", "v0.6.3-rc.10", "0.6.3-rc.9"),
+        ("next", "next/0.8", "v0.8.0-next.10", "0.8.0-next.9"),
+    ] {
+        let fake = Fake::new();
+        fake.state(&[later]);
+
+        let output = fake.publish_moved(channel, branch, version);
+
+        assert!(output.status.success(), "{branch}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(&format!(
+                "{later} is already out: v{version} is not published"
+            )),
+            "{output:?}"
+        );
+        assert_eq!(fake.tags(), [later]);
+    }
+}
+
+#[test]
+fn a_prerelease_is_higher_than_every_one_its_branch_published_before() {
+    // The runs of four commits of dev, in the order they end.
+    let fake = Fake::new();
+    for n in [2, 1, 4, 3] {
+        let output = fake.publish_moved("beta", "dev", &format!("0.7.2-beta.{n}"));
+        assert!(output.status.success(), "{n}: {output:?}");
+    }
+    assert_eq!(fake.tags(), ["v0.7.2-beta.2", "v0.7.2-beta.4"]);
+}
+
+#[test]
+fn only_the_published_prereleases_of_the_same_branch_hold_one_back() {
+    // Another line's, another channel's, and a draft a failed upload left.
+    let others = [
+        "v0.9.0-next.4",
+        "v0.8.1-rc.2",
+        "v0.8.2-alpha.feat-x.40",
+        "v0.8.1",
+        "draft:v0.7.2-beta.90",
+    ];
+    for (channel, branch, version) in [
+        ("beta", "dev", "0.7.2-beta.9"),
+        ("rc", "stable/0.6", "0.6.3-rc.9"),
+        ("next", "next/0.8", "0.8.0-next.9"),
+    ] {
+        let fake = Fake::new();
+        fake.state(&others);
+
+        let output = fake.publish_moved(channel, branch, version);
+
+        assert!(output.status.success(), "{branch}: {output:?}");
+        assert!(fake.tags().contains(&format!("v{version}")), "{output:?}");
+    }
+}
+
+#[test]
+fn a_commit_its_branch_no_longer_holds_publishes_nothing() {
+    // The branch was rewritten: what it replaced is never published over it.
+    for status in ["diverged", "behind"] {
+        let fake = Fake::new();
+        let output = fake.publish_with(
+            "beta",
+            "dev",
+            "0.7.2-beta.9",
+            &[("FAKE_TIP", "def456"), ("FAKE_COMPARE", status)],
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("dev no longer holds abc123"),
+            "{output:?}"
+        );
+        assert!(fake.log().contains("compare/abc123...def456"));
+        assert!(!fake.log().contains("release create"), "{}", fake.log());
+    }
+}
+
+#[test]
+fn a_prerelease_is_not_published_when_the_published_ones_cannot_be_read() {
+    let fake = Fake::new();
+    let output = fake.publish_with(
+        "beta",
+        "dev",
+        "0.7.2-beta.9",
+        &[("FAKE_TIP", "abc123"), ("FAKE_LIST_FAILS", "1")],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!fake.log().contains("release create"), "{}", fake.log());
+}
+
+#[test]
+fn main_that_moved_on_publishes_nothing() {
+    let fake = Fake::new();
+    let output = fake.publish_moved("stable", "main", "0.8.0");
     assert!(output.status.success(), "{output:?}");
     assert!(!fake.log().contains("release create"), "{}", fake.log());
 }
