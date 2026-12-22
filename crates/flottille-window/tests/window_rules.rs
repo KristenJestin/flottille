@@ -230,6 +230,14 @@ fn dialogs_not_said(source: &str) -> Vec<(usize, String)> {
         .collect()
 }
 
+/// The sources that make a dialog through `dialogs.rs`: every one but it.
+fn dialog_makers() -> Vec<(PathBuf, String)> {
+    window()
+        .into_iter()
+        .filter(|(file, _)| !file.ends_with("dialogs.rs"))
+        .collect()
+}
+
 #[test]
 fn a_dialog_made_without_dialogs_is_found() {
     let sample = "let modal = Modal::new(\"task-modal\", title)\n\
@@ -241,13 +249,7 @@ fn a_dialog_made_without_dialogs_is_found() {
 
 #[test]
 fn every_dialog_of_the_window_says_it_is_open() {
-    let found = offenders_in(
-        window()
-            .into_iter()
-            .filter(|(file, _)| !file.ends_with("dialogs.rs"))
-            .collect(),
-        dialogs_not_said,
-    );
+    let found = offenders_in(dialog_makers(), dialogs_not_said);
     assert!(
         found.is_empty(),
         "a dialog is made with `crate::dialogs::modal` or `crate::dialogs::confirm`, which hold \
@@ -286,6 +288,9 @@ fn a_dialog_drawn_outside_the_host_is_found() {
         drawn_beside_the_host(sample),
         vec![(3, ".child(self.bot_settings.clone())".to_owned())]
     );
+    // A page's own dialog the host is not told of.
+    let page = "fn end(&self) -> Modal {\n    Modal::new(\"session-end-modal\", question)\n}";
+    assert_eq!(dialogs_not_said(page).len(), 1);
 }
 
 #[test]
@@ -298,11 +303,14 @@ fn no_dialog_is_drawn_outside_the_host() {
         shell[0].1.contains("\nimpl Render for Shell {\n"),
         "the shell's render is found"
     );
-    let found = offenders_in(shell, drawn_beside_the_host);
+    let mut found = offenders_in(shell, drawn_beside_the_host);
+    // A dialog a page draws in its own view stays there, and tells `dialogs.rs`: the host gives
+    // its focus back.
+    found.extend(offenders_in(dialog_makers(), dialogs_not_said));
     assert!(
         found.is_empty(),
-        "a dialog of the window is given to its host (`Modals::add_view`), never drawn by the \
-         shell beside it:\n{}",
+        "a dialog of the window is given to its host (`Modals::add_view`), or tells it through \
+         `dialogs::modal` or `dialogs::confirm` when its page draws it:\n{}",
         found.join("\n")
     );
 }

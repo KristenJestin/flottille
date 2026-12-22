@@ -1007,10 +1007,15 @@ impl Shell {
             crate::dialogs::on_change(
                 std::rc::Rc::new(move |change, cx| {
                     let open = crate::dialogs::any_open(cx);
-                    this.update(cx, |shell, _| shell.hold_update(open)).ok();
+                    let Ok(page) = this.update(cx, |shell, _| {
+                        shell.hold_update(open);
+                        shell.place()
+                    }) else {
+                        return;
+                    };
                     handle
                         .update(cx, |_, window, cx| {
-                            host.update(cx, |host, cx| host.changed(change, window, cx))
+                            host.update(cx, |host, cx| host.changed(change, page, window, cx))
                         })
                         .ok();
                 }),
@@ -1142,7 +1147,9 @@ impl Shell {
             cx.new(|cx| crate::bots::BotSettings::new(this, window, cx))
         };
         let focus = cx.focus_handle();
-        modals.update(cx, |modals, _| modals.fallback(focus.clone()));
+        modals.update(cx, |modals, _| {
+            modals.fallback(focus.clone(), window.window_handle())
+        });
         // A dialog opened or closed draws the shell again: the overlays open are said as it is
         // drawn, and Escape must never reach one that closed from its own field (#1145).
         cx.subscribe(&modals, |_, _, _: &crate::modals::StackChanged, cx| {
@@ -9420,6 +9427,11 @@ impl Shell {
 const HOLD_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Shell {
+    /// The page shown, as the host of dialogs knows it.
+    fn place(&self) -> crate::modals::Place {
+        (self.front.clone(), self.selected.clone())
+    }
+
     /// Holds this machine's update back while a dialog is open (`dialogs`), lets go once none is;
     /// a hold whose daemon went away (restarted, or out of reach) is taken again.
     fn hold_update(&mut self, open: bool) {
@@ -9513,11 +9525,15 @@ impl Render for Shell {
             // Any input, wherever it goes: the user is at this window.
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.tell_presence(window.is_window_active(), true);
-                this.modals.update(cx, |modals, cx| modals.note(window, cx));
+                let page = this.place();
+                this.modals
+                    .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
             .capture_key_down(cx.listener(|this, _, window, cx| {
                 this.tell_presence(window.is_window_active(), true);
-                this.modals.update(cx, |modals, cx| modals.note(window, cx));
+                let page = this.place();
+                this.modals
+                    .update(cx, |modals, cx| modals.note(page, window, cx));
             }))
             // Reading by the wheel is an input too; no scroll in the window stops it on its way.
             .on_scroll_wheel(

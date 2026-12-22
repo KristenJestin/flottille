@@ -21,7 +21,9 @@ use flottille_window::shell::Selection;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::base::input::TextareaState;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    App, ElementId, Entity, Focusable as _, Keystroke, TestAppContext, VisualTestContext, px, size,
+};
 use serde_json::json;
 
 fn user() -> User {
@@ -128,12 +130,85 @@ fn write_ab(shell: &Entity<Shell>, row: &str, cx: &mut VisualTestContext) -> Ent
     cx.simulate_input("ab");
     cx.simulate_keystrokes("left");
     settle(shell, cx);
-    let field = shell
-        .read_with(cx, |shell, _| shell.reply_of(row).cloned())
-        .expect("the page's composer")
-        .read_with(cx, |reply, _| reply.field().clone());
+    let field = composer_of(shell, row, cx);
     assert_eq!(text(&field, cx), "ab");
     field
+}
+
+/// The field of the composer of the page of `row`.
+fn composer_of(
+    shell: &Entity<Shell>,
+    row: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<TextareaState> {
+    shell
+        .read_with(cx, |shell, _| shell.reply_of(row).cloned())
+        .expect("the page's composer")
+        .read_with(cx, |reply, _| reply.field().clone())
+}
+
+/// A session of `app`, its page open: its row.
+fn on_a_session(user: &User, shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    let session = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    until(shell, cx, "the session is listed", |cx| {
+        shell.read_with(cx, |shell, _| shell.session(&session).is_some())
+    });
+    open(shell, Selection::Session(session.clone()), cx);
+    until(shell, cx, "the session's page", |cx| {
+        present(cx, "session-title")
+    });
+    settle(shell, cx);
+    session
+}
+
+fn open(shell: &Entity<Shell>, page: Selection, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| shell.open(page, window, cx));
+    settle(shell, cx);
+}
+
+/// Asks to end the session whose page is open.
+fn ask_to_end(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    until(shell, cx, "the session's row in the rail", |cx| {
+        common::rail_menu_offered(cx)
+    });
+    common::open_rail_menu(cx);
+    settle(shell, cx);
+    click(shell, cx, "rail-agent-end");
+    until(shell, cx, "the question", |cx| {
+        dialog(cx, "session-end-modal")
+    });
+}
+
+/// Presses `first`, then `then` before any frame is drawn between the two, as two keys that come
+/// faster than the frames: the effects of the first are over, its frame is not.
+fn press_before_a_frame(first: &str, then: &str, cx: &mut VisualTestContext) {
+    let [first, then] = [first, then].map(|key| Keystroke::parse(key).unwrap());
+    cx.update(|window, cx| {
+        let window_handle = window.window_handle();
+        window.dispatch_keystroke(first, cx);
+        // The test platform draws once every effect is over: the second key comes behind those
+        // of the first, and before that.
+        after_effects(8, cx, move |cx| {
+            window_handle
+                .update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(then, cx);
+                })
+                .unwrap();
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn after_effects(turns: usize, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    cx.defer(move |cx| match turns {
+        0 => then(cx),
+        _ => after_effects(turns - 1, cx, then),
+    });
 }
 
 fn text(field: &Entity<TextareaState>, cx: &mut VisualTestContext) -> String {
@@ -352,32 +427,119 @@ fn the_keys_are_back_after_the_dialogs_of_the_sidebar(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_keys_are_back_after_a_pages_own_dialog(cx: &mut TestAppContext) {
     let user = user();
-    let session = user
-        .call("agent.run", json!({"project": "app", "message": "hello"}))
-        .unwrap()["agent"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
     let (shell, _, cx) = writing_to_ada(&user, cx);
-    shell.update_in(cx, |shell, window, cx| {
-        shell.open(Selection::Session(session.clone()), window, cx)
-    });
-    until(&shell, cx, "the session's page", |cx| {
-        present(cx, "session-title")
-    });
-    settle(&shell, cx);
+    let session = on_a_session(&user, &shell, cx);
     let field = write_ab(&shell, &session, cx);
-    until(&shell, cx, "the session's row in the rail", |cx| {
-        common::rail_menu_offered(cx)
-    });
-    common::open_rail_menu(cx);
+    ask_to_end(&shell, cx);
+    click(&shell, cx, "session-end-modal-cancel");
+    the_keys_are_back(&shell, &field, "session-end-modal", cx);
+}
+
+#[gpui_kit::test]
+fn the_keys_are_back_after_rename(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, _, cx) = writing_to_ada(&user, cx);
+    let session = on_a_session(&user, &shell, cx);
+    let field = write_ab(&shell, &session, cx);
+    for close in ["rename-cancel", "rename-save"] {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.rename_of(&session, window, cx)
+        });
+        settle(&shell, cx);
+        assert!(dialog(cx, "rename"));
+        cx.simulate_input("The login");
+        settle(&shell, cx);
+        click(&shell, cx, close);
+        assert!(!dialog(cx, "rename"), "{close} closes it");
+        let focus = cx.update(|_, cx| field.read(cx).focus_handle(cx));
+        assert!(cx.update(|window, _| focus.is_focused(window)), "{close}");
+    }
+    the_keys_are_back(&shell, &field, "rename", cx);
+}
+
+/// A letter typed right after Escape, before the frame that closes the switcher, goes in the
+/// composer.
+#[gpui_kit::test]
+fn a_letter_before_the_closing_frame_goes_in_the_composer(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, field, cx) = writing_to_ada(&user, cx);
+    cx.simulate_keystrokes("ctrl-k");
     settle(&shell, cx);
-    click(&shell, cx, "rail-agent-end");
-    until(&shell, cx, "the question", |cx| {
+    assert!(switcher_is_open(&shell, cx));
+    press_before_a_frame("escape", "x", cx);
+    settle(&shell, cx);
+    assert!(!switcher_is_open(&shell, cx));
+    assert_eq!(text(&field, cx), "axb");
+}
+
+/// The same with a dialog its page draws, which says it closed as it is drawn: that letter comes
+/// too early, and the keys are the composer's from the next one.
+#[gpui_kit::test]
+fn a_letter_before_the_closing_frame_of_a_pages_dialog_loses_no_focus(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, _, cx) = writing_to_ada(&user, cx);
+    let session = on_a_session(&user, &shell, cx);
+    let field = write_ab(&shell, &session, cx);
+    ask_to_end(&shell, cx);
+    // The focus is in the dialog, as after a click on what it holds.
+    let root = shell.read_with(cx, |shell, _| shell.focus_handle());
+    cx.update(|window, cx| window.focus(&root, cx));
+    settle(&shell, cx);
+    press_before_a_frame("escape", "f5", cx);
+    settle(&shell, cx);
+    the_keys_are_back(&shell, &field, "session-end-modal", cx);
+}
+
+/// A page left with its own dialog open (a toast opens a bot): what is opened next gives the keys
+/// back to the new page's composer, and the dialog left does so when the user comes back to it.
+#[gpui_kit::test]
+fn a_page_left_with_its_dialog_open_does_not_keep_the_keys(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, ada, cx) = writing_to_ada(&user, cx);
+    let bot = shell.read_with(cx, |shell, _| shell.selected().cloned().unwrap());
+    let session = on_a_session(&user, &shell, cx);
+    write_ab(&shell, &session, cx);
+    ask_to_end(&shell, cx);
+
+    // What a toast's action does.
+    open(&shell, bot, cx);
+    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
+    click(&shell, cx, "reply-field");
+    cx.simulate_keystrokes("end left");
+    open_from_the_menu(&shell, bot_settings_entry_id(), "bot-settings", cx);
+    escape(&shell, cx);
+    the_keys_are_back(&shell, &ada, "bot-settings", cx);
+
+    open(&shell, Selection::Session(session.clone()), cx);
+    until(&shell, cx, "the question is shown again", |cx| {
         dialog(cx, "session-end-modal")
     });
     click(&shell, cx, "session-end-modal-cancel");
+    let field = composer_of(&shell, &session, cx);
     the_keys_are_back(&shell, &field, "session-end-modal", cx);
+}
+
+#[gpui_kit::test]
+fn new_session_chosen_in_the_switcher_leaves_the_caret_in_the_new_composer(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (shell, ada, cx) = writing_to_ada(&user, cx);
+    cx.simulate_keystrokes("ctrl-k");
+    settle(&shell, cx);
+    cx.simulate_input("New session");
+    settle(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    settle(&shell, cx);
+    assert!(!switcher_is_open(&shell, cx));
+    cx.simulate_input("X");
+    settle(&shell, cx);
+    let field = shell
+        .read_with(cx, |shell, _| shell.composer_of("app").cloned())
+        .expect("the project's composer")
+        .read_with(cx, |composer, _| composer.field().clone());
+    assert_eq!(text(&field, cx), "X");
+    assert_eq!(text(&ada, cx), "ab");
 }
 
 /// Settings opened over the composer: a dialog of Settings that closes gives the keys to the

@@ -21,6 +21,7 @@ use gpui_kit::{AnyWeakEntity, App, Context, ElementId, Entity, EntityId, Global,
 pub struct Change {
     pub id: ElementId,
     pub owner: EntityId,
+    pub view: AnyWeakEntity,
     pub open: bool,
 }
 
@@ -43,6 +44,7 @@ fn said<T: 'static>(id: &ElementId, open: bool, cx: &mut Context<T>) {
 
 /// What [`said`] does for the view `weak`, whose id is `owner`.
 fn said_by(id: &ElementId, open: bool, owner: EntityId, weak: AnyWeakEntity, cx: &mut App) {
+    let view = weak.clone();
     // Read first, written only on a change: writing a global tells its observers, and every
     // draw of every dialog would have the window drawn again.
     let at = cx.try_global::<Dialogs>().and_then(|dialogs| {
@@ -86,6 +88,7 @@ fn said_by(id: &ElementId, open: bool, owner: EntityId, weak: AnyWeakEntity, cx:
     let change = Change {
         id: id.clone(),
         owner,
+        view,
         open,
     };
     // Told once the view is drawn: the one told may update entities of its own.
@@ -138,13 +141,18 @@ pub fn confirm<T: 'static>(
     Confirm::new(id, question).open(open)
 }
 
-/// Whether a dialog is open.
-pub fn any_open(cx: &mut App) -> bool {
-    open_count(cx) > 0
+/// Whether a dialog is open that `known` does not know, by its id and the view that draws it.
+pub fn any_other(known: impl Fn(&ElementId, EntityId) -> bool, cx: &mut App) -> bool {
+    any_open(cx)
+        && cx
+            .global::<Dialogs>()
+            .open
+            .iter()
+            .any(|(id, owner, _)| !known(id, *owner))
 }
 
-/// How many dialogs are open; one whose view is gone is forgotten.
-pub fn open_count(cx: &mut App) -> usize {
+/// Whether a dialog is open; one whose view is gone is forgotten.
+pub fn any_open(cx: &mut App) -> bool {
     let gone = cx.try_global::<Dialogs>().is_some_and(|dialogs| {
         dialogs
             .open
@@ -157,7 +165,7 @@ pub fn open_count(cx: &mut App) -> usize {
             .retain(|(_, _, view)| view.upgrade().is_some());
     }
     cx.try_global::<Dialogs>()
-        .map_or(0, |dialogs| dialogs.open.len())
+        .is_some_and(|dialogs| !dialogs.open.is_empty())
 }
 
 /// `on_change` is told each time a dialog opens or closes.
