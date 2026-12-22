@@ -59,9 +59,8 @@ fn runner() -> User {
     user
 }
 
-/// The project `app` of `machine`, its one repository at `work/app`, its task `build` a command
-/// that says one line and ends.
-fn register(machine: &Machine) {
+/// The repository of `app` on `machine`, at `work/app`.
+fn make_app(machine: &Machine) {
     let repo = machine.user.path("work/app");
     machine.user.git_init(&repo);
     std::fs::write(repo.join("README.md"), "app\n").unwrap();
@@ -69,11 +68,34 @@ fn register(machine: &Machine) {
     machine
         .user
         .git(&repo, &["commit", "--quiet", "-m", "first"]);
+}
+
+/// `pc`'s repository of `app`, cloned where `server`'s is to be: a launch finds the project it
+/// runs in by a root commit in common (`travelled::recognise`), which two commits of one content
+/// share only when both fell in the same second.
+fn clone_app(pc: &Machine, server: &Machine) {
+    let repo = server.user.path("work/app");
+    let from = pc.user.path("work/app");
+    server.user.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            from.to_str().unwrap(),
+            repo.to_str().unwrap(),
+        ],
+    );
+    server.user.git(&repo, &["remote", "remove", "origin"]);
+}
+
+/// The project `app` of `machine`, its one repository at `work/app`, its task `build` a command
+/// that says one line and ends.
+fn register(machine: &Machine) {
     let text = format!(
         "folder = \"{}\"\nworkspaces_root = \"{}\"\nbranch_prefix = \"\"\n\
          [[repositories]]\npath = \".\"\nbase = [\"main\"]\n\
          [tasks.build]\nline = \"echo {BUILT}\"\n",
-        repo.display(),
+        machine.user.path("work/app").display(),
         machine.user.path("work/app-work").display()
     );
     machine.user.write_project_file("app", &text);
@@ -95,6 +117,8 @@ fn pc_and_server() -> (TestHub, Machine, Machine) {
         {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
     ]));
     let (hub, pc, server) = pc_and_server_on(Machine::of(runner()), server);
+    make_app(&pc);
+    clone_app(&pc, &server);
     register(&pc);
     register(&server);
     eventually("server offers app", || {
