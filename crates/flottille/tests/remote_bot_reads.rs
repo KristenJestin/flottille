@@ -12,6 +12,7 @@ use crate::remote_launch::{
     Machine, TestHub, a_while, allowing, done, eventually, pc_and_server, prompted, refusal,
     refused, sent_with, server_user,
 };
+use crate::remote_session_tools::tools_of;
 
 use flottille_link::{BotScope, Call, MachineMessage};
 use serde_json::{Value, json};
@@ -71,6 +72,13 @@ fn a_bot_reads_a_file_of_a_project_of_another_machine() {
 #[test]
 fn a_long_answer_of_another_machine_is_read_whole_with_run_status() {
     let (_hub, pc, server) = machines();
+    // The harness turns the limit off: on both, so that a cut made on the server would show.
+    for machine in [&pc, &server] {
+        machine
+            .user
+            .call("tool_results.set", json!({"limit": 8000}))
+            .unwrap();
+    }
     let lines: String = (1..=150)
         .map(|n| format!("needle {n} {}\n", "hay ".repeat(25)))
         .collect();
@@ -139,7 +147,7 @@ fn a_bot_reads_the_forge_and_the_tickets_of_a_project_of_another_machine() {
 #[test]
 fn a_bot_has_the_forge_once_another_machine_lists_a_project() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
-    let (_, mcp) = bot(&pc, "full", json!("all"));
+    let (id, mcp) = bot(&pc, "full", json!("all"));
     assert!(!mcp.names().contains(&"forge".to_owned()));
 
     let late = server.user.path("work/late");
@@ -149,9 +157,15 @@ fn a_bot_has_the_forge_once_another_machine_lists_a_project() {
         .call("project.add", json!({"folder": late, "name": "late"}))
         .unwrap();
 
+    // Its record, not `mcp.names()`: the client keeps the list it read for a while.
     eventually("the forge for the project of the server", || {
-        mcp.names().contains(&"forge".to_owned())
+        tools_of(&pc.agent(&id))
+            .iter()
+            .any(|tool| tool.ends_with("forge"))
     });
+    // Its running session has it: the server answers the call.
+    mcp.call("forge", json!({"action": "list", "project": "late"}));
+    assert_eq!(played(&server, "forge"), 1, "{}", server.log());
 }
 
 #[test]
