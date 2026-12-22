@@ -1423,6 +1423,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
             || extensions::answers(&request.method)
         {
             let (daemon, out) = (daemon.clone(), out.clone());
+            let (asked, method) = (request.id.clone(), request.method.clone());
             tokio::spawn(as_asked_by(asked_by.clone(), async move {
                 let timings = daemon.clone();
                 let serving = crate::timings::Request::scope(timed.as_ref(), async move {
@@ -1501,7 +1502,22 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                         Err(failure) => failure.answer(Some(request.id)),
                     }
                 });
-                let answer = serving.await;
+                // A handler that panics still answers: its client never waits on an answer
+                // that cannot come. The log names the method, never what it was asked (#2143).
+                let answer =
+                    match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(serving))
+                        .await
+                    {
+                        Ok(answer) => answer,
+                        Err(_) => {
+                            eprintln!("flottille daemon: answering {method} failed: it panicked");
+                            Message::error(
+                                Some(asked),
+                                "internal",
+                                format!("Flottille failed while answering {method}"),
+                            )
+                        }
+                    };
                 if let Some(timed) = timed {
                     timings.timings.request(timed, &answer);
                 }
