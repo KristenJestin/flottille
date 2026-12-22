@@ -153,6 +153,13 @@ The maintainer's list of decisions, as validated on 2026-12-16:
     project's checkout; any work in a project goes through the sessions it launches. A call that
     names no project takes the only one of its scope, or is refused with those it may name. It
     replaces P2.
+42. **A bot's state is said once** (2026-12-21, #2112). A face already says it: a face bot's row
+    and header show no spinner and no state word; what a face cannot say is said by the row's mark
+    only (the dot while it needs the user, the dashed ring while its machine is off, the small
+    unread dot while a message it told is unseen), and the header names the machine only when it
+    is off. A look that is no face says its state by its row's mark alone. The row's second line
+    says only how many sessions it launched are open. It replaces the prototype's
+    `{state} · N sessions` and its header's state word (#2042).
 
 **Rejected**: a single bot; one pilot per session, "Give to", detach; the bot following sessions
 (it would miss some); a wake every N minutes; a button to stop a bot; a bot without tools; and, from earlier versions of

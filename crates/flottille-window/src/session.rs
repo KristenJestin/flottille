@@ -704,6 +704,8 @@ pub struct SessionPage {
     bot: Option<BotHead>,
     /// The message a quote clicked was written in, until it is shown (#1933).
     quoted_wanted: Option<QuoteSource>,
+    /// The message sought is no quote's: not finding it says nothing.
+    quietly_sought: bool,
     /// Where a selection in the conversation ended, and what it selected in which row (its
     /// event): Quote stands there until it is used or the selection goes. The passage is kept
     /// here, as a press on Quote clears the selection before its click arrives.
@@ -723,9 +725,8 @@ pub struct BotHead {
     pub menu: Entity<gpui_design_system::Menu>,
     /// Whether a question of the bot's waits for the user: its face asks.
     pub waiting: bool,
-    /// What it is doing, its header's words, and the icon of its state.
+    /// What it is doing: its header names its machine while it is off.
     pub status: crate::model::BotStatus,
-    pub icon: Entity<crate::state::StateIcon>,
 }
 
 /// Emitted when the user chooses the conversation of an agent of the session.
@@ -943,6 +944,7 @@ impl SessionPage {
             asking_reply: false,
             bot: None,
             quoted_wanted: None,
+            quietly_sought: false,
             quote_at: None,
             quote_passage: None,
             quote_held: false,
@@ -2183,10 +2185,25 @@ impl SessionPage {
                 return toast(Toast::failure(QUOTED_GONE), cx);
             }
             self.quoted_wanted = Some(from.clone());
+            self.quietly_sought = false;
             self.select(&from.agent, cx);
             return;
         }
         self.quoted_wanted = Some(from.clone());
+        self.quietly_sought = false;
+        self.seek_quoted(cx);
+    }
+
+    /// Shows the message of event `seq` of the conversation shown, as a quote's source is shown:
+    /// the list goes to it and lights it, the pages before read until it is in them. One that is
+    /// no longer there leaves the list where it is, without a word (a bot's message the bell
+    /// opened, #2109).
+    pub fn show_event(&mut self, seq: u64, cx: &mut Context<Self>) {
+        self.quoted_wanted = Some(QuoteSource {
+            agent: self.shown.clone(),
+            seq,
+        });
+        self.quietly_sought = true;
         self.seek_quoted(cx);
     }
 
@@ -2205,6 +2222,7 @@ impl SessionPage {
         let view = self.conversation.clone();
         if let Some(at) = view.read(cx).row_of(from.seq) {
             self.quoted_wanted = None;
+            self.quietly_sought = false;
             view.update(cx, |view, cx| view.show_row(at, cx));
             return;
         }
@@ -2218,7 +2236,9 @@ impl SessionPage {
             Some(oldest) if from.seq < oldest && earlier => self.show_earlier(cx),
             Some(_) => {
                 self.quoted_wanted = None;
-                toast(Toast::failure(QUOTED_GONE), cx);
+                if !std::mem::take(&mut self.quietly_sought) {
+                    toast(Toast::failure(QUOTED_GONE), cx);
+                }
             }
         }
     }
@@ -4310,7 +4330,7 @@ impl Render for SessionPage {
                 d.child(agents)
             })
             .test_support();
-        // A bot's page says its name, its avatar and its state, Settings and its ⋯: nothing more.
+        // A bot's page says its name and its avatar, Settings and its ⋯: nothing more.
         let header = match self.bot.clone() {
             // It grows to hold the bot's avatar at 40 px.
             Some(head) => div()
@@ -4329,7 +4349,6 @@ impl Render for SessionPage {
                     head.picture,
                     head.waiting,
                     &head.status,
-                    Some(head.icon),
                     Some(head.menu),
                     window,
                     cx,

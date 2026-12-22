@@ -507,3 +507,88 @@ fn a_bots_question_reaches_the_phone_with_its_kind_and_ids_only() {
         assert!(!frame.contains(said), "{said} in {frame}");
     }
 }
+
+/// The bot Ada on `server`, whose turn "status" tells the user ten messages and "finish the
+/// export" one: its id.
+fn telling_bot(server: &Machine) -> String {
+    let tell = |text: String| json!({"mcp": {"tool": "tell", "arguments": {"text": text}}});
+    let mut ten: Vec<Value> = (1..=10).map(|n| tell(format!("Step {n} done."))).collect();
+    ten.push(json!({"say": "Told the user."}));
+    server.user.fake_script(json!({"turns": [
+        {"when": "status", "do": ten},
+        {"when": "finish the export", "do": [tell("All merged.".into()), {"say": "Told the user."}]}
+    ]}));
+    project(&server.user);
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        )
+        .unwrap();
+    made["bot"]["id"].as_str().unwrap().to_owned()
+}
+
+/// The bot's messages the centre keeps, oldest first, once there are `count`.
+fn told_rows(server: &Machine, count: usize) -> Vec<Value> {
+    let told = || -> Vec<Value> {
+        rows(server)
+            .into_iter()
+            .filter(|row| row["kind"] == "told")
+            .collect()
+    };
+    eventually(&format!("{count} messages told"), || told().len() >= count);
+    told()
+}
+
+#[test]
+fn a_bots_messages_reach_the_phone_as_one_notice_its_newest() {
+    let (_hub, server, phone) = server_and_phone();
+    let bot = telling_bot(&server);
+    server
+        .user
+        .call("bot.send", json!({"bot": bot, "message": "status"}))
+        .unwrap();
+    let rows = told_rows(&server, 10);
+
+    advance(&server, 30_000);
+    let told = phone.wait_told(1);
+    assert!(phone.told_nothing_more(1, QUIET), "{:?}", phone.told());
+    assert_eq!(told[0].1, notice(NoticeKind::Report, &rows[9], &bot));
+
+    // The next one takes its place: told, and the one before dismissed.
+    server
+        .user
+        .call(
+            "bot.send",
+            json!({"bot": bot, "message": "finish the export"}),
+        )
+        .unwrap();
+    let rows = told_rows(&server, 11);
+    advance(&server, 30_000);
+    let told = phone.wait_told(3);
+    assert!(phone.told_nothing_more(3, QUIET), "{:?}", phone.told());
+    assert_eq!(told[1].1, notice(NoticeKind::Report, &rows[10], &bot));
+    assert_eq!(told[2].1, notice(NoticeKind::Dismissed, &rows[9], &bot));
+}
+
+#[test]
+fn a_bots_message_read_in_front_never_reaches_the_phone() {
+    let (_hub, server, phone) = server_and_phone();
+    let bot = telling_bot(&server);
+    // The window shows the bot's page, focused, and was last touched long ago.
+    server
+        .user
+        .call("client.presence", json!({"focused": true, "input": true}))
+        .unwrap();
+    advance(&server, 3 * 60_000);
+    let _window = crate::common::desktop::Window::open(&server.user, true, Some(&bot));
+    server
+        .user
+        .call("bot.send", json!({"bot": bot, "message": "status"}))
+        .unwrap();
+    told_rows(&server, 10);
+
+    advance(&server, 30_000);
+    assert!(phone.told_nothing_more(0, QUIET), "{:?}", phone.told());
+}

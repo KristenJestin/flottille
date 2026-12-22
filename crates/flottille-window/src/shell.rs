@@ -246,12 +246,10 @@ const QUOTE_KEYS: Modifiers = Modifiers {
     function: false,
 };
 
-/// A bot's status as its marks show it: the state they follow, the icon of its row and the one
-/// of its page's header.
+/// A bot's status as its row's mark shows it: the state it follows, and its icon.
 struct BotMarks {
     status: Entity<Status>,
     row: Entity<crate::state::StateIcon>,
-    page: Entity<crate::state::StateIcon>,
 }
 
 pub struct Shell {
@@ -7186,10 +7184,6 @@ impl Shell {
                     if node.read(cx).commands() != commands {
                         node.update(cx, |node, cx| node.set_commands(commands, cx));
                     }
-                    let routines = snapshot.routines_said(&project.name, Some(&home.machine));
-                    if node.read(cx).routines() != routines.as_deref() {
-                        node.update(cx, |node, cx| node.set_routines(routines, cx));
-                    }
                     let homes = std::slice::from_ref(home);
                     if !node
                         .read(cx)
@@ -7268,10 +7262,6 @@ impl Shell {
                 }
                 if node.read(cx).commands() != project.commands {
                     node.update(cx, |node, cx| node.set_commands(project.commands, cx));
-                }
-                let routines = snapshot.routines_said(&project.name, None);
-                if node.read(cx).routines() != routines.as_deref() {
-                    node.update(cx, |node, cx| node.set_routines(routines, cx));
                 }
                 if !node
                     .read(cx)
@@ -7671,7 +7661,15 @@ impl Shell {
             return;
         }
         let key = format!("notification-{}", rang.id);
-        let mut toast = gpui_design_system::Toast::notice(rang.title.clone()).keyed(key);
+        // A bot's message: its session is the bot's own on this machine, whose daemon rang it, so
+        // its click opens the bot's page even before the bots were read; titled by the bot (the
+        // daemon names it too).
+        let bot = rang.session.clone().filter(|_| rang.kind == "told");
+        let title = bot
+            .as_deref()
+            .and_then(|id| self.snapshot.bot(id))
+            .map_or(rang.title.clone(), |bot| bot.name.clone());
+        let mut toast = gpui_design_system::Toast::notice(title).keyed(key);
         if let Some(detail) = rang.detail() {
             toast = toast.detail(detail);
         }
@@ -7698,11 +7696,13 @@ impl Shell {
         }
         if let Some(session) = rang.session {
             let shell = cx.entity().downgrade();
+            let opens = match bot {
+                Some(bot) => Selection::Bot(bot),
+                None => Selection::Session(session),
+            };
             toast = toast.on_open(move |window, cx| {
                 shell
-                    .update(cx, |shell, cx| {
-                        shell.open(Selection::Session(session.clone()), window, cx)
-                    })
+                    .update(cx, |shell, cx| shell.open(opens.clone(), window, cx))
                     .ok();
             });
         }
@@ -9334,6 +9334,38 @@ impl Shell {
         }
     }
 
+    /// A bot's line of messages in the bell: its page opens, its notifications read, at the oldest
+    /// message the user had not read (#2109).
+    pub fn choose_told(&mut self, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.bell_items();
+        let Some((machine, _)) = items
+            .iter()
+            .find(|(_, item)| item.session.as_deref() == Some(session))
+        else {
+            return;
+        };
+        let Some(bot) = self
+            .snapshot
+            .bot_of_session(*machine, session)
+            .map(|bot| bot.id.clone())
+        else {
+            return;
+        };
+        let oldest = items
+            .iter()
+            .filter(|(_, item)| {
+                item.session.as_deref() == Some(session) && item.kind == "told" && !item.read
+            })
+            .min_by_key(|(_, item)| (item.at, item.id))
+            .and_then(|(_, item)| item.event);
+        self.open(Selection::Bot(bot), window, cx);
+        if let Some(seq) = oldest
+            && let Some(page) = self.session_page.clone()
+        {
+            page.update(cx, |page, cx| page.show_event(seq, cx));
+        }
+    }
+
     pub fn open_tree(&mut self, cx: &mut Context<Self>) {
         self.left.update(cx, |drawer, cx| drawer.open(cx));
     }
@@ -9824,7 +9856,8 @@ fn counts_said((needs, new): (usize, usize), none: &str) -> String {
     }
 }
 
-/// What the panel's list draws: a session's heading, or one notification under it.
+/// What the panel's list draws: a session's heading, one notification under it, or a bot's
+/// messages as one line.
 #[derive(Clone, Debug, PartialEq)]
 enum Entry {
     Group {
@@ -9833,12 +9866,36 @@ enum Entry {
         project: String,
         unread: usize,
         bot: Option<crate::model::Bot>,
+        /// Read through: it counts against the few read groups shown first.
+        read: bool,
     },
     Row(BellRow),
+    /// A bot's messages (`told`), one line for all (#2109): its newest's words and time, how many
+    /// wait, and where a click opens its conversation.
+    Told(Told),
 }
 
+/// A bot's messages as the panel's one line of them.
+#[derive(Clone, Debug, PartialEq)]
+struct Told {
+    /// The bot's session, as its rows name it.
+    session: String,
+    /// The unread ones, or all of them once read.
+    count: usize,
+    read: bool,
+    /// The newest one.
+    newest: BellItem,
+}
+
+/// The read groups the panel shows before "Show earlier".
+const READ_GROUPS: usize = 3;
+/// The lines the panel draws before "Show earlier", and the more each click on it draws: what
+/// fits and a little more, never the whole centre at once.
+const BELL_PAGE: usize = 30;
+
 /// The panel's order: the sessions with something unread first, the one that heard last on top;
-/// under each, its unread notifications first, then the rest, the newest first.
+/// under each, its unread notifications first, then the rest, the newest first; a bot's messages
+/// one line among them.
 fn grouped(rows: &[BellRow]) -> Vec<(String, Entry)> {
     let mut groups: Vec<(Option<String>, Vec<&BellRow>)> = Vec::new();
     for row in rows {
@@ -9865,21 +9922,90 @@ fn grouped(rows: &[BellRow]) -> Vec<(String, Entry)> {
     for (session, mut rows) in groups {
         rows.sort_by_key(|row| (row.item.read, std::cmp::Reverse((row.item.at, row.item.id))));
         let first = rows[0];
+        let unread = rows.iter().filter(|row| !row.item.read).count();
         entries.push((
             format!("bell-group-{}", session.as_deref().unwrap_or("flottille")),
             Entry::Group {
-                session,
+                session: session.clone(),
                 title: first.title.clone(),
                 project: first.project.clone(),
-                unread: rows.iter().filter(|row| !row.item.read).count(),
+                unread,
                 bot: first.bot.clone(),
+                read: unread == 0,
             },
         ));
-        for row in rows {
+        let (told, rest): (Vec<&BellRow>, Vec<&BellRow>) = rows
+            .into_iter()
+            .partition(|row| row.item.kind == "told" && row.bot.is_some());
+        let newest = told.iter().max_by_key(|row| (row.item.at, row.item.id));
+        let told = match (newest, session) {
+            (Some(newest), Some(session)) => {
+                let waiting = told.iter().filter(|row| !row.item.read).count();
+                Some(Told {
+                    count: match waiting {
+                        0 => told.len(),
+                        waiting => waiting,
+                    },
+                    read: waiting == 0,
+                    newest: newest.item.clone(),
+                    session,
+                })
+            }
+            _ => None,
+        };
+        // Its place among the others: by whether it waits, then by its newest's time.
+        let mut placed = told.is_none();
+        for row in rest {
+            if let Some(told) = told.as_ref().filter(|told| {
+                !placed
+                    && (told.read, std::cmp::Reverse(told.newest.at))
+                        <= (row.item.read, std::cmp::Reverse(row.item.at))
+            }) {
+                entries.push((told_key(&told.session), Entry::Told(told.clone())));
+                placed = true;
+            }
             entries.push((row.item.key.clone(), Entry::Row(row.clone())));
+        }
+        if let (Some(told), false) = (told, placed) {
+            entries.push((told_key(&told.session), Entry::Told(told)));
         }
     }
     entries
+}
+
+/// The key of a bot's line of messages in the panel.
+fn told_key(session: &str) -> String {
+    format!("bell-told-{session}")
+}
+
+/// What the panel draws of `entries`: every group that waits, then the first few read ones, at
+/// most a page of lines; each click on "Show earlier" (`earlier` of them) a page more and every
+/// read group. Whether some are left for it.
+fn shown(entries: &[(String, Entry)], earlier: usize) -> (Vec<(String, Entry)>, bool) {
+    let room = BELL_PAGE * (earlier + 1);
+    let mut read_groups = 0;
+    let mut out = Vec::new();
+    for (key, entry) in entries {
+        if let Entry::Group { read: true, .. } = entry {
+            read_groups += 1;
+            if earlier == 0 && read_groups > READ_GROUPS {
+                return (out, true);
+            }
+        }
+        if out.len() == room {
+            return (out, true);
+        }
+        out.push((key.clone(), entry.clone()));
+    }
+    (out, false)
+}
+
+/// What a bot's line says, under the heading its name and face give: `3 messages`.
+fn told_label(told: &Told) -> String {
+    match told.count {
+        1 => "1 message".to_owned(),
+        count => format!("{count} messages"),
+    }
 }
 
 /// The element id of a session's heading in the panel, and of its title.
@@ -9902,6 +10028,10 @@ pub fn bell_line_id(key: &str) -> ElementId {
 pub struct BellList {
     shell: WeakEntity<Shell>,
     rows: Vec<BellRow>,
+    /// The panel's lines in order, made once for each change of the rows, not at each frame.
+    entries: Vec<(String, Entry)>,
+    /// How many times "Show earlier" was clicked since the panel opened.
+    earlier: usize,
     counts: (usize, usize),
     /// The bots' pictures, for the avatar that heads a bot's group.
     pictures: std::collections::HashMap<String, Arc<gpui_kit::Image>>,
@@ -9918,6 +10048,8 @@ impl BellList {
         Self {
             shell,
             rows: Vec::new(),
+            entries: Vec::new(),
+            earlier: 0,
             counts: (0, 0),
             pictures: Default::default(),
             list: Listing::default(),
@@ -9953,6 +10085,7 @@ impl BellList {
         pictures: std::collections::HashMap<String, Arc<gpui_kit::Image>>,
         cx: &mut Context<Self>,
     ) {
+        self.entries = grouped(&rows);
         self.rows = rows;
         self.counts = counts;
         self.pictures = pictures;
@@ -9966,6 +10099,16 @@ impl BellList {
 
     fn show(&mut self, open: bool, cx: &mut Context<Self>) {
         self.open = open;
+        // Opened again, it shows what waits and the latest again.
+        if !open {
+            self.earlier = 0;
+        }
+        cx.notify();
+    }
+
+    /// "Show earlier": a page more, and every read group.
+    pub fn show_earlier(&mut self, cx: &mut Context<Self>) {
+        self.earlier += 1;
         cx.notify();
     }
 
@@ -9989,9 +10132,11 @@ impl BellList {
         self.counts
     }
 
-    /// The panel's order: each session's key, then the keys of its notifications.
+    /// The panel's order, as far as it draws it: each session's key, then the keys of its
+    /// notifications (a bot's messages, `bell-told-<session>`).
     pub fn order(&self) -> Vec<String> {
-        grouped(&self.rows)
+        shown(&self.entries, self.earlier)
+            .0
             .into_iter()
             .map(|(key, _)| key)
             .collect()
@@ -10036,7 +10181,7 @@ impl Render for BellList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let at = cx.background_executor().now();
-        let entries = grouped(&self.rows);
+        let (entries, more) = shown(&self.entries, self.earlier);
         self.list.sync(entries, at, cx.reduce_motion());
         let now = now_ms();
         let list = div()
@@ -10091,6 +10236,7 @@ impl Render for BellList {
                         project,
                         unread,
                         bot,
+                        ..
                     } => {
                         let key = session.as_deref().unwrap_or("flottille");
                         let faded = fade(
@@ -10147,6 +10293,68 @@ impl Render for BellList {
                             })
                             .test_support()
                             .into_any_element()
+                    }
+                    Entry::Told(told) => {
+                        let shell = self.shell.clone();
+                        let session = told.session.clone();
+                        let key = told_key(&told.session);
+                        let unread = fade(
+                            ElementId::Name(format!("{key}-unread").into()),
+                            !told.read,
+                            HOVER,
+                            window,
+                            cx,
+                        );
+                        let ink = mix(p.faint, p.acc, unread);
+                        let words = told.newest.detail.clone();
+                        let below =
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .when(!words.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .id(ElementId::Name(format!("{key}-line").into()))
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_size(px(12.))
+                                            .text_color(p.mute)
+                                            .aria_label(SharedString::from(words.clone()))
+                                            .child(SharedString::from(words.clone()))
+                                            .test_support(),
+                                    )
+                                });
+                        let when = crate::model::ago(now, told.newest.at);
+                        ListRow::new(
+                            ElementId::Name(key.clone().into()),
+                            SharedString::from(told_label(told)),
+                        )
+                        .leading(
+                            icon(Icon::Text)
+                                .size(px(14.))
+                                .text_color(ink)
+                                .into_any_element(),
+                        )
+                        .below(below)
+                        .trailing(
+                            div()
+                                .id(ElementId::Name(format!("{key}-time").into()))
+                                .text_size(px(11.))
+                                .text_color(p.faint)
+                                .aria_label(SharedString::from(when.clone()))
+                                .child(SharedString::from(when))
+                                .test_support(),
+                        )
+                        .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
+                        .on_click(move |_, window, cx| {
+                            shell
+                                .update(cx, |shell, cx| shell.choose_told(&session, window, cx))
+                                .ok();
+                        })
+                        .into_any_element()
                     }
                     Entry::Row(BellRow { item, .. }) => {
                         let shell = self.shell.clone();
@@ -10260,6 +10468,7 @@ impl Render for BellList {
                     .ok();
             },
         );
+        let earlier = cx.entity().downgrade();
         list.child(header)
             .child(dnd)
             .child(presence(
@@ -10271,6 +10480,15 @@ impl Render for BellList {
                     .child("No notifications."),
             ))
             .children(rows)
+            .child(presence(
+                "bell-earlier-row",
+                more,
+                div().px(space::SM).pt(space::SM).flex().child(
+                    Button::quiet("bell-earlier", "Show earlier").on_click(move |_, _, cx| {
+                        earlier.update(cx, |bell, cx| bell.show_earlier(cx)).ok();
+                    }),
+                ),
+            ))
             .test_support()
             .into_any_element()
     }
@@ -10601,14 +10819,12 @@ impl Shell {
         let menu = self.bot_menu(&bot.id, false, cx);
         let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
         let status = bot.status(waiting, self.snapshot.launched_by_bot(&bot.id));
-        let icon = self.bot_marks_of(&bot.id, &status, cx).page.clone();
         crate::session::BotHead {
             bot: bot.clone(),
             picture: self.bot_pictures.get(&bot.id).cloned(),
             menu,
             waiting,
             status,
-            icon,
         }
     }
 
@@ -10669,9 +10885,8 @@ impl Shell {
         } else {
             let status = cx.new(|_| Status::new(state));
             let row = cx.new(|cx| crate::state::StateIcon::new(status.clone(), cx));
-            let page = cx.new(|cx| crate::state::StateIcon::new(status.clone(), cx));
             self.bot_marks
-                .insert(id.to_owned(), BotMarks { status, row, page });
+                .insert(id.to_owned(), BotMarks { status, row });
         }
         &self.bot_marks[id]
     }
@@ -10682,6 +10897,17 @@ impl Shell {
         let bots = self.snapshot.bots.clone();
         self.bot_marks
             .retain(|id, _| bots.iter().any(|bot| &bot.id == id));
+        // A message a bot told that the user has not seen, on any machine's bell: the bell's
+        // unread, counted once, which its page read when seen (#2112).
+        let unread: HashSet<String> = self
+            .bell_items()
+            .into_iter()
+            .filter(|(_, item)| !item.read && item.kind == "told")
+            .filter_map(|(machine, item)| {
+                let session = item.session.as_deref()?;
+                Some(self.snapshot.bot_of_session(machine, session)?.id.clone())
+            })
+            .collect();
         let mut shown = HashMap::new();
         for bot in &bots {
             let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
@@ -10694,6 +10920,7 @@ impl Shell {
                 crate::bots::Shown {
                     status,
                     launched,
+                    unread: unread.contains(&bot.id),
                     icon,
                     menu,
                 },
