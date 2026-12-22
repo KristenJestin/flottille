@@ -51,6 +51,19 @@ unblock what went wrong (a stuck workspace, a session that died mid-way), never 
 itself nor as routine housekeeping. Before an action that would lose anything (a workspace whose
 work is on no remote), it tells the user first and lets them decide.
 
+**Reading is not work** (#2130). To understand, a bot reads itself: a file or a folder the user
+points to, a file of a project of its scope, a log, with `fs_read`, `fs_list` and `search`,
+judged by the gate in its mode as any agent's read. A read that names a project of its scope
+(`project`, as `forge` takes it), or a full path in one (`~` is the home; of nested projects, the
+deepest), is made in that project's main checkout, exactly as that project's sessions read there:
+what passes for them passes, what they are asked for (a sensitive place, a link that leads out of
+the project) is asked for. A full path anywhere else is outside its folder, asked for as any read
+outside a place (the user's card in Ask, the judge in Auto). A `project` out of its scope, or a
+`search` whose `repository` is a folder of no project of its scope, is refused. A project of its
+scope that lives on another machine is not read from here yet: the read is refused, naming it.
+Its instructions say it in one line; a long read goes to a helper. It still never writes the work
+itself.
+
 ## What the user sees
 
 A bot thinks and acts in every turn, but **it speaks to the user only through `tell {text}`**
@@ -116,6 +129,8 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   ticket or unblock a stuck workspace anywhere it works. Its own sessions remove their workspaces
   themselves once their work is merged; a removal is the bot's only to unblock what went wrong
   ("Its process").
+- **`project {"action": "machines"}`** lists the user's machines, whose names `agent_launch` and
+  `bot_create` take as `machine` (`docs/tools.md`, "The project"): it is of no project.
 - **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine`, `helper` and
   `agent_launch` take the only project of its scope when it has one; otherwise the call is refused
   before anything is asked, with the projects it may name (`refused: name the project: one of app,
@@ -661,8 +676,13 @@ what waits for it waits there; it comes back by itself with its machine.
   sends nothing to the bot's machine, and leaves the bot as it is, whichever machine it runs on. If
   its page is in front, the next shown bot's page opens, else the first project's; a hidden default
   bot does not open at start. Its questions and requests are still in the notification centre and
-  ring as they would. Settings, General, **Hidden** lists it with the hidden projects, its **Show**
+  ring as they would, and the quick switcher still finds it under Bots and opens its page.
+  Settings, General, **Hidden** lists it with the hidden projects, its **Show**
   bringing it back; `flottille bot hide|unhide <bot>` and `bot list --hidden` are the same methods.
+- **The quick switcher** (Ctrl K) finds it under **Bots**, by its name or the first words of its role
+  (`docs/design.md` §10). The role of a bot of another machine is read from its machine
+  (`bot.show`) once it is listed and its machine is on, again when its settings change there, and
+  30 seconds after a read that failed.
 - **Its state is said once** (#2112, the window's rule): working (its own turn, or a session it
   launched works), at rest, needing the user (a question or a held request of its waits for the
   user, or a session it launched needs them), its machine off. A bot whose look is a face says it

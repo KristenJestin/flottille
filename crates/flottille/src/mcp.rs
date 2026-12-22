@@ -125,7 +125,7 @@ const SERVED: [Definition; 43] = [
             later. A page already read and unchanged since is answered in one line, unless again \
             is true. outline: true lists the declarations of a Rust, TypeScript, JavaScript, \
             Python or Go file with their lines and byte offsets, for range.offset: it is not a \
-            read. Refused outside the place and for a folder (use fs_list).",
+            read. Refused for a folder (use fs_list).",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -133,6 +133,7 @@ const SERVED: [Definition; 43] = [
             json!({"type": "object", "properties": {
                 "path": {"type": "string", "description": "Relative to the place, or to the repository when given."},
                 "repository": {"type": "string", "description": "One of the project's repositories, by its path (\".\" is the project folder itself), never a folder inside one: that goes in path. Left out: the place's top."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope."},
                 "range": {"type": "object", "properties": {
                     "offset": {"type": "integer", "minimum": 0, "description": "The byte to start at; a page names the next one."},
                     "length": {"type": "integer", "minimum": 1, "maximum": files::READ_PAGE_BYTES}
@@ -147,8 +148,7 @@ const SERVED: [Definition; 43] = [
         title: "List a folder",
         description: "Lists the entries of a folder of the place, sorted, a folder's entries \
             after it down to depth levels (1 to 5, 1 by default): one line each with its kind \
-            and size. .git is left out. A long listing stops and says so: list a folder below. \
-            Refused outside the place.",
+            and size. .git is left out. A long listing stops and says so: list a folder below.",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -156,6 +156,7 @@ const SERVED: [Definition; 43] = [
             json!({"type": "object", "properties": {
                 "path": {"type": "string", "description": "Relative to the place, or to the repository when given; \".\" for its top."},
                 "repository": {"type": "string", "description": "As fs_read's: a repository by its path, never a folder inside one."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope."},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 5}
             }, "required": ["path"], "additionalProperties": false})
         },
@@ -175,7 +176,8 @@ const SERVED: [Definition; 43] = [
                 "pattern": {"type": "string", "description": "The text to find."},
                 "repository": {"type": "string", "description": "One of the project's repositories, by its path (\".\" is the project folder itself), never a folder inside one: keep to a folder with glob (\"apps/front/**\"). Left out: the place's top."},
                 "glob": {"type": "string", "description": "Only the files it matches: on the name alone without a /, ** for any folders."},
-                "cursor": {"type": "string", "description": "The cursor a stopped search gave, path:line."}
+                "cursor": {"type": "string", "description": "The cursor a stopped search gave, path:line."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope."}
             }, "required": ["pattern"], "additionalProperties": false})
         },
     },
@@ -568,7 +570,7 @@ const SERVED: [Definition; 43] = [
         destructive: true,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["settings", "set_settings", "rules", "set_rules", "about", "set_about"]},
+                "action": {"type": "string", "enum": ["settings", "set_settings", "rules", "set_rules", "about", "set_about", "machines"]},
                 "repositories": {"type": "array", "items": {"type": "object", "properties": {
                     "path": {"type": "string"},
                     "forge": {"type": ["object", "null"], "description": "{kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, repository}."},
@@ -815,7 +817,7 @@ const SERVED: [Definition; 43] = [
             \"...\"}; {\"kind\": \"led\", \"title\": \"Fix login\", \"brief\": \"...\", \
             \"workspace\": \"login\"}; {\"kind\": \"handed\", \"title\": \"Add API\", \
             \"brief\": \"...\", \"new_workspace\": \"api\", \"repositories\": [\"api\"]} \
-            machine: another machine, a copy of your place with your uncommitted \
+            machine: one of project machines, a copy of your place with your uncommitted \
             changes. project: another registered project, held for the user. new_workspace: \
             name its branch by the repository's convention.",
         read_only: false,
@@ -824,7 +826,7 @@ const SERVED: [Definition; 43] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "kind": {"type": "string", "enum": ["child", "led", "handed"], "description": "child: a part of your task, in your place, that reports to you. led: an autonomous session you pilot, which asks you and wakes you. handed: a session you start for the user and let go."},
-                "machine": {"type": "string", "description": "Another of the user's machines, by name, to start it on, judged there, in a copy of your place (your branch and uncommitted changes are sent with it); this machine when left out. Its commits come back to you on a branch of their own, refs/flottille/machines/<machine>/<launch>/<branch>, which you review and merge as you would a local child's work; nothing moves your branch."},
+                "machine": {"type": "string", "description": "Another of the user's machines, by name (project machines lists them), to start it on, judged there, in a copy of your place (your branch and uncommitted changes are sent with it); this machine when left out. Its commits come back to you on a branch of their own, refs/flottille/machines/<machine>/<launch>/<branch>, which you review and merge as you would a local child's work; nothing moves your branch."},
                 "project": {"type": "string", "description": "With led or handed: another registered project to start the session in, a full lead of its own there; yours when left out. Always held for the user."},
                 "title": {"type": "string", "description": "The task in a few words: how you and the user will name this session or child."},
                 "brief": {"type": "string", "description": "Everything the session or the child needs to know."},
@@ -1065,7 +1067,7 @@ const SERVED: [Definition; 43] = [
                     flottille_core::bot::FACE_COLOURS.join(", ")
                 )},
                 "first_message": {"type": "string", "description": "Its first message, as from the user."},
-                "machine": {"type": "string", "description": "Another of the user's machines, by name, to create it on; this one when left out."}
+                "machine": {"type": "string", "description": "Another machine, as project machines names it, to create it on; this one when left out."}
             }, "required": ["name", "instructions"], "additionalProperties": false})
         },
     },
@@ -1335,7 +1337,9 @@ const PROJECT_WHOLE: &str = "This project's settings. settings reads each reposi
     changes this machine's, each field given whole (empty clears it), for the agents \
     started after, once the user allows it, in every mode; with all: true it proposes the \
     values of all machines instead, which the user's device signs when they allow it \
-    (refused on a machine with no hub). A forge is \
+    (refused on a machine with no hub). machines lists the user's machines, whatever the \
+    project: each one's name (what agent_launch and bot_create take as machine), its role (only a \
+    runner runs agents), whether it is online and the agent providers signed in there. A forge is \
     {kind: github | bitbucket-cloud, repository} or {kind: bitbucket-data-center, host, \
     repository}, a tracker {kind: github, repository} or {kind: jira, site, projects}. \
     A change is done once the judge or the \
@@ -1373,8 +1377,8 @@ pub const BOT_LAUNCH: Definition = Definition {
         or goes idle without reporting, never at each end of its turns. task (required): the id of the task it serves, which it \
         is attached to. You start no child: a short read is a helper. Answered at once; never \
         poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix \
-        login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: another machine. \
-        project: a project of your scope, judged in your mode.",
+        login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: one of project \
+        machines. project: a project of your scope, judged in your mode.",
     read_only: false,
     idempotent: false,
     destructive: false,
