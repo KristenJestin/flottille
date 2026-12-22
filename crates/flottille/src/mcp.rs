@@ -923,7 +923,8 @@ const SERVED: [Definition; 42] = [
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "text": {"type": "string"}
+                "text": {"type": "string"},
+                "waits_for": {"type": "string", "description": "Only in a session a bot leads, done but for the bot's own act: that act, one line (merge #12)."}
             }, "required": ["text"], "additionalProperties": false})
         },
     },

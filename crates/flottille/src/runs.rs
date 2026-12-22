@@ -42,6 +42,9 @@ use crate::ready::{self, Probe};
 /// What the call waits for the end of a run, by default and at most, in seconds.
 const WAIT_SECONDS: u64 = 30;
 const WAIT_SECONDS_MAX: u64 = 600;
+/// How long a task that does not say it keeps running counts as one that ends (`going_of`): one that
+/// never does is not waited for for ever.
+const TASK_ENDS_MS: u64 = 6 * 60 * 60 * 1000;
 /// The lines of output an answer shows, by default and at most.
 const TAIL_LINES: usize = 40;
 const TAIL_LINES_MAX: usize = 1000;
@@ -171,6 +174,8 @@ struct Going {
     push_folder: Mutex<Option<crate::push_folder::PushFolder>>,
     /// It runs in the sandbox: not a run in Full, nor a push the gate let through.
     confined: bool,
+    /// Its task keeps running until it is stopped.
+    serve: bool,
 }
 
 /// How a run is told ready: its probe, the text of its task's `down` line, filled, and whether its
@@ -179,6 +184,8 @@ struct Readying {
     probe: Option<Probe>,
     down: Option<String>,
     notify: bool,
+    /// Its task keeps running until it is stopped.
+    serve: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -189,6 +196,48 @@ enum Phase {
     Detached,
     /// It ended.
     Over,
+}
+
+/// What `agent` has running, in words (``its server `dev` ``, ``its command `make` ``), and until
+/// when it counts as something that ends (`going_on`): `None` for a server and for a run that is
+/// ready and stays, the longest a call may wait for a free line, whose end is not known, and six
+/// hours for a task that does not say it keeps running.
+pub fn going_of(daemon: &Daemon, agent: &str) -> Vec<(String, Option<u64>)> {
+    let mut going: Vec<Arc<Going>> = daemon
+        .mcp
+        .runs
+        .runs
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|going| going.run.agent.as_deref() == Some(agent))
+        .cloned()
+        .collect();
+    going.sort_by(|a, b| (a.run.started_at, &a.run.id).cmp(&(b.run.started_at, &b.run.id)));
+    going
+        .iter()
+        .map(|going| {
+            let stays = going.serve
+                || matches!(
+                    *going.readiness.lock().unwrap(),
+                    Some(Readiness::Ready | Readiness::Down)
+                );
+            let line = secrets::mask_also(&going.run.line, &going.env, &going.secrets);
+            let named = going.run.name.clone().unwrap_or(line);
+            let named = crate::tree::cut(&named, 200);
+            match (stays, going.run.name.is_some()) {
+                (true, _) => (format!("its server `{named}`"), None),
+                (false, true) => (
+                    format!("its command `{named}`"),
+                    Some(going.run.started_at + TASK_ENDS_MS),
+                ),
+                (false, false) => (
+                    format!("its command `{named}`"),
+                    Some(going.run.started_at + WAIT_SECONDS_MAX * 1000),
+                ),
+            }
+        })
+        .collect()
 }
 
 /// Whether a run is a line the agent's call waits for: the call's line in the developer log says
@@ -925,6 +974,7 @@ pub async fn run(
             probe,
             down,
             notify,
+            serve,
         },
         guarded,
         &needs,
@@ -1068,6 +1118,7 @@ pub async fn run_for_user(
             probe,
             down,
             notify: false,
+            serve: task.serve,
         },
         None,
         &task.needs,
@@ -1291,6 +1342,7 @@ async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> R
             probe: None,
             down: None,
             notify: false,
+            serve: false,
         },
         None,
         &[],
@@ -1867,6 +1919,7 @@ fn start(
         display: Mutex::new(display),
         push_folder: Mutex::new(push_folder),
         confined: !outside && !full,
+        serve: readying.serve,
     });
     daemon
         .mcp
@@ -2973,6 +3026,7 @@ async fn restart(
                 .as_ref()
                 .is_some_and(|going| going.notify.load(Ordering::SeqCst)),
         },
+        serve,
     };
     let guarded = match owner {
         Some(_) if !old.by_user => guard(daemon, &place, &run).await.map(Some),
@@ -3979,6 +4033,7 @@ pub(crate) fn start_service(
             probe: start.probe,
             down: None,
             notify: false,
+            serve: true,
         },
         None,
         &[],

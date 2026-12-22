@@ -3,7 +3,7 @@
 //! daemon that names them, and the frame that keeps their switches, their settings and their
 //! tables.
 
-mod automatic;
+pub(crate) mod automatic;
 mod command;
 mod connections;
 pub(crate) mod guidance;

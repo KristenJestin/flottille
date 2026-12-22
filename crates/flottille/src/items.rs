@@ -30,6 +30,8 @@ pub const OVERLAP_MS: u64 = 5 * 60_000;
 /// The longest wait between two rounds of a source that keeps failing, unless its rhythm is
 /// longer.
 const LONGEST_MS: u64 = 16 * 60_000;
+/// How long a source fails before the agents that follow something there are told.
+const UNREADABLE_MS: u64 = 30 * 60_000;
 /// The rhythm when the configuration says none: minutes between two rounds.
 const WINDOW_MINUTES: u64 = 1;
 const MINUTES: u64 = 5;
@@ -211,6 +213,8 @@ pub struct Items {
     swept: crate::locks::Lock<HashMap<String, u64>>,
     /// What each source of GitHub said of its last change at its last complete round.
     marks: crate::locks::Lock<HashMap<String, Mark>>,
+    /// Since when each source that fails has failed, by source (`source_key`).
+    failing: crate::locks::Lock<HashMap<String, u64>>,
     /// The pull requests whose checks could not be read again, said once each.
     unread_checks: crate::locks::Lock<std::collections::HashSet<String>>,
     /// Why a source cannot tell which of its items are the user's, by source (`source_key`), as
@@ -421,7 +425,10 @@ pub fn poll(daemon: &Arc<Daemon>) {
             .cloned()
             .collect();
         match daemon.write_all(|store| Ok(((), store.retain_items(&kept)?))) {
-            Ok(_) => *daemon.items.sources.lock().unwrap() = Some(declared),
+            Ok(_) => {
+                undeclared(daemon, &declared);
+                *daemon.items.sources.lock().unwrap() = Some(declared);
+            }
             Err(error) => eprintln!("flottille daemon: items: {error}"),
         }
     }
@@ -468,6 +475,40 @@ pub fn poll(daemon: &Arc<Daemon>) {
             }
             drop(held);
         });
+    }
+}
+
+/// What subscriptions follow in a repository or a tracker no project declares any more: no round
+/// will read it, which their agents are told once.
+fn undeclared(daemon: &Arc<Daemon>, declared: &Declared) {
+    let mut gone: Vec<(String, &str, String)> = crate::subscriptions::all(daemon)
+        .iter()
+        .filter_map(|subscription| {
+            let kind = match subscription.source.as_str() {
+                "forge" | crate::subscriptions::RUN => "pull",
+                crate::subscriptions::TICKETS => "ticket",
+                _ => return None,
+            };
+            let project = subscription.target["project"].as_str()?;
+            let repository = subscription.target["repository"].as_str().unwrap_or("");
+            let read = declared.iter().any(|(name, sources)| {
+                name == project
+                    && sources.iter().any(|[of, target, _, _]| {
+                        of == kind && (kind == "ticket" || target == repository)
+                    })
+            });
+            (!read).then(|| (project.to_owned(), kind, repository.to_owned()))
+        })
+        .collect();
+    gone.sort();
+    gone.dedup();
+    for (project, kind, repository) in gone {
+        let why = match kind {
+            "pull" => "its repository is no longer declared in the project",
+            _ => "the project no longer declares its tracker",
+        };
+        let of = (kind, repository.as_str());
+        crate::subscriptions::source_read(daemon, &project, of, Some(why), true);
     }
 }
 
@@ -1069,6 +1110,28 @@ async fn source_round(daemon: &Arc<Daemon>, project: &Project, source: &Source, 
             }
             failed(&mut cursor, problem);
         }
+    }
+    // What subscriptions follow there: read, or not for long enough, a blip waking nobody.
+    let since = {
+        let key = source_key(&project.name, kind, &target);
+        let mut failing = daemon.items.failing.lock().unwrap();
+        match cursor.failures {
+            0 => {
+                failing.remove(&key);
+            }
+            _ => {
+                failing.entry(key.clone()).or_insert(started);
+            }
+        }
+        failing.get(&key).copied()
+    };
+    let unreadable = cursor
+        .problem
+        .as_deref()
+        .filter(|_| since.is_some_and(|since| started >= since + UNREADABLE_MS));
+    if since.is_none() || unreadable.is_some() {
+        let of = (kind, target.as_str());
+        crate::subscriptions::source_read(daemon, &project.name, of, unreadable, false);
     }
     cursor.round_at = Some(started);
     if !projects::exists(daemon, &project.name) {
