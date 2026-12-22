@@ -3602,7 +3602,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   in the mode the launch took, its role the caller's choice (`worker` for a child, `lead` for a
   session by default). A child's first message is its brief; a session's says `agent <id> of
   <machine> started this session for the user with this message:` above the brief, never the
-  user's words; a bot's, `"Ada" (agent <id> of <machine>) started …`. A bot's machine sends its
+  user's words; a bot's, by its name alone as on one machine, `Ada started …`. A bot's machine sends its
   list of bots on the link, answered, before it forwards a launch or a call of a bot (#2049), so
   the other machine always knows the bot by its name first: the session it starts works for that
   bot, as on one machine.

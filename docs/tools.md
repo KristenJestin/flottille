@@ -2170,8 +2170,8 @@ Both are the same kind of session otherwise:
 - **The session is the user's to talk to**: no parent, depth 0, in the project's tree list like
   any root (`agent.created` with no parent). **Its first message is the agent's, never the
   user's**: it is delivered as `[flottille:launched]`, under a line naming the agent that wrote it
-  (`agent 0123456789ab started this session for the user with this message:`; a bot by its name,
-  `"Ada" (agent 0123456789ab) started …`), the window shows it as `started by` that agent, and
+  (`agent 0123456789ab started this session for the user with this message:`; a bot by its name
+  alone, `Ada started …`), the window shows it as `started by` that agent, and
   the judge never takes it for the user's words: it shows it in a block of its own, `written by
   agent <id> when it started this session`. A replacement of the
   session delivers it again the same way. It is a lead by default (`role`), on the caller's
@@ -2464,9 +2464,14 @@ project `project` names), a session that ended and an empty text.
   and one that holds what the masking takes for a secret is base.
 - **No call waits**: the caller is answered at once; the text reaches the other session as a
   delivery, `session`, urgent (on its next tool result in a turn, a new turn otherwise), under a
-  line naming the sender (`agent 0123456789ab wrote to this session:`; a bot by its name, `"Ada"
-  (agent 0123456789ab) wrote to this session:`, to any session it writes to): it is an agent's
-  words, never the user's. Its answer, a `session_send` the other way, comes back the same way.
+  line naming the sender as a session (`the session "Login" (agent 0123456789ab) wrote to this
+  session:`, `the session (agent 0123456789ab) wrote to this session:` when it has no title), a
+  bot by its name alone (`Ada wrote to this session:`, to any session it writes to, told once to
+  a session that does not work for it that `Ada is the user's bot: it manages work for them` and
+  how an answer reaches it, `docs/bots.md`): it is an agent's words, never the user's. A
+  session's answer, a `session_send` the other way, comes back the same way; a bot is never
+  written to: the session it leads answers with `ask` and `report`, any other is read with
+  `session_read`, as the result of the bot's `session_send` says.
 - **No endless back and forth.** When the two agents of a following (a pilot and its led session) write to each other fifty times
   (`session_send`, from either, each with the turn it causes) with no message of the user's in
   either session, the following pauses: no more wakes, and a `session_send` between the two is
@@ -2527,7 +2532,10 @@ a page at a time, never all of it at once.
   shows, and an agent is never told the id behind it. An id that names an agent is that agent
   (the spaces around it are dropped). Any other name is a title, matched among the roots of the caller's project, whole, ignoring case and
   the spaces around it (a session with no title yet is matched by none; the live one when an ended session and a live
-  one share it, for `session_send` and `agent_stop`, which an ended session cannot take). One match is used as its
+  one share it, for `session_send` and `agent_stop`, which an ended session cannot take). A bot's
+  name, in `session_send`, is a bot's before it is a title: refused, as a bot is never written to,
+  saying how an answer reaches it (`report` and `ask` from the session it leads, the turn of any
+  other), and giving the id of a live session titled so, which is reached by that id. One match is used as its
   id would be, resolved before the gate decides: the request names the session, the leave of
   `session_send` is asked once for the pair whichever name each message carries, and a child,
   reached by its id, is refused as ever (a title is never matched outside the caller's project,

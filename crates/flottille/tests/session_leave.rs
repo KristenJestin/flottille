@@ -204,7 +204,7 @@ fn a_first_send_to_a_session_it_did_not_start_asks_the_user_once() {
     });
     let body = written_to(&user, &x).remove(0);
     assert!(
-        body.starts_with(&format!("agent {a} wrote to this session:"))
+        body.starts_with(&format!("the session (agent {a}) wrote to this session:"))
             && body.contains("The login is fixed in main."),
         "{body}"
     );

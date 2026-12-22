@@ -488,11 +488,12 @@ fn item(daemon: &Daemon, (session, reader): (&Agent, &Agent), event: &Event) -> 
                         .and_then(|rest| rest.rsplit_once('-'))
                         .map(|(writer, _)| writer)
                         .unwrap_or_default();
-                    // The line naming the sender is Flottille's: the text is what follows it.
-                    let text = delivery
-                        .body
-                        .split_once("\n\n")
-                        .map_or(delivery.body.as_str(), |(_, text)| text);
+                    // The line naming the sender is Flottille's, and the one that says once who a
+                    // bot is: the text is what the writer wrote.
+                    let text = flottille_protocol::words::session_said(&delivery.body)
+                        .map(|(_, text)| text)
+                        .or_else(|| delivery.body.split_once("\n\n").map(|(_, text)| text))
+                        .unwrap_or(delivery.body.as_str());
                     Item::Said(
                         Who::Written(writer_named(daemon, writer, reader)),
                         text.to_owned(),
