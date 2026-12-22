@@ -251,6 +251,16 @@ fn state_colour(state: &str, p: &Palette) -> gpui_kit::Hsla {
 pub const TASKS_HEADING: &str = "rail-tasks-heading";
 pub const AGENTS_HEADING: &str = "rail-agents-heading";
 
+/// The names of the sections of a bot's rail in what the window keeps of it (#2251).
+pub const TASKS_SECTION: &str = "tasks";
+pub const AGENTS_SECTION: &str = "agents";
+
+/// Where each section scrolls once its list is taller than its share of the rail: a kit
+/// `ScrollArea`, its column `<id>-scroll`, the fades of its edges `<id>-edge-top` and
+/// `<id>-edge-bottom`.
+pub const TASKS_AREA: &str = "rail-tasks-area";
+pub const AGENTS_AREA: &str = "rail-agents-area";
+
 /// The rows of the Tasks section.
 pub fn list_id() -> ElementId {
     ElementId::Name("rail-tasks-list".into())
@@ -817,6 +827,8 @@ fn card_session_row(
 pub struct TaskList {
     shell: WeakEntity<Shell>,
     tasks: Tasks,
+    /// The tasks were read: until then the list does not say that there is none.
+    read: bool,
     listing: Listing<Task>,
     /// The tasks whose sessions are unfolded.
     unfolded: HashSet<u64>,
@@ -842,6 +854,7 @@ impl TaskList {
         Self {
             shell,
             tasks: Tasks::default(),
+            read: false,
             listing: Listing::default(),
             unfolded: HashSet::new(),
             sessions: HashMap::new(),
@@ -864,8 +877,9 @@ impl TaskList {
     }
 
     pub fn set(&mut self, tasks: Tasks, cx: &mut Context<Self>) {
-        if self.tasks != tasks {
+        if self.tasks != tasks || !self.read {
             self.tasks = tasks;
+            self.read = true;
             cx.notify();
         }
     }
@@ -1462,7 +1476,7 @@ impl Render for TaskList {
             .flex_col()
             .child(presence(
                 "bot-tasks-none-shown",
-                open.is_empty(),
+                self.read && open.is_empty(),
                 div()
                     .id(no_task_id())
                     .px(space::SM)

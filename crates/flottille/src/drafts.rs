@@ -67,11 +67,25 @@ fn keep_hidden(daemon: &Daemon, key: &str, name: &str, hide: bool) -> Result<Vec
     })?)
 }
 
-/// The bot `id` leaves the list of the bots this machine hides: it was removed.
-pub fn forget_hidden_bot(daemon: &Daemon, id: &str) {
-    if let Err(failure) = keep_hidden(daemon, HIDDEN_BOTS, id, false) {
+/// The bot `id` was removed: it leaves the list of the bots this machine hides, and what the window
+/// keeps of its rail goes (`rail:<bot>`, `rail-section:<bot>:<section>`).
+pub fn forget_bot(daemon: &Daemon, id: &str) {
+    let hidden = keep_hidden(daemon, HIDDEN_BOTS, id, false).map(|_| ());
+    let (rail, sections) = (format!("rail:{id}"), format!("rail-section:{id}:"));
+    let rails = daemon.write(|store| {
+        for (key, _) in store.window_state()? {
+            if key == rail || key.starts_with(&sections) {
+                store.set_window_state(&key, None)?;
+            }
+        }
+        Ok(((), None::<flottille_core::protocol::Event>))
+    });
+    for failure in [hidden, rails.map_err(Failure::from)]
+        .into_iter()
+        .filter_map(Result::err)
+    {
         eprintln!(
-            "flottille daemon: the hidden bot {id} was not forgotten: {}",
+            "flottille daemon: what the window kept of the bot {id} was not forgotten: {}",
             failure.message
         );
     }
