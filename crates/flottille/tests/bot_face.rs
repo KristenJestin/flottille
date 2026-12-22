@@ -263,12 +263,14 @@ fn a_turn_that_thinks_and_acts_fifty_times_says_its_face_a_few_times() {
 
     user.call("bot.send", json!({"bot": id, "message": "fifty"}))
         .unwrap();
+    // Its last message is held back until the turn goes on: the one before it, which the last
+    // thought ended, says the steps are through.
     eventually("its fifty steps", || {
         user.call("agent.show", json!({"agent": id})).unwrap()["events"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|event| event["data"]["text"] == "Step 49.")
+            .any(|event| event["data"]["text"] == "Step 48.")
     });
     // Each change held about a second, the last winning: what is said settles.
     std::thread::sleep(Duration::from_millis(1500));
