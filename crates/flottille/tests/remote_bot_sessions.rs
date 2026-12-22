@@ -12,7 +12,7 @@ use crate::remote_launch::{
 
 use crate::common::mcp::{Mcp, server_of};
 use flottille_core::store::Store;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The bot Ada of `pc`, in Full, once it answered its first message: its id and
 /// its MCP session.
@@ -502,6 +502,12 @@ fn advance(machines: &[&Machine], ms: u64) {
 }
 
 /// The wakes about a task that has not moved stored for the bot on `pc`.
+/// A scripted report: a led session's turn that neither reports nor asks is reminded, a turn of
+/// its own that would move the task.
+fn reported(text: &str) -> Value {
+    json!({"mcp": {"tool": "report", "arguments": {"text": text}}})
+}
+
 fn stale_wakes(pc: &Machine, bot: &str) -> Vec<String> {
     Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
         .unwrap()
@@ -538,9 +544,9 @@ fn turns_there(server: &Machine, session: &str) -> usize {
         .len()
 }
 
-/// The bot of `pc`, its task "Finish the export" in progress, and the session it handed for it on
+/// The bot of `pc`, its task "Finish the export" in progress, and the session it leads for it on
 /// `server`, its first turn ended: the session's id there and the task's id.
-fn handed_for_a_task(pc: &Machine, server: &Machine, mcp: &Mcp) -> (String, u64) {
+fn led_for_a_task(pc: &Machine, server: &Machine, mcp: &Mcp) -> (String, u64) {
     let task = task_for(mcp, "Finish the export");
     let moved = mcp.call(
         "bot_task",
@@ -549,7 +555,7 @@ fn handed_for_a_task(pc: &Machine, server: &Machine, mcp: &Mcp) -> (String, u64)
     assert!(!moved.error, "{}", moved.text);
     let answer = launched(
         mcp,
-        json!({"kind": "handed", "machine": "server", "task": task,
+        json!({"kind": "led", "machine": "server", "task": task,
             "title": "Finish the export", "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -588,13 +594,13 @@ fn a_turn_of_a_session_on_another_machine_attached_to_a_task_counts_as_movement(
     script(
         &server,
         json!([
-            {"when": "Finish the export.", "do": [{"say": "On it."}]},
-            {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+            {"when": "Finish the export.", "do": [reported("On it."), {"say": "On it."}]},
+            {"when": "Cover the logout.", "do": [reported("Covered."), {"say": "Covered."}]}
         ]),
     );
     pc.wait_for_offer("server", 12);
     let (bot, mcp) = bot(&pc);
-    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+    let (session, _) = led_for_a_task(&pc, &server, &mcp);
 
     advance(&[&pc, &server], 2 * DAY);
     another_turn(&pc, &server, &session);
@@ -612,13 +618,13 @@ fn a_session_on_another_machine_that_ended_keeps_its_last_turn_as_the_task_s_mov
     script(
         &server,
         json!([
-            {"when": "Finish the export.", "do": [{"say": "On it."}]},
-            {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+            {"when": "Finish the export.", "do": [reported("On it."), {"say": "On it."}]},
+            {"when": "Cover the logout.", "do": [reported("Covered."), {"say": "Covered."}]}
         ]),
     );
     pc.wait_for_offer("server", 12);
     let (bot, mcp) = bot(&pc);
-    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+    let (session, _) = led_for_a_task(&pc, &server, &mcp);
     advance(&[&pc, &server], 2 * DAY);
     another_turn(&pc, &server, &session);
     // Its turn seen, then it ends there and leaves the list.
@@ -648,13 +654,13 @@ fn a_session_running_on_a_machine_that_went_off_counts_from_its_last_turn() {
     script(
         &server,
         json!([
-            {"when": "Finish the export.", "do": [{"say": "On it."}]},
+            {"when": "Finish the export.", "do": [reported("On it."), {"say": "On it."}]},
             {"when": "Cover the logout.", "do": [{"hang": true}]}
         ]),
     );
     pc.wait_for_offer("server", 12);
     let (bot, mcp) = bot(&pc);
-    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+    let (session, _) = led_for_a_task(&pc, &server, &mcp);
     server
         .user
         .call(

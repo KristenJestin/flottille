@@ -1370,8 +1370,7 @@ pub const BOT_LAUNCH: Definition = Definition {
     title: "Start a session for the user",
     description: "kind (required): led, a real session of the user's that you pilot, in the \
         sidebar, which asks you its questions and wakes you when it reports, asks, ends or fails, \
-        or goes idle without reporting, never at each end of its turns; handed, a session you \
-        start for the user and let go. task (required): the id of the task it serves, which it \
+        or goes idle without reporting, never at each end of its turns. task (required): the id of the task it serves, which it \
         is attached to. You start no child: a short read is a helper. Answered at once; never \
         poll. The brief is all it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix \
         login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: another machine. \
@@ -1383,7 +1382,7 @@ pub const BOT_LAUNCH: Definition = Definition {
         let mut schema = (definition("agent_launch")
             .expect("agent_launch is served")
             .schema)();
-        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "handed"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. handed: a session you start for the user and let go."});
+        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails."});
         schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
         schema["properties"]["workspace"]["description"] = json!(
             "An existing workspace of the project, for the session to work in; main is the project folder."
@@ -1403,14 +1402,13 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     pilot: a root of its project, in the sidebar, that the user may talk to, which asks you its \
     questions (answer with session_send, or ask the user) and wakes you when it reports, asks, \
     ends or fails, never at each end of its turns; one that goes idle without reporting is \
-    reminded once, then wakes you. It never ends with you. handed, a session you start for the \
-    user and let go, of which you hear nothing more unless it writes to you. task (required): \
+    reminded once, then wakes you. It never ends with you. task (required): \
     the id of your task it serves (bot_task add makes one), which it is attached to; a launch \
     without one is refused. You start no child: a short read of your own is a helper. Judged in your mode, in workspace (main is the project \
     folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
     never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
     {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
-    \"workspace\": \"login\"}; {\"kind\": \"handed\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
+    \"workspace\": \"login\"}; {\"kind\": \"led\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
     \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
     machines, judged there, in a copy of your place. project: a project of your scope, judged in \
     your mode, required unless your scope has only one; one out of it is refused. new_workspace: name its branch by \
@@ -5076,6 +5074,19 @@ pub fn cut(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_s_agent_launch_and_its_guide_never_offer_handed() {
+        let schema = (BOT_LAUNCH.schema)();
+        assert_eq!(schema["properties"]["kind"]["enum"], json!(["led"]));
+        for text in [
+            BOT_LAUNCH.description,
+            BOT_LAUNCH_WHOLE,
+            &schema.to_string(),
+        ] {
+            assert!(!text.contains("handed"), "{text}");
+        }
+    }
 
     #[test]
     fn pushed_lists_the_remote_branches_through_the_daemon_s_git() {
