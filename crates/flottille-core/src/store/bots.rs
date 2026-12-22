@@ -20,8 +20,8 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
         title: row.get(2)?,
         state: TaskState::parse(&state).unwrap_or(TaskState::ToDo),
         sessions: serde_json::from_str(&sessions).unwrap_or_default(),
-        pull: row.get(5)?,
-        ticket: row.get(6)?,
+        pulls: links(row.get(5)?),
+        tickets: links(row.get(6)?),
         proof: row.get(7)?,
         reason: row.get(8)?,
         carded: row.get(9)?,
@@ -33,6 +33,19 @@ fn task_row(row: &rusqlite::Row) -> rusqlite::Result<BotTask> {
             .get::<_, Option<String>>(14)?
             .and_then(|handoff| serde_json::from_str(&handoff).ok()),
     })
+}
+
+/// A task's pull requests or tickets, as its column keeps them: a JSON list since a task holds
+/// several (#2126), one plain value as a task kept before. No migration: the columns are made by
+/// a named migration, which runs after the numbered ones, so a numbered one could not change them.
+fn links(kept: Option<String>) -> Vec<String> {
+    let Some(kept) = kept.filter(|kept| !kept.trim().is_empty()) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<Vec<String>>(&kept) {
+        Ok(links) => links,
+        Err(_) => vec![kept],
+    }
 }
 
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, machine, is_default, \
@@ -306,8 +319,8 @@ impl Store {
                 task.title,
                 task.state.as_str(),
                 serde_json::to_string(&task.sessions)?,
-                task.pull,
-                task.ticket,
+                serde_json::to_string(&task.pulls)?,
+                serde_json::to_string(&task.tickets)?,
                 task.proof,
                 task.reason,
                 task.carded,
@@ -553,6 +566,32 @@ mod tests {
         assert!(store.remove_bot("b1").unwrap());
         assert_eq!(store.bot_task(task.id).unwrap(), None);
         assert_eq!(store.bot_tasks("b2").unwrap(), vec![other]);
+    }
+
+    #[test]
+    fn a_task_holds_several_pull_requests_and_tickets_and_one_kept_before_reads_as_one() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        let mut task = store
+            .add_bot_task("b1", "Admin dashboards", TaskState::ToDo)
+            .unwrap();
+        assert!(task.pulls.is_empty() && task.tickets.is_empty());
+        task.pulls = vec!["#7".into(), "https://forge.example/app/pull/8".into()];
+        task.tickets = vec!["ABC-12".into(), "ABC-13".into()];
+        store.put_bot_task(&task).unwrap();
+        assert_eq!(store.bot_task(task.id).unwrap().as_ref(), Some(&task));
+
+        // A task kept by a former build holds one plain value in each.
+        store
+            .connection
+            .execute(
+                "UPDATE bot_tasks SET pull = '#7', ticket = 'ABC-12' WHERE id = ?1",
+                params![task.id],
+            )
+            .unwrap();
+        let kept = store.bot_task(task.id).unwrap().unwrap();
+        assert_eq!(kept.pulls, vec!["#7".to_owned()]);
+        assert_eq!(kept.tickets, vec!["ABC-12".to_owned()]);
     }
 
     #[test]

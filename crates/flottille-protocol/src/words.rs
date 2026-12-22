@@ -248,6 +248,10 @@ pub fn task_handoff_said(state: &str, title: &str, why: Option<&str>) -> Option<
 
 /// The words before a task's own pull request on its card, its link after them.
 pub const TASK_PULL: &str = "Pull request";
+/// The words before a ticket of a task on its card.
+pub const TASK_TICKET: &str = "Ticket";
+/// The words before what a watch of a task follows, on its card (`Watching ticket #5: commented`).
+pub const TASK_WATCH: &str = "Watching";
 
 /// The line of a task's card that counts its sessions, by their states: `Sessions · 2 launched ·
 /// 2 running`, then those ended and failed when there are any. One lost from every list
