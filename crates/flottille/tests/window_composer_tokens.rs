@@ -295,14 +295,12 @@ fn a_pasted_picture_puts_its_chip_at_the_caret_and_numbers_its_thumbnail(cx: &mu
         pieces(&reply, cx),
         ["text:this one ", "chip:Image 1", "text: is fine"]
     );
+    // What tells it apart, no more (#2120): its name and size are under its thumbnail.
     let detail = reply.read_with(cx, |r, cx| match &r.tokens().read(cx).value(cx)[1] {
-        Piece::Token(token) => token.look.detail.clone().unwrap_or_default().to_string(),
-        Piece::Text(_) => String::new(),
+        Piece::Token(token) => token.look.detail.clone(),
+        Piece::Text(text) => Some(text.clone()),
     });
-    assert!(
-        detail.starts_with("image.png · "),
-        "its name and size: {detail}"
-    );
+    assert_eq!(detail, None);
     assert_eq!(widths(&reply, cx), [8]);
     assert!(has("attachment-0", cx), "its thumbnail");
     assert_eq!(

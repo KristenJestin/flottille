@@ -812,11 +812,27 @@ default environment (`core/src/thread_manager.rs:2148-2154`) until a turn gives 
   `codex` and Flottille's share one login, its refresh tokens included. Those tokens rotate, a
   refresh making the last one void: each Codex reads the file again before it refreshes and when
   a request is refused (`login/src/auth/manager.rs:1856-1858,2841-2870`), so the two go on with
-  whichever refreshed last. A login kept in the system's keyring is tied to the `CODEX_HOME` it
+  whichever refreshed last, also when both refresh at once (next point). A login kept in the system's keyring is tied to the `CODEX_HOME` it
   was made in (`login/src/auth/storage.rs:243-257`) and does not reach Flottille's agents; `CODEX_ACCESS_TOKEN` is the variable the app server takes
   (`login/src/auth/manager.rs:1536`; it ignores `CODEX_API_KEY`, `app-server/src/lib.rs:550`).
   Release builds of Codex refuse a `CODEX_HOME` in the temporary folder
   (`arg0/src/lib.rs:341-356`): Flottille's data folder must not be there.
+- **Two Codexes that refresh at once do not sign each other out**, and a `CODEX_HOME` of
+  Flottille's own changes nothing to it. Codex holds no lock between processes while it asks the
+  login server, not even in one `CODEX_HOME`: both send the same refresh token, one is given the
+  next, the other is refused (`refresh_token_reused`). The refused one writes nothing, and reads the
+  file again before it next refreshes or once a request is refused: it finds there what the other
+  wrote. The write itself is under a
+  lock beside the file the link names (`auth.json.lock`, `login/src/auth/storage_commit.rs`), so
+  both homes share that one; `auth.lock`, which each home has of its own, adds nothing here. Seen
+  on 0.179.0 with invented logins and a login server on loopback that takes a refresh token once:
+  50 clashes out of 50 left both signed in, their next turns done, exactly as two Codexes in one
+  `CODEX_HOME`. What it rests on is **the link**: with a copy of the login in its place, the
+  refused one stayed signed out. Two limits, the same for two Codexes of the user's in one home:
+  - a turn the refused one starts before the other has its answer fails as `unauthorized`, and
+    Flottille says the login expired, though it is good: the next turn works, with no new sign-in;
+  - a login server that voids the whole login when a refresh token comes twice would sign both
+    out. Whether OpenAI's ever does is not known: only a real login could tell.
 - **What it keeps**: its threads, state and logs are in `<data>/agents/codex/codex`, apart from the
   user's: each thread's rollout under `sessions/` (or `archived_sessions/`), with the raw output of
   its tools, and its rows in `state_5.sqlite` and `logs_2.sqlite`. When Flottille forgets a session

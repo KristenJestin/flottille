@@ -677,6 +677,36 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "made here");
     }
 
+    /// Two real Codexes that refresh at once stay signed in because they read one file
+    /// (`docs/agents.md`, "Bare mode for Codex"): the one refused finds there what the other wrote.
+    /// Codex replaces the file the link names, by a rename, as here.
+    #[test]
+    fn two_codexes_refresh_one_login_without_signing_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let login = dir.path().join("user/auth.json");
+        let ours = dir.path().join("ours.json");
+        let catalogue = dir.path().join("catalogue.json");
+        std::fs::create_dir(dir.path().join("user")).unwrap();
+        std::fs::write(&login, "invented 0").unwrap();
+        let link = || {
+            link_login(&ours, &login).unwrap();
+            link_login(&catalogue, &ours).unwrap();
+        };
+        link();
+
+        // The user's Codex refreshes, then Flottille's, then the one that reads the catalogue.
+        for (round, home) in [&login, &ours, &catalogue].into_iter().enumerate() {
+            let refreshed = format!("invented {}", round + 1);
+            let new = dir.path().join("user/.auth-new");
+            std::fs::write(&new, &refreshed).unwrap();
+            std::fs::rename(&new, std::fs::canonicalize(home).unwrap()).unwrap();
+            link();
+            for reader in [&login, &ours, &catalogue] {
+                assert_eq!(std::fs::read_to_string(reader).unwrap(), refreshed);
+            }
+        }
+    }
+
     #[test]
     fn machine_settings_of_codex_s_make_it_unready() {
         let dir = tempfile::tempdir().unwrap();

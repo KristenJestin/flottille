@@ -49,10 +49,9 @@ fn runner() -> User {
     user
 }
 
-/// The project `app` of `machine`, its one repository at `work/app` holding a server that says
-/// it is ready at once and runs until stopped, the task `web`, and a program that writes a line
-/// five times a second, the task `ticker`.
-fn register(machine: &Machine) {
+/// The repository of `app` on `machine`, at `work/app`: a server that says it is ready at once
+/// and runs until stopped, and a program that writes a line five times a second.
+fn make_app(machine: &Machine) {
     let repo = machine.user.path("work/app");
     machine.user.git_init(&repo);
     for (name, text) in [
@@ -70,12 +69,35 @@ fn register(machine: &Machine) {
     machine
         .user
         .git(&repo, &["commit", "--quiet", "-m", "first"]);
+}
+
+/// `pc`'s repository of `app`, cloned where `server`'s is to be: a launch finds the project it
+/// runs in by a root commit in common (`travelled::recognise`), which two commits of one content
+/// share only when both fell in the same second.
+fn clone_app(pc: &Machine, server: &Machine) {
+    let repo = server.user.path("work/app");
+    let from = pc.user.path("work/app");
+    server.user.git(
+        &server.user.path(""),
+        &[
+            "clone",
+            "--quiet",
+            from.to_str().unwrap(),
+            repo.to_str().unwrap(),
+        ],
+    );
+    server.user.git(&repo, &["remote", "remove", "origin"]);
+}
+
+/// The project `app` of `machine`, its one repository at `work/app`, its tasks `web` (the server)
+/// and `ticker` (the program that writes).
+fn register(machine: &Machine) {
     let text = format!(
         "folder = \"{}\"\nworkspaces_root = \"{}\"\nbranch_prefix = \"\"\n\
          [[repositories]]\npath = \".\"\nbase = [\"main\"]\n\
          [tasks.web]\nline = \"./web.sh\"\nserve = true\nready = {{ line = \"web ready\" }}\n\
          [tasks.ticker]\nline = \"./ticker.sh\"\n",
-        repo.display(),
+        machine.user.path("work/app").display(),
         machine.user.path("work/app-work").display()
     );
     machine.user.write_project_file("app", &text);
@@ -103,6 +125,8 @@ fn pc_and_server() -> (TestHub, Machine, Machine) {
         {"say": "{\"verdict\": \"allow\", \"reason\": \"It fits the task.\"}"}
     ]));
     let (hub, pc, server) = pc_and_server_on(Machine::of(runner()), server);
+    make_app(&pc);
+    clone_app(&pc, &server);
     register(&pc);
     register(&server);
     eventually("server offers app", || {
@@ -390,6 +414,75 @@ fn stop_in_the_pilot_s_rail_stops_the_run_on_the_other_machine(cx: &mut TestAppC
         page.read_with(cx, |page, cx| page.commands(cx).read(cx).error().is_none()),
         "nothing refused"
     );
+}
+
+/// #2140: a command of a message of a session on another machine runs on that machine, through the
+/// same path, and is in the runs of that session.
+#[gpui_kit::test]
+fn a_command_of_a_message_runs_on_the_machine_of_its_session(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server();
+    let (pilot, mcp) = pilot(&pc);
+    let (led, web) = led_running(&server, &mcp, "web");
+    let (shell, cx, page) = listed(&pc, &pilot, &web, cx);
+    let row = format!("rail-remote-{led}-row");
+    until(&shell, cx, "the led session's row", |cx| drawn(cx, &row));
+    cx.update(|window, cx| window.click(row.clone(), cx));
+    until(&shell, cx, "its conversation in the pilot's page", |cx| {
+        page.read_with(cx, |page, _| {
+            page.aside().is_some_and(|launch| launch.agent == led)
+        })
+    });
+
+    page.update_in(cx, |page, window, cx| {
+        page.ask_run_line("echo from the message".into(), window, cx)
+    });
+    until(&shell, cx, "what it would run, read on server", |cx| {
+        drawn(cx, "run-line-place")
+    });
+    settle(cx);
+    let place = label(cx, "run-line-place").unwrap();
+    assert!(place.starts_with("On server, in "), "{place}");
+    assert!(place.contains(" of app (/"), "{place}");
+    cx.update(|window, cx| window.click("run-line-action", cx));
+    // A success leaves after a few seconds: looked at first.
+    until(&shell, cx, "its end said in a toast", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            let toasts = shell.toasts().read(cx);
+            toasts
+                .toasts()
+                .any(|toast| toast.title() == "The command ended")
+        })
+    });
+
+    let ran = || {
+        runs(&server)
+            .into_iter()
+            .find(|run| run["line"] == "echo from the message")
+    };
+    until(&shell, cx, "it ran on server", |_| {
+        ran().is_some_and(|run| run["state"] == "exited")
+    });
+    let run = ran().unwrap();
+    assert_eq!(run["agent"], led.as_str(), "{run}");
+    assert_eq!(run["by_user"], true, "{run}");
+    assert!(
+        runs(&pc).is_empty(),
+        "nothing ran on the machine in front: {:?}",
+        runs(&pc)
+    );
+    let id = run["run"].as_str().unwrap().to_owned();
+    // The agent there is woken by its end.
+    let told = format!("The user ran `echo from the message` (run {id})");
+    until(&shell, cx, "its agent on server is told", |_| {
+        let prompts = server.user.received_requests("session/prompt");
+        prompts.iter().any(|request| {
+            let text = request["params"]["prompt"][0]["text"].as_str();
+            text.is_some_and(|text| text.contains(&told))
+        })
+    });
+    until(&shell, cx, "it is in the pilot's rail", |cx| {
+        listed_ended(&page, cx).contains(&id)
+    });
 }
 
 #[gpui_kit::test]

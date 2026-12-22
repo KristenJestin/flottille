@@ -20,10 +20,9 @@ use gpui_design_system::{
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt as _, WeakEntity,
-    Window, div, px,
+    AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use super::{Selection, Shell, now_ms};
@@ -379,8 +378,6 @@ struct Mark {
 
 pub struct Switcher {
     shell: WeakEntity<Shell>,
-    /// The window's own focus, which gets it back when nothing had it.
-    window_focus: FocusHandle,
     open: bool,
     field: Entity<InputState>,
     query: String,
@@ -408,18 +405,11 @@ pub struct Switcher {
     scroll: ScrollHandle,
     /// The result to bring into sight, found among the drawn rows once the next frame has them.
     scroll_to: Option<String>,
-    /// What had the focus when it opened, which gets it back.
-    before: Option<FocusHandle>,
     _subscription: Subscription,
 }
 
 impl Switcher {
-    pub fn new(
-        shell: WeakEntity<Shell>,
-        window_focus: FocusHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
             styled_input(
                 "a session's title, a bot, a project, an action…",
@@ -442,7 +432,6 @@ impl Switcher {
             );
         Self {
             shell,
-            window_focus,
             open: false,
             field,
             query: String::new(),
@@ -462,7 +451,6 @@ impl Switcher {
             forget: None,
             scroll: ScrollHandle::new(),
             scroll_to: None,
-            before: None,
             _subscription: subscription,
         }
     }
@@ -592,7 +580,6 @@ impl Switcher {
         }
         self.open = true;
         self.forget = None;
-        self.before = window.focused(cx);
         self.field
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.query.clear();
@@ -602,20 +589,12 @@ impl Switcher {
         cx.notify();
     }
 
-    /// Closes it and gives the focus back to what had it.
-    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes it: the window's host of dialogs gives the focus back to what had it.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
         if !self.open {
             return;
         }
         self.open = false;
-        // What had the focus may have left the window while this was open (a composer whose
-        // session is gone): a handle nothing draws takes the keys from the window.
-        let back = self
-            .before
-            .take()
-            .filter(|before| self.window_focus.contains(before, window))
-            .unwrap_or_else(|| self.window_focus.clone());
-        window.focus(&back, cx);
         self.forget = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(MODAL).await;
             this.update(cx, |this, _| this.marks.clear()).ok();
@@ -625,7 +604,7 @@ impl Switcher {
 
     pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
-            self.close(window, cx);
+            self.close(cx);
         } else {
             self.open(window, cx);
         }
@@ -695,7 +674,7 @@ impl Switcher {
         else {
             return;
         };
-        self.close(window, cx);
+        self.close(cx);
         // What is chosen has the focus (its page), not what had it before.
         self.shell
             .update(cx, |shell, cx| match then {
@@ -1126,10 +1105,8 @@ impl Render for Switcher {
             cx,
         )
         .search()
-        .on_close(move |window, cx| {
-            close_with
-                .update(cx, |this, cx| this.close(window, cx))
-                .ok();
+        .on_close(move |_, cx| {
+            close_with.update(cx, |this, cx| this.close(cx)).ok();
         })
         .on_key(move |event: &KeyDownEvent, _, cx| {
             let by = match event.keystroke.key.as_str() {

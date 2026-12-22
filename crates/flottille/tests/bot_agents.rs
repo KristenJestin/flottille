@@ -1,7 +1,8 @@
-//! The scenarios of a bot's helpers (`docs/bots.md`, "Its helpers"): one-shot agents of the bot's,
-//! not sessions, started with `helper`, read only in every mode, on the bot's helper model, in its
-//! home project's main checkout, counted in that project's children cap, ended by their `report`,
-//! which wakes the bot, and stopped with the bot. The agents are fake ACP agents
+//! The scenarios of a bot's agents (`docs/bots.md`, "Its agents"): its short reads, started as a
+//! session starts its children, `agent_launch {"kind": "child"}` with a short title of the bot's,
+//! not sessions, read only in every mode, on the bot's helpers' model, in the main checkout of a
+//! project of its scope, counted in that project's children cap, ended by their `report`, which
+//! wakes the bot, and stopped with the bot. The agents are fake ACP agents
 //! (`crates/flottille-fake-agent`), in throwaway repositories and temporary XDG folders.
 
 use crate::common;
@@ -14,8 +15,19 @@ use common::mcp::{Mcp, server_of};
 use flottille_core::store::Store;
 use serde_json::{Value, json};
 
-/// What the helper of these tests is asked: its brief, whose first words its line says.
+/// What the agent of these tests is asked.
 const BRIEF: &str = "Read the export code and say where the CSV is written.";
+/// The short name the bot gives it.
+const TITLE: &str = "Find the CSV writer";
+
+/// The arguments of a bot's launch of an agent of its own, with `more`.
+fn child(more: Value) -> Value {
+    let mut args = json!({"kind": "child", "title": TITLE, "brief": BRIEF});
+    for (key, value) in more.as_object().unwrap() {
+        args[key] = value.clone();
+    }
+    args
+}
 
 fn user() -> User {
     let user = User::with_fake_agent();
@@ -96,10 +108,11 @@ fn id_in(text: &str) -> String {
         .to_owned()
 }
 
-/// The bot asks for a helper: the helper's id, and its own MCP session once its process opened.
+/// The bot launches an agent of its own: the agent's id, and its own MCP session once its process
+/// opened.
 fn helper(user: &User, bot: &Mcp) -> (String, Mcp) {
     let opened = user.received_requests("session/new").len();
-    let asked = bot.call("helper", json!({"brief": BRIEF}));
+    let asked = bot.call("agent_launch", child(json!({})));
     assert!(!asked.error, "{}", asked.text);
     let id = id_in(&asked.text);
     let (url, authorization) = server_of(user, opened);
@@ -114,21 +127,22 @@ fn state_of(user: &User, id: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The helpers the bot's page shows a line for: those of its tree that run, each with the first
-/// words of its brief.
-fn shown_helpers(user: &User, bot: &str) -> Vec<Value> {
+/// The agents of the bot's tree that run, as its page lists them: the bot itself left out.
+fn shown_agents(user: &User, bot: &str) -> Vec<Value> {
     user.call("agent.tree", json!({"agent": bot})).unwrap()["agents"]
         .as_array()
         .unwrap()
         .iter()
         .map(|entry| entry["agent"].clone())
-        .filter(|agent| agent["helper"].is_string() && agent["state"] != "ended")
+        .filter(|agent| {
+            agent["id"] != bot && !matches!(agent["state"].as_str(), Some("ended" | "failed"))
+        })
         .collect()
 }
 
 #[test]
-fn helper_starts_an_agent_on_the_bots_helper_model_in_the_home_main_checkout_and_no_session_row_appears()
- {
+fn a_bot_launches_a_child_with_its_title_read_only_on_its_helpers_model_and_no_session_row_appears()
+{
     let user = user();
     let folder = project(&user);
     let id = bot(&user, "auto");
@@ -149,29 +163,88 @@ fn helper_starts_an_agent_on_the_bots_helper_model_in_the_home_main_checkout_and
     assert_eq!(sessions, json!([]));
     let trees = user.call("agent.list", json!({"live": true})).unwrap()["agents"].clone();
     assert_eq!(trees, json!([]));
-    // Its line on the bot's page says its brief's first words.
-    let helpers = shown_helpers(&user, &id);
-    assert_eq!(helpers.len(), 1, "{helpers:#?}");
-    assert_eq!(helpers[0]["id"], helper.as_str());
-    assert!(
-        helpers[0]["helper"]
-            .as_str()
-            .unwrap()
-            .starts_with("Read the export code"),
-        "{helpers:#?}"
-    );
+    // The bot's tree lists it while it runs, by the short name the bot gave it.
+    let agents = shown_agents(&user, &id);
+    assert_eq!(agents.len(), 1, "{agents:#?}");
+    assert_eq!(agents[0]["id"], helper.as_str());
+    assert_eq!(agents[0]["title"], TITLE, "{agents:#?}");
+    assert!(agents[0].get("helper").is_none(), "{agents:#?}");
+    // Read only, as a read-only routine's session is.
+    assert!(store(&user).read_only(&helper).unwrap());
 }
 
 #[test]
-fn a_model_and_an_effort_given_to_helper_win_over_the_bots_defaults() {
+fn a_child_without_a_title_is_refused() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let opened = user.received_requests("session/new").len();
+
+    let missing = mcp.call("agent_launch", json!({"kind": "child", "brief": BRIEF}));
+    assert!(missing.error, "{}", missing.text);
+    assert!(missing.text.contains("title"), "{}", missing.text);
+    for title in ["", "  "] {
+        let empty = mcp.call("agent_launch", child(json!({"title": title})));
+        assert!(empty.error, "{title:?}: {}", empty.text);
+        assert!(empty.text.contains("title"), "{}", empty.text);
+    }
+    assert_eq!(user.received_requests("session/new").len(), opened);
+    assert!(shown_agents(&user, &id).is_empty());
+}
+
+#[test]
+fn a_title_on_several_lines_is_refused() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let opened = user.received_requests("session/new").len();
+
+    let refused = mcp.call(
+        "agent_launch",
+        child(json!({"title": "Find the CSV writer\nand the JSON one"})),
+    );
+
+    assert!(refused.error, "{}", refused.text);
+    assert!(refused.text.contains("one line"), "{}", refused.text);
+    assert_eq!(user.received_requests("session/new").len(), opened);
+    assert!(shown_agents(&user, &id).is_empty());
+}
+
+#[test]
+fn the_helper_tool_is_gone_from_a_bots_tools() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+
+    let names = mcp.names();
+    assert!(!names.iter().any(|name| name == "helper"), "{names:?}");
+    let launch = mcp
+        .tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "agent_launch")
+        .unwrap();
+    let kinds = launch["inputSchema"]["properties"]["kind"]["enum"].clone();
+    assert!(
+        kinds.as_array().unwrap().contains(&json!("child")),
+        "{launch:#}"
+    );
+    let called = mcp.call("helper", json!({"brief": BRIEF}));
+    assert!(called.error, "{}", called.text);
+}
+
+#[test]
+fn a_model_and_an_effort_given_to_its_child_win_over_the_bots_defaults() {
     let user = user();
     project(&user);
     let id = bot(&user, "auto");
     let mcp = talked_to(&user, &id);
 
     let asked = mcp.call(
-        "helper",
-        json!({"brief": BRIEF, "model": "fake-large", "effort": "high"}),
+        "agent_launch",
+        child(json!({"model": "fake-large", "effort": "high"})),
     );
     assert!(!asked.error, "{}", asked.text);
     let shown = user
@@ -182,7 +255,7 @@ fn a_model_and_an_effort_given_to_helper_win_over_the_bots_defaults() {
 }
 
 #[test]
-fn with_no_helper_model_a_helper_runs_on_the_smallest_model_offered_else_the_default() {
+fn with_no_helpers_model_its_child_runs_on_the_smallest_model_offered_else_the_default() {
     for (offered, expected) in [
         (json!(["fake-large", "haiku"]), json!("haiku")),
         (json!(["fake-large", "fake-small"]), Value::Null),
@@ -203,7 +276,7 @@ fn with_no_helper_model_a_helper_runs_on_the_smallest_model_offered_else_the_def
             .to_owned();
         let mcp = talked_to(&user, &id);
 
-        let asked = mcp.call("helper", json!({"brief": BRIEF}));
+        let asked = mcp.call("agent_launch", child(json!({})));
         assert!(!asked.error, "{offered}: {}", asked.text);
         let shown = user
             .call("agent.show", json!({"agent": id_in(&asked.text)}))
@@ -213,7 +286,7 @@ fn with_no_helper_model_a_helper_runs_on_the_smallest_model_offered_else_the_def
 }
 
 #[test]
-fn the_helpers_fs_read_passes_and_its_fs_write_and_run_are_refused_in_every_mode() {
+fn its_childs_fs_read_passes_and_its_fs_write_and_run_are_refused_in_every_mode() {
     for mode in ["ask", "auto", "full"] {
         let user = user();
         let folder = project(&user);
@@ -226,7 +299,11 @@ fn the_helpers_fs_read_passes_and_its_fs_write_and_run_are_refused_in_every_mode
         assert!(read.text.contains("app"), "{mode}: {}", read.text);
         let written = helper.call("fs_write", json!({"path": "NOTES.md", "content": "a\n"}));
         assert!(written.error, "{mode}: {}", written.text);
-        assert!(written.text.contains("helper"), "{mode}: {}", written.text);
+        assert!(
+            written.text.contains("a bot's agent"),
+            "{mode}: {}",
+            written.text
+        );
         assert!(!folder.join("NOTES.md").exists(), "{mode}");
         let ran = helper.call("run", json!({"line": "touch RAN"}));
         assert!(ran.error, "{mode}: {}", ran.text);
@@ -238,7 +315,7 @@ fn the_helpers_fs_read_passes_and_its_fs_write_and_run_are_refused_in_every_mode
 }
 
 #[test]
-fn the_helpers_report_wakes_the_bot_with_the_text_and_the_helper_ends() {
+fn its_childs_report_wakes_the_bot_with_the_text_and_the_child_ends_and_leaves_the_list() {
     let user = user();
     project(&user);
     let id = bot(&user, "auto");
@@ -265,13 +342,11 @@ fn the_helpers_report_wakes_the_bot_with_the_text_and_the_helper_ends() {
     eventually("the helper's end", || {
         state_of(&user, &helper_id) == "ended"
     });
-    eventually("its line folded away", || {
-        shown_helpers(&user, &id).is_empty()
-    });
+    eventually("it left the list", || shown_agents(&user, &id).is_empty());
 }
 
 #[test]
-fn at_the_children_cap_helper_is_refused_with_the_caps_sentence() {
+fn at_the_children_cap_its_child_is_refused_with_the_caps_sentence() {
     let user = user();
     project(&user);
     let file = user.project_file("app");
@@ -281,7 +356,7 @@ fn at_the_children_cap_helper_is_refused_with_the_caps_sentence() {
     let mcp = talked_to(&user, &id);
     helper(&user, &mcp);
 
-    let refused = mcp.call("helper", json!({"brief": BRIEF}));
+    let refused = mcp.call("agent_launch", child(json!({})));
     assert!(refused.error, "{}", refused.text);
     assert!(
         refused
@@ -293,7 +368,7 @@ fn at_the_children_cap_helper_is_refused_with_the_caps_sentence() {
 }
 
 #[test]
-fn the_bot_removed_while_a_helper_runs_the_helper_stops() {
+fn the_bot_removed_while_its_child_runs_the_child_stops() {
     let user = user();
     project(&user);
     let id = bot(&user, "auto");
@@ -326,21 +401,7 @@ fn the_bot_removed_while_a_helper_runs_the_helper_stops() {
 }
 
 #[test]
-fn only_a_bot_has_helper() {
-    let user = user();
-    project(&user);
-    let opened = user.received_requests("session/new").len();
-    user.call("agent.run", json!({"project": "app", "message": "hello"}))
-        .unwrap();
-    let (url, authorization) = server_of(&user, opened);
-    let session = Mcp::initialize(&url, &authorization);
-
-    let refused = session.call("helper", json!({"brief": BRIEF}));
-    assert!(refused.error, "{}", refused.text);
-}
-
-#[test]
-fn a_helpers_held_request_goes_to_the_user_and_the_bot_is_not_asked() {
+fn its_childs_held_request_goes_to_the_user_and_the_bot_is_not_asked() {
     let user = user();
     project(&user);
     let outside = user.path("elsewhere/notes.md");
@@ -373,7 +434,7 @@ fn a_helpers_held_request_goes_to_the_user_and_the_bot_is_not_asked() {
 }
 
 #[test]
-fn a_helper_whose_turn_ends_without_a_report_ends_and_the_bot_is_told() {
+fn its_child_whose_turn_ends_without_a_report_ends_and_the_bot_is_told() {
     let user = user();
     user.fake_script(json!({"models": ["fake-large", "fake-small"], "turns": [
         {"when": "hello", "do": [{"say": "Hello from the bot."}]},
@@ -385,7 +446,7 @@ fn a_helper_whose_turn_ends_without_a_report_ends_and_the_bot_is_told() {
     std::fs::write(&file, text.replace("max_children = 12", "max_children = 1")).unwrap();
     let id = bot(&user, "auto");
     let mcp = talked_to(&user, &id);
-    let asked = mcp.call("helper", json!({"brief": BRIEF}));
+    let asked = mcp.call("agent_launch", child(json!({})));
     assert!(!asked.error, "{}", asked.text);
     let helper_id = id_in(&asked.text);
 
@@ -402,6 +463,9 @@ fn a_helper_whose_turn_ends_without_a_report_ends_and_the_bot_is_told() {
             })
     });
     // Its slot in the cap is free again.
-    let again = mcp.call("helper", json!({"brief": "Read the README."}));
+    let again = mcp.call(
+        "agent_launch",
+        child(json!({"title": "Read the README", "brief": "Read the README."})),
+    );
     assert!(!again.error, "{}", again.text);
 }

@@ -690,9 +690,9 @@ task's card, posted once when work on it starts, which the window draws from the
 now; and `bot.task_dropped` `{"task", "title", "reason", "line"}`, the line that says it was
 dropped.
 
-### `bot.took`, `bot.gave_back`
+### `bot.took`, `bot.gave_back`, `bot.let_go`
 
-Two events of the conversation of a session a bot attached to its task without having launched it
+Three events of the conversation of a session a bot attached to its task without having launched it
 (`docs/bots.md`, "Its tasks"), on the machine the session runs on: `bot.took` `{"bot", "task",
 "before", "led", "line"}`, the bot leads it now, `before` and `led` what led it until then;
 `bot.gave_back` `{"bot", "before", "line"}`, the bot let it go. `bot.let_go` `{"bot"}`, never
@@ -1749,6 +1749,7 @@ its id.
 | `agent`, `run` | |
 | `name` | The task, `null` for a line of the agent's. |
 | `line` | The line run, masked of secrets like a call's arguments. |
+| `by_user` | `true` for a command of the conversation the user ran (`run.start`): the `agent`'s run, started by the user. |
 | `folder` | Where it runs. |
 | `ready` | `starting` for a task that says when it is ready, else `null`. |
 | `url`, `url_error` | Its address, or why it has none (`docs/projects.md`, "Tasks"). |

@@ -180,7 +180,10 @@ fn a_wake_turn_with_no_tell_adds_nothing_the_user_sees_and_rings_nothing() {
     let mcp = greeted(&user, &id);
 
     let opened = user.received_requests("session/new").len();
-    let asked = mcp.call("helper", json!({"brief": BRIEF}));
+    let asked = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Find the CSV writer", "brief": BRIEF}),
+    );
     assert!(!asked.error, "{}", asked.text);
     let (url, authorization) = server_of(&user, opened);
     let helper = Mcp::initialize(&url, &authorization);
@@ -295,7 +298,10 @@ fn a_user_message_goes_ahead_of_every_delivery_waiting_for_the_bot() {
     let mcp = greeted(&user, &id);
     // A helper of its, whose report waits for the bot while the bot is in a turn.
     let opened = user.received_requests("session/new").len();
-    let asked = mcp.call("helper", json!({"brief": BRIEF}));
+    let asked = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Find the CSV writer", "brief": BRIEF}),
+    );
     assert!(!asked.error, "{}", asked.text);
     let (url, authorization) = server_of(&user, opened);
     let helper = Mcp::initialize(&url, &authorization);

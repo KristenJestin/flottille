@@ -113,6 +113,76 @@ fn a_launch_to_a_machine_without_the_project_makes_it_there_from_the_bundle() {
     });
 }
 
+/// A session led from `pc`'s branch `branch`, its uncommitted work with it, in the project
+/// `project` the server makes for it: the session's workspace there and the branch it is on.
+fn led_from(pc: &Machine, server: &Machine, branch: &str, project: &str) -> (String, String) {
+    no_branch_prefix(pc);
+    signed_in_there(pc);
+    assert_eq!(
+        pc.git(&pc.folder(), &["branch", "--show-current"]),
+        branch,
+        "the caller's place"
+    );
+
+    let session = led_there(pc, server, "Finish the export");
+
+    assert_eq!(session["project"], project, "{session:#}");
+    let there = folder_of(&session);
+    assert!(there.join("a.txt").exists() && there.join("new.txt").exists());
+    (
+        session["workspace"].as_str().unwrap().to_owned(),
+        server.git(&there, &["branch", "--show-current"]),
+    )
+}
+
+#[test]
+fn a_launch_from_main_to_a_machine_without_the_project_starts() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    pc.git(&pc.folder(), &["checkout", "--quiet", "main"]);
+
+    let (workspace, _) = led_from(&pc, &server, "main", "app");
+
+    // `main` names the project folder: no workspace is called that (`docs/workspaces.md`).
+    assert_eq!(workspace, "main-2");
+}
+
+/// Two repositories of one content share their root commit only when both were committed in the
+/// same second: here they never do, the order that made a launch from `main` fail now and then
+/// (#2188).
+#[test]
+fn a_launch_from_main_starts_beside_another_repository_of_the_project_s_name() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
+    let repo = server.folder();
+    server.user.git_init(&repo);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    server.git(&repo, &["add", "."]);
+    server.git(&repo, &["commit", "--quiet", "-m", "another first"]);
+    server.register("");
+    pc.git(&pc.folder(), &["checkout", "--quiet", "main"]);
+
+    let (workspace, _) = led_from(&pc, &server, "main", "app-2");
+
+    assert_eq!(workspace, "main-2");
+}
+
+#[test]
+fn a_launch_from_the_branch_a_new_repository_starts_on_there_starts() {
+    let user = server_user(allowing());
+    let settings = user.path("gitconfig");
+    std::fs::write(&settings, "[init]\n\tdefaultBranch = trunk\n").unwrap();
+    let user = user.with_env("GIT_CONFIG_GLOBAL", settings.to_str().unwrap());
+    let (_hub, pc, server) = pc_and_server(user, None);
+    pc.git(&pc.folder(), &["checkout", "--quiet", "-b", "trunk"]);
+
+    let (workspace, branch) = led_from(&pc, &server, "trunk", "app");
+
+    // The repository made there is on `trunk`, with no commit yet: git puts no worktree on it.
+    assert_eq!(
+        (workspace.as_str(), branch.as_str()),
+        ("trunk-2", "trunk-2")
+    );
+}
+
 #[test]
 fn the_project_is_recognised_by_its_repositories_whatever_its_name() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), None);
