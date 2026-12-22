@@ -431,36 +431,40 @@ fun SessionPage(
     // What the user answered here: once the core drops the request, its card folds into one line.
     val answered = remember(key) { mutableStateMapOf<Long, Pair<Request, Boolean>>() }
     val records = answered.values.filter { (r, _) -> requests.none { it.number == r.number } }.sortedBy { it.first.number }
+    // The removal whose confirmation is open, as its card was when it was tapped.
+    var removing by remember(key) { mutableStateOf<Request?>(null) }
+    fun answerRequest(request: Request, allow: Boolean) {
+        answering += "request:${request.number}"
+        scope.launch {
+            try {
+                phone.answerRequest(request, allow)
+                answered[request.number] = request to allow
+            } catch (refused: PhoneException) {
+                if (refused.gone) {
+                    // Decided already or gone: said on its card, which then folds.
+                    refusedRequests[request.number] = request to refused.why
+                    delay(REFUSED_MILLIS)
+                    folded += "request:${request.number}"
+                    refusedRequests.remove(request.number)
+                } else {
+                    // A link that ended, a time out: the request still waits, so does its card, and
+                    // the user can answer again.
+                    onToast(refused.why)
+                }
+            } finally {
+                answering -= "request:${request.number}"
+            }
+        }
+    }
     val requestCard: @Composable (Request, Modifier) -> Unit = { request, modifier ->
         RequestCard(
             request = request,
             readOnly = readOnly,
             answering = "request:${request.number}" in answering,
             refusal = refusedRequests[request.number]?.second,
-            whole = { phone.wholeRequest(request.machine, request.number) },
-            onAnswer = { allow ->
-                answering += "request:${request.number}"
-                scope.launch {
-                    try {
-                        phone.answerRequest(request, allow)
-                        answered[request.number] = request to allow
-                    } catch (refused: PhoneException) {
-                        if (refused.gone) {
-                            // Decided already or gone: said on its card, which then folds.
-                            refusedRequests[request.number] = request to refused.why
-                            delay(REFUSED_MILLIS)
-                            folded += "request:${request.number}"
-                            refusedRequests.remove(request.number)
-                        } else {
-                            // A link that ended, a time out: the request still waits, so
-                            // does its card, and the user can answer again.
-                            onToast(refused.why)
-                        }
-                    } finally {
-                        answering -= "request:${request.number}"
-                    }
-                }
-            },
+            whole = { phone.wholeRequest(request.machine, request.number, request.words) },
+            onRemove = { removing = request },
+            onAnswer = { allow -> answerRequest(request, allow) },
             modifier = modifier,
         )
     }
@@ -640,6 +644,13 @@ fun SessionPage(
                 }
             }
         }
+        RemovalConfirm(
+            asked = removing,
+            now = removing?.let { asked -> view.requests.find { it.machine == asked.machine && it.number == asked.number } },
+            whole = { phone.wholeRequest(it.machine, it.number, it.words) },
+            onAsk = { removing = it },
+            onConfirm = { answerRequest(it, true) },
+        )
         Confirm(
             visible = askingFull,
             title = "Switch to Full mode?",

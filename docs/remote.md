@@ -1982,8 +1982,8 @@ recreated.
   the window shows: a command's line, else the tool and its arguments, computed in the core, never
   summarised by the app), what the judge said, **every** reason it was held and every agent that
   forwarded it, which agent of the tree asked (`asked by the conversation · #4`), how much of it is
-  missing when its machine cut it, with **Show all**, **Allow** (**Remove and discard** for a removal
-  that would lose what it lists) and
+  missing when its machine cut it, with **Show all**, **Allow** (**Remove…** for a removal that would lose
+  what it lists, confirmed on the words it shows) and
   **Deny**, and, for a base request, the tag `Always asks` and the window's own warning (the first
   message of a session to another says what it leaves, not the generic one). Those sentences are
   the window's, shared in `flottille-protocol` (`words`), never written twice. **A proposal to

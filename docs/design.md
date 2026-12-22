@@ -2218,7 +2218,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   rest (why it was held, one sentence for each reason, and for a base card the sentence that says
   why it always comes back), and Deny and Allow; a card its machine cut says how much is missing,
   with **Show all**, which opens it whole; the removal of a workspace that would lose something lists
-  it, its Allow being **Remove and discard**; the click on a bot whose dot says it waits brings its
+  the first lines of it, what is lost for good apart from the commits that stay on their branch, and
+  has **Remove…** in place of Allow: its confirmation lists them all, and its **Remove and discard**
+  answers the words it shows, waiting for the new ones when the card is reworded meanwhile, and for
+  Show all when its machine cut the list; the click on a bot whose dot says it waits brings its
   first card in sight; an agent's request for a vault entry is a card
   of the same section (its entry, where the secret goes, its project and its reason on lines,
   "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in

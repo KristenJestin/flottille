@@ -568,16 +568,38 @@ class SessionPageTest {
     }
 
     @Test
-    fun the_allow_of_a_removal_that_would_lose_something_says_and_does_it() {
-        val phone = phone(requests = listOf(request(4, tool = "workspace", kind = "action").copy(loses = true, words = "1a2b")))
+    fun a_removal_that_would_lose_something_is_confirmed_on_the_words_shown() {
+        val card = request(4, tool = "workspace", kind = "action").copy(
+            says = listOf("Remove the workspace login: its folder"),
+            losses = (1..10).map { "folder-$it/: 2 files hold work that is not committed" },
+            kept = listOf(". has commits on no remote, kept on its branch login: 1a2b the work"),
+            missing = "3 more lines",
+            words = "0ld0",
+        )
+        val phone = phone(requests = listOf(card))
         start(phone)
         open()
-        assertHas("request:4", "Remove and discard")
+        assertHas("request:4", "Lost for good:")
+        rule.onNodeWithTag("allow:4").assertDoesNotExist()
 
-        rule.onNodeWithTag("allow:4").performClick()
+        rule.onNodeWithTag("remove:4").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Remove the workspace login?").assertIsDisplayed()
+        assertHas("removal-losses", "folder-10/")
+        assertHas("removal-losses", "Saved here alone:")
+
+        // Reworded while it is open: it answers nothing until the new words are shown.
+        phone.state.value = phone.state.value.copy(requests = listOf(card.copy(losses = listOf("late.txt holds work"), words = "4e44")))
+        rule.waitForIdle()
+        rule.onNodeWithTag("confirm").assertIsNotEnabled()
+        assertEquals(emptyList<Triple<String, Long, String>>(), phone.discarded)
+        rule.onNodeWithTag("removal-again").performClick()
+        rule.waitForIdle()
+        assertHas("removal-losses", "late.txt holds work")
+        rule.onNodeWithTag("confirm").performClick()
         rule.waitForIdle()
 
-        assertEquals(listOf(Triple("server", 4L, "1a2b")), phone.discarded)
+        assertEquals(listOf(Triple("server", 4L, "4e44")), phone.discarded)
         assertEquals(emptyList<Triple<String, Long, Boolean>>(), phone.allowed)
     }
 

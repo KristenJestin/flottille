@@ -41,15 +41,16 @@ pub const LINES_SHOWN: usize = 8;
 /// What the removal a request `says` holds that is saved nowhere else, a line each; none for any
 /// other request and for a removal that loses nothing: its Allow is then a plain one.
 pub fn losses(says: &[String]) -> &[String] {
-    let Some(at) = says
+    losses_in(says).map_or(&[], |(_, lines)| &says[lines])
+}
+
+/// Where the heading of [`losses`] is among what a request `says`, and its lines after it.
+pub fn losses_in(says: &[String]) -> Option<(usize, std::ops::Range<usize>)> {
+    let at = says
         .iter()
-        .position(|said| said == LOSES || said == LOSES_BEFORE)
-    else {
-        return &[];
-    };
-    let lost = &says[at + 1..];
-    let end = lost.iter().position(|said| said == THEN_IN_MAIN);
-    &lost[..end.unwrap_or(lost.len())]
+        .position(|said| said == LOSES || said == LOSES_BEFORE)?;
+    let end = says[at..].iter().position(|said| said == THEN_IN_MAIN);
+    Some((at, at + 1..end.map_or(says.len(), |end| at + end)))
 }
 
 /// Whether a line of [`losses`] is of commits that stay, on their local branch: nothing of them is

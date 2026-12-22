@@ -271,6 +271,8 @@ fun Confirm(
     confirm: String,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit = {},
 ) {
     val palette = LocalPalette.current
     AnimatedVisibility(visible, enter = fadeIn(Motion.spec(Motion.MODAL)), exit = fadeOut(Motion.spec(Motion.MODAL))) {
@@ -296,9 +298,10 @@ fun Confirm(
             ) {
                 Label(title, style = Type.Title)
                 Label(body, color = palette.mute)
+                content()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Sm, Alignment.End)) {
                     FButton("Cancel", onCancel, kind = ButtonKind.Ghost)
-                    FButton(confirm, onConfirm, kind = ButtonKind.Danger)
+                    FButton(confirm, onConfirm, kind = ButtonKind.Danger, enabled = enabled, modifier = Modifier.testTag("confirm"))
                 }
             }
         }

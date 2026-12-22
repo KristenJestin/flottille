@@ -513,8 +513,14 @@ impl Core {
             .await
     }
 
-    /// The request `number` of `machine` whole, as text, read by the parts its machine gives.
-    pub async fn whole_request(&self, machine: String, number: u64) -> Result<String, MobileError> {
+    /// The request `number` of `machine` whole, as text, read by the parts its machine gives:
+    /// what the card that says `words` left out, refused once it says something else.
+    pub async fn whole_request(
+        &self,
+        machine: String,
+        number: u64,
+        words: String,
+    ) -> Result<String, MobileError> {
         let inner = self.inner.clone();
         self.inner
             .on(async move {
@@ -523,6 +529,9 @@ impl Core {
                 while let Some(at) = from {
                     let asked = json!({"number": number, "from": at});
                     let part = inner.call(&machine, "approval.show", asked).await?;
+                    if part["words"].as_str().is_some_and(|now| now != words) {
+                        return Err(MobileError::new("it says something else now"));
+                    }
                     whole.push_str(part["text"].as_str().unwrap_or_default());
                     from = part["next"].as_u64();
                 }

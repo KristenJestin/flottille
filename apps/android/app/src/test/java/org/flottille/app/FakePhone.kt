@@ -257,7 +257,7 @@ class FakePhone(initial: PhoneView = PhoneView()) : Phone {
     /** What [wholeRequest] answers. */
     var whole = ""
 
-    override suspend fun wholeRequest(machine: String, number: Long): String {
+    override suspend fun wholeRequest(machine: String, number: Long, words: String): String {
         refuse("wholeRequest")
         return whole
     }

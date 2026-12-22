@@ -257,9 +257,16 @@ data class Request(
     val missing: String = "",
     /** The words its card says, by the name its machine gives them: an answer is to these. */
     val words: String = "",
-    /** A workspace's removal that would lose what it [says]: its Allow discards it, and says so. */
-    val loses: Boolean = false,
+    /** A workspace's removal: what goes with it for good, a line each, which [says] leaves out. */
+    val losses: List<String> = emptyList(),
+    /** Its commits that stay on their branch, saved on that machine alone. */
+    val kept: List<String> = emptyList(),
+    /** Its machine left something out of it: the lines above are not all. */
+    val cut: Boolean = false,
 ) {
+    /** A removal that holds work saved nowhere else: allowed from its confirmation alone. */
+    val loses: Boolean get() = losses.isNotEmpty() || kept.isNotEmpty()
+
     /** A proposal to write a connection: what it would write is read on a computer, as in the window. */
     val proposesAConnection: Boolean get() = tool == "connections" && kind == "action"
 }
@@ -512,8 +519,8 @@ interface Phone {
     /** Allows the removal [number] of [machine] with what its card, which says [words], says would be lost. */
     suspend fun allowDiscarding(machine: String, number: Long, words: String)
 
-    /** The request [number] of [machine] whole, as text. */
-    suspend fun wholeRequest(machine: String, number: Long): String
+    /** The request [number] of [machine] whole, as text: what the card that says [words] left out. */
+    suspend fun wholeRequest(machine: String, number: Long, words: String): String
 
     /** Puts the session's tree in `ask`, `auto` or `full`. */
     suspend fun setMode(machine: String, agent: String, mode: String)

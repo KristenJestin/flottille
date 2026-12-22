@@ -124,7 +124,7 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override suspend fun allowDiscarding(machine: String, number: Long, words: String) = Unit
 
-    override suspend fun wholeRequest(machine: String, number: Long): String = ""
+    override suspend fun wholeRequest(machine: String, number: Long, words: String): String = ""
 
     override suspend fun setMode(machine: String, agent: String, mode: String) = Unit
 

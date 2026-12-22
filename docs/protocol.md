@@ -4624,7 +4624,7 @@ launched to last (a led session), at any depth, are of it (#1696).
 
 #### `approval.show`
 
-`{"number", "from"?}`. `{"number", "text", "next", "bytes"}`: the request whole, as text, by parts
+`{"number", "from"?}`. `{"number", "text", "next", "bytes", "words"}`: the request whole, as text, by parts
 that each fit a frame of the link: what it does, its call one argument after the other, why it was
 held, what the judge and the agents that forwarded it said. Secrets are masked as in `approval.list`.
 `from` is where the part starts, the `next` of the one before (its start when left out); `next` is

@@ -466,10 +466,17 @@ pub struct RequestView {
     /// from a machine of before.
     #[uniffi(default = "")]
     pub words: String,
-    /// It asks a workspace's removal that would lose what it `says`: its Allow is
-    /// [`crate::Core::allow_discarding`], a plain one being refused.
+    /// A workspace's removal: what goes with it for good, a line each, which `says` leaves out.
+    /// With `kept`, it makes the request one that is confirmed on its own
+    /// ([`crate::Core::allow_discarding`]), a plain Allow being refused.
+    #[uniffi(default = [])]
+    pub losses: Vec<String>,
+    /// Its commits that stay on their branch, saved on that machine alone.
+    #[uniffi(default = [])]
+    pub kept: Vec<String>,
+    /// Its machine left something out of it: the lines above are not all.
     #[uniffi(default = false)]
-    pub loses: bool,
+    pub cut: bool,
 }
 
 /// One argument of a held call, laid out: its name and its value as text, line breaks kept.
@@ -639,7 +646,7 @@ struct Held {
     arguments: Vec<ArgumentView>,
     base: bool,
     says: Vec<String>,
-    missing: String,
+    cut: Value,
     words: String,
     judgement: Option<(String, String, String)>,
     reasons: Vec<String>,
@@ -1533,7 +1540,7 @@ impl View {
                 },
                 base: request["class"] == "base",
                 says: strings(&request["says"]),
-                missing: words::missing(&request["cut"]).unwrap_or_default(),
+                cut: request["cut"].clone(),
                 words: text(&request["words"]),
                 judgement: request["judgement"].is_object().then(|| {
                     let judgement = &request["judgement"];
@@ -1628,6 +1635,21 @@ impl View {
                 .unwrap_or_else(|| (machine.to_owned(), held.agent.clone())),
             None => (machine.to_owned(), held.agent.clone()),
         };
+        // What a removal would lose is said apart from the rest of its words.
+        let lines: &[String] = match held.tool == "workspace" {
+            true => words::losses(&held.says),
+            false => &[],
+        };
+        let (kept, losses): (Vec<String>, Vec<String>) =
+            lines.iter().cloned().partition(|line| words::is_kept(line));
+        let says = match words::losses_in(&held.says).filter(|_| !lines.is_empty()) {
+            Some((heading, lines)) => {
+                let after = &held.says[lines.end..];
+                held.says[..heading].iter().chain(after).cloned().collect()
+            }
+            None => held.says.clone(),
+        };
+        let hidden = lines.len().saturating_sub(words::LINES_SHOWN);
         // A stand-in's id is no session: its card opens nothing, its answers are on the card.
         let unresolved = held.agent.contains('@') && caller == held.agent;
         RequestView {
@@ -1638,7 +1660,7 @@ impl View {
             kind: held.kind.clone(),
             call: held.call.clone(),
             base: held.base,
-            says: held.says.clone(),
+            says,
             judgement: held
                 .judgement
                 .as_ref()
@@ -1666,9 +1688,11 @@ impl View {
             },
             session_machine: lives_on,
             arguments: held.arguments.clone(),
-            missing: held.missing.clone(),
+            missing: words::missing(&held.cut, hidden).unwrap_or_default(),
             words: held.words.clone(),
-            loses: held.tool == "workspace" && !words::losses(&held.says).is_empty(),
+            losses,
+            kept,
+            cut: !held.cut.is_null(),
         }
     }
 
@@ -2982,8 +3006,15 @@ mod tests {
                 removal(5, serde_json::json!(["Remove docs", "Nothing would be lost"])),
             ]}),
         );
-        let loses: Vec<bool> = view.state().requests.iter().map(|r| r.loses).collect();
-        assert_eq!(loses, [true, false]);
+        let state = view.state();
+        assert_eq!(state.requests[0].says, ["Remove login"]);
+        assert_eq!(state.requests[0].losses, ["a.txt"]);
+        assert!(state.requests[0].kept.is_empty() && state.requests[0].missing.is_empty());
+        assert_eq!(
+            state.requests[1].says,
+            ["Remove docs", "Nothing would be lost"]
+        );
+        assert!(state.requests[1].losses.is_empty());
     }
 
     #[test]
@@ -3007,7 +3038,7 @@ mod tests {
         assert_eq!(state.requests.len(), 1);
         assert_eq!(state.requests[0].says[1], "‹+14185 more›");
         assert_eq!(state.requests[0].missing, "14,185 more lines");
-        assert!(!state.requests[0].loses);
+        assert!(state.requests[0].cut && state.requests[0].losses.is_empty());
     }
 
     /// Two runners: a lead `r1` of the laptop, and on the server the sessions it launched there

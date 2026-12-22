@@ -90,7 +90,8 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
         core.allowDiscarding(machine, number.toULong(), words)
 
     /** A request whole, as text. */
-    suspend fun wholeRequest(machine: String, number: Long): String = core.wholeRequest(machine, number.toULong())
+    suspend fun wholeRequest(machine: String, number: Long, words: String): String =
+        core.wholeRequest(machine, number.toULong(), words)
 
     /** What a new session in `project` of `machine` can start on, with the window's defaults. */
     suspend fun startChoices(machine: String, project: String) = core.startChoices(machine, project)
