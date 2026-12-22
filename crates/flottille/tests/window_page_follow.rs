@@ -771,7 +771,11 @@ fn a_session_page_under_settings_says_a_refused_answer(cx: &mut TestAppContext) 
     let page = shell
         .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
         .unwrap();
-    until(&shell, cx, "what it noted", |cx| says(&page, cx, NOTED));
+    until(&shell, cx, "its conversation", |cx| {
+        page.read_with(cx, |page, cx| {
+            !page.conversation().read(cx).rows().is_empty()
+        })
+    });
 
     open_and_close(&shell, Selection::Settings, Close::Escape, cx);
     // What the daemon answers to something asked of the session reaches its page.
