@@ -231,6 +231,23 @@ fn the_strip_scrolls_to_what_is_attached_and_the_wheel_brings_the_first_back(
 }
 
 #[gpui_kit::test]
+fn a_new_attachment_is_scrolled_to_when_a_frame_is_slow_to_come(cx: &mut TestAppContext) {
+    let (user, lead) = user();
+    let (reply, cx) = composer(&user, &lead, cx);
+    attach(&reply, 9, cx);
+    settle(cx);
+    // Many pictures at once: the frame after the first takes longer than any motion.
+    attach(&reply, MOST - 9, cx);
+    for _ in 0..3 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(500));
+    }
+    settle(cx);
+    assert!(in_sight(MOST - 1, cx), "the last attached is in sight");
+}
+
+#[gpui_kit::test]
 fn removing_an_attachment_slides_the_others(cx: &mut TestAppContext) {
     let (user, lead) = user();
     let (reply, cx) = composer(&user, &lead, cx);

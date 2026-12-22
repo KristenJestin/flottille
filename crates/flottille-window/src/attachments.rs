@@ -186,6 +186,8 @@ pub struct Attachments {
     reveal: (u64, String),
     /// The tiles the strip drew last, by their keys: another one just joined.
     drawn: std::collections::HashSet<String>,
+    /// The last of them to join, brought into sight as it starts to unfold.
+    joined: Option<String>,
     /// The focus of each thumbnail, by its key, and the one that had it when last drawn.
     focuses: std::collections::HashMap<String, FocusHandle>,
     focused: Option<String>,
@@ -933,27 +935,28 @@ impl Attachments {
                 .any(|(listed, _, gone)| listed == key && !gone)
         });
         for (key, _, gone) in &listed {
-            if !gone && !self.drawn.contains(key) {
-                self.reveal(key);
-            }
             if !gone && !self.focuses.contains_key(key) {
                 let focus = cx.focus_handle().tab_stop(true);
                 self.focuses.insert(key.clone(), focus);
             }
         }
-        for (key, gone) in &places {
-            if !gone && !self.drawn.contains(key) {
-                self.reveal(key);
-            }
+        // A tile that just joined is drawn with no width first, and unfolds from the next frame:
+        // the strip goes to it from then on, both over the same time. Asked a frame sooner, the
+        // strip would be there before the tile has a width, when that frame is slow to come.
+        if let Some(key) = self.joined.take() {
+            self.reveal(&key);
         }
-        // A tile that just joined is drawn with no width first, and unfolds from the next frame.
-        let tiles = listed.iter().map(|(key, ..)| key);
-        let drawn = tiles
-            .chain(places.iter().map(|(key, _)| key))
-            .cloned()
+        let tiles = listed.iter().map(|(key, _, gone)| (key, *gone));
+        let tiles: Vec<(&String, bool)> = tiles
+            .chain(places.iter().map(|(key, gone)| (key, *gone)))
             .collect();
+        let drawn = tiles.iter().map(|(key, _)| (*key).clone()).collect();
         let before = std::mem::replace(&mut self.drawn, drawn);
-        if self.drawn.iter().any(|key| !before.contains(key)) {
+        let mut joined = tiles
+            .iter()
+            .filter(|(key, gone)| !gone && !before.contains(*key));
+        if let Some((key, _)) = joined.next_back() {
+            self.joined = Some((*key).clone());
             window.request_animation_frame();
         }
         let focused = self
