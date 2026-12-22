@@ -536,7 +536,7 @@ impl Check {
                     WarningKind::BareMode,
                     format!(
                         "Codex {does} `{}`, which Flottille does not {not} and you accepted \
-                         (`{key}` in providers.toml)",
+ (`{key}`)",
                         accepted.join("`, `")
                     ),
                 ));
@@ -545,8 +545,8 @@ impl Check {
         if self.enabled && self.old_consent {
             warnings.push((
                 WarningKind::BareMode,
-                "`allow_unqualified_version` no longer counts for Codex: `accept_tools` under \
-                 [codex] in providers.toml names the tools you accept"
+                "`allow_unqualified_version` no longer counts for Codex: `accept_tools` and \
+ `accept_addresses` name what you accept"
                     .into(),
             ));
         }

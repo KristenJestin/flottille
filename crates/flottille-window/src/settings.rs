@@ -3278,8 +3278,8 @@ impl SettingsPage {
                         .gap(space::SM)
                         .child(div().text_size(px(12.5)).text_color(p.mute).child(
                             SharedString::from(format!(
-                                "To accept it at your own risk, under [{name}] in \
-                                     providers.toml:"
+                                "To accept it at your own risk, add this under [{name}] in the providers' \
+ settings file:"
                             )),
                         ))
                         .children(lines.split('\n').enumerate().map(|(at, line)| {
