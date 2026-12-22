@@ -198,11 +198,22 @@ launch names a model or a provider.
   that fails, its agent down, a quota). **A turn that ends with neither wakes nobody**, nor does a
   request of the gate's, which is the user's.
 - **The idle reminder**: a turn with neither a report nor a question, with nothing left to wait
-  for (no delivery queued, no request held, no question open), counts. Once the session has sat
+  for ("What it waits for", below), counts. Once the session has sat
   idle **10 minutes** after it, it is reminded once to end with `report` or `ask`; the next such
   turn wakes the bot, `went idle without reporting`, with the user's own messages to it since it
   went quiet and its last message. The user's messages keep the count (the wake says them); a
   report, a question or a message of the bot's starts it again.
+- **What it waits for** (#2231): a session that waits is not idle, so it is neither reminded nor
+  said idle. It waits for what it follows (a pull request, a ticket, a run, its own `wake`), for
+  the answer to its question or to a request held, for a command of its own still running, and for
+  its agents at work, here or on another machine (its children, and the sessions it leads that are
+  in a turn). The bot reads it on the session's line of `sessions` (`waiting for #12: checks`),
+  whatever machine runs it. When what it followed ends without a word to it (the user cancels the
+  subscription), it is reminded as any that waits for nothing.
+- **It may be done and wait for the bot's own act** (a merge): it says so with its report,
+  `report {text, waits_for: "merge #12"}`. The wake says it once (`It is done and waits for you:
+  merge #12.`), its line too, and nothing more is said of it, the user's messages to it included,
+  until anything else is delivered to it (the bot's `session_send`, the news of what it follows).
 - **It never ends with the bot**: "The pilot ends" (`docs/tools.md`) does not apply, a bot never
   stops, and **removing the bot leaves its sessions as they are**, at rest: nothing is said to
   them, they record no bot and no launcher any more (plain sessions of the user's: no reminder,

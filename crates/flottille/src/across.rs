@@ -2701,6 +2701,20 @@ fn started_elsewhere_by(daemon: &Daemon, caller: &str) -> Vec<(Launch, String)> 
         .collect()
 }
 
+/// The children `caller` of this machine started on other machines that have not ended, by their
+/// titles.
+pub(crate) fn children_elsewhere(daemon: &Daemon, caller: &str) -> Vec<String> {
+    started_elsewhere_by(daemon, caller)
+        .into_iter()
+        .filter(|(launch, _)| launch.kind == "child")
+        .map(|(launch, name)| {
+            launch.asked["asked"]["title"]
+                .as_str()
+                .map_or(format!("an agent on {name}"), str::to_owned)
+        })
+        .collect()
+}
+
 /// The agent `agent` of this machine ended for good, or `failed`: each child it started on another
 /// machine stops there, as its children here do, and, unless it failed (it can be resumed), each
 /// session it leads there ends with it, the stop kept until that machine takes it

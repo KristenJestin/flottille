@@ -1359,7 +1359,9 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
                 pull["state"].as_str().unwrap_or_default()
             ));
         }
-        if summary["waiting_on_answer"] == true {
+        if let Some(waits) = summary["waits_for"].as_str() {
+            line.push_str(&format!(" · {waits}"));
+        } else if summary["waiting_on_answer"] == true {
             line.push_str(" · waits for an answer");
         }
         text.push_str("\n- ");
@@ -1368,6 +1370,17 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
     for away in &away {
         text.push_str("\n- ");
         text.push_str(&crate::session_name::away_line_in(daemon, away, now));
+        // What it waits for, as its machine's own list says it (its ghost here).
+        let ghost = daemon
+            .read(|store| store.ghost_line(&away.machine, &away.session.id))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if away.session.state != "running"
+            && let Some(waits) = ghost["waits_for"].as_str()
+        {
+            text.push_str(&format!(" · {waits}"));
+        }
     }
     Outcome::Done(crate::mcp::masked(&text, &grant.place))
 }

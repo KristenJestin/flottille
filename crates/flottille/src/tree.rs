@@ -2241,7 +2241,12 @@ fn stop(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
 #[serde(deny_unknown_fields)]
 struct Report {
     text: String,
+    /// The bot's own act a session it leads waits for, its work done.
+    waits_for: Option<String>,
 }
+
+/// The longest act a report waits for, in characters: `merge #12`, not a brief.
+const WAITS_FOR_CHARS: usize = 200;
 
 async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value) -> Done {
     let asked: Report = arguments("report", args)?;
@@ -2279,8 +2284,29 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
             "refused: you reported already: your session ends with this turn, end it now",
         ));
     }
+    let waits_for = asked.waits_for.as_deref().map(str::trim);
+    if let Some(act) = waits_for {
+        if !crate::bot_sessions::led_by_bot(daemon, caller) {
+            return Err(refused(
+                "refused: waits_for is for a session a bot leads: report without it",
+            ));
+        }
+        if act.is_empty()
+            || act.chars().count() > WAITS_FOR_CHARS
+            || act.contains(|c: char| c.is_control())
+        {
+            return Err(refused(format!(
+                "refused: waits_for is one line of {WAITS_FOR_CHARS} characters at most: the act \
+                 of the bot you wait for (merge #12)"
+            )));
+        }
+    }
     let env = std::env::vars_os().collect();
     let text = secrets::mask(&asked.text, &env);
+    let mut said = json!({"agent": caller.id, "text": text});
+    if let Some(act) = waits_for {
+        said["waits_for"] = secrets::mask(act, &env).into();
+    }
     daemon
         .write(|store| {
             let (_, event) = store.change_agent(
@@ -2289,13 +2315,19 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
                     reported_at: parented.then_some(Some(now_ms())),
                     ..AgentChange::default()
                 },
-                Some(("agent.reported", json!({"agent": caller.id, "text": text}))),
+                Some(("agent.reported", said)),
             )?;
             Ok(((), event))
         })
         .map_err(failed)?;
     if !parented {
-        return Ok(Outcome::Done(report_went(daemon, caller)));
+        let mut went = report_went(daemon, caller);
+        if waits_for.is_some() {
+            went.push_str(
+                " What you wait for is said with it: end your turn, you are woken after.",
+            );
+        }
+        return Ok(Outcome::Done(went));
     }
     // Its words are data: only the daemon names a ref its commits came back into.
     let mut body = format!(
@@ -3730,6 +3762,7 @@ pub(crate) fn summary_known(
         .unwrap_or((Value::Null, Value::Null));
     let hushed = agent.role == crate::roles::BOT.name
         && crate::compaction::bot::at_rest_meanwhile(daemon, &agent.id);
+    let bot = crate::bot_sessions::bot_of(daemon, agent);
     json!({
         "id": agent.id,
         "provider": agent.provider,
@@ -3759,7 +3792,7 @@ pub(crate) fn summary_known(
         "led_by": agent.launched_by.as_ref().filter(|_| agent.led),
         // The bot that leads it, of this machine or of another: its only mark, its avatar on
         // its row (`docs/bots.md`, "The sessions it launches").
-        "bot": crate::bot_sessions::bot_of(daemon, agent),
+        "bot": bot,
         // The agent the user detached it from, kept for the record (`docs/tools.md`, "Detach").
         "detached_from": agent.detached_from,
         // The routine whose run it is, while the user did not write to it: no row of theirs.
@@ -3781,6 +3814,9 @@ pub(crate) fn summary_known(
         // At rest, it waits on a person through a subscription (`blocked`): who, what for,
         // since when; `null` otherwise.
         "blocked": crate::blocked::of(daemon, agent),
+        // At rest, what a session a bot leads waits for, in words; `null` when it is idle.
+        "waits_for": (agent.state == AgentState::Idle && bot.is_some())
+            .then(|| crate::bot_sessions::waits_for(daemon, agent)),
         "gate_mode": known.mode(daemon, agent),
         "resumable": agent.state.is_final() && resume_refusal(daemon, agent).is_none(),
         "stopping": agent.state.is_final() && agents::stopping(daemon, &agent.id),
@@ -3974,7 +4010,7 @@ pub fn pilot_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Fai
 }
 
 /// Whether the root's last question went to its pilot rather than to the user.
-fn waits_on_pilot(daemon: &Daemon, agent: &Agent) -> bool {
+pub(crate) fn waits_on_pilot(daemon: &Daemon, agent: &Agent) -> bool {
     daemon
         .read(|store| Ok(waits_on_pilot_in(store, agent)))
         .unwrap_or(false)

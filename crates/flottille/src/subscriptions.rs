@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use flottille_core::agent::{Agent, new_id};
+use flottille_core::agent::{Agent, AgentState, new_id};
 use flottille_core::approval;
 use flottille_core::secrets;
 use flottille_core::store::{Store, now_ms};
@@ -245,6 +245,36 @@ pub fn following(daemon: &Daemon, agent: &str, session: Option<&str>) -> Vec<Sub
         .into_iter()
         .filter(|s| s.source == SESSION)
         .filter(|s| session.is_none_or(|session| s.target["session"] == session))
+        .collect()
+}
+
+/// The sessions `agent` leads that are in a turn, on this machine or on another, by their titles:
+/// each wakes it at the turn's end. One of a paused following wakes nobody.
+pub fn led_at_work(daemon: &Daemon, agent: &str) -> Vec<String> {
+    let leads = following(daemon, agent, None);
+    let elsewhere = match leads.iter().any(|s| s.target["machine"].is_string()) {
+        true => crate::across::sessions_elsewhere(daemon, None),
+        false => Vec::new(),
+    };
+    leads
+        .iter()
+        .filter(|s| s.seen["paused"] != true)
+        .filter_map(|s| {
+            let session = s.target["session"].as_str()?;
+            let works = match s.target["machine"].is_string() {
+                true => elsewhere
+                    .iter()
+                    .any(|away| away.session.id == session && away.session.state == "running"),
+                false => daemon
+                    .read(|store| store.agent(session))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|led| {
+                        matches!(led.state, AgentState::Working | AgentState::Starting)
+                    }),
+            };
+            works.then(|| s.target["title"].as_str().unwrap_or(session).to_owned())
+        })
         .collect()
 }
 
@@ -759,7 +789,17 @@ fn reports_said(
         .iter()
         .map(|report| {
             let text = mask(report.data["text"].as_str().unwrap_or_default());
-            format!("Its report:\n\n{}", flottille_core::prompt::unforged(&text))
+            let mut said = format!("Its report:\n\n{}", flottille_core::prompt::unforged(&text));
+            // The bot's own act it waits for, said here once (`bot_sessions`).
+            if let Some(act) = report.data["waits_for"].as_str() {
+                let act = mask(act);
+                said.push_str(&format!(
+                    "\n\nIt is done and waits for you: {}. You are not told again: write to it \
+                     with session_send once it is done.",
+                    flottille_core::prompt::unforged(&act)
+                ));
+            }
+            said
         })
         .collect();
     (!said.is_empty()).then(|| cut_at(&said.join("\n\n"), REPORTS_CHARS, "session_read"))
