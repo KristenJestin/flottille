@@ -2760,9 +2760,11 @@ written, `{"agent", "seq"}` (the agent whose conversation holds it and the numbe
 made its row). A quote stands in `message` where the user put it, as a picture does: the marker
 `[Quote <n>]` (#2122), `n` its place in `quotes` from 1; the first marker of a number is its place,
 another copy or a number past the list stays text. The agent reads the message in the order it was
-written, each marker the passage as a block quote (each line after `> `) on lines of its own
-(`I agree with [Quote 1] but not` reads `I agree with\n> passage\nbut not`), its answer after it
-when it has one. A quote whose marker is not in the message (an older window's) comes before the
+written, each marker the passage as a block quote (each line after `> `) on lines of its own,
+followed by a blank line so that what comes after is never read as part of the quote
+(`I agree with [Quote 1] but not` reads `I agree with\n> passage\n\nbut not`), its answer after it
+when it has one. A `[Quote <n>]` the user typed by hand is sent with a word joiner after its `[`,
+which the agent does not see: it stays words, as a pasted text's marker does. A quote whose marker is not in the message (an older window's) comes before the
 text, followed by its answer, a blank line between each (`> q1\n\na1\n\ntext`), as it always
 did: an older daemon given a new window's message reads its quotes so, then the text with its
 `[Quote 1]` words. `from` is never in the prompt, nor anything else of the window. The delivery keeps

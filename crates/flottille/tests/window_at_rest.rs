@@ -495,8 +495,8 @@ fn the_window_draws_no_frame_at_rest_on_the_session_page_with_quotes_and_a_quote
             .unwrap_or_default()
     });
     assert_eq!(
-        text, "half a thought\n[Quote 1] yes\n[Quote 2]",
-        "its chips in the field, each answer after its chip"
+        text, "[Quote 1] yes\n[Quote 2]\nhalf a thought",
+        "its chips in the field first, each answer after its chip"
     );
 
     assert_eq!(

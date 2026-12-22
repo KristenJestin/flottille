@@ -457,19 +457,24 @@ fn two_quotes_are_numbered_and_each_unfolds_in_the_field(cx: &mut TestAppContext
     cx.simulate_keystrokes("ctrl-shift-q");
     cx.executor().advance_clock(ENTER / 3);
     cx.update(|window, cx| window.simulate_next_frame(cx));
-    let part = seen("reply-text-quote-0-0").expect("the chip is drawn in the field");
+    let reply = reply_of(&shell, &lead, cx);
+    // The keys are the window's own, counted across its composers: read, never assumed.
+    let first = reply.read_with(cx, |reply, _| reply.quote_keys())[0];
+    let chip = || gpui_kit::ElementId::Name(format!("reply-text-quote-{first}-0").into());
+    let part = seen(chip()).expect("the chip is drawn in the field");
     assert!(0.0 < part && part < 1.0, "it unfolds: {part}");
     settle(cx);
-    assert_eq!(seen("reply-text-quote-0-0"), Some(1.0));
+    assert_eq!(seen(chip()), Some(1.0));
     select(&page, cx, is_mine);
     quote_keys(cx);
-    let reply = reply_of(&shell, &lead, cx);
     assert_eq!(
         field_reads(&reply, cx),
         "[Quote 1 «Which port should…»][Quote 2 «lead the work…»]",
         "numbered in the order of the field"
     );
-    assert_eq!(reply.read_with(cx, |reply, _| reply.quote_keys()), [0, 1]);
+    let keys = reply.read_with(cx, |reply, _| reply.quote_keys());
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], first, "in the order of the field");
 }
 
 #[gpui_kit::test]
@@ -605,7 +610,7 @@ fn the_agent_reads_words_and_quotes_in_the_order_they_were_written(cx: &mut Test
     reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
 
     let expected = format!(
-        "[flottille:user]\nI agree with\n> {REPLY}\nbut not with\n> {MINE}\n, because it is slow"
+        "[flottille:user]\nI agree with\n> {REPLY}\n\nbut not with\n> {MINE}\n\n, because it is slow"
     );
     eventually("the agent reads it in its order", || {
         prompts(&user).contains(&expected)
@@ -633,6 +638,28 @@ fn the_agent_reads_words_and_quotes_in_the_order_they_were_written(cx: &mut Test
         "no block above the words: each quote is a chip where it was put"
     );
     assert_eq!(field_reads(&reply, cx), "", "its chips went with it");
+}
+
+#[gpui_kit::test]
+fn a_quote_marker_typed_by_hand_stays_text(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    cx.update(|window, cx| window.click("reply-field", cx));
+    type_in("see [Quote 1] here ", cx);
+    select(&page, cx, is_reply);
+    quote_keys(cx);
+    let reply = reply_of(&shell, &lead, cx);
+    assert_eq!(
+        reply.read_with(cx, |reply, cx| reply.message_text(cx)),
+        "see [\u{2060}Quote 1] here [Quote 1]",
+        "the typed one is made text, the chip is the marker"
+    );
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+    let expected = format!("[flottille:user]\nsee [\u{2060}Quote 1] here\n> {REPLY}");
+    eventually("the typed words stay words", || {
+        prompts(&user).contains(&expected)
+    });
 }
 
 #[gpui_kit::test]
@@ -665,7 +692,7 @@ fn a_command_after_a_chip_is_a_command(cx: &mut TestAppContext) {
     // the passage where its chip was and the command where it was typed.
     assert!(sent.contains("Push the branch"), "{sent}");
     assert!(
-        sent.ends_with(&format!("> {REPLY}\nthen [command ship]")),
+        sent.ends_with(&format!("> {REPLY}\n\nthen [command ship]")),
         "the passage, then the command, in their order: {sent}"
     );
 }
@@ -715,7 +742,7 @@ fn a_picture_and_a_large_paste_after_a_chip_go_where_they_were_put(cx: &mut Test
     });
     let parts = last_parts(&user);
     assert!(
-        parts[0].starts_with(&format!("text:[flottille:user]\n> {REPLY}\nsee")),
+        parts[0].starts_with(&format!("text:[flottille:user]\n> {REPLY}\n\nsee")),
         "the passage first, where its chip was: {parts:?}"
     );
     assert_eq!(parts.get(1).map(String::as_str), Some("image"), "{parts:?}");
@@ -763,7 +790,7 @@ fn a_chip_pasted_in_another_session_quotes_its_passage(cx: &mut TestAppContext) 
     );
     type_in(" here too", cx);
     there.update_in(cx, |reply, window, cx| reply.send(window, cx));
-    let expected = format!("[flottille:user]\n> {REPLY}\nhere too");
+    let expected = format!("[flottille:user]\n> {REPLY}\n\nhere too");
     eventually("the other session reads the passage", || {
         prompts(&user).contains(&expected)
     });
@@ -796,7 +823,7 @@ fn a_chip_pasted_after_its_message_was_sent_still_quotes_its_passage(cx: &mut Te
         "the chip pasted is a quote again"
     );
     reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
-    let expected = format!("[flottille:user]\n> {REPLY}\nagain");
+    let expected = format!("[flottille:user]\n> {REPLY}\n\nagain");
     eventually("the passage again", || prompts(&user).contains(&expected));
 }
 
@@ -886,7 +913,7 @@ fn removing_a_chip_removes_its_quote_from_what_is_sent(cx: &mut TestAppContext) 
         "[Quote 1] and restart it"
     );
     reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
-    let expected = format!("[flottille:user]\n> {MINE}\nand restart it");
+    let expected = format!("[flottille:user]\n> {MINE}\n\nand restart it");
     let deadline = Instant::now() + Duration::from_secs(20);
     while !prompts(&user).contains(&expected) {
         assert!(
@@ -1240,13 +1267,13 @@ fn a_window_opened_again_finds_the_chips_of_its_draft(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(
         reply.read_with(cx, |reply, cx| reply.message_text(cx)),
-        "half a thought\n[Quote 1] 8080\n[Quote 2]",
-        "an older draft's answers follow their chips"
+        "[Quote 1] 8080\n[Quote 2]\nhalf a thought",
+        "an older draft's quotes come first, as the agent read them, each answer after its chip"
     );
     assert_eq!(
         field_reads(&reply, cx),
-        "half a thought\n[Quote 1 «Which port should…»] 8080\n[Quote 2 «lead the work…»]",
-        "the words, then each chip with its answer after it"
+        "[Quote 1 «Which port should…»] 8080\n[Quote 2 «lead the work…»]\nhalf a thought",
+        "each chip with its answer after it, then the words"
     );
     assert_eq!(
         cx.update(|window, cx| window.simulate_next_frame(cx)),

@@ -187,29 +187,29 @@ impl Quotes {
 
     /// The text of a draft or of a message taken back with its quotes, each quote's marker to be
     /// made its chip by [`Quotes::chips`]: the keys the quotes are kept under, in their order. A
-    /// quote of an older window, whose marker is not in the text, goes after it on a line of its
-    /// own, its answer after it.
+    /// quote of an older window, whose marker is not in the text, goes before it on a line of its
+    /// own, its answer after it, as the agent would have read it.
     pub fn restore(text: &str, quotes: Vec<Quote>, cx: &mut App) -> (String, Vec<u64>) {
         let placed: Vec<usize> = flottille_core::quote::placed(text, quotes.len())
             .iter()
             .map(|found| found.number)
             .collect();
-        let mut joined = text.to_owned();
+        let mut lines: Vec<String> = Vec::new();
         let mut keys = Vec::new();
         for (at, quote) in quotes.into_iter().enumerate() {
             if !placed.contains(&(at + 1)) {
-                if !joined.trim().is_empty() {
-                    joined.push('\n');
-                }
-                joined.push_str(&flottille_core::quote::marker(at + 1));
-                if !quote.answer.trim().is_empty() {
-                    joined.push(' ');
-                    joined.push_str(quote.answer.trim());
-                }
+                let marker = flottille_core::quote::marker(at + 1);
+                lines.push(match quote.answer.trim() {
+                    "" => marker,
+                    answer => format!("{marker} {answer}"),
+                });
             }
             keys.push(keep(quote, cx));
         }
-        (joined, keys)
+        if !text.trim().is_empty() || lines.is_empty() {
+            lines.push(text.to_owned());
+        }
+        (lines.join("\n"), keys)
     }
 
     /// The pieces of a field with each marker of a quote `keys` holds its chip, numbered in their

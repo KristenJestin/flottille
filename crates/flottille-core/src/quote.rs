@@ -95,9 +95,25 @@ pub fn placed(text: &str, count: usize) -> Vec<Marker> {
         .collect()
 }
 
+/// `text` typed by the user with each quote's marker it holds made text: a word joiner after its
+/// `[`, which the agent does not see, so that a `[Quote 1]` written by hand is never taken for a
+/// quote's place (as `crate::pasted::as_typed` does for a pasted text's).
+pub fn as_typed(text: &str) -> std::borrow::Cow<'_, str> {
+    let found = markers(text);
+    if found.is_empty() {
+        return text.into();
+    }
+    let mut typed = text.to_owned();
+    for marker in found.iter().rev() {
+        typed.insert(marker.range.start + 1, '\u{2060}');
+    }
+    typed.into()
+}
+
 /// The message as the agent reads it: the text in the order it was written, each quote's marker
-/// the passage as a block quote on lines of its own. A quote whose marker is not in the text comes
-/// first, followed by its answer, as an older window sent it; a blank line between each.
+/// the passage as a block quote on lines of its own, a blank line after it so that what follows is
+/// never read as part of the quote. A quote whose marker is not in the text comes first, followed
+/// by its answer, as an older window sent it; a blank line between each.
 pub fn prompt(quotes: &[Quote], message: &str) -> String {
     let placed = placed(message, quotes.len());
     let mut parts = Vec::new();
@@ -120,11 +136,11 @@ pub fn prompt(quotes: &[Quote], message: &str) -> String {
         }
         let quote = &quotes[found.number - 1];
         body.push_str(&block_quote(&quote.text));
-        body.push('\n');
+        body.push_str("\n\n");
         let answer = quote.answer.trim();
         if !answer.is_empty() {
             body.push_str(answer);
-            body.push('\n');
+            body.push_str("\n\n");
         }
         at = found.range.end;
         let rest = &message[at..];
@@ -179,7 +195,7 @@ mod tests {
                 &quotes,
                 "I agree with [Quote 1] but not with [Quote 2], because it is slow"
             ),
-            "I agree with\n> passage 1\nbut not with\n> passage 2\n, because it is slow"
+            "I agree with\n> passage 1\n\nbut not with\n> passage 2\n\n, because it is slow"
         );
     }
 
@@ -193,7 +209,7 @@ mod tests {
         let quotes = [quote("old", "yes"), quote("new", "")];
         assert_eq!(
             prompt(&quotes, "see [Quote 2] then"),
-            "> old\n\nyes\n\nsee\n> new\nthen"
+            "> old\n\nyes\n\nsee\n> new\n\nthen"
         );
     }
 
@@ -202,7 +218,28 @@ mod tests {
         let quotes = [quote("q", "")];
         assert_eq!(
             prompt(&quotes, "[Quote 1] and [Quote 1] or [Quote 3]"),
-            "> q\nand [Quote 1] or [Quote 3]"
+            "> q\n\nand [Quote 1] or [Quote 3]"
+        );
+    }
+
+    #[test]
+    fn two_markers_in_a_row_are_two_block_quotes_a_blank_line_apart() {
+        let quotes = [quote("first", ""), quote("second", "")];
+        assert_eq!(
+            prompt(&quotes, "[Quote 1][Quote 2] then"),
+            "> first\n\n> second\n\nthen"
+        );
+    }
+
+    #[test]
+    fn a_marker_typed_by_hand_stays_text() {
+        let typed = as_typed("see [Quote 1] and [Quote 2]");
+        assert_eq!(typed, "see [\u{2060}Quote 1] and [\u{2060}Quote 2]");
+        assert!(markers(&typed).is_empty());
+        let quotes = [quote("q", "")];
+        assert_eq!(
+            prompt(&quotes, &format!("{typed} [Quote 1]")),
+            "see [\u{2060}Quote 1] and [\u{2060}Quote 2]\n> q"
         );
     }
 

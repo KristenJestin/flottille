@@ -2123,8 +2123,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   several are numbered in the order of the field. The selection is cleared and the caret goes
   right after the chip, ready to answer. A quote is in the message as a picture is: its chip is
   its marker where it stands (`[Quote 1]`), and the agent receives plain Markdown in the order the
-  user wrote, each marker the passage whole as a block quote on lines of its own (`I agree with` /
-  `> passage` / `but not with`), and nothing of the window (`docs/protocol.md`, `agent.send`).
+  user wrote, each marker the passage whole as a block quote on lines of its own with a blank line
+  after it (`I agree with` / `> passage` / `` / `but not with`), and nothing of the window
+  (`docs/protocol.md`, `agent.send`). A `[Quote 1]` typed by hand stays words.
   What works in a message works after a chip: a command, a picture, a large paste. Several
   passages, of one message or several, can be quoted before sending. A chip copied and pasted
   in another session's composer, or in the same one after its message was sent, still quotes its
@@ -2134,7 +2135,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   pages before when it is no longer loaded. A message of an older window, whose quotes carried an
   answer and no marker, is read and drawn as it was: each block quote with its answer under it,
   above the text. A draft keeps its chips where they were, and a message taken back brings them
-  back there.
+  back there; an older draft or message brings its quotes back first, each answer after its chip,
+  as the agent read them.
   A click on a picture, in a message or in the
   composer, opens it in the large modal: at its own size, scaled down to fit the window and never
   up (a diagram sized by its view box), with the arrows (keys and buttons, "2 of 3") through the
