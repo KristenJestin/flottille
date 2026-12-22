@@ -981,27 +981,23 @@ async fn ask_again(
     )
 }
 
-/// An allowed call refused `why` where it was done: asked again when the state it was pinned to
-/// (a workspace's, the bytes of a file it sends) or, for one held to its card (`held_to`), what it
-/// does is no longer what the user allowed; not executed otherwise.
+/// An allowed call refused `why` where it was done. A removal whose workspace changed since it was
+/// checked, up to its own last look, is asked again: nothing of it had begun. Any other call was
+/// checked before it was made, and may have done a part of it: it is not executed.
 async fn refused_or_asked_again(
     daemon: &Arc<Daemon>,
     request: &Request,
-    held_to: bool,
     why: String,
 ) -> (&'static str, String, Vec<String>) {
-    // What an exception covers is no pin of what its call acts on.
-    let excepted = crate::exceptions::granted_by(&request.reasons).is_some();
-    // A removal that had begun is answered: asked again, its teardown would run twice.
-    let begun = why.contains(crate::workspaces::BEGUN);
-    let changed = !begun
+    let changed = removes_a_workspace(request)
+        // Asked again once it had begun, its teardown would run twice.
+        && !why.contains(crate::workspaces::BEGUN)
         && as_now(daemon, request.number).await.is_ok_and(|now| {
             let card = actions::Card {
                 says: now.says,
                 does: now.does.unwrap_or_default(),
             };
-            (held_to && does_otherwise(request, &card))
-                || (!excepted && now.digest != request.digest)
+            does_otherwise(request, &card) || now.digest != request.digest
         });
     match changed {
         true => ask_again(daemon, request.number, &request.tool, true, why).await,
@@ -1072,6 +1068,13 @@ async fn performed(
             Err(why) => return not_executed(why),
         },
     };
+    // What it would act on now, told apart exactly; what an exception covers is no such pin.
+    let pin = match &verdict {
+        Verdict::Ask(ask) if crate::exceptions::granted_by(&request.reasons).is_none() => {
+            ask.pin.clone()
+        }
+        _ => None,
+    };
     let added = added_steps(daemon, &agent, request);
     // A connection's write compares once more, where it writes, what it does with what the user
     // read: the words go with it.
@@ -1120,6 +1123,10 @@ async fn performed(
         let why = format!("{why}; it would now: {}", card.says.join("; "));
         return ask_again(daemon, number, tool, false, why).await;
     }
+    if pin.is_some() && pin != request.digest {
+        let why = "what it acts on changed since the user allowed it".to_owned();
+        return ask_again(daemon, number, tool, true, why).await;
+    }
     // A change of all machines' About you stands only once the values carry it: the daemon's
     // approval alone shares nothing (the user's device signs it), and a change signed after it
     // stands instead.
@@ -1148,7 +1155,7 @@ async fn performed(
                 | Outcome::Held(why),
             ) => {
                 let why = mcp::masked(&why, &grant.place);
-                return refused_or_asked_again(daemon, request, !about, why).await;
+                return refused_or_asked_again(daemon, request, why).await;
             }
             Err(Outcome::Done(_)) => None,
         },
@@ -1208,10 +1215,9 @@ async fn performed(
                 "Request #{number} ({tool}) was approved by the user, but nothing was done: {why}"
             ),
         ),
-        // Nothing was done: when what it acts on changed under it, the user is asked again.
         Outcome::Refused(why) => {
             let why = mcp::masked(&why, &grant.place);
-            return refused_or_asked_again(daemon, request, !about, why).await;
+            return refused_or_asked_again(daemon, request, why).await;
         }
         Outcome::Invalid(why) | Outcome::Held(why) => {
             let (word, body, _) = not_executed(why);

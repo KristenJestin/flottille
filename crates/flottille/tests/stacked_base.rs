@@ -1191,12 +1191,15 @@ fn a_pull_request_into_another_base_is_refused_without_the_user() {
         &["main", "release", "develop", STACKED],
         json!({}),
     ));
-    let refused = allowed(&user, asked);
-    assert!(refused.error, "{}", refused.text);
+    let number = waiting(&user, &asked)["number"].as_u64().unwrap();
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    let again = user.asked_again(number);
     assert!(
-        refused.text.contains("was let through into release"),
-        "{}",
-        refused.text
+        again["says"]
+            .to_string()
+            .contains("It merges #12 into develop"),
+        "{again}"
     );
     // With an exception, it is refused before the user is asked, and the refusal names the way.
     let excepted = mcp.call(
