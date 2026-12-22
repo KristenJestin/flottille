@@ -3413,7 +3413,47 @@ pub(crate) async fn played_for(
     .await
 }
 
+/// For the tests of a call whose handling panics, as a defect would: in a test build, when
+/// `FLOTTILLE_TEST_TOOL_PANIC` is `<step> <tool>`, `step` being `judge` or `perform`.
+fn playing_a_panic(step: &str, tool: &str) {
+    if cfg!(debug_assertions)
+        && std::env::var("FLOTTILLE_TEST_TOOL_PANIC").is_ok_and(|at| at == format!("{step} {tool}"))
+    {
+        panic!("a scenario's panic");
+    }
+}
+
+/// `call`, a call of `tool`, or what its agent is told when it panics: its client never waits on
+/// an answer that cannot come. The log names the tool, never what it was asked.
+async fn caught<T>(tool: &str, call: impl Future<Output = T>) -> Result<T, String> {
+    futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(call))
+        .await
+        .map_err(|_| {
+            eprintln!("flottille daemon: answering {tool} failed: it panicked");
+            format!("Flottille failed while answering {tool}; it may have been done in part")
+        })
+}
+
+/// [`played_through`], answered whatever panics on the way (the gate, the judge, the record).
 async fn played_whole(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    args: Value,
+    key: Option<&str>,
+    cancelled: CancellationToken,
+) -> Played {
+    // Boxed, as the performing below is: the call's future is deep (`played`).
+    let playing = Box::pin(played_through(daemon, grant, tool, args, key, cancelled));
+    caught(tool, playing).await.unwrap_or_else(|why| Played {
+        text: format!("the call failed: {why}"),
+        error: true,
+        word: "failed",
+        request: None,
+    })
+}
+
+async fn played_through(
     daemon: &Arc<Daemon>,
     grant: &Arc<Grant>,
     tool: &str,
@@ -3939,6 +3979,7 @@ pub async fn judged_off(
     let (daemon, grant, tool, args) =
         (daemon.clone(), grant.clone(), tool.to_owned(), args.clone());
     let judging = move || {
+        playing_a_panic("judge", &tool);
         // For the tests of what changes while a call is judged.
         if cfg!(debug_assertions)
             && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
@@ -4883,9 +4924,15 @@ async fn perform(
     let line = (tool == "run")
         .then(|| args["line"].as_str().map(str::to_owned))
         .flatten();
-    let (outcome, failed) = crate::incidents::watching(perform_watched(
+    // A tool that panics is a call that failed, recorded as one.
+    let performing = Box::pin(perform_watched(
         daemon, grant, tool, args, cancelled, approved, pinned, first, call, reads,
-    ))
+    ));
+    let (outcome, failed) = crate::incidents::watching(async {
+        caught(tool, performing)
+            .await
+            .unwrap_or_else(Outcome::Failed)
+    })
     .await;
     // A call that failed as its outside service failing says what that service's status page
     // says (`docs/tools.md`, "An outside service's incident"): a tool's, or a push the run of
@@ -4927,6 +4974,7 @@ async fn perform_watched(
     call: Option<&str>,
     reads: &Reads,
 ) -> Outcome {
+    playing_a_panic("perform", tool);
     if !matches!(tool, "web" | "tickets" | "forge") {
         return performed_once(
             daemon, grant, tool, args, cancelled, approved, pinned, first, call,

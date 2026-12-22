@@ -154,8 +154,8 @@ pub fn time_ms(text: &str) -> Option<u64> {
     }
     crate::session_read::form(text).or_else(|| {
         // `…+0000`: the offset without its colon.
-        let (head, offset) = text.split_at(text.len().checked_sub(5)?);
-        let (sign, digits) = offset.split_at(1);
+        let (head, offset) = text.split_at_checked(text.len().checked_sub(5)?)?;
+        let (sign, digits) = offset.split_at_checked(1)?;
         (["+", "-"].contains(&sign) && digits.bytes().all(|b| b.is_ascii_digit()))
             .then(|| format!("{head}{sign}{}:{}", &digits[..2], &digits[2..]))
             .and_then(|fixed| crate::session_read::form(&fixed))
@@ -1599,6 +1599,13 @@ mod tests {
         assert_eq!(normalized("1600000000000"), "2020-09-13T12:26:40Z");
         assert_eq!(normalized("1600000000002"), "2020-09-13T12:26:40.002Z");
         assert_eq!(normalized("soon"), "soon");
+    }
+
+    #[test]
+    fn a_time_that_holds_an_accent_is_kept_as_it_was_said() {
+        // The offset would start inside the letter, then its sign would be half of it.
+        assert_eq!(normalized("é1234"), "é1234");
+        assert_eq!(normalized("cet été"), "cet été");
     }
 
     #[test]
