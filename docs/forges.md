@@ -1080,7 +1080,9 @@ names the runs the agent already follows there (`docs/tools.md`, "The forge").
   goes on until the run ends; the same wait is not said twice.
 - **A run that cannot be read** (the forge down, `bkt` without a context, the run gone) is said
   once, `It cannot be read now: <why>`, and the following goes on: nothing more is said of it
-  until it is read again.
+  until it is read again. A subscription to a pull request or a ticket says it the same way, once
+  its source failed for 30 minutes, its repository or its tracker is no longer declared, or
+  the item was removed. Meanwhile neither is a wait (`docs/bots.md`, "What it waits for").
 - **A run the agent did not start** (by hand on the forge, by a push outside the pull request's
   checks, by a schedule) is followed with **`follow_run {repository?, run}`**, the same following
   as `run` makes, its answer ending the same way. The run is read once, in the repository named,

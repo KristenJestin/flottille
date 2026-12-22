@@ -79,7 +79,7 @@ impl ToEnd {
 
     /// The user scrolled: whether the end is out of sight now, and the conversation may want a
     /// page of earlier events.
-    fn scrolled(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn scrolled(&mut self, cx: &mut Context<Self>) {
         self.going = None;
         self.steps = None;
         if let Some(owner) = &self.owner {

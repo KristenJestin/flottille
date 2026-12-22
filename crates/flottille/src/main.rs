@@ -64,6 +64,7 @@ mod forge_scopes;
 mod gate;
 mod ghost;
 mod git;
+mod going_on;
 mod hub_session;
 mod import_command;
 mod inactive;
@@ -256,6 +257,8 @@ enum Command {
     },
     /// The requests of your agents that wait for your answer
     Approvals {
+        /// The request to read whole; every one that waits, each on a few lines, when left out
+        number: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -297,6 +300,10 @@ enum Command {
         /// For a workspace's removal: remove it even with work that would be lost
         #[arg(long)]
         discard: bool,
+        /// The words you read, as `flottille approvals` names them: refused once the request says
+        /// something else; --discard needs it, and says them without it
+        #[arg(long, value_name = "WORDS")]
+        read: Option<String>,
         /// For a workspace's removal: run this teardown step, by its label, once per step, in
         /// place of those the request checked; for its creation, this setup step
         #[arg(long = "step", value_name = "LABEL", conflicts_with = "no_steps")]
@@ -879,10 +886,15 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Bot { action } => bot_command::run(&paths, *action)?,
         Command::Routine { action } => routine_command::run(&paths, *action)?,
         Command::Memory { action } => memory_command::run(&paths, *action)?,
-        Command::Approvals { json } => approval_command::approvals(&paths, json)?,
+        Command::Approvals {
+            number: Some(number),
+            json,
+        } => approval_command::show(&paths, number, json)?,
+        Command::Approvals { number: None, json } => approval_command::approvals(&paths, json)?,
         Command::Approve {
             number,
             discard,
+            read,
             steps,
             no_steps,
         } => approval_command::approve(
@@ -890,6 +902,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             number,
             discard,
             (no_steps || !steps.is_empty()).then_some(steps),
+            read,
         )?,
         Command::Deny { number } => approval_command::deny(&paths, number)?,
         Command::Exception { action } => exception_command::run(&paths, action)?,
@@ -1062,8 +1075,16 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     serde_json::json!({"project": project, "name": name, "watch": true}),
                 )?;
             }
+            let mut events = client.resuming(
+                &paths,
+                WatchParams {
+                    after,
+                    client: None,
+                    forge: <[String; 2]>::try_from(forge).ok(),
+                },
+            );
             let mut stdout = std::io::stdout().lock();
-            while let Some(event) = client.next_event()? {
+            while let Some(event) = events.next_event()? {
                 // A closed pipe (`watch | head`) ends the watch quietly.
                 if writeln!(stdout, "{}", serde_json::to_string(&event)?).is_err() {
                     return Ok(ExitCode::SUCCESS);

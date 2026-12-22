@@ -11,9 +11,10 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used};
+use crate::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used, WAITS_FOR_ITS_LEAD};
 use crate::approval::{
     Decision, Delivery, Exception, Forward, Judgement, Kind, Leave, Request, RequestState, Scope,
+    Seen,
 };
 use crate::finding::{self, Finding};
 use crate::item::{Check, Cursor, Filter, Item, Post};
@@ -1937,6 +1938,17 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE tool_results ADD COLUMN request INTEGER;
 "#,
     ),
+    (
+        "delivery_seen",
+        r#"
+    -- The asks a message answers (#2219), as JSON: those whose card was in front of the user as
+    -- they wrote it, or the one a bot said; JSON's null when that is not known. SQL's null for a
+    -- message of before, which answered every ask asked before it and still does, so that no ask
+    -- it closed opens again.
+    ALTER TABLE deliveries ADD COLUMN seen TEXT DEFAULT '[]';
+    UPDATE deliveries SET seen = NULL WHERE kind = 'user';
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2003,8 +2015,8 @@ pub struct KeptDraft {
     pub quotes: Vec<crate::quote::Quote>,
 }
 
-const DELIVERY_COLUMNS: &str =
-    "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands, quotes";
+const DELIVERY_COLUMNS: &str = "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands, quotes, \
+    seen";
 
 /// The kind and the time of the last delivery a launch on another machine sent here.
 pub type Heard = (String, u64);
@@ -3914,15 +3926,20 @@ impl Store {
         Ok(Some((request, event)))
     }
 
-    /// What a pending request says is said again, in other words: its `approval.reworded` event;
-    /// `None` when it waits no more.
-    pub fn reword_request(&mut self, number: u64, says: &[String]) -> Result<Option<Event>> {
+    /// What a pending removal says is said again, in other words, of the workspace's state
+    /// `digest`: its `approval.reworded` event; `None` when it waits no more or says so already.
+    pub fn reword_request(
+        &mut self,
+        number: u64,
+        says: &[String],
+        digest: &str,
+    ) -> Result<Option<Event>> {
         let transaction = self.connection.transaction()?;
         let agent: Option<String> = transaction
             .query_row(
-                "UPDATE approval_requests SET says = ?2 WHERE number = ?1 AND state = 'pending' \
-                 RETURNING agent",
-                params![number, serde_json::to_string(says)?],
+                "UPDATE approval_requests SET says = ?2, digest = ?3 WHERE number = ?1 \
+                 AND state = 'pending' AND (says <> ?2 OR digest IS NOT ?3) RETURNING agent",
+                params![number, serde_json::to_string(says)?, digest],
                 |row| row.get(0),
             )
             .optional()?;
@@ -4054,8 +4071,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let stored = transaction.execute(
             "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, urgency, state, created_at, \
-             images, typed, commands, quotes) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8, ?9, \
-             ?10 WHERE \
+             images, typed, commands, quotes, seen) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, \
+             ?8, ?9, ?10, ?11 WHERE \
              EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND state NOT IN ('ended', 'failed'))",
             params![
                 delivery.id,
@@ -4067,7 +4084,12 @@ impl Store {
                 serde_json::to_string(&delivery.images)?,
                 delivery.typed,
                 serde_json::to_string(&delivery.commands)?,
-                serde_json::to_string(&delivery.quotes)?
+                serde_json::to_string(&delivery.quotes)?,
+                match &delivery.seen {
+                    Seen::Before => None,
+                    Seen::Unknown => Some("null".to_owned()),
+                    Seen::Asks(asks) => Some(serde_json::to_string(asks)?),
+                }
             ],
         )?;
         if stored == 0 {
@@ -4127,6 +4149,37 @@ impl Store {
              ORDER BY created_at DESC, rowid DESC LIMIT ?3"
         ))?;
         let rows = statement.query_map(params![agent, kind, limit as u64], delivery_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The agent's deliveries of `kind` written since `since` that answer an ask, the newest
+    /// first: the answers from a card, those that name what they answer (`Seen`) and those of
+    /// before that was kept. Every one of them, however many were written since.
+    pub fn answering_deliveries(
+        &self,
+        agent: &str,
+        kind: &str,
+        since: u64,
+    ) -> Result<Vec<Delivery>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {DELIVERY_COLUMNS} FROM deliveries WHERE agent = ?1 AND kind = ?2 \
+             AND created_at >= ?3 AND (seen IS NULL OR seen NOT IN ('[]', 'null') \
+             OR substr(id, 1, 7) = 'answer-') ORDER BY created_at DESC, rowid DESC"
+        ))?;
+        let rows = statement.query_map(params![agent, kind, since], delivery_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The asks the agent said a message of the user's answered (`ask`, `answered`), each with
+    /// that message's id.
+    pub fn asks_said_answered(&self, agent: &str) -> Result<Vec<(u64, String)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT json_extract(e.data, '$.asked'), json_extract(e.data, '$.message') \
+             FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = 'agent.answered' \
+             AND json_extract(e.data, '$.by') = 'agent'",
+        )?;
+        let rows = statement.query_map(params![agent], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -7011,7 +7064,9 @@ impl Store {
     /// A new session of the agent replaces the one it had, with its `agent.replaced` event: its
     /// epoch grows, its ACP session is forgotten (the next process opens a new one), and it
     /// starts again. `counted` says the replacement counts against its limit. Its open questions
-    /// close, unless `keeps_questions` (a bot's compaction): the new session waits on them.
+    /// close, unless `keeps_questions` (a bot's compaction): the new session waits on them. Its
+    /// count of quiet turns starts again, unless it said it waits for its lead's own act
+    /// ([`WAITS_FOR_ITS_LEAD`]).
     pub fn replace_agent(
         &mut self,
         id: &str,
@@ -7023,10 +7078,11 @@ impl Store {
         let now = now_ms();
         let changed = transaction.execute(
             "UPDATE agents SET epoch = epoch + 1, native_id = NULL, state = 'starting', \
-             state_reason = ?2, reported_at = NULL, quiet_turns = 0, \
+             state_reason = ?2, reported_at = NULL, \
+             quiet_turns = CASE WHEN quiet_turns = ?5 THEN ?5 ELSE 0 END, \
              waiting_on_answer = CASE WHEN ?4 THEN waiting_on_answer ELSE 0 END, \
              updated_at = ?3 WHERE id = ?1 AND state NOT IN ('ended', 'failed')",
-            params![id, reason, now, keeps_questions],
+            params![id, reason, now, keeps_questions, WAITS_FOR_ITS_LEAD],
         )?;
         let event = if changed == 0 {
             None
@@ -7332,6 +7388,20 @@ impl Store {
             .optional()?)
     }
 
+    /// The notification of `source` waits for its answer again, read as it was: its number when it
+    /// was resolved.
+    pub fn reopen_notification(&self, source: &str) -> Result<Option<u64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "UPDATE notifications SET resolved = 0 WHERE source = ?1 AND resolved = 1 \
+                 RETURNING id",
+                [source],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// The sources of the notifications of `kind` still waiting for their answer.
     pub fn unresolved_notifications(&self, kind: &str) -> Result<Vec<String>> {
         let mut statement = self.connection.prepare(
@@ -7351,8 +7421,8 @@ impl Store {
         let read = now.saturating_sub(notification::READ_KEPT_MS);
         let old = self.connection.execute(
             &format!(
-                "DELETE FROM notifications WHERE at < ?1 \
-                 OR (read_at IS NOT NULL AND at < ?2 AND NOT ({}))",
+                "DELETE FROM notifications \
+                 WHERE (at < ?1 OR (read_at IS NOT NULL AND at < ?2)) AND NOT ({})",
                 still_waits()
             ),
             [oldest, read],
@@ -7541,8 +7611,8 @@ impl Store {
         let read = now.saturating_sub(notification::READ_KEPT_MS);
         Ok(self.connection.query_row(
             &format!(
-                "SELECT EXISTS (SELECT 1 FROM notifications WHERE at < ?1 \
-                 OR (read_at IS NOT NULL AND at < ?3 AND NOT ({}))) \
+                "SELECT EXISTS (SELECT 1 FROM notifications \
+                 WHERE (at < ?1 OR (read_at IS NOT NULL AND at < ?3)) AND NOT ({})) \
                  OR (SELECT count(*) FROM notifications) > ?2",
                 still_waits()
             ),
@@ -8220,6 +8290,10 @@ fn delivery_row(row: &rusqlite::Row) -> rusqlite::Result<Delivery> {
         typed: row.get(9)?,
         commands: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
         quotes: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
+        seen: match row.get::<_, Option<String>>(12)? {
+            None => Seen::Before,
+            Some(seen) => serde_json::from_str(&seen).map_or(Seen::Unknown, Seen::Asks),
+        },
     })
 }
 
@@ -11143,6 +11217,7 @@ mod tests {
             typed: None,
             commands: Vec::new(),
             quotes: Vec::new(),
+            seen: Seen::Unknown,
         }
     }
 

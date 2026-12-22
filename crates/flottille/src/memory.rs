@@ -979,10 +979,33 @@ fn answers(store: &Store, event: &Event) -> Vec<Recorded> {
     let Ok(Some(agent)) = store.agent(id) else {
         return Vec::new();
     };
+    // Asks a message of the user's answered, which each names; those answered from a card were
+    // recorded as it was sent.
+    if let Some(all) = data["answered"].as_array().filter(|all| !all.is_empty()) {
+        return all
+            .iter()
+            .flat_map(|one| {
+                let mut event = event.clone();
+                event.data = one.clone();
+                answers(store, &event)
+            })
+            .collect();
+    }
     if let Some(asked) = data["asked"].as_u64() {
         let Ok(Some(asked)) = store.event_numbered(asked) else {
             return Vec::new();
         };
+        if let Some(message) = data["message"].as_str() {
+            let Ok(Some(message)) = store.delivery(message) else {
+                return Vec::new();
+            };
+            let said = message.body.trim().to_owned();
+            return vec![answer_entry(&agent, &asked, &[said], event.at)];
+        }
+        // Its cross says nothing to remember.
+        if flottille_core::question::closed(&flottille_core::question::answers_of(data)) {
+            return Vec::new();
+        }
         let answers: Vec<String> = data["answers"]
             .as_array()
             .map(|answers| answers.iter().map(answer_text).collect())

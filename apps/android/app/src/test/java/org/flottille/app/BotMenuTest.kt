@@ -279,8 +279,6 @@ class BotMenuTest {
         start(phone(tasks = listOf(stale, moving, one)))
         rule.onNodeWithTag("open-rail").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("rail-tasks").performClick()
-        rule.waitForIdle()
         rule.onNodeWithTag("task-state:1", useUnmergedTree = true).assertTextContains("Stuck 4 days")
         rule.onNodeWithTag("task-state:2", useUnmergedTree = true).assertTextContains("To do")
         rule.onNodeWithTag("task-state:3", useUnmergedTree = true).assertTextContains("Stuck 1 day")

@@ -20,6 +20,252 @@ pub const EXCEPTION_SAYS: &str = "Flottille always asks you this, in every mode:
                                   lifts this rule for this session until it ends or you withdraw \
                                   it. Other sessions and its sub-agents still ask.";
 
+/// What the card of a workspace's removal says before each thing it holds that is saved nowhere
+/// else: what would be lost, and the commits that stay on their branch alone.
+pub const LOSES: &str = "This is saved nowhere else, and the workspace is removed only if your \
+                         answer says to discard it:";
+
+/// What a Flottille of before said in its place.
+const LOSES_BEFORE: &str = "This would be lost, and the workspace is removed only if your answer \
+                            says to discard it:";
+
+/// What it says after them when the session works in that workspace.
+pub const THEN_IN_MAIN: &str = "This session then goes on in the project's folder (main)";
+
+/// The word of the action that removes a workspace with what its card says, once it was read.
+pub const DISCARD: &str = "Remove and discard";
+
+/// What a workspace's removal is titled: the one its call names, or the session's own.
+pub fn removal_title(name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("Remove the workspace {name}"),
+        None => "Remove its own workspace".to_owned(),
+    }
+}
+
+/// The lines of these a card shows before Show all.
+pub const LINES_SHOWN: usize = 8;
+
+/// What the removal a request `says` holds that is saved nowhere else, a line each; none for any
+/// other request and for a removal that loses nothing: its Allow is then a plain one.
+pub fn losses(says: &[String]) -> &[String] {
+    losses_in(says).map_or(&[], |(_, lines)| &says[lines])
+}
+
+/// Where the heading of [`losses`] is among what a request `says`, and its lines after it.
+pub fn losses_in(says: &[String]) -> Option<(usize, std::ops::Range<usize>)> {
+    let at = says
+        .iter()
+        .position(|said| said == LOSES || said == LOSES_BEFORE)?;
+    let end = says[at..].iter().position(|said| said == THEN_IN_MAIN);
+    Some((at, at + 1..end.map_or(says.len(), |end| at + end)))
+}
+
+/// What goes with a removal, and what it leaves on this machine: the two headings of its list.
+pub const LOST: &str = "Lost for good";
+pub const KEPT: &str = "Kept on this machine";
+
+/// The lines of [`losses`] said by cause, short: under a heading, those of one cause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LossGroup {
+    /// [`LOST`] or [`KEPT`].
+    pub heading: &'static str,
+    /// `Not committed`, `In no repository`; empty for what says its own.
+    pub cause: &'static str,
+    pub lines: Vec<Loss>,
+}
+
+/// One thing of a [`LossGroup`]: `api/target-x/ · 14,264 files`, and its commits, by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loss {
+    pub said: String,
+    pub commits: String,
+}
+
+/// `lines` of [`losses`] by cause: files, then repositories and commits that go; then the commits
+/// that stay on their branch.
+pub fn loss_groups(lines: &[String]) -> Vec<LossGroup> {
+    let mut groups = [
+        (LOST, "Not committed"),
+        (LOST, "In no repository"),
+        (LOST, ""),
+        (KEPT, ""),
+    ]
+    .map(|(heading, cause)| LossGroup {
+        heading,
+        cause,
+        lines: Vec::new(),
+    });
+    // A list that was cut says in its last line how many more there are, which is said apart. No
+    // other line is left out, whatever it is named.
+    let lines = match lines.split_last() {
+        Some((last, rest)) if is_cut_mark(last) => rest,
+        _ => lines,
+    };
+    for line in lines {
+        let (at, said, commits) = loss(line);
+        groups[at].lines.push(Loss {
+            said,
+            commits: commits.to_owned(),
+        });
+    }
+    groups
+        .into_iter()
+        .filter(|group| !group.lines.is_empty())
+        .collect()
+}
+
+/// Exactly `‹+N more›`, the mark a cut list ends with.
+fn is_cut_mark(line: &str) -> bool {
+    line.strip_prefix("‹+")
+        .and_then(|rest| rest.strip_suffix(" more›"))
+        .is_some_and(|count| !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// What a removal says of a repository standing untracked in the workspace, after its path.
+pub const NESTED: &str = "is a repository of its own, which goes whole, its commits with it";
+
+/// The group a line of [`losses`] is of, how it is said there, and the commits it names. One of
+/// words this does not know is said as it is, among what is lost. A name is read from its end, so
+/// that none passes for another line, and says its control characters (a line break) as `�`.
+fn loss(line: &str) -> (usize, String, &str) {
+    let (at, said, commits) = loss_said(line);
+    let said = said
+        .chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect();
+    (at, said, commits)
+}
+
+fn loss_said(line: &str) -> (usize, String, &str) {
+    let nested = format!(" {NESTED}");
+    if let Some(path) = line.strip_suffix(nested.as_str()) {
+        let said = format!("{path} · a repository of its own, its commits with it");
+        return (2, said, "");
+    }
+    for (at, one, many) in [
+        (
+            0,
+            " holds work that is not committed",
+            " hold work that is not committed",
+        ),
+        (1, " is in no repository", " are in no repository"),
+    ] {
+        if let Some(path) = line.strip_suffix(one) {
+            return (at, path.to_owned(), "");
+        }
+        if let Some((path, files)) = line
+            .strip_suffix(many)
+            .and_then(|named| named.rsplit_once(": "))
+        {
+            return (at, format!("{path} · {files}"), "");
+        }
+    }
+    if let Some(more) = line.strip_suffix(" would be lost") {
+        return (0, more.to_owned(), "");
+    }
+    let (named, commits) = line.split_once(": ").unwrap_or((line, ""));
+    if let Some((path, rest)) = named.split_once(" has commits on ") {
+        let path = if path == "." { "the project" } else { path };
+        // How many there are is said before their names, which may be cut.
+        let (rest, count) = rest
+            .strip_suffix(')')
+            .and_then(|rest| rest.rsplit_once(" ("))
+            .unwrap_or((rest, "commits"));
+        if let Some((_, branch)) = rest.split_once(", kept on its branch ") {
+            let said = format!("{path} · {count} on its branch {branch}");
+            return (3, said, commits);
+        }
+        if rest.contains(", on no branch") {
+            return (2, format!("{path} · {count} on no branch"), commits);
+        }
+    }
+    (2, line.to_owned(), "")
+}
+
+/// The first lines of `groups` a card shows, [`LINES_SHOWN`] or little more, and how many it leaves
+/// out: files are what is left out first, each group that has some keeping one line at least.
+pub fn first_losses(groups: &[LossGroup]) -> (Vec<LossGroup>, usize) {
+    let mut shown = groups.to_vec();
+    let total = |groups: &[LossGroup]| groups.iter().map(|g| g.lines.len()).sum::<usize>();
+    let all = total(&shown);
+    for group in &mut shown {
+        let over = all.saturating_sub(LINES_SHOWN);
+        let others = all - group.lines.len();
+        let room = match group.cause.is_empty() {
+            true => LINES_SHOWN,
+            false => LINES_SHOWN.saturating_sub(others.min(LINES_SHOWN)).max(3),
+        };
+        if over > 0 {
+            group.lines.truncate(room);
+        }
+    }
+    let left = all - total(&shown);
+    (shown, left)
+}
+
+/// `groups` as text, each commit named: what Show all and the command line say.
+pub fn losses_text(groups: &[LossGroup]) -> String {
+    let mut text = String::new();
+    let mut heading = "";
+    for group in groups {
+        if group.heading != heading {
+            heading = group.heading;
+            text.push_str(&format!("{heading}\n"));
+        }
+        if !group.cause.is_empty() {
+            text.push_str(&format!("  {}\n", group.cause));
+        }
+        for line in &group.lines {
+            text.push_str(&format!("    {}\n", line.said));
+            if !line.commits.is_empty() {
+                text.push_str(&format!("      {}\n", line.commits));
+            }
+        }
+    }
+    text
+}
+
+/// The one control that gives the rest of a request: `Show 3 more`; none when nothing is missing.
+pub fn show_more(cut: &serde_json::Value, hidden: usize) -> Option<String> {
+    let lines = cut["items"].as_u64().unwrap_or(0) + hidden as u64;
+    match lines {
+        0 => missing(cut, 0).map(|missing| format!("Show {missing}")),
+        lines => Some(format!("Show {} more", thousands(lines))),
+    }
+}
+
+/// What a card does not show of a request: what its `cut` says, and the `hidden` lines the card
+/// leaves out itself: `14,185 more lines`; none when it shows it whole.
+pub fn missing(cut: &serde_json::Value, hidden: usize) -> Option<String> {
+    let said = |count: u64, one: &str, many: &str| {
+        let of = if count == 1 { one } else { many };
+        (count > 0).then(|| format!("{} more {of}", thousands(count)))
+    };
+    let count = |key: &str| cut[key].as_u64().unwrap_or(0);
+    let parts: Vec<String> = [
+        said(count("items") + hidden as u64, "line", "lines"),
+        said(count("chars"), "character", "characters"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" and "))
+}
+
+/// `14264` as `14,264`.
+pub fn thousands(count: u64) -> String {
+    let digits = count.to_string();
+    let mut said = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            said.push(',');
+        }
+        said.push(digit);
+    }
+    said
+}
+
 /// How a card names the root agent of the page it is on, which has no name of its own there.
 pub const THE_CONVERSATION: &str = "the conversation";
 
@@ -636,5 +882,81 @@ mod task_words {
             A comment by maya: News of the ticket ABC-9, see there
 ";
         assert_eq!(woken_by(body), "a comment on #12 by maya");
+    }
+}
+
+#[cfg(test)]
+mod loss_tests {
+    use super::*;
+
+    fn lines() -> Vec<String> {
+        [
+            "api has commits on no remote, kept on its branch app/login (2 commits): 4e1f2a9 one, two, 9b03c1d x",
+            "web has commits on no remote, on no branch (detached at 77aa012) (1 commit): 77aa012 alone",
+            "api/tools/kit/ is a repository of its own, which goes whole, its commits with it",
+            "api/src/login.rs holds work that is not committed",
+            "api/target-x/: 14,264 files hold work that is not committed",
+            "notes.txt is in no repository",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    #[test]
+    fn what_a_removal_loses_is_said_by_cause_and_short() {
+        assert_eq!(
+            losses_text(&loss_groups(&lines())),
+            "Lost for good\n  Not committed\n    api/src/login.rs\n    api/target-x/ · 14,264 \
+             files\n  In no repository\n    notes.txt\n    web · 1 commit on no branch\n      \
+             77aa012 alone\n    api/tools/kit/ · a repository of its own, its commits with it\n\
+             Kept on this machine\n    api · 2 commits on its branch app/login\n      4e1f2a9 \
+             one, two, 9b03c1d x\n"
+        );
+    }
+
+    #[test]
+    fn no_name_hides_nor_passes_for_another_line() {
+        let named = |lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+            loss_groups(&lines)
+                .into_iter()
+                .flat_map(|group| {
+                    let heading = group.heading;
+                    group.lines.into_iter().map(move |l| (heading, l.said))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            named(&["‹+notes holds work that is not committed", "‹+3 more›"]),
+            [(LOST, "‹+notes".to_owned())]
+        );
+        assert_eq!(
+            named(&["‹+3 more›", "a.txt holds work that is not committed"]).len(),
+            2,
+            "the mark is the last line alone"
+        );
+        let sly = "x has commits on y, kept on its branch z: w/";
+        assert_eq!(
+            named(&[&format!("{sly} {NESTED}")]),
+            [(
+                LOST,
+                format!("{sly} · a repository of its own, its commits with it")
+            )]
+        );
+        assert_eq!(
+            named(&["a\nKept on this machine holds work that is not committed"]),
+            [(LOST, "a\u{fffd}Kept on this machine".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_card_leaves_files_out_first_and_never_a_heading_alone() {
+        let mut lines = lines();
+        lines.extend((0..20).map(|n| format!("f{n} holds work that is not committed")));
+        let (shown, left) = first_losses(&loss_groups(&lines));
+        let counts: Vec<usize> = shown.iter().map(|group| group.lines.len()).collect();
+        assert_eq!((counts, left), (vec![4, 1, 2, 1], 18));
+        let (whole, left) = first_losses(&loss_groups(&lines[..6]));
+        assert_eq!((whole, left), (loss_groups(&lines[..6]), 0));
     }
 }

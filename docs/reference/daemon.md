@@ -39,18 +39,25 @@ but say it ran, unless the last one has not run yet: an idle daemon is woken onc
 it, never more (`daemon_at_rest`). Every request answered on its connection counts as waiting
 until its answer is queued; one answered by a task of its own (`workspace.prepare`, `agent.start`,
 `task.run`…) does not, as it may wait on work outside the daemon (git, a setup step, an agent) for
-as long as that takes. The daemon is **stuck** when a probe has waited 30 s, or when requests wait
-and none was answered for 30 s (`FLOTTILLE_WATCHDOG_MS` sets the 30 s, 100 ms at least). Then the
+as long as that takes. The daemon is **stuck** when a probe has waited 30 s (`FLOTTILLE_WATCHDOG_MS`
+sets the 30 s, 100 ms at least). Then the
 watchdog writes, once, to the daemon's log (`daemon.log` in its state folder), each line starting
 with `flottille daemon: watchdog:`:
 
-- why it is stuck: how long the runtime has not run, how many requests wait;
+- why it is stuck: how long the runtime has not run, how many requests wait, each with its method
+  and its client;
 - how many tasks the runtime has alive;
 - every lock held, then every lock waited for, the longest first: its name, the line that took
   it, the thread (`main` is the runtime's), for how long;
 - the commands that give the stacks of its threads.
 
 When it answers again, it says so, and it would report the next time it is stuck.
+
+A request that waits 30 s while the runtime runs waits for its own client, which does not read what
+it was written before: the daemon is not stuck. The watchdog says it once, and only when the runtime
+ran since its last look (a request may else wait for the runtime itself), naming the client (its
+kind and pid, or the device of another machine) and the method (`a client does not read its
+answers: …`).
 
 A daemon stuck while a thread waits for a lock it holds itself (the line `it waits for itself`
 of the named locks) never answers again: the watchdog says so, then ends it with the processes
@@ -61,6 +68,15 @@ The gate's verdict on an agent's call (`mcp::judged_off`) is made on the blockin
 runtime's thread: it reads the file system (a folder walked for a secret, paths resolved), and
 asks git whether a branch is pushed, 5 s at most (`PUSHED_WAIT`), a git that does not answer
 then taken for "pushed", the safer class.
+
+## A client that stops reading
+
+What is written to a client, an answer or an event, waits for it to read once its socket is full. A
+client that took nothing for 20 s (`CLIENT_WAIT`) is let go, alone: its connection closes, with its
+subscriptions, and the log says which client it was and what it last asked. A slow client that
+still reads is waited for, however long its line takes. A client that lost its connection so resumes its watch after
+its last event, as after any other loss: the window does, and `flottille watch` and the commands
+that follow a turn, whose terminal or pager may be held.
 
 ## Before ending a stuck daemon
 

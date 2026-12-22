@@ -18,6 +18,28 @@ pub fn approvals(paths: &Paths, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// One request whole, however long: read by parts, each printed as it comes.
+pub fn show(paths: &Paths, number: u64, json: bool) -> Result<()> {
+    use std::io::Write as _;
+    let mut client = Client::connect_or_start(paths)?;
+    let mut from = Some(0);
+    let mut whole = String::new();
+    while let Some(at) = from {
+        let part = client.request("approval.show", json!({"number": number, "from": at}))?;
+        let text = part["text"].as_str().unwrap_or_default();
+        match json {
+            true => whole.push_str(text),
+            false => print!("{text}"),
+        }
+        from = part["next"].as_u64();
+    }
+    if json {
+        println!("{}", json!({"number": number, "text": whole}));
+    }
+    std::io::stdout().flush()?;
+    Ok(())
+}
+
 /// `steps`, the teardown steps of a workspace's removal, or the setup steps of its creation, the
 /// user chose; those the request checked when none.
 pub fn approve(
@@ -25,12 +47,39 @@ pub fn approve(
     number: u64,
     discard: bool,
     steps: Option<Vec<String>>,
+    words: Option<String>,
 ) -> Result<()> {
+    let mut client = Client::connect_or_start(paths)?;
     let mut asked = json!({"number": number, "discard": discard});
+    let words = match (words, discard) {
+        (Some(words), _) => Some(words),
+        // What goes for good is read first: said here, with the command that answers it.
+        (None, true) => {
+            let request = request_of(&mut client, number)?;
+            let words = request["words"].as_str().map(str::to_owned);
+            // One that loses nothing is just removed.
+            if !lost_by(&request).is_empty() {
+                let (whole, words) = whole_of(&mut client, number)?;
+                print!("{whole}");
+                return Err(format!(
+                    "nothing was discarded: read what is above, then run `flottille approve \
+                     {number} --discard --read {words}`"
+                )
+                .into());
+            }
+            words
+        }
+        (None, false) => request_of(&mut client, number)?["words"]
+            .as_str()
+            .map(str::to_owned),
+    };
+    if let Some(words) = words {
+        asked["words"] = words.into();
+    }
     if let Some(steps) = steps {
         asked["steps"] = json!(steps);
     }
-    let decided = Client::connect_or_start(paths)?.request("approval.approve", asked)?;
+    let decided = client.request("approval.approve", asked)?;
     let agent = decided["request"]["agent"].as_str().unwrap_or("?");
     let discarding = match discard {
         true => ", discarding what the workspace's removal would lose,",
@@ -49,6 +98,54 @@ pub fn deny(paths: &Paths, number: u64) -> Result<()> {
     let agent = decided["request"]["agent"].as_str().unwrap_or("?");
     println!("Request #{number} is denied; agent {agent} is told nothing was done.");
     Ok(())
+}
+
+/// The request `number` whole, as text, and the words it says.
+fn whole_of(client: &mut Client, number: u64) -> Result<(String, String)> {
+    let (mut whole, mut words, mut from) = (String::new(), String::new(), Some(0));
+    while let Some(at) = from {
+        let part = client.request("approval.show", json!({"number": number, "from": at}))?;
+        let now = part["words"].as_str().unwrap_or_default();
+        if at > 0 && now != words {
+            return Err(
+                format!("request #{number} was said again as it was read: try again").into(),
+            );
+        }
+        words = now.to_owned();
+        whole.push_str(part["text"].as_str().unwrap_or_default());
+        from = part["next"].as_u64();
+    }
+    Ok((whole, words))
+}
+
+/// The request `number`, as the list of those that wait gives it; `null` for one that is not there.
+fn request_of(client: &mut Client, number: u64) -> Result<Value> {
+    let listed = client.request("approval.list", Value::Null)?;
+    let mut requests = listed["requests"].as_array().into_iter().flatten();
+    Ok(requests
+        .find(|request| request["number"] == number)
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// What goes for good, then what stays on this machine, set in from the request's line.
+fn losses_text(losses: &[String]) -> String {
+    let groups = flottille_protocol::words::loss_groups(losses);
+    flottille_protocol::words::losses_text(&groups)
+        .lines()
+        .map(|line| format!("    {line}\n"))
+        .collect()
+}
+
+/// What the removal `request` asks holds that is saved nowhere else, a line each; empty for any other.
+fn lost_by(request: &Value) -> Vec<String> {
+    let says: Vec<String> = request["says"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|said| said.as_str().unwrap_or_default().to_owned())
+        .collect();
+    flottille_protocol::words::losses(&says).to_vec()
 }
 
 fn approvals_text(listed: &Value) -> String {
@@ -95,6 +192,23 @@ pub fn request_lines(requests: &[Value]) -> String {
             {
                 text.push_str(&format!("    {said}\n"));
             }
+        }
+        // What a removal would lose, and the answer that takes it: a plain approve removes nothing.
+        let losses = lost_by(request);
+        if !losses.is_empty() {
+            text.push_str(&losses_text(&losses));
+            text.push_str(&format!(
+                "    `flottille approve {0} --discard --read {1}` removes it all the same, \
+                 `flottille deny {0}` keeps it\n",
+                request["number"],
+                request["words"].as_str().unwrap_or_default()
+            ));
+        }
+        if let Some(missing) = flottille_protocol::words::missing(&request["cut"], 0) {
+            text.push_str(&format!(
+                "    {missing}: `flottille approvals {}` shows it whole\n",
+                request["number"]
+            ));
         }
         for forward in request["forwards"].as_array().into_iter().flatten() {
             text.push_str(&format!(

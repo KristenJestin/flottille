@@ -1389,28 +1389,27 @@ fn close_asks_to_remove_its_own_workspace_and_main_s_removal_stops_on_unpushed_w
     let mcp = in_main(&user);
     let login = || json!({"name": "login"});
 
-    // api's commit is on no remote: refused, and nothing is touched.
-    let answer = remove(&user, &mcp, login());
-    assert!(answer.error, "{}", answer.text);
-    assert!(
-        answer.text.contains("api has commits on no remote"),
-        "{}",
-        answer.text
-    );
+    // api's commit is on no remote: its card says it, a plain Allow is refused, and nothing is
+    // touched.
+    let kept = |says: &str| {
+        let mut asked = login();
+        asked["action"] = "remove".into();
+        let held = mcp.call("workspace", asked);
+        assert!(!held.error, "{}", held.text);
+        let request = waiting(&user).pop().unwrap();
+        assert!(request["says"].to_string().contains(says), "{request}");
+        let number = json!({"number": request["number"]});
+        let (code, why) = user.call("approval.approve", number.clone()).unwrap_err();
+        assert_eq!(code, "refused", "{why}");
+        user.call("approval.deny", number).unwrap();
+    };
+    kept("api has commits on no remote");
     assert!(workspace.join("api/login.ts").exists());
     user.call("workspace.show", json!({"project": "app", "name": "login"}))
         .unwrap();
     let uncommitted = workspace.join("web/notes.txt");
     std::fs::write(&uncommitted, "notes\n").unwrap();
-    let answer = remove(&user, &mcp, login());
-    assert!(
-        answer.error
-            && answer
-                .text
-                .contains("web/notes.txt holds work that is not committed"),
-        "{}",
-        answer.text
-    );
+    kept("web/notes.txt holds work that is not committed");
     std::fs::remove_file(&uncommitted).unwrap();
 
     // Pushed, with no forge to say it merged: removed, the empty branches deleted, api's kept.

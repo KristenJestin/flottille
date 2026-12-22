@@ -18,7 +18,7 @@ pub struct Request {
     pub tool: String,
     /// The call's arguments whole, frozen: what is performed once it is allowed.
     pub arguments: Value,
-    /// The arguments as they are shown, every text cut and masked.
+    /// The arguments as they are shown, every text masked; whole since #2217, which `to_json` cuts.
     pub shown: Value,
     /// Why the gate held it, masked.
     pub reasons: Vec<String>,
@@ -160,6 +160,8 @@ impl Decision {
 /// says in all (a quarter of it for each of the rest). A text as
 /// long as About you may be (8,000 characters) is given whole: the window signs it from the card.
 const REQUEST_CHARS: usize = 8_000;
+/// What it gives of each text of its call: enough to know it, the rest being read whole.
+const CALL_CHARS: usize = 500;
 const REQUEST_ITEMS: usize = 100;
 const REQUEST_BYTES: usize = 64 * 1024;
 
@@ -169,20 +171,24 @@ impl Request {
     /// included, and `cut` says how much is left out: one request is always far under what a link
     /// carries (#2217).
     pub fn to_json(&self) -> Value {
+        // The window signs About you from its card: it is given whole.
+        let call_chars = match self.shown["action"] == "set_about" {
+            true => REQUEST_CHARS,
+            false => CALL_CHARS,
+        };
         // Each field alone: one that is large leaves the others as they are.
         let mut cut = crate::bounded::Cut::default();
-        let mut held = |value: Value, bytes: usize| {
-            let (bounded, left) =
-                crate::bounded::within(&value, REQUEST_CHARS, REQUEST_ITEMS, bytes);
+        let mut held = |value: Value, chars: usize, bytes: usize| {
+            let (bounded, left) = crate::bounded::within(&value, chars, REQUEST_ITEMS, bytes);
             cut.chars += left.chars;
             cut.items += left.items;
             bounded
         };
-        let call = held(self.shown.clone(), REQUEST_BYTES);
-        let says = held(json!(self.says), REQUEST_BYTES);
-        let reasons = held(json!(self.reasons), REQUEST_BYTES / 4);
-        let judgement = held(json!(self.judgement), REQUEST_BYTES / 4);
-        let forwards = held(json!(self.forwards), REQUEST_BYTES / 4);
+        let call = held(self.shown.clone(), call_chars, REQUEST_BYTES);
+        let says = held(json!(self.says), REQUEST_CHARS, REQUEST_BYTES);
+        let reasons = held(json!(self.reasons), REQUEST_CHARS, REQUEST_BYTES / 4);
+        let judgement = held(json!(self.judgement), REQUEST_CHARS, REQUEST_BYTES / 4);
+        let forwards = held(json!(self.forwards), REQUEST_CHARS, REQUEST_BYTES / 4);
         json!({
             "number": self.number,
             "agent": self.agent,
@@ -197,11 +203,85 @@ impl Request {
             "held_by": self.held_by,
             "forwards": forwards,
             "cut": cut.to_json(),
+            "words": self.words(),
             "state": self.state,
             "decision": self.decision,
             "created_at": self.created_at,
             "decided_at": self.decided_at,
         })
+    }
+
+    /// What it shows, whole, named by a hash: an answer says by it which words it answers, so that
+    /// a request said otherwise since is not decided on what the user no longer sees (#2217).
+    pub fn words(&self) -> String {
+        use sha2::Digest as _;
+        let said = json!([
+            self.tool,
+            self.shown,
+            self.says,
+            self.reasons,
+            self.judgement,
+            self.forwards
+        ]);
+        let hash = sha2::Sha256::digest(said.to_string().as_bytes());
+        hash.iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The request whole, as text: what it does, its call one argument after the other, why it
+    /// was held, what the judge and the agents that forwarded it said (`approval.show`).
+    pub fn whole(&self) -> String {
+        // What a removal would lose is said as its card says it, whole.
+        let lost = match self.tool == "workspace" {
+            true => flottille_protocol::words::losses_in(&self.says),
+            false => None,
+        };
+        let mut text = match lost {
+            Some((heading, lines)) => {
+                let around = self.says[..heading].iter().chain(&self.says[lines.end..]);
+                let around: String = around.map(|said| format!("{said}\n")).collect();
+                let groups = flottille_protocol::words::loss_groups(&self.says[lines]);
+                format!(
+                    "{}\n{around}",
+                    flottille_protocol::words::losses_text(&groups)
+                )
+            }
+            None => self.says.iter().map(|said| format!("{said}\n")).collect(),
+        };
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("{}\n", self.tool));
+        match &self.shown {
+            Value::Object(arguments) => {
+                for (name, value) in arguments {
+                    let value = match value {
+                        Value::String(value) => value.clone(),
+                        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+                    };
+                    match value.contains('\n') {
+                        true => text.push_str(&format!("{name}:\n{value}\n")),
+                        false => text.push_str(&format!("{name}: {value}\n")),
+                    }
+                }
+            }
+            other => text.push_str(&format!("{other}\n")),
+        }
+        if !self.reasons.is_empty() {
+            text.push_str(&format!("\nHeld because: {}\n", self.reasons.join("; ")));
+        }
+        if let Some(judgement) = &self.judgement {
+            text.push_str(&format!(
+                "The judge {}: {}\n",
+                judgement.by, judgement.reason
+            ));
+        }
+        for forward in &self.forwards {
+            text.push_str(&format!("Forwarded by {}: {}\n", forward.by, forward.why));
+        }
+        text
     }
 }
 
@@ -300,6 +380,24 @@ pub struct Delivery {
     /// `body` holds them as the agent read them, and `typed` the user's own text.
     #[serde(default)]
     pub quotes: Vec<crate::quote::Quote>,
+    /// The asks it answers, as its writer said them.
+    #[serde(default)]
+    pub seen: Seen,
+}
+
+/// The asks of an agent a message to it answers (#2219): kept with the message as it is written,
+/// never worked out later.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Seen {
+    /// A message of the user's stored before this was kept: it answers every ask asked before it,
+    /// as it did.
+    Before,
+    /// What the user had in front of them as they wrote it is not known: it answers none by
+    /// itself, and the agent says whether it does.
+    #[default]
+    Unknown,
+    /// Those whose card was in front of the user, or the one a bot said its message answers.
+    Asks(Vec<u64>),
 }
 
 pub const BETWEEN_TURNS: &str = "between-turns";
@@ -337,7 +435,7 @@ mod tests {
         assert_eq!(shown["call"]["action"], "write");
         assert_eq!(shown["call"].as_object().unwrap().len(), 2);
         assert_eq!(shown["reasons"], json!(["it writes outside"]));
-        assert_eq!(shown["cut"], json!({"chars": 122_000, "items": 0}));
+        assert_eq!(shown["cut"], json!({"chars": 129_500, "items": 0}));
         assert!(shown.to_string().len() < 64 * 1024);
     }
 

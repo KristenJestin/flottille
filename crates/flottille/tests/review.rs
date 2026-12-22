@@ -136,7 +136,7 @@ fn instructions(opened: &Value) -> String {
         .to_owned()
 }
 
-fn pilot(user: &User) -> Mcp {
+pub(crate) fn pilot(user: &User) -> Mcp {
     session_of(user, |prompt| {
         prompt.contains("You are the pilot of a review")
     })
@@ -153,7 +153,7 @@ fn start(user: &User, session: &str) -> Value {
 }
 
 /// Review's own switch `key` (`auto_on_pull_request`, `agents_start`), in Settings or in `app`.
-fn switch(user: &User, project: Option<&str>, key: &str, on: bool) {
+pub(crate) fn switch(user: &User, project: Option<&str>, key: &str, on: bool) {
     let mut params = json!({"name": "review", "settings": {key: on}});
     if let Some(project) = project {
         params["project"] = json!(project);
@@ -161,7 +161,7 @@ fn switch(user: &User, project: Option<&str>, key: &str, on: bool) {
     user.call("extension.set", params).unwrap();
 }
 
-fn reviews(user: &User, session: &str) -> Vec<Value> {
+pub(crate) fn reviews(user: &User, session: &str) -> Vec<Value> {
     user.call("review.list", json!({"session": session}))
         .unwrap()["reviews"]
         .as_array()
@@ -225,7 +225,7 @@ fn prompts(user: &User) -> Vec<String> {
 }
 
 /// The first prompt holding every one of `parts`, once one was sent.
-fn prompted(user: &User, parts: &[&str]) -> String {
+pub(crate) fn prompted(user: &User, parts: &[&str]) -> String {
     let mut found = None;
     eventually(&format!("a prompt with {parts:?}"), || {
         found = prompts(user)
@@ -242,12 +242,12 @@ fn tools(mcp: &Mcp) -> Vec<String> {
 }
 
 /// A finding as the pilot reports it.
-fn finding(severity: &str, confidence: &str, text: &str) -> Value {
+pub(crate) fn finding(severity: &str, confidence: &str, text: &str) -> Value {
     json!({"severity": severity, "confidence": confidence, "file": "login.rs", "lines": "1",
         "concerns": "code", "text": text, "case": "call login() twice"})
 }
 
-fn report(pilot: &Mcp, findings: Value) -> Answer {
+pub(crate) fn report(pilot: &Mcp, findings: Value) -> Answer {
     pilot.call(
         "review",
         json!({"action": "report", "summary": "Read the login.", "findings": findings}),
@@ -1933,7 +1933,7 @@ fn the_passes_of_a_child_s_review_count_in_the_children_cap() {
 
 /// A user whose forge is the fake `gh`, and whose git reaches `git@github.com:acme/app.git`
 /// through the fake `ssh`, which serves the bare repository `remotes/app.git`.
-fn forge_user() -> User {
+pub(crate) fn forge_user() -> User {
     let user = User::with_fake_agent().with_fake_gh().with_fake_ssh(&[]);
     user.fake_script(script());
     user
@@ -1941,7 +1941,7 @@ fn forge_user() -> User {
 
 /// What a pull request of the project holds: the commits it adds to `main`, oldest first, and
 /// the commit it branched from.
-struct Pulled {
+pub(crate) struct Pulled {
     commits: Vec<String>,
     merge_base: String,
     /// The commit `main` got after the pull request branched.
@@ -1951,7 +1951,7 @@ struct Pulled {
 /// A project `app` on GitHub's `acme/app`, whose pull request #7 holds three commits (`one.rs`,
 /// `two.rs`, `three.rs`) over `main`, which moved on since (`later.rs`). The remote has the pull
 /// request's head as `refs/pull/7/head`, as GitHub has it.
-fn pulled(user: &User) -> Pulled {
+pub(crate) fn pulled(user: &User) -> Pulled {
     project(user);
     let app = user.path("work/app");
     let head = |user: &User| {

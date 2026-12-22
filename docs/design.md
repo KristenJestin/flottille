@@ -273,7 +273,7 @@ Flottille's own tools:
   of the project (§7.2).
 - `report {text}`: the caller is done; its report goes to its parent at once and the session ends
   (see 5.3). A root agent's report goes to the user.
-- `ask {question}` or `ask {questions}`: one question or up to 4, each with 2 to 4 options when
+- `ask {question, options?, multiple?}` or `ask {questions}`: one question or up to 4, each with 2 to 4 options when
   the answers are known, answered later as a delivery (never blocks), to whom the daemon
   decides for the caller: a child's to its parent, delivered as `child-question` and answered with
   `agent_send`; a led session's to its pilot, which is woken at the turn's end and answers with
@@ -289,7 +289,8 @@ Flottille's own tools:
   takes the answer from that card (`agent.answer`: one message quoting each question with its
   answer, which answers that ask alone, the card then folded to the answers in the conversation,
   where it was asked) or a message of the
-  user written after it (which answers every question open then), or its session is replaced or
+  user written with that card in front of them (any other leaves it open, and a bot's message
+  always does: `docs/tools.md`, "Answering an ask"), or its session is replaced or
   resumed (but for a bot's compaction, whose new session waits on them: `docs/bots.md`). A parent or a pilot reads a several-question ask numbered, and answers it in words.
   `ask_user` and `ask_parent`, the names it replaced, are answered for one release, routed as
   `ask` is.
@@ -386,7 +387,9 @@ every idle session at once. It is checked by the sweep, on the store's clock: no
 Machines are one: the machine that holds the request reminds whoever asked, a stand-in of another
 machine's agent as its own agent, the delivery going to that agent as every delivery to a
 stand-in does (`docs/remote.md`), in the same words; the delay is a value of all machines a
-machine may override (`crates/flottille/src/unanswered.rs`).
+machine may override (`crates/flottille/src/unanswered.rs`). A message of the user's that leaves a
+question open says so beside it, with a delivery of the same kind (`docs/tools.md`, "Answering an
+ask").
 
 The same path wakes an agent about its own command: a command that outlived its call (it keeps
 running, or ran past the call's wait) delivers `command-ended` to the agent that started it when it
@@ -523,7 +526,9 @@ closed`, `until closed` for a ticket, or the deadline the agent gave; when a wak
 title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
 and how many are open; a click unfolds it, kept with the page as the rail's other folds are; every
 section of the rail folds so by its heading, each heading's chevron and name at the same edge, the
-others open at first, #1690), and
+others open at first, #1690; a bot's rail has Tasks and Agents alone, both open at first and
+sharing its height so that every heading is in sight, what the user folds kept for the bot, #2251,
+`docs/bots.md`, "Its rail"), and
 its list stops at about six lines and scrolls inside, with a thin bar, so the sections under it
 stay in sight. The following of a session an agent started, `Following <title>`, since
 when, what that session waits for the user, said once in a faint line (`Waits for you: request #345,
@@ -2071,7 +2076,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   on the composer, not a part of it). The card and the composer never overlap: the conversation
   gives up its room to the card first, keeping 160 px when it can, and a card taller than the room
   scrolls its questions inside itself, its header and its footer (Answer, `n of m answered`)
-  staying in sight and clickable. The card shows **one question at a time**:
+  staying in sight and clickable: a bar and the edge that fades say so, what has the focus (a
+  note, a field that grows by a line) is brought whole into sight, and the wheel over the card
+  scrolls it, then the conversation once it cannot go further. The page lays the card out before
+  the conversation, in the same frame, and keeps no height of it from one frame to the next: the
+  card stands at the same distance from the composer in every frame, moves up with a line typed
+  in it and does not move when a message comes. The card shows **one question at a time**:
   above it, Previous, `2 of 4` and a dot per question (filled once it has a choice or words, the
   one shown longer), and Next, which stay in sight above the questions; `←` and `→` move
   too while the focus is on the card and not in a field. Picking an option of a single-choice
@@ -2091,10 +2101,15 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   several, paged or not; "Fold the question" / "Unfold the question", its chevron turning), folds
   the card to that header, and so does a click on the header's empty space, so that a long card leaves the message above it in sight: the title,
   the `asks you` tag and the count stay, the steps, the questions and the footer fold away, and
-  what was chosen or written is kept; once every question has an answer the footer stays, so
-  Answer is one click away. The fold is the card's own, and a new card comes unfolded. Once the agent took the answers, the dock
-  folds away and the line becomes the card folded to the answers (each question and what was
-  chosen). Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
+  what was chosen or written is kept, the card going down into the composer as one sheet; once every question has an answer the footer stays, so
+  Answer is one click away. The fold is the card's own, and a new card comes unfolded. Before it, a cross ("Close without an
+  answer") closes the ask with no answer (`docs/tools.md`, "Answering an ask"), off once an answer
+  went; on a narrow window the header leaves the time out for them. Answered, the card leaves the dock
+  at once, whether the agent works or not, for the place of a message of the user: the card folded to the answers (each question on one line, what was
+  chosen and written under it). While the agent has not taken them, it stands where a message waits, under the conversation, with that message's line ("Queued · after
+  this step") and its Send now, Edit and Cancel; Edit and Cancel bring the card back to the dock with its choices and its words, Edit
+  giving it the focus. The state is said there alone: the row and the bell stop saying that a question waits. Once the agent took them, the line goes and the answers are a
+  message of the conversation, where they were. Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")
   gives the card the focus unless the user has begun to write in the composer meanwhile, one asked
   later never takes it from the composer, and once a card that held the focus is answered the
@@ -2216,7 +2231,14 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   as many lines as it takes, its class
   and the judge's reason, or the first reason it was held, on one line, "Details" unfolding the
   rest (why it was held, one sentence for each reason, and for a base card the sentence that says
-  why it always comes back), and Deny and Allow; an agent's request for a vault entry is a card
+  why it always comes back), and Deny and Allow; a card its machine cut says how much is missing,
+  in the one control that opens it whole (`Show 3 more`); the removal of a workspace that would lose something lists
+  the first lines of it by cause, short (**Lost for good**: not committed, in no repository,
+  repositories and commits on no branch; **Kept on this machine**: the commits that stay on their
+  branch), only the first heading in red, and has **Remove…** in place of Allow: its confirmation lists them all, and its **Remove and discard**
+  answers the words it shows, waiting for the new ones when the card is reworded meanwhile, and for
+  Show all when its machine cut the list; the click on a bot whose dot says it waits brings its
+  first card in sight; an agent's request for a vault entry is a card
   of the same section (its entry, where the secret goes, its project and its reason on lines,
   "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in
   the place of Deny and Allow), counted in the section's number, marking its session's row and

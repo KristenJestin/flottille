@@ -74,7 +74,14 @@ class RealPhone(
 
     override fun unfollow() = core.unfollow()
 
-    override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) =
+    override suspend fun send(
+        machine: String,
+        agent: String,
+        text: String,
+        pictures: List<Picture>,
+        quotes: List<Quote>,
+        seen: List<Long>,
+    ) =
         guarded {
             core.send(
                 machine,
@@ -83,6 +90,7 @@ class RealPhone(
                 pictures.filter { !it.file }.map { org.flottille.core.ffi.Picture(it.mime, it.bytes) },
                 pictures.filter { it.file }.map { org.flottille.core.ffi.AttachedFile(it.name, it.bytes) },
                 quotes.map { org.flottille.core.ffi.Quote(it.text, it.answer, it.agent, it.seq.toULong()) },
+                seen,
             )
         }
 
@@ -139,8 +147,14 @@ class RealPhone(
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) =
         guarded { core.answerAsk(machine, agent, asked, replies.map { org.flottille.core.ffi.Reply(it.choices, it.text) }) }
 
-    override suspend fun answer(machine: String, number: Long, allow: Boolean) =
-        guarded { core.answer(machine, number, allow) }
+    override suspend fun answer(machine: String, number: Long, allow: Boolean, words: String?) =
+        guarded { core.answer(machine, number, allow, words) }
+
+    override suspend fun allowDiscarding(machine: String, number: Long, words: String) =
+        guarded { core.allowDiscarding(machine, number, words) }
+
+    override suspend fun wholeRequest(machine: String, number: Long, words: String): String =
+        guarded { core.wholeRequest(machine, number, words) }
 
     override suspend fun setMode(machine: String, agent: String, mode: String) =
         guarded { core.setMode(machine, agent, mode) }
@@ -298,6 +312,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 it.machine, it.number.toLong(), it.agent, it.tool, it.kind, it.call, it.base, it.judgement, it.why, it.always, it.source, it.says,
                 at = it.at.toLong(), session = it.session, child = it.child,
                 sessionMachine = it.sessionMachine, arguments = it.arguments.map { a -> Argument(a.name, a.value) },
+                missing = it.missing, words = it.words, losses = it.losses.map { l -> Loss(l.heading, l.cause, l.lines) },
+                allLosses = it.allLosses.map { l -> Loss(l.heading, l.cause, l.lines) }, cut = it.cut,
             )
         },
         tunnels = tunnels.map { it.toTunnel() },

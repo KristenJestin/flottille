@@ -35,7 +35,7 @@ the sessions it launches. Its tools are a root's, but those it has no use
 of: it has no child (`agent_send`, `agent_status`; `agent_launch` starts sessions only, "The
 sessions it launches"), answers none of the gate's requests (they stay the user's), titles no
 session and reports to nobody. It has no project of its own, so what acts on the agent's own project
-is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`), and its `project` lists the
+is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`, `spec`), and its `project` lists the
 user's machines alone. It has `sessions`, and `agent_stop` for the sessions of its scope
 (below); `bot_create`, the bots it creates ("The bots it creates"); `forge` and `tickets` when
 a project of its scope declares a forge or a tracker, or is another machine's ("Its scope").
@@ -133,10 +133,15 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   ticket or unblock a stuck workspace anywhere it works. Its own sessions remove their workspaces
   themselves once their work is merged; a removal is the bot's only to unblock what went wrong
   ("Its process").
+- **`review` and `run`** take `project`, **`vault`** takes `in_project` (its `project` says whose an
+  entry is) (#2220): the review of a pull request of that project, its findings coming to the bot;
+  a line or a task run in its main checkout; the entries it sees, and an entry asked for it. A git
+  line in a workspace of its scope that names no project is checked as that workspace's project's
+  (`docs/tools.md`).
 - **`project {"action": "machines"}`** lists the user's machines, whose names `agent_launch` and
   `bot_create` take as `machine` (`docs/tools.md`, "The project"): it is of no project.
-- **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine` and
-  `agent_launch` take the only project of its scope when it has one; otherwise the call is refused
+- **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine`, `vault`,
+  `agent_launch`, a `review` of a pull request and a task's `run` take the only project of its scope when it has one; otherwise the call is refused
   before anything is asked, with the projects it may name (`refused: name the project: one of app,
   wiki`). No hidden default.
 - **Outside it, refused before anything is asked**, with no request and nothing of that project
@@ -198,11 +203,37 @@ launch names a model or a provider.
   that fails, its agent down, a quota). **A turn that ends with neither wakes nobody**, nor does a
   request of the gate's, which is the user's.
 - **The idle reminder**: a turn with neither a report nor a question, with nothing left to wait
-  for (no delivery queued, no request held, no question open), counts. Once the session has sat
+  for ("What it waits for", below), counts. Once the session has sat
   idle **10 minutes** after it, it is reminded once to end with `report` or `ask`; the next such
   turn wakes the bot, `went idle without reporting`, with the user's own messages to it since it
   went quiet and its last message. The user's messages keep the count (the wake says them); a
   report, a question or a message of the bot's starts it again.
+- **What it waits for** (#2231): a session that waits is not idle, so it is neither reminded nor
+  said idle. One rule (`going_on.rs`), the same for the session, its children and the sessions it
+  leads, whatever machine runs each: **an agent goes on while it is in a turn, or itself waits for
+  something that will end and wake it**.
+  - What ends: what it follows (a pull request, a ticket, a run, its own `wake`), watched here or by
+    another machine for it; the answer to its question, to a request held or to a vault ask; a task
+    of its running, for six hours at most; its agents and the sessions it leads that go on by this same rule.
+  - What never ends is no wait: a server (a task with `serve`, a run that is ready and stays). A
+    free line, whose end nobody knows, counts for ten minutes from its start, the longest a call may
+    wait for one. The bot is told what still runs: `went idle without reporting (its server `web`
+    still running)`.
+  - A child at rest that waits for nothing, or for its own parent's answer, is no wait for that
+    parent. Two agents that wait on each other wait for nothing.
+  - What can no longer come is no wait: when what it follows cannot be read (its source failing for
+    30 minutes, signed out for one; its repository no longer declared; the item removed), it is told once, and it counts again
+    once it is read. When what it followed ends without a word to it (the user cancels the
+    subscription), it is reminded as any that waits for nothing. Nor is anything of a machine that
+    left the user's, or that no longer runs agents; one that is off is still waited for.
+  - A notice queued for its next turn (its mode, its tools) wakes nobody, and is no wait.
+  - The bot reads it on the session's line of `sessions` (`waiting for #12: checks`), whatever
+    machine runs it. The waits of a quiet session are looked at once a minute.
+- **It may be done and wait for the bot's own act** (a merge): it says so with its report,
+  `report {text, waits_for: "merge #12"}`. The wake says it once (`It is done and waits for you:
+  merge #12.`), its line too, and nothing more is said of it, the user's messages to it included,
+  until new work is delivered to it (the bot's `session_send`, the news of what it follows). A
+  compaction, a restart and a status of its children are no new work: it still waits.
 - **It never ends with the bot**: "The pilot ends" (`docs/tools.md`) does not apply, a bot never
   stops, and **removing the bot leaves its sessions as they are**, at rest: nothing is said to
   them, they record no bot and no launcher any more (plain sessions of the user's: no reminder,
@@ -436,8 +467,9 @@ The decisions waiting for the user are the bot's own questions: its `ask`, as an
 entry of the inbox, a row of the notification centre that needs the user (`notifications.list`),
 the phone told of it by its kind and ids only (`docs/remote.md`, "Notifications"). It is answered
 with `agent.answer` naming the bot's id, as any ask, and the answer is the bot's next prompt, each
-question quoted with its answer. A message the user writes to the bot answers every ask open, as
-for a session. The reminder of what is unanswered reaches it once after its delay
+question quoted with its answer. A message the user writes to the bot answers none, whatever was in
+front of them: its conversation goes on while its questions wait, each closed by its card or by the
+card's cross, and the bot reads beside the message that they still wait (#2219). The reminder of what is unanswered reaches it once after its delay
 (`docs/design.md` §5.2).
 
 ## Its notebook
@@ -870,8 +902,18 @@ what waits for it waits there; it comes back by itself with its machine.
   of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
   fails, open by default; until the window read it, the column is not drawn. In a narrower window
-  the toggle opens the drawer. Two sections, **everything folded at first**, each heading saying its
-  count (the maintainer: so that it does not take a mile):
+  the toggle opens the drawer. Two sections, **open at first, what they
+  hold folded** (#2251), each heading saying its count, folded or not. **All are in sight at once**,
+  whatever they hold and however low the window is: a section scrolls inside past its share of the
+  rail, fading at an edge that hides something, a shorter one takes its own height and leaves the
+  rest to the others, and alone in having something, one may take the whole rail. The heights follow
+  what the sections hold and the window in one movement, in the same frame (`rail_layout.rs`). An
+  empty section says so in one quiet line. A click on a heading folds its section or gives it back,
+  **kept for the bot** in the window's state, beside the rail's own open or closed
+  (`rail-section:<bot>:tasks`, a key for each section, gone with the bot): it holds after Flottille starts again, for a bot of
+  another machine too, and another bot has its own. What is unfolded inside a section is kept while
+  the page lives. The drawer and the phone's sheet follow the same rule, the phone keeping its own
+  folds:
   - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
     progress, what is to do (the oldest first among equals): its line says its state's mark (the
     spinner while it is in progress, the pulsing dot while it waits for the user, a filled dot when
@@ -913,8 +955,8 @@ what waits for it waits there; it comes back by itself with its machine.
   watches (`Watching ticket #5: commented`), each unfolding as it comes and folding away as it
   leaves, its proof or its reason; it updates in place; until the task is read, its state and its
   count are skeletons. The card's changed lines cross-fade. While its task is open its header says
-  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks unfold, the
-  rail scrolls to the task, unfolds it and rings its line. A task done or dropped is no longer in
+  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks unfold and
+  scroll to the task, which unfolds and rings its line. A task done or dropped is no longer in
   the rail: a click on its card opens its last session.
 - **A bot another bot created** says it once, at the top of its conversation, in the quiet ink:
   `Created by Ada`; the line unfolds and fades in with the conversation, as every line of it does.
