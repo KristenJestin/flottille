@@ -848,26 +848,30 @@ what waits for it waits there; it comes back by itself with its machine.
     progress, what is to do (the oldest first among equals): its line says its state's mark (the
     spinner while it is in progress, the pulsing dot while it waits for the user, a filled dot when
     it does not move, a hollow one to do), its title, its tickets and pull requests (`ABC-12,
-    #409`) and its state in the prototype's small tinted pill (`Waiting for you`, `Stuck 3 days`,
-    `In progress` in blue, `To do`), a chevron. A ticket or a pull request is a link: its page when
+    #409`) and its state in the prototype's small tinted pill, uppercase (`WAITING FOR YOU`, `STUCK 3
+    DAYS`, `IN PROGRESS` in blue, `TO DO`), a chevron; every mark in one box, so that every title
+    starts on one line. A ticket or a pull request is a link: its page when
     known, else its detail in its project's lists. A click on the line unfolds under it its
     sessions, each a row that opens its page on two lines as the prototype draws it (its short
-    title, then `{project} · {model} · {state} · on {machine} · {pull request}`, both wrapping whole,
-    its pull request a link; its mark on the right, none at rest; `No session yet.` when none) and
+    title, then `{project} · {model} · {state} · on {machine} · {pull request}` on one line, never
+    starting with a separator, the model cut first; its pull request a link; its mark on the right,
+    none at rest, both fading in and out; `No session yet.` when none) and
     what it watches, an eye and its words, each a row that opens what it follows in its project's
     lists. A task done or dropped leaves the rail, folding away: its card in the conversation is
     its history. `No open task.` when none.
   - **Agents**: its own agents (#2125), those it started on another machine included, never a
     session it leads nor what is under one: each by the short name the bot gave it, wrapped whole,
-    its model, its state and its progress, and its "⋯" (Open its conversation, Stop) on a right
-    click and as a button on hover and while it is open; one that ends leaves the list, folding
+    then what it runs on and does, and its "⋯" (Open its conversation, Stop) on a right click and
+    as a button at the row's right end on hover and while it is open, whose click is its own; one that ends leaves the list, folding
     away. `No agent running.` while none runs. The same list gives the count and the toggle's words.
 
   A task's line unfolds and fades in, its title, its tickets and its state cross-fade, its sessions
   fold and unfold under it, its order slides, a task done folds away.
 - **Its tasks' cards**: the task's card in the
   conversation says its title (wrapped on words at the card's width), its state,
-  `Sessions · 2 launched · 2 running` and `launched by Ada`, each session as a row that opens its
+  `Sessions · 2 launched · 1 running` (running counts the sessions that work now; none running is
+  not said, and a card with no session has no such line) and `launched by Ada`, each session as a
+  row that opens its
   page (its mark: a spinner while it works, a check once it ended, a dot while it waits for the
   user, a cross when it failed; its title, then `{project} · {model}`; on the right its pull
   request as a link that opens it in the default browser, else its ticket, and the pill

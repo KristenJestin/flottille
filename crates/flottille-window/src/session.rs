@@ -4922,7 +4922,7 @@ impl SessionPage {
         let (page, id) = (cx.entity().downgrade(), bot.to_owned());
         let counts = SharedString::from(flottille_protocol::words::rail_counts(
             self.bot_tasks.read(cx).tasks().open.len(),
-            self.rail.read(cx).bot_agents().len(),
+            self.rail.read(cx).bot_agents(cx).len(),
         ));
         // The counts unfold sideways and fade in, inside the toggle, as the column closes; in a
         // narrower window, while its drawer is closed. A click on them opens the rail.
@@ -4938,7 +4938,7 @@ impl SessionPage {
             .flex_none()
             .items_center()
             .h(px(28.))
-            .px(px(7.))
+            .px(space::SM)
             .rounded(px(7.))
             .cursor_pointer()
             .aria_label(tip)
@@ -4960,10 +4960,18 @@ impl SessionPage {
             .on_click(move |_, _, cx| {
                 page.update(cx, |page, cx| page.toggle_rail(&id, cx)).ok();
             });
-        selectable(toggle, open, move |d, hover, chosen| {
+        let toggle = selectable(toggle, open, move |d, hover, chosen| {
             d.bg(mix(p.hover.opacity(hover), p.sel, chosen))
                 .text_color(mix(mix(p.mute, p.text, hover), p.text, chosen))
-        })
+        });
+        // Its tooltip says what a click does, as the kit's icon buttons' do.
+        tipped(
+            div().id("bot-rail-toggle-tip").flex_none().child(toggle),
+            tip,
+            28.,
+            window,
+            cx,
+        )
         .into_any_element()
     }
 
@@ -11707,6 +11715,8 @@ pub struct SessionRail {
     tasks_open: bool,
     /// The "⋯" of each of a bot's agents: open its conversation, stop it.
     bot_agent_menus: HashMap<String, Entity<Menu>>,
+    /// The scroll to a task shown from its card, while it moves.
+    scrolling: Option<Motion>,
     /// A ticket is linked to the place (or its tracker is being read), as the menu says.
     linked: bool,
     /// The place is a workspace, which the menu can remove.
@@ -11818,6 +11828,7 @@ impl SessionRail {
             bot: None,
             tasks_open: false,
             bot_agent_menus: HashMap::new(),
+            scrolling: None,
             workspace_open: true,
             ticket_field: None,
             linking: false,
@@ -12191,7 +12202,7 @@ impl SessionRail {
     /// The bot's agents its rail lists, by their rows' keys: its own children that run, here and
     /// on other machines; not the bot itself, not the sessions it leads (its tasks') nor what is
     /// under one. The one list that gives the count, the toggle's words and the rows.
-    pub fn bot_agents(&self) -> Vec<String> {
+    pub fn bot_agents(&self, cx: &App) -> Vec<String> {
         let Some(root) = self
             .agents
             .iter()
@@ -12206,10 +12217,22 @@ impl SessionRail {
             .filter(|a| self.is_bot_agent(&root, a))
             .filter(|a| !a.ended && !self.leaving.contains_key(&a.id))
             .map(|a| a.id.clone());
-        let elsewhere = self
-            .remote_children()
-            .filter(|found| found.caller == root)
-            .map(|found| found.key.clone());
+        // Those of other machines as the news of them arrives, drawn or not (a closed rail).
+        let elsewhere: Vec<String> = cx
+            .try_global::<crate::model::RemoteAgents>()
+            .map(|launched| launched.0.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|found| found.kind != "led" && found.caller == root)
+            // One that ended there has left, as one of this machine.
+            .filter(|found| {
+                !matches!(
+                    found.mark,
+                    AgentState::Completed | AgentState::Failed | AgentState::Stopped
+                )
+            })
+            .map(|found| found.key)
+            .collect();
         here.chain(elsewhere).collect()
     }
 
@@ -12756,7 +12779,7 @@ impl Render for SessionRail {
         if self.bot.is_some() {
             // Those of this machine: one of another is stopped there, from its own page.
             let keep: Vec<String> = self
-                .bot_agents()
+                .bot_agents(cx)
                 .into_iter()
                 .filter(|id| self.agents.iter().any(|agent| &agent.id == id))
                 .collect();
@@ -12854,6 +12877,96 @@ impl Render for SessionRail {
             let mark = self.marks[&agent.id].clone();
             let page = self.page.clone();
             let target = agent.id.clone();
+            // A bot's agent, as the prototype draws it: its mark, its short name over the whole
+            // width, then what it runs on and does, and its "⋯" at the right end.
+            if bot {
+                let id = agent.id.clone();
+                let name = SharedString::from(agent.name.clone());
+                let said = SharedString::from(second_line(agent));
+                let own_menu = self.bot_agent_menus.get(&id).cloned();
+                let row = div()
+                    .id(ElementId::Name(format!("rail-row-{id}").into()))
+                    .flex()
+                    .items_start()
+                    .gap(space::SM)
+                    .px(space::SM)
+                    .py(space::XS)
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .id(ElementId::Name(format!("rail-mark-{id}").into()))
+                            .mt(px(2.))
+                            .flex_none()
+                            .child(mark)
+                            .test_support(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id(ElementId::Name(format!("rail-name-{id}").into()))
+                                    .medium()
+                                    .text_size(px(13.))
+                                    .aria_label(name.clone())
+                                    .child(name)
+                                    .test_support(),
+                            )
+                            .child(
+                                div()
+                                    .id(ElementId::Name(format!("rail-said-{id}").into()))
+                                    .mono(11.5)
+                                    .text_color(p.faint)
+                                    .aria_label(said.clone())
+                                    .child(changing(
+                                        ElementId::Name(format!("rail-said-{id}-fade").into()),
+                                        said,
+                                        |said| div().child(said).into_any_element(),
+                                    ))
+                                    .test_support(),
+                            ),
+                    )
+                    .on_click(move |_, _, cx| {
+                        if let Some(page) = page.upgrade() {
+                            page.update(cx, |page, cx| page.select(&target, cx));
+                        }
+                    });
+                let (row, lit) = match &own_menu {
+                    Some(menu) => with_menu(row, menu, window, cx),
+                    None => (row, 0.),
+                };
+                // Its "⋯": its click is its own, never the row's; it shows on hover, and while
+                // its menu is open.
+                let more = own_menu.map(|menu| {
+                    div()
+                        .id(ElementId::Name(format!("rail-agent-more-{id}").into()))
+                        .flex_none()
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(menu)
+                        .test_support()
+                });
+                let drawn = selectable(row, id == self.selected, move |d, hover, chosen| {
+                    d.bg(mix(p.hover.opacity(hover.max(lit)), p.card2, chosen))
+                        .children(
+                            more.map(|more| div().flex_none().opacity(hover.max(lit)).child(more)),
+                        )
+                })
+                .into_any_element();
+                let present = !self.leaving.contains_key(&id) && !arriving.contains(&id);
+                return presence(
+                    ElementId::Name(format!("rail-agent-item-{id}").into()),
+                    present,
+                    div()
+                        .id(ElementId::Name(format!("rail-agent-{id}").into()))
+                        .child(drawn)
+                        .test_support(),
+                )
+                .into_any_element();
+            }
             let kid = agent.depth > 0;
             let runs = agent.runs_on.clone();
             // The root has no name on screen: what it runs on says it, alone on its row.
@@ -13408,7 +13521,8 @@ impl Render for SessionRail {
         if let Some(tasks) = self.bot.clone() {
             // A task shown from its card: the rail scrolls it into sight once it is drawn, its
             // line a little under the top.
-            match tasks.read(cx).scroll_target() {
+            let now = cx.background_executor().now();
+            match tasks.read(cx).scroll_target(now) {
                 Some(Some(line)) => {
                     let view = self.scroll.bounds();
                     let margin = px(8.);
@@ -13416,15 +13530,27 @@ impl Render for SessionRail {
                     if line.top() < view.top() + margin || line.bottom() > view.bottom() {
                         let max = self.scroll.max_offset().y;
                         let y = (offset.y + (view.top() + margin - line.top())).clamp(-max, px(0.));
-                        self.scroll.set_offset(gpui_kit::point(offset.x, y));
+                        // It moves there, on the rail's own easing.
+                        let mut motion = Motion::settled(f32::from(offset.y));
+                        motion.animate(f32::from(y), PANEL, now, cx.reduce_motion());
+                        self.scrolling = Some(motion);
                     }
                     tasks.update(cx, |tasks, _| tasks.scrolled());
                 }
                 Some(None) => window.request_animation_frame(),
                 None => {}
             }
+            if let Some(motion) = &self.scrolling {
+                let offset = self.scroll.offset();
+                self.scroll
+                    .set_offset(gpui_kit::point(offset.x, px(motion.value(now))));
+                match motion.is_running(now) {
+                    true => window.request_animation_frame(),
+                    false => self.scrolling = None,
+                }
+            }
             let count = tasks.read(cx).tasks().open.len();
-            let running = self.bot_agents().len();
+            let running = self.bot_agents(cx).len();
             let tasks = div()
                 .id("rail-tasks")
                 .flex()

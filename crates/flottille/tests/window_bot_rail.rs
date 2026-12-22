@@ -727,8 +727,14 @@ fn the_bot_s_agent_is_in_its_rail_by_its_name_and_leaves_when_it_ends(cx: &mut T
     );
     // The bot's own row is not there.
     assert!(!present(cx, format!("rail-agent-{id}")));
-    // Its "⋯": open its conversation, stop it.
-    assert!(present(cx, format!("rail-agent-menu-{child}")));
+    // Its "⋯": open its conversation, stop it. A click on it opens its menu, never the agent.
+    let page = shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap();
+    let more = format!("rail-agent-more-{child}");
+    assert!(present(cx, more.clone()));
+    click(&shell, cx, more);
+    assert_eq!(page.read_with(cx, |p, _| p.shown().to_owned()), id);
 
     // It ends: its row folds away and the count follows.
     std::fs::write(user.path("fake/release"), "").unwrap();
@@ -1081,9 +1087,9 @@ fn a_task_s_session_row_says_two_lines_whole_inside_the_rail(cx: &mut TestAppCon
     });
     settle(&shell, cx);
     // At rest, no mark, as the prototype's.
-    let mark = ElementId::NamedChild(Arc::new(row.clone()), "mark".into());
+    let mark = ElementId::NamedChild(Arc::new(row.clone()), "mark-shown".into());
     until(&shell, cx, "its session at rest", |cx| {
-        !present(cx, mark.clone())
+        height(cx, mark.clone()) == 0.
     });
     let title = ElementId::NamedChild(Arc::new(row.clone()), "title".into());
     let facts = ElementId::NamedChild(Arc::new(row.clone()), "facts".into());
@@ -1295,4 +1301,75 @@ fn the_counts_stand_beside_the_toggle_of_a_narrower_window(cx: &mut TestAppConte
     });
     settle(&shell, cx);
     assert!(width(cx, rail_toggle_counts_id()) > 0.);
+}
+
+#[gpui_kit::test]
+fn every_task_s_title_starts_on_one_line_whatever_its_state(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let stuck = add(&mcp, "Write the docs");
+    let waiting = add(&mcp, "Pick the colours");
+    update(&mcp, waiting, json!({"state": "waiting_for_you"}));
+    user.call("test.advance", json!({"ms": 3 * 24 * 60 * 60 * 1000}))
+        .unwrap();
+    let in_progress = add(&mcp, "Ship the export");
+    update(&mcp, in_progress, json!({"state": "in_progress"}));
+    let to_do = add(&mcp, "Tidy the logs");
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    unfold(&shell, cx, TASKS_HEADING);
+    until(&shell, cx, "the four states", |cx| {
+        label(cx, task_state_id(stuck)).as_deref() == Some("Stuck 3 days")
+            && label(cx, task_state_id(in_progress)).as_deref() == Some("In progress")
+            && label(cx, task_state_id(to_do)).as_deref() == Some("To do")
+    });
+    settle(&shell, cx);
+    let lefts: Vec<f32> = [waiting, stuck, in_progress, to_do]
+        .iter()
+        .map(|id| left(cx, flottille_window::bot_tasks::task_title_id(*id)))
+        .collect();
+    assert!(
+        lefts.windows(2).all(|w| (w[0] - w[1]).abs() < 0.5),
+        "{lefts:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_task_shown_from_its_card_is_scrolled_into_sight_once_its_fold_ended(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    // Many tasks: the rail is taller than the window.
+    let ids: Vec<u64> = (1..=14)
+        .map(|n| add(&mcp, &format!("Task number {n}")))
+        .collect();
+    let last = *ids.last().unwrap();
+    launched(&user, &mcp, last);
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(1280.), px(500.)));
+    its_page(&shell, cx);
+    let card = flottille_window::bot_tasks::card_rail_id(last);
+    until(&shell, cx, "its card", |cx| present(cx, card.clone()));
+    settle(&shell, cx);
+    // Tasks folded: the click unfolds them, then the rail moves to the task.
+    assert_eq!(expanded(cx, TASKS_HEADING), Some(false));
+    cx.update(|window, cx| window.click(card.clone(), cx));
+    let mut tops = Vec::new();
+    for _ in 0..60 {
+        step(&shell, cx);
+        if present(cx, task_line_id(last)) {
+            tops.push(top(cx, task_line_id(last)));
+        }
+    }
+    let rail = bounds_of(cx, "session-rail");
+    let line = bounds_of(cx, task_line_id(last));
+    assert!(
+        f32::from(line.origin.y) >= f32::from(rail.origin.y)
+            && f32::from(line.origin.y + line.size.height)
+                <= f32::from(rail.origin.y + rail.size.height),
+        "{line:?} outside {rail:?}"
+    );
+    // It moved there over frames, not at once.
+    let distinct: std::collections::BTreeSet<i64> =
+        tops.iter().map(|t| (*t * 10.) as i64).collect();
+    assert!(distinct.len() > 2, "{tops:?}");
 }

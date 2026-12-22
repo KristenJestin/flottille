@@ -1386,6 +1386,7 @@ impl View {
             self.asks
                 .retain(|(at, _), ask| at != machine || ask.agent != agent);
         }
+        self.follow_children(machine, name, &agent, data, state);
         if let Some(session) = self.sessions.get_mut(&key) {
             session.last = session.last.max(at);
             if let Some(state) = state {
@@ -1402,6 +1403,48 @@ impl View {
             if name == "agent.gate_mode_changed" {
                 followed.mode = text(&data["mode"]);
             }
+        }
+    }
+
+    /// The followed tree's agents follow what happens to them, as the window's rail does: one
+    /// started under one of them joins, its state moves (`working`, `at rest`, the words the
+    /// window says), and one that ends leaves.
+    fn follow_children(
+        &mut self,
+        machine: &str,
+        name: &str,
+        agent: &str,
+        data: &Value,
+        state: Option<&str>,
+    ) {
+        let Some(followed) = self.followed.as_mut().filter(|f| f.machine == machine) else {
+            return;
+        };
+        if name == "agent.created"
+            && let Some(parent) = data["parent"].as_str()
+            && (parent == followed.agent
+                || followed.children.iter().any(|child| child.agent == parent))
+            && !followed.children.iter().any(|child| child.agent == agent)
+        {
+            followed.children.push(ChildView {
+                agent: agent.to_owned(),
+                title: text(&data["title"]),
+                doing: words::task_session_said("working").to_owned(),
+                role: text(&data["role"]),
+                depth: data["depth"].as_u64().unwrap_or(1) as u32,
+                led: !data["led_by"].is_null(),
+                parent: parent.to_owned(),
+            });
+            return;
+        }
+        match state {
+            Some("ended") => followed.children.retain(|child| child.agent != agent),
+            Some(state) => {
+                if let Some(child) = followed.children.iter_mut().find(|c| c.agent == agent) {
+                    words::task_session_said(state).clone_into(&mut child.doing);
+                }
+            }
+            None => {}
         }
     }
 
@@ -3895,6 +3938,46 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_s_agents_follow_what_happens_to_them() {
+        let mut view = linked_to(&["server"]);
+        view.follow("server", "b1");
+        view.tree(
+            "server",
+            "b1",
+            &serde_json::json!({"agents": [
+                {"agent": {"id": "b1", "parent": null, "depth": 0}},
+                {"agent": {"id": "c1", "parent": "b1", "depth": 1, "title": "Read the PRs"},
+                    "doing": "working"}
+            ]}),
+        );
+        // One starts, as the daemon says it.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.created", "at": 2, "data": {"agent": "c2",
+                "parent": "b1", "depth": 1, "title": "Find the CSV writer", "project": "app"}}),
+        );
+        // It ends its turn: at rest, in the window's words.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.turn_ended", "at": 3, "data": {"agent": "c2"}}),
+        );
+        // The other ends: it leaves.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.ended", "at": 4, "data": {"agent": "c1"}}),
+        );
+        let children: Vec<(String, String)> = view
+            .followed
+            .as_ref()
+            .unwrap()
+            .children
+            .iter()
+            .map(|child| (child.agent.clone(), child.doing.clone()))
+            .collect();
+        assert_eq!(children, [("c2".to_owned(), "at rest".to_owned())]);
+    }
+
+    #[test]
     fn a_bot_s_agents_on_another_machine_join_its_own() {
         let mut view = linked_to(&["server"]);
         view.follow("server", "b1");
@@ -3989,7 +4072,7 @@ mod tests {
             .collect();
         assert_eq!(tasks, [(2, "In progress", true), (1, "Done", false)]);
         let export = &page.tasks[0];
-        assert_eq!(export.line, "Sessions · 2 launched · 2 running");
+        assert_eq!(export.line, "Sessions · 2 launched · 1 running");
         let sessions: Vec<(&str, &str, &str)> = export
             .sessions
             .iter()

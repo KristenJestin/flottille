@@ -3756,13 +3756,16 @@ mod tests {
             said("A review by bob, changes requested: Rename it\n"),
             "review of #3 by bob"
         );
-        assert_eq!(said("A comment by alice: Why?\n"), "comment on #3 by alice");
+        assert_eq!(
+            said("A comment by alice: Why?\n"),
+            "a comment on #3 by alice"
+        );
         assert_eq!(said("The pull request #3 of app was merged\n"), "#3 merged");
         assert_eq!(
             said(
                 "A comment by alice: Why?\n\nThe pull request #3 of app was closed: your subscription to review is over.\n"
             ),
-            "comment on #3 by alice; #3 closed"
+            "a comment on #3 by alice; #3 closed"
         );
         assert_eq!(
             woken_by(

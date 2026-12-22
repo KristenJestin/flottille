@@ -8942,17 +8942,10 @@ impl Shell {
             _ => ("ticket", crate::items::Kind::Tickets),
         };
         let items = page.read(cx).items().clone();
-        let number = key.rsplit('#').next().unwrap_or(key);
-        let found = items
-            .read(cx)
-            .rows()
-            .into_iter()
-            .find(|row| row.kind == word && (row.key == number || row.label() == key));
         items.update(cx, |items, cx| items.choose(listed, cx));
         page.update(cx, |page, cx| page.choose(PageTab::Lists, cx));
-        if let Some(row) = found {
-            items.update(cx, |items, cx| items.open_detail(row, cx));
-        }
+        // A page just opened has its lists to read: the item opens once they are.
+        items.update(cx, |items, cx| items.open_when_listed(word, key, cx));
         let _ = window;
     }
 

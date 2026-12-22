@@ -164,10 +164,15 @@ pub fn woken_by(body: &str) -> String {
     };
     // A ticket's news names its ticket (`News of the ticket ABC-123 of api.`), a pull request's
     // its number.
+    // A deadline names it too: `… your subscription to commented of ticket ABC-123 …`.
     let ticket = body
         .lines()
-        .find_map(|line| line.split_once("News of the ticket ").map(|(_, rest)| rest))
-        .and_then(|rest| rest.split([' ', '.']).next())
+        .find_map(|line| {
+            line.split_once("News of the ticket ")
+                .or_else(|| line.split_once(" of ticket "))
+                .map(|(_, rest)| rest)
+        })
+        .and_then(|rest| rest.split([' ', '.', ',', ':']).next())
         .filter(|key| !key.is_empty())
         .map(str::to_owned);
     let pull = ticket
@@ -217,7 +222,14 @@ pub fn woken_by(body: &str) -> String {
             let who = rest.split([',', ':']).next().unwrap_or_default();
             format!("review of {pull} by {who}")
         } else if let Some(rest) = line.strip_prefix("A comment by ") {
-            let who = rest.split([':', ' ']).next().unwrap_or_default();
+            // Their whole name, without what says an agent posted it.
+            let who = rest
+                .split(':')
+                .next()
+                .unwrap_or_default()
+                .split(" (")
+                .next()
+                .unwrap_or_default();
             format!("a comment on {pull} by {who}")
         } else if let Some(rest) = line
             .strip_prefix("Its status changed from ")
@@ -400,16 +412,20 @@ pub const TASK_TICKET: &str = "Ticket";
 pub const TASK_WATCH: &str = "Watching";
 
 /// The line of a task's card that counts its sessions, by their states: `Sessions · 2 launched ·
-/// 2 running`, then those ended and failed when there are any. One lost from every list
-/// (`unknown`) is launched and not running.
+/// 1 running`, those that work now (none is not said), then those ended and failed when there are
+/// any. One at rest, or lost from every list (`unknown`), is launched and not running.
 pub fn task_sessions_line<'a>(states: impl IntoIterator<Item = &'a str>) -> String {
     let states: Vec<&str> = states.into_iter().collect();
     let count = |state: &str| states.iter().filter(|each| **each == state).count();
+    // Running is what works now; none running is not said.
     let running = states
         .iter()
-        .filter(|state| !matches!(**state, "ended" | "failed" | "unknown"))
+        .filter(|state| matches!(**state, "starting" | "working"))
         .count();
-    let mut line = format!("Sessions · {} launched · {running} running", states.len());
+    let mut line = format!("Sessions · {} launched", states.len());
+    if running > 0 {
+        line.push_str(&format!(" · {running} running"));
+    }
     for state in ["ended", "failed"] {
         if count(state) > 0 {
             line.push_str(&format!(" · {} {state}", count(state)));
@@ -439,8 +455,10 @@ mod task_words {
     fn a_task_s_card_counts_its_sessions() {
         assert_eq!(
             task_sessions_line(["working", "idle", "ended", "failed", "unknown"]),
-            "Sessions · 5 launched · 2 running · 1 ended · 1 failed"
+            "Sessions · 5 launched · 1 running · 1 ended · 1 failed"
         );
+        // A session at rest is not running, and none running is not said.
+        assert_eq!(task_sessions_line(["idle"]), "Sessions · 1 launched");
         assert_eq!(task_state_said("waiting_for_you"), "Waiting for you");
         assert_eq!(task_state_said("whatever"), "To do");
         assert_eq!(task_launched_by("Ada"), "launched by Ada");
@@ -550,5 +568,16 @@ mod task_words {
         // A pull request's stays its number.
         let body = "News of the pull request #12 of api.\n\nA comment by maya: please rebase\n";
         assert_eq!(woken_by(body), "a comment on #12 by maya");
+        // A commenter's whole name.
+        let body =
+            "News of the ticket ABC-123.\n\nA comment by Alice Martin (posted by an agent): done\n";
+        assert_eq!(woken_by(body), "a comment on ABC-123 by Alice Martin");
+        // A ticket watch's deadline names the ticket.
+        let body =
+            "Nothing came in 30 min: your subscription to commented of ticket ABC-123 is over.";
+        assert_eq!(
+            woken_by(body),
+            "nothing came for the commented of ABC-123 after 30 min"
+        );
     }
 }

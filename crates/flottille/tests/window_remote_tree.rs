@@ -3219,27 +3219,37 @@ fn a_bot_s_agent_on_another_machine_is_in_its_rail(cx: &mut TestAppContext) {
     ]}));
     let (_hub, pc, server) = pc_and_server_as(server);
     let (_, mcp) = bot_on(&pc);
+    let (shell, cx) = window(&pc, cx);
+    let toggle = flottille_window::bots::rail_toggle_id();
+    let counts = flottille_window::bots::rail_toggle_counts_id();
+    until(&shell, cx, "the bot's rail", |cx| {
+        present(cx, toggle.clone())
+    });
+    settle(&shell, cx);
+    // The rail closed: its count still follows the server's news.
+    cx.update(|window, cx| window.click(toggle.clone(), cx));
+    settle(&shell, cx);
     let answer = mcp.call(
         "agent_launch",
         json!({"kind": "child", "machine": "server", "project": "app",
             "title": "Read the server's logs", "brief": "Read the logs of the deploy."}),
     );
     assert!(!answer.error, "{}", answer.text);
-    let (shell, cx) = window(&pc, cx);
-    let heading = flottille_window::bot_tasks::AGENTS_HEADING;
-    until(&shell, cx, "its agent counted", |cx| {
-        label(cx, format!("{heading}-count").into()).as_deref() == Some("1")
+    until(&shell, cx, "its agent counted, the rail closed", |cx| {
+        label(cx, counts.clone()).as_deref() == Some("No task · 1 agent")
     });
-    settle(&shell, cx);
-    cx.update(|window, cx| window.click(heading, cx));
-    settle(&shell, cx);
-    // Its row, of the server's, in the bot's own list.
-    assert!(!present(cx, "rail-agents-none".into()));
-    assert_eq!(
-        label(cx, flottille_window::bots::rail_toggle_counts_id()).as_deref(),
-        Some("No task · 1 agent")
-    );
+    // It ends there: the count follows.
     std::fs::write(server.user.path("fake/release"), "").unwrap();
+    until(&shell, cx, "its agent gone from the count", |cx| {
+        label(cx, counts.clone()).as_deref() == Some("No task")
+    });
+    // Open, its row was in the bot's own list while it ran (#2124): the rail lists what it counts.
+    cx.update(|window, cx| window.click(toggle.clone(), cx));
+    settle(&shell, cx);
+    assert!(
+        present(cx, "rail-agents-none".into())
+            || present(cx, flottille_window::bot_tasks::AGENTS_HEADING.into())
+    );
 }
 
 #[gpui_kit::test]

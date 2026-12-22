@@ -336,6 +336,13 @@ pub fn task_refs_id(task: u64) -> ElementId {
 pub fn task_watch_id(task: u64, watch: &str) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-watch-{watch}").into())
 }
+/// The box every task's mark is drawn in, whatever the state: the titles start on one line.
+const MARK_BOX: f32 = 14.;
+
+/// A task's title on its line in the rail.
+pub fn task_title_id(task: u64) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-title").into())
+}
 /// One of the tickets and pull requests a task's line names, a link when its page is known.
 pub fn task_ref_id(task: u64, said: &str) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-ref-{said}").into())
@@ -398,7 +405,8 @@ pub fn rail_session_facts(session: &TaskSession) -> String {
 fn rail_session_row(
     id: ElementId,
     session: &TaskSession,
-    mark: Option<Entity<StateIcon>>,
+    mark: Entity<StateIcon>,
+    working: bool,
     shell: WeakEntity<Shell>,
     bot_machine: Option<String>,
     p: Palette,
@@ -440,45 +448,80 @@ fn rail_session_row(
                         }))
                         .test_support(),
                 )
-                .child(
-                    div()
+                // One line, as the prototype's: never one that starts with a separator. The
+                // model is what gives way first; the state and the pull request keep theirs.
+                .child({
+                    let sep = || div().flex_none().child("·");
+                    let mut line = div()
+                        .id(part("facts"))
                         .flex()
-                        .flex_wrap()
                         .items_center()
                         .gap(space::XS)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
                         .mono(11.5)
                         .text_color(p.faint)
-                        .child(
+                        .aria_label(facts);
+                    let mut first = true;
+                    if let Some(project) = session.project.clone() {
+                        line = line.child(div().flex_none().child(project));
+                        first = false;
+                    }
+                    if let Some(model) = session.model.clone() {
+                        if !first {
+                            line = line.child(sep());
+                        }
+                        line = line.child(div().min_w_0().overflow_hidden().text_ellipsis().child(
+                            changing(part("model"), model, |model| {
+                                div().child(model).into_any_element()
+                            }),
+                        ));
+                        first = false;
+                    }
+                    if !first {
+                        line = line.child(sep());
+                    }
+                    let state = words::task_session_said(&session.state);
+                    line = line.child(div().flex_none().child(changing(
+                        part("state"),
+                        state,
+                        |state| div().child(state).into_any_element(),
+                    )));
+                    if let Some(machine) = session.machine.clone() {
+                        line = line
+                            .child(sep())
+                            .child(div().flex_none().child(format!("on {machine}")));
+                    }
+                    // Its pull request, a link to its page: it unfolds and fades in as it comes.
+                    let (url, links) = (session.pull_url.clone(), shell.clone());
+                    let pull_id = part("pull");
+                    line.child(div().flex_none().child(presence_of(
+                        part("pull-shown"),
+                        session.pull_key.clone().map(SharedString::from),
+                        move |key| {
                             div()
-                                .id(part("facts"))
-                                .min_w_0()
-                                .aria_label(facts.clone())
-                                .child(changing(part("facts-fade"), facts, |facts| {
-                                    div().child(facts).into_any_element()
-                                }))
-                                .test_support(),
-                        )
-                        // Its pull request, a link to its page.
-                        .children(session.pull_key.clone().map(|key| {
-                            div().flex().gap(space::XS).child("·").child(link(
-                                part("pull"),
-                                SharedString::from(key),
-                                session.pull_url.clone(),
-                                shell.clone(),
-                                p,
-                            ))
-                        })),
-                ),
+                                .flex()
+                                .gap(space::XS)
+                                .child("·")
+                                .child(link(pull_id, key, url, links, p))
+                                .into_any_element()
+                        },
+                    )))
+                    .test_support()
+                }),
         )
-        // Its mark: none at rest, as the prototype's.
-        .children(mark.map(|mark| {
+        // Its mark fades in and out: none at rest, as the prototype's.
+        .child(presence(
+            part("mark-shown"),
+            working,
             div()
                 .id(part("mark"))
                 .flex_none()
                 .mt(px(3.))
                 .child(mark)
-                .test_support()
-        }))
+                .test_support(),
+        ))
         .on_click(move |_, window, cx| {
             shell
                 .update(cx, |shell, cx| {
@@ -772,8 +815,8 @@ pub struct TaskList {
     rings: HashMap<u64, std::time::Instant>,
     /// Where each task's line was last drawn, in the window: the rail scrolls one into sight.
     drawn: std::rc::Rc<std::cell::RefCell<HashMap<u64, gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    /// The task shown from its card, which the rail scrolls to once it is drawn.
-    scroll_to: Option<u64>,
+    /// The task shown from its card, and when: the rail scrolls to it once its folds have ended.
+    scroll_to: Option<(u64, std::time::Instant)>,
     /// The machine the bot runs on, `None` for this one: its sessions' links open there.
     machine: Option<String>,
 }
@@ -825,7 +868,7 @@ impl TaskList {
     /// The task `task`, shown from its card in the conversation: unfolded, its line rings.
     pub fn reveal(&mut self, task: u64, cx: &mut Context<Self>) {
         self.unfolded.insert(task);
-        self.scroll_to = Some(task);
+        self.scroll_to = Some((task, cx.background_executor().now()));
         if !cx.reduce_motion() {
             self.rings.insert(task, cx.background_executor().now());
         }
@@ -842,8 +885,15 @@ impl TaskList {
     }
 
     /// The task shown from its card, where its line is drawn, once it is: the rail scrolls to it.
-    pub fn scroll_target(&self) -> Option<Option<gpui_kit::Bounds<gpui_kit::Pixels>>> {
-        let task = self.scroll_to?;
+    pub fn scroll_target(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<Option<gpui_kit::Bounds<gpui_kit::Pixels>>> {
+        let (task, at) = self.scroll_to?;
+        // Once what opens around it has unfolded: its place is then where it stays.
+        if now.saturating_duration_since(at) < PANEL {
+            return Some(None);
+        }
         Some(self.drawn.borrow().get(&task).copied())
     }
 
@@ -1024,8 +1074,8 @@ impl Render for TaskList {
                 .into_iter()
                 .map(|(session, placement)| {
                     let state = session_state(&session);
-                    let mark = (state != AgentState::Idle)
-                        .then(|| self.mark(format!("session:{id}:{}", session.id), state, cx));
+                    let mark = self.mark(format!("session:{id}:{}", session.id), state, cx);
+                    let working = state != AgentState::Idle;
                     Item::new(
                         ElementId::Name(format!("bot-task-{id}-item-{}", session.id).into()),
                         placement,
@@ -1033,6 +1083,7 @@ impl Render for TaskList {
                             task_session_id(id, &session.id),
                             &session,
                             mark,
+                            working,
                             shell.clone(),
                             machine.clone(),
                             p,
@@ -1177,16 +1228,26 @@ impl Render for TaskList {
             let mark = changing(
                 ElementId::Name(format!("bot-task-{id}-mark").into()),
                 state.clone(),
-                move |_| match state_icon.clone() {
-                    Some(drawn) => div().mt(px(3.)).flex_none().child(drawn).into_any_element(),
-                    None => div()
-                        .mt(px(6.))
-                        .size(px(7.))
+                // Every mark in one box: the titles start on one line, whatever the state.
+                move |_| {
+                    let mark = match state_icon.clone() {
+                        Some(drawn) => drawn.into_any_element(),
+                        None => div()
+                            .size(px(7.))
+                            .rounded_full()
+                            .when(hollow, |d| d.border_1().border_color(colour))
+                            .when(!hollow, |d| d.bg(colour))
+                            .into_any_element(),
+                    };
+                    div()
+                        .mt(px(2.))
+                        .size(px(MARK_BOX))
                         .flex_none()
-                        .rounded_full()
-                        .when(hollow, |d| d.border_1().border_color(colour))
-                        .when(!hollow, |d| d.bg(colour))
-                        .into_any_element(),
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(mark)
+                        .into_any_element()
                 },
             );
             let (pill_ink, pill_bg) = rail_pill(rank, &p);
@@ -1210,13 +1271,15 @@ impl Render for TaskList {
                         .flex()
                         .flex_col()
                         .gap(space::XS)
-                        .child(changing(task_title_fade_id(id), title, |title| {
+                        .child(changing(task_title_fade_id(id), title, move |title| {
                             div()
+                                .id(task_title_id(id))
                                 .text_size(px(13.5))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .child(title)
+                                .test_support()
                                 .into_any_element()
                         }))
                         .child(
@@ -1248,15 +1311,16 @@ impl Render for TaskList {
                                     div()
                                         .id(task_state_id(id))
                                         .flex_none()
-                                        .px(px(6.))
-                                        .py(px(1.))
+                                        .px(space::XS)
                                         .rounded(gpui_design_system::theme::radius::PILL)
                                         .bg(pill_bg)
                                         .text_color(pill_ink)
-                                        .mono(11.)
+                                        .mono(10.)
+                                        .medium()
                                         .whitespace_nowrap()
                                         .aria_label(state.clone())
-                                        .child(state)
+                                        // Uppercase, as the prototype's and the window's pills.
+                                        .child(state.to_uppercase())
                                         .test_support()
                                         .into_any_element()
                                 })),
@@ -1621,7 +1685,6 @@ pub fn card(
                                 .flex()
                                 .items_center()
                                 .gap(space::XS)
-                                .pt(px(2.))
                                 .mono(11.5)
                                 .whitespace_nowrap()
                                 .text_color(p.faint)
@@ -1638,7 +1701,10 @@ pub fn card(
                     },
                 ))),
         )
-        .child(
+        // A card with no session says no line of them: it unfolds with its first.
+        .child(presence(
+            ElementId::Name(format!("task-card-{id}-sessions-line").into()),
+            pending || !task.sessions.is_empty(),
             div()
                 .pt(space::SM)
                 .pb(space::SM)
@@ -1684,7 +1750,7 @@ pub fn card(
                         .child(said)
                         .test_support()
                 })),
-        )
+        ))
         .child(div().flex().flex_col().children(lines))
         .child(div().flex().flex_col().children(held))
         .child(fact("proof", "Done:", task.proof.clone()))

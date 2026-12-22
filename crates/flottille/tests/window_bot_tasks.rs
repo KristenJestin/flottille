@@ -319,7 +319,7 @@ fn the_task_s_card_is_posted_when_work_starts_and_updates_in_place(cx: &mut Test
     settle(&shell, cx);
     assert_eq!(
         label(cx, card_sessions_id(id)).as_deref(),
-        Some("Sessions · 1 launched · 1 running")
+        Some("Sessions · 1 launched")
     );
     assert_eq!(label(cx, card_state_id(id)).as_deref(), Some("To do"));
 
@@ -331,8 +331,7 @@ fn the_task_s_card_is_posted_when_work_starts_and_updates_in_place(cx: &mut Test
     // The session attached ends: its line says it, the task's state does not change.
     user.call("agent.stop", json!({"agent": session})).unwrap();
     until(&shell, cx, "the session ended on the card", |cx| {
-        label(cx, card_sessions_id(id)).as_deref()
-            == Some("Sessions · 1 launched · 0 running · 1 ended")
+        label(cx, card_sessions_id(id)).as_deref() == Some("Sessions · 1 launched · 1 ended")
     });
     let said = label(cx, card_session_id(id, &session)).unwrap();
     assert!(said.contains("ended"), "{said}");
@@ -1173,22 +1172,30 @@ fn a_task_in_the_rail_says_its_tickets_and_unfolds_to_what_it_watches(cx: &mut T
         "{said}"
     );
 
-    // A click on it opens what it follows, in its project's lists.
+    // A click on it opens what it follows, in its project's lists, once they are read.
     click(&shell, cx, row);
-    until(&shell, cx, "its project's page", |cx| {
-        shell.read_with(cx, |s, _| {
-            s.selected() == Some(&flottille_window::shell::Selection::Project("app".into()))
-        })
+    until(&shell, cx, "its ticket open in its project", |cx| {
+        item_open(&shell, cx)
     });
+}
+
+/// Whether the project's page shows the detail of an item of its lists.
+fn item_open(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .project_page()
+            .is_some_and(|page| page.read(cx).items().read(cx).detail().is_some())
+    })
 }
 
 #[gpui_kit::test]
 fn a_task_s_ticket_in_the_rail_opens_it_in_its_project(cx: &mut TestAppContext) {
     let user = with_a_forge();
     a_pull_request_opens(&user);
-    let (_, mcp) = bot(&user);
+    let (bot, mcp) = bot(&user);
     let id = add(&mcp, "Admin dashboards");
-    update(&mcp, id, json!({"ticket": "#5"}));
+    update(&mcp, id, json!({"ticket": "#5", "pull": "#12"}));
     let watched = mcp.call(
         "tickets",
         json!({"action": "subscribe", "ticket": "#5", "events": ["commented"], "task": id}),
@@ -1200,10 +1207,21 @@ fn a_task_s_ticket_in_the_rail_opens_it_in_its_project(cx: &mut TestAppContext) 
     until(&shell, cx, "its ticket", |cx| present(cx, ticket.clone()));
     settle(&shell, cx);
     click(&shell, cx, ticket);
-    until(&shell, cx, "its project's page", |cx| {
-        shell.read_with(cx, |s, _| {
-            s.selected() == Some(&flottille_window::shell::Selection::Project("app".into()))
-        })
+    until(&shell, cx, "its ticket open in its project", |cx| {
+        item_open(&shell, cx)
+    });
+
+    // Its pull request without a session's page opens the same way, in the pull requests.
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&bot, window, cx));
+    on_its_page(&shell, cx);
+    let pull = flottille_window::bot_tasks::task_ref_id(id, "#12");
+    until(&shell, cx, "its pull request", |cx| {
+        present(cx, pull.clone())
+    });
+    settle(&shell, cx);
+    click(&shell, cx, pull);
+    until(&shell, cx, "its pull request open in its project", |cx| {
+        item_open(&shell, cx)
     });
 }
 
