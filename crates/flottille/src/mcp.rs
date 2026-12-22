@@ -3471,6 +3471,7 @@ async fn played_whole(
         error: true,
         word: "failed",
         request: None,
+        result: None,
     })
 }
 
