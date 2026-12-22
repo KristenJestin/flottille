@@ -86,7 +86,7 @@
 //! request #N`, `pkg/cmd/pr/pr.go` v0.37.0). With `strategies` (`{"acme/api": ["merge_commit"]}`), `pr merge` fails for a `--strategy` the
 //! repository's list does not hold, as the server refuses it; `refuses` (`{"acme/api": "400 Bad Request: …"}`) makes it refuse
 //! every merge with that message, and `merge_delay_ms` makes it answer only after that long, as a
-//! server that hangs. `after_merge` (`{"<path>": <body>}`) is what `bkt api` answers for that path once a
+//! server that hangs; `queued` (`true`) makes it answer that the merge goes on in the background, as v0.43.1 does. `after_merge` (`{"<path>": <body>}`) is what `bkt api` answers for that path once a
 //! `pr merge` was received, instead of the `api` body: a string is an error it fails with. A pull request whose `checks` is the
 //! string `"unreadable"` has a `bkt pr checks --json` answer without `statuses`, as a `bkt` whose
 //! output changed shape.
@@ -489,6 +489,13 @@ fn answer(script: &Value, args: &[String]) -> i32 {
                      this repository"
                 );
                 return 1;
+            }
+            if script["queued"] == true {
+                println!(
+                    "Merge queued for pull request #{id}. Bitbucket will finish it in the \
+                     background. Run `bkt pr view {id}` to check the state."
+                );
+                return 0;
             }
             println!("✓ Merged pull request #{id}");
             return 0;
