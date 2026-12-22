@@ -892,3 +892,29 @@ fn every_bot_hidden_says_so_in_one_faint_line(cx: &mut TestAppContext) {
         !present(cx, flottille_window::bots::all_hidden_id())
     });
 }
+
+#[gpui_kit::test]
+fn two_bots_hidden_one_after_the_other_both_stay_hidden(cx: &mut TestAppContext) {
+    let user = user();
+    let ada = made(&user, "Ada", false);
+    let bea = made(&user, "Bea", false);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "both rows", |cx| {
+        present(cx, bot_row_id(&ada)) && present(cx, bot_row_id(&bea))
+    });
+    settle(&shell, cx);
+
+    // The second asked before the first is answered: the first answer's list, without the
+    // second, never shows it again.
+    shell.update_in(cx, |s, window, cx| {
+        s.hide_bot(&ada, window, cx);
+        s.hide_bot(&bea, window, cx);
+    });
+    until(&shell, cx, "the daemon hides both", |_| {
+        hidden(&user).len() == 2
+    });
+    settle(&shell, cx);
+    assert!(!present(cx, bot_row_id(&ada)));
+    assert!(!present(cx, bot_row_id(&bea)));
+    assert_eq!(shell.read_with(cx, |s, _| s.hidden_bots().len()), 2);
+}

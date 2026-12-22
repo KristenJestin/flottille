@@ -322,6 +322,9 @@ pub struct Shell {
     hidden: Vec<String>,
     /// The bots this machine hides, by their ids (`bot.hidden`, #2101), as the projects.
     hidden_bots: Vec<String>,
+    /// How many hides and shows of a bot wait for their answer: the daemon's list an answer
+    /// carries is taken once none does, or an older answer would undo a newer hide.
+    bot_hides_pending: usize,
     /// How many times the user showed or hid a project or a bot: a read of `hidden` asked before
     /// the last one may answer after it, with the list as it was.
     hidden_serial: u64,
@@ -1218,6 +1221,7 @@ impl Shell {
             starts: HashMap::new(),
             hidden: Vec::new(),
             hidden_bots: Vec::new(),
+            bot_hides_pending: 0,
             hidden_serial: 0,
             grouped: false,
             ended: None,
@@ -4031,6 +4035,7 @@ impl Shell {
             .bot(id)
             .map_or_else(|| id.to_owned(), |bot| bot.name.clone());
         // This machine's own daemon keeps it, whichever machine the bot runs on.
+        self.bot_hides_pending += 1;
         self.perform_here(Command::HideBot {
             id: id.to_owned(),
             name,
@@ -5214,6 +5219,7 @@ impl Shell {
                 result,
             } => match result {
                 Ok(hidden) => {
+                    self.bot_hides_pending = self.bot_hides_pending.saturating_sub(1);
                     if !quiet {
                         gpui_design_system::toast(
                             match hide {
@@ -5229,16 +5235,20 @@ impl Shell {
                             cx,
                         );
                     }
-                    // The daemon's list is the truth (another window may have hidden another).
-                    if self.hidden_bots != hidden {
+                    // The daemon's list is the truth (another window may have hidden another),
+                    // once no hide or show of this window waits for its answer.
+                    if self.bot_hides_pending == 0 && self.hidden_bots != hidden {
                         let before = std::mem::replace(&mut self.hidden_bots, hidden);
                         self.hidden_changed(window, cx);
                         self.leave_newly_hidden_bot(&before, window, cx);
                     }
                 }
                 // A removed bot's id left behind is no row: nothing to take back or say.
-                Err(_) if quiet => {}
+                Err(_) if quiet => {
+                    self.bot_hides_pending = self.bot_hides_pending.saturating_sub(1);
+                }
                 Err(why) => {
+                    self.bot_hides_pending = self.bot_hides_pending.saturating_sub(1);
                     // What the window showed at once is taken back.
                     match hide {
                         true => self.hidden_bots.retain(|hidden| *hidden != id),
@@ -11593,6 +11603,7 @@ impl Shell {
                     if self.is_bot_hidden(&id) {
                         self.hidden_bots.retain(|hidden| *hidden != id);
                         self.say_hidden(cx);
+                        self.bot_hides_pending += 1;
                         self.perform_here(Command::HideBot {
                             id: id.clone(),
                             name: String::new(),
