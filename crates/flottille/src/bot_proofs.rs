@@ -135,7 +135,7 @@ fn here(daemon: &Daemon, grant: &Grant, id: &str) -> Option<Result<Evidence, Str
     );
     Some(Ok(Evidence {
         said: format!("Run of «{short}», exit code 0"),
-        name: "run.txt".to_owned(),
+        name: "output.txt".to_owned(),
         bytes: crate::mcp::masked(&text, &grant.place).into(),
     }))
 }

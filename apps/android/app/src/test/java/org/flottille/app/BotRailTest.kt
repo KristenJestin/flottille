@@ -123,20 +123,21 @@ class BotRailTest {
         val logo = Task(8, "Draw the logo", "waiting_for_you", "Waiting for you", open = true, proof = "logo.svg", proofLabel = "Proof:", proofFile = FileLink("logo.svg", 12, "logo.svg", false))
         val report = Task(9, "Check the login", "done", "Done", open = false, proof = "Report of «Login»", proofLabel = "Done:", proofFile = FileLink("Report of «Login»", 13, "report.txt", false))
         val phone = phone(page(listOf(logo, report)).copy(entries = listOf(Entry(1, "user", "Ship the export"), Entry(5, "task", "Check the login", task = 9))))
-        phone.fileBytes[12] = "<svg/>".toByteArray()
-        phone.fileBytes[13] = "The login works.".toByteArray()
+        // Neither file is there: what the machine answers names the one the tap asked for. A copy that
+        // arrives opens as a path of a message does (`TunnelPageTest`), whose FileProvider keeps the
+        // folder of the first test that uses it.
         start(phone)
 
         rule.onNodeWithTag("task-card-end:9", useUnmergedTree = true).assertTextContains("Report of «Login»").performClick()
         rule.waitForIdle()
-        assertTrue("${phone.copied}", phone.copied.single().endsWith("/files/13-report.txt"))
+        rule.onNodeWithText("Not opened: no file shown as 13", substring = true, useUnmergedTree = true).assertExists()
 
         tap("open-rail")
         rule.onNodeWithTag("task:8").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("task-proof:8", useUnmergedTree = true).assertTextContains("logo.svg").performClick()
         rule.waitForIdle()
-        assertTrue("${phone.copied}", phone.copied.last().endsWith("/files/12-logo.svg"))
+        rule.onNodeWithText("Not opened: no file shown as 12", substring = true, useUnmergedTree = true).assertExists()
     }
 
     @Test
