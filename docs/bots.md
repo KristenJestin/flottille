@@ -72,9 +72,10 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
 - **A `tell` is its message**: an event of its conversation (`agent.told`, `docs/events.md`),
   rendered as any agent message is (Markdown whole: headings, lists, tables, code, Mermaid,
   links), with a row of the notification centre (`told`, ringing as a report does), read as it
-  arrives when the bot's page is in front in a focused window; the bell, the desktop and the
-  phone say the bot's messages as one (`docs/design.md`, §10 and §11). Nothing else of the bot
-  notifies: a turn that ends with text and no `tell` rings nothing.
+  arrives when the bot's page is in front in a focused window, on any machine, the user at it (an
+  input in the last two minutes); the bell, the desktop and the phone say the bot's messages as one
+  (`docs/design.md`, §10 and §11). Nothing else of the bot notifies: a turn that ends with text and
+  no `tell` rings nothing.
 - **Everything else is its work**: its steps and tool calls, its thoughts, the text it ends a turn
   with, what woke it (a session's report, one of its agents', a task that does not move) and the messages
   it sends to sessions. They are kept in its conversation's record, and its page hides them unless

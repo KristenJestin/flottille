@@ -330,7 +330,9 @@ fn a_bot_s_held_session_read_is_a_card_with_allow_in_the_rail_and_no_toast(
     settle(cx);
     cx.update(|window, cx| window.click(flottille_window::bots::bot_row_id(&id), cx));
     until(&shell, cx, "the window says the bot's page is open", |_| {
-        presence(&user)["focused"] == true && presence(&user)["session"] == id
+        presence(&user)["focused"] == true
+            && presence(&user)["session"] == id
+            && presence(&user)["active"] == true
     });
 
     let number = held_number(mcp.call("session_read", json!({"session": target, "last": 6})));
@@ -365,7 +367,7 @@ fn a_session_s_held_session_read_is_a_card_with_allow_in_the_rail_and_no_toast(
     cx.update(|window, _| window.activate_window());
     crate::window_notifications::open_session(&shell, &open, cx);
     until(&shell, cx, "the window says which session is open", |_| {
-        presence(&user)["session"] == open
+        presence(&user)["session"] == open && presence(&user)["active"] == true
     });
 
     let number = held_number(mcp.call("session_read", json!({"session": target, "last": 6})));

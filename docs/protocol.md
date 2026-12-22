@@ -1843,8 +1843,9 @@ was removed on 2026-11-21).
   click, the wheel). The daemon stamps the input with its clock, keeps it, and tells the hub
   (`{active, last_input}`, seconds since 1970), which tells the runners; it answers `{}`. The
   window says it when its focus changes and at an input, every 20 seconds at most. With remote off
-  it is answered and kept nowhere. A runner tells the phone only when no client of the user had an
-  input in the last 2 minutes (`docs/remote.md`, "Notifications").
+  the hub is told nothing. The daemon counts the page of a focused window as in sight only while an
+  input is less than two minutes old (`docs/design.md`, §11). A runner tells the phone only when no
+  client of the user had an input in the last 2 minutes (`docs/remote.md`, "Notifications").
 
 - `remote.machines` answers `{"this": {"name", "key", "fingerprint", "version"}, "machines":
   [{"name", "key", "fingerprint", "state", "since", "reason", "reached", "version", "behind"}]}`:
@@ -3669,7 +3670,7 @@ bot's conversation.
 | `question` | `Asks you a question` | the first question, as plain text | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
 | `report` | `Reported` | the start of its report, as plain text | never: it tells |
-| `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window | never: it tells |
+| `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window that had an input in the last two minutes | never: it tells |
 | `failure` | `Failed` | its reason | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
@@ -3703,12 +3704,17 @@ false` until it is decided. Every change is told by the event `notifications.cha
 ### `notifications.status`
 
 No params. What the daemon says of the desktop and of the window (#1002):
-`{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session"} | null}`. `shows` is
-`false` when the desktop shows none of Flottille's notifications (no session bus, or no notification
-server on it), and `why` says it (`no notification server answers on the session bus (…)`), which
-Settings words as "This desktop shows no notifications"; `sound` says why no sound is played (no
-sound server), `null` while there is one. `window` is the presence the daemon has: a focused
-window's, else any window's, `null` when no window is connected.
+`{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session", "active"} | null,
+"elsewhere": [{"machine", "session"}]}`. `shows` is `false` when the desktop shows none of
+Flottille's notifications (no session bus, or no notification server on it), and `why` says it (`no
+notification server answers on the session bus (…)`), which Settings words as "This desktop shows no
+notifications"; `sound` says why no sound is played (no sound server), `null` while there is one.
+`window` is the presence the daemon has: a focused window's, else any window's, `null` when no
+window is connected; `active` says whether a window of this machine had an input in the last two
+minutes: a focused page with none is not in sight. `elsewhere` lists this machine's sessions and
+bots whose page is in front in a focused window of another of the user's machines, as that machine
+says over the link (#2128, `docs/remote.md`, `in_front`): they are in sight as those of a window
+here.
 
 ### `notifications.settings`
 
@@ -3779,14 +3785,14 @@ of this machine (`local`).
 ### `presence.set`
 
 `{"focused", "session"?}`. A window tells the daemon its presence: whether it is the window the
-user is in, and the session its page shows (its root agent's id; none for another page). Answers
-`{}`. The presence belongs to **the connection that tells it** and goes with it: a window that
-closes, or dies, is no longer there, and the daemon counts the user as away. The window says it again
-on any change, and every 30 seconds, so that a daemon that started again is told; a focus not said
-again for 75 seconds (a window that hangs) counts as away. Only a client of
-this machine (`local`). With a focused window the daemon sends no system notification: it says
-`notification.rang` (`docs/events.md`) and the window draws a toast; for the session the window
-shows, it rings nothing (`docs/design.md`, §11).
+user is in, and the session its page shows (its root agent's id, `<id>@<machine>` for one of another
+machine, which this daemon tells that machine; none for another page). Answers `{}`. The presence
+belongs to **the connection that tells it** and goes with it: a window that closes, or dies, is no
+longer there, and the daemon counts the user as away. The window says it again on any change, and
+every 30 seconds, so that a daemon that started again is told; a focus not said again for 75 seconds
+(a window that hangs) counts as away. Only a client of this machine (`local`). With a focused window
+the daemon sends no system notification: it says `notification.rang` (`docs/events.md`) and the
+window draws a toast; for the session the window shows, it rings nothing (`docs/design.md`, §11).
 
 ### The bot methods
 

@@ -1376,9 +1376,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   its notifications read; **Mark all read** marks every one; an empty state says "No
   notifications." A bot's messages are **one line** under its heading, `3 messages` (those unread, or all once
   read), its newest's words and time: a click opens the bot's page at the oldest message unread.
-  A message a bot tells while its page is in front in a focused window is read as it arrives, and
-  rings nothing. The panel draws what waits first, then the three read groups that heard last, and
-  **Show earlier** for the rest, a page of lines at a time: what fits and a little more, never the
+  A message a bot tells while its page is in front in a focused window, the user at it (§11), on
+  whichever machine the bot runs, is read as it arrives, and rings nothing. The panel draws what
+  waits first, then the three read groups that heard last, and **Show earlier** for the rest, a page of lines at a time: what fits and a little more, never the
   whole centre at once, so that it opens at once however many it keeps. An excerpt that is an
   agent's text (a bot's message, a report, a question, a routine's summary, what was posted to a
   pull request or a ticket) is plain text, its Markdown reduced to its words, in the bell and in a
@@ -1389,8 +1389,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   what is unread, and the panel says it apart, what needs
   the user (a request, a question, a vault entry) and the rest: `2 need you · 5 new`. Opening a
   session marks its notifications read; what arrives in the session that is open stays unread
-  until the user opens it again, clicks the row or marks all read, the window being perhaps open
-  with nobody looking. A row answered says so (`Request #3 answered`), its glyph cross-fading to a
+  until the user opens it again, comes back to it (§11), clicks the row or marks all read, the
+  window being perhaps open with nobody looking. A row answered says so (`Request #3 answered`), its glyph cross-fading to a
   check; a request or a question answered anywhere (the window, the command line,
   an agent that holds it) is resolved, and so read. A row read or unread fades between its two
   looks, a row arriving unfolds and one forgotten folds away. The centre keeps 30 days, or 1,000,
@@ -2379,9 +2379,14 @@ window is closed.
   session; it folds away after a few seconds unless hovered, and at once when the notification is
   answered or read. A window that lost the focus before the toast came tells the daemon
   (`notifications.unshown`), and the desktop shows it instead. Nothing at all, not even a sound,
-  for the session whose page is open: it is in sight. **Window not focused, minimised or
-  closed**: the system notification. The window says its presence again every 30 seconds: a
-  focus not said again for 75 seconds (a window that hangs) counts as away.
+  for the session whose page is open: it is in sight, on whichever of the user's machines the
+  session and the window are (`remote.md`, `in_front`). In sight means somebody is there: a window
+  of that machine had an input (a key, a click, the wheel) in the last two minutes, the bound after
+  which the phone is told too. Past them, what comes is unread, rings and reaches the phone; the
+  first input puts the page in front again, and what arrived on it meanwhile is read, as when it is
+  opened: its toast folds away, the desktop's and the phone's notifications go. **Window not focused, minimised or closed**: the system
+  notification. The window says its presence again every 30 seconds: a focus not said again for 75
+  seconds (a window that hangs) counts as away.
 - **Sound.** Each notification that rings plays, unless the sound is off (for all, or for its
   kind), a short sound at the volume the user set (0 to 100), in the window or out of it, once
   for a notification. The user chooses which: **Soft chime** (the default), **Glass**, **Pop**,
