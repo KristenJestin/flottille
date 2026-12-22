@@ -25,6 +25,7 @@ pub mod conversation;
 pub mod device;
 pub mod diagram;
 pub mod dialogs;
+pub mod dock_layout;
 pub mod drawn_blocks;
 pub mod end_led;
 pub mod exceptions;

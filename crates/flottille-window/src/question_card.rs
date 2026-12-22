@@ -16,28 +16,27 @@
 //! count) while the user reads the message above it; what was chosen and written stays, and the
 //! footer stays as long as every question is answered, so that Answer is one click away.
 
-use std::cell::Cell;
 use std::collections::HashSet;
 use std::f32::consts::FRAC_PI_2;
-use std::rc::Rc;
 use std::time::Duration;
 
 use flottille_core::question::{Answer, Question};
 use gpui_design_system::{
-    Block, Button, Card, ChoiceRow, Dots, Field, Icon, Toast, Type as _, changing, fade, hoverable,
-    icon, palette, presence, pressable, quoted_title, sliding, space, tipped, tipped_when_cut,
-    toast, turning,
+    Block, Button, Card, ChoiceRow, Dots, Field, Icon, ScrollArea, Toast, Type as _, changing,
+    fade, hoverable, icon, look, palette, presence, pressable, quoted_title, sliding, space,
+    tipped, tipped_when_cut, toast, turning,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
-    Focusable as _, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
-    TestSupportExt as _, Transformation, WeakEntity, Window, canvas, div, px, radians,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
+    ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
 };
 
 use crate::commands::{spaced, stack};
+use crate::dock_layout::{Fitted, Growth, Room, Sheet, Sight};
 use crate::session::{MarkdownText, SessionPage};
 
 /// What a question's card says once its answer was sent while the agent works: a message of the
@@ -67,7 +66,7 @@ pub fn forget_sent_answers(cx: &mut App) {
     cx.default_global::<SentAnswers>().0.clear();
 }
 
-/// The ask's card, in its own view: a caret blinks without drawing the row.
+/// The ask's card: what the user chose and wrote in it. The dock draws it ([`Self::sheet`]).
 pub struct QuestionCard {
     seq: u64,
     session: String,
@@ -100,15 +99,10 @@ pub struct QuestionCard {
     /// The card was asked for from the conversation: its ring lights once, then fades.
     pulsing: bool,
     _pulse: Option<Task<()>>,
-    /// What the page can still give the dock (`ask_dock::Room`): a question taller than its
-    /// share scrolls inside the card, whose header and footer stay in sight.
-    room: f32,
-    /// The height the questions may take, as the room and their own height made it.
-    free: Option<f32>,
-    /// The height the questions were drawn at, as the last frame measured it, and the one the
-    /// frame was made for.
-    area: Rc<Cell<f32>>,
-    used: Rc<Cell<f32>>,
+    /// Its height as it goes from a question to the next.
+    growth: Growth,
+    /// Where its questions are scrolled.
+    sight: Sight,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -189,10 +183,8 @@ impl QuestionCard {
             folded: false,
             pulsing: false,
             _pulse: None,
-            room: 0.,
-            free: None,
-            area: Rc::default(),
-            used: Rc::default(),
+            growth: Growth::default(),
+            sight: Sight::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -212,56 +204,22 @@ impl QuestionCard {
         &self.fields[n]
     }
 
-    /// What the page can still give the dock, before it is drawn. The room and the height of
-    /// the questions were measured by the same frame: the cap is made of the two together, and
-    /// is not moved by a height that eases on its own.
-    pub fn set_room(&mut self, room: Option<f32>, cx: &mut Context<Self>) {
-        let area = self.area.get();
-        let free = room
-            .filter(|_| area > 0.)
-            .map(|room| (area + room).max(LEAST));
-        self.room = room.unwrap_or(0.);
-        let moved = match (self.free, free) {
-            (Some(a), Some(b)) => crate::ask_dock::moved(b, a),
-            (a, b) => a != b,
-        };
-        if moved {
-            self.free = free;
-            cx.notify();
-        }
+    /// How tall its body is drawn, for the card that takes its place.
+    pub fn body(&self) -> Pixels {
+        self.growth.drawn()
     }
 
-    /// The questions, scrolling inside the height the page can give them: the header and the
-    /// footer of the card stay where they are.
-    fn scrolled(&self, id: ElementId, question: impl IntoElement) -> impl IntoElement {
-        self.used.set(self.free.unwrap_or(0.));
-        div()
-            .id(id)
-            .when_some(self.free, |d, cap| d.max_h(px(cap)))
-            .overflow_y_scroll()
-            .child(question)
-            .test_support()
+    /// It comes in the place of a card whose body was `from` tall: it goes to its own height
+    /// from there.
+    pub fn take_place(&mut self, from: Pixels, cx: &App) {
+        self.growth.change_from(from, cx);
     }
 
-    /// `content`, whose height as drawn is measured: the cap is that height and the room left
-    /// by the page, which does not move with the height the card eases to. A frame that
-    /// measures what its cap was not made for asks for another.
-    fn measured(&self, content: impl IntoElement) -> impl IntoElement {
-        let (seen, used, room) = (self.area.clone(), self.used.clone(), self.room);
-        let measure = canvas(
-            move |bounds: Bounds<Pixels>, window, _| {
-                let height = f32::from(bounds.size.height);
-                seen.set(height);
-                if used.get() > 0. && crate::ask_dock::moved((height + room).max(LEAST), used.get())
-                {
-                    window.request_animation_frame();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        div().relative().child(content).child(measure)
+    /// Question `n` comes in the place of the one shown.
+    fn turn_to(&mut self, n: usize, cx: &App) {
+        self.current = n;
+        self.growth.change(cx);
+        self.sight.reset();
     }
 
     /// A page of the session opened again on the dock: the answers go through it.
@@ -304,7 +262,7 @@ impl QuestionCard {
     pub fn go(&mut self, n: usize, cx: &mut Context<Self>) {
         let n = n.min(self.questions.len().saturating_sub(1));
         if self.current != n {
-            self.current = n;
+            self.turn_to(n, cx);
             cx.notify();
         }
     }
@@ -383,7 +341,7 @@ impl QuestionCard {
             let len = self.questions.len();
             let next = (n + 1..len).chain(0..n).find(|&m| !self.is_answered(m, cx));
             if let Some(next) = next {
-                self.current = next;
+                self.turn_to(next, cx);
             }
         }
         cx.notify();
@@ -538,8 +496,8 @@ impl QuestionCard {
                 row = row.square();
             }
             match &option.description {
-                Some(description) => row.description(description.clone()),
-                None => row,
+                Some(description) => self.sight.keep(row.description(description.clone())),
+                None => self.sight.keep(row),
             }
         });
         // The words of "Something else…" are its field, in its row: the row's words are its label,
@@ -585,7 +543,7 @@ impl QuestionCard {
             if question.multiple {
                 row = row.square();
             }
-            row
+            self.sight.keep(row)
         });
         let field = |part: &str, label: &'static str, field: &Entity<TextareaState>| {
             let frame = div()
@@ -600,11 +558,11 @@ impl QuestionCard {
                 .line_height(px(20.))
                 .child(field.clone())
                 .test_support();
-            div().ml(space::XXL).child(Field::new(
+            self.sight.keep(div().ml(space::XXL).child(Field::new(
                 id(format!("{part}-{n}-field")),
                 label,
                 gpui_design_system::growing(id(format!("{part}-{n}-height")), frame),
-            ))
+            )))
         };
         let several = question.multiple.then(|| {
             div()
@@ -675,9 +633,11 @@ impl QuestionCard {
                     div().ml(space::XXL).flex().child(
                         Button::quiet(id(format!("note-{n}-add")), "+ Add a note").on_click({
                             let card = card.clone();
-                            move |_, _, cx| {
+                            move |_, window, cx| {
                                 card.update(cx, |card, cx| {
                                     card.noting[n] = true;
+                                    // Its words are asked at once, as those of "Something else…".
+                                    window.focus(&card.notes[n].read(cx).focus_handle(cx), cx);
                                     cx.notify();
                                 })
                                 .ok();
@@ -689,6 +649,7 @@ impl QuestionCard {
             );
         div()
             .id(id(format!("question-{n}")))
+            .flex_none()
             .px(space::LG)
             .py(space::MD)
             .flex()
@@ -724,19 +685,19 @@ impl QuestionCard {
             .size(px(28.))
             .rounded(px(8.))
             .cursor_pointer()
-            .child(
-                icon(Icon::Chevron)
-                    .size(px(15.))
-                    .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * turned))),
-            )
             .on_click(cx.listener(|this, _, _, cx| {
                 // The header around it folds on a click too.
                 cx.stop_propagation();
                 this.fold(!this.folded, cx);
             }));
         let button = pressable(button, move |d, hover, press| {
-            d.bg(p.hover.opacity((hover + press * 0.5).min(1.)))
-                .text_color(gpui_design_system::color::mix(p.mute, p.text, hover))
+            // An icon draws in its own ink and inherits none: without it, nothing is drawn.
+            d.bg(p.hover.opacity((hover + press * 0.5).min(1.))).child(
+                icon(Icon::Chevron)
+                    .size(px(15.))
+                    .text_color(gpui_design_system::color::mix(p.mute, p.text, hover))
+                    .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * turned))),
+            )
         });
         let frame = div()
             .id(ElementId::Name(
@@ -779,8 +740,9 @@ impl QuestionCard {
     }
 }
 
-impl Render for QuestionCard {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl QuestionCard {
+    /// The card, made once the dock knows the room it has.
+    pub fn sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Fitted {
         let p = palette(cx);
         let prefix = self.prefix();
         let id = |part: &str| ElementId::Name(format!("{prefix}-{part}").into());
@@ -822,23 +784,32 @@ impl Render for QuestionCard {
                 Some(trailing),
             ));
         let header = hoverable(header, move |d, hover| d.bg(p.hover.opacity(hover * 0.5)));
-        let mut card = Card::new().title(header);
+        let line = || div().flex_none().h(look().border).bg(p.line);
+        let header = div()
+            .px(space::LG)
+            .py(space::MD)
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .title_text()
+            .child(header);
         let current = self.current;
-        let question = self.block(current, !sent, cx);
-        // Questions differ in height: the card eases to the one shown.
-        let questions = gpui_design_system::growing(
-            id("question-height"),
-            sliding(
-                id("question-page"),
-                current,
-                self.scrolled(id(&format!("question-{current}-scroll")), question),
-            ),
+        let question = self.block(current, !sent, cx).into_any_element();
+        let (area, page) = (
+            id(&format!("question-{current}-area")),
+            id("question-page"),
         );
-        card = card.block(
-            Block::new()
-                .present(id("question-block"), !self.folded)
-                .child(self.measured(questions)),
-        );
+        let (scroll, above) = (self.sight.scroll.clone(), line());
+        let questions = move |most: Pixels| {
+            let area = ScrollArea::new(area, &scroll, most - look().border)
+                .fading(p.card)
+                .child(question);
+            div()
+                .flex()
+                .flex_col()
+                .child(above)
+                .child(sliding(page, current, area))
+                .into_any_element()
+        };
         let why = if ready {
             "Sent to the agent as one message."
         } else {
@@ -916,17 +887,23 @@ impl Render for QuestionCard {
             .child(presence(id("answer-open"), !sent, send))
             .child(presence(id("answer-sent"), sent, waits))
             .test_support();
-        // Folded, the footer stays once every question is answered: Answer is one click away.
-        card = card.block(
-            Block::new()
-                .present(id("answer-block"), !self.folded || ready)
-                .child(footer),
+        let footer = div().flex().flex_col().child(line()).child(footer);
+        let open = fade(
+            id("question-open"),
+            !self.folded,
+            gpui_design_system::motion::PANEL,
+            window,
+            cx,
         );
+        // Folded, the footer stays once every question is answered: Answer is one click away.
+        let keeps_footer = ready;
+        let (growth, sight) = (self.growth.clone(), self.sight.clone());
         let ring = fade(id("question-pulse"), self.pulsing, PULSE, window, cx);
-        div()
+        let card = div()
             .id(id("question-text"))
             .relative()
             .track_focus(&self.focus)
+            .on_scroll_wheel(cx.listener(Self::wheel))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
                 // A field takes its own `Ctrl+Enter` (its `PressEnter`): the card's is the one
@@ -947,17 +924,53 @@ impl Render for QuestionCard {
                         _ => {}
                     }
                 }
-            }))
-            .child(card)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(12.))
-                    .border_2()
-                    .border_color(p.focus_ring.opacity(ring)),
-            )
-            .test_support()
+            }));
+        Box::new(move |room| {
+            let border = look().border * 2.;
+            let sheet = Sheet {
+                header: header.into_any_element(),
+                questions: Some(Box::new(questions)),
+                footer: footer.into_any_element(),
+                room: Room {
+                    width: room.width - border,
+                    ..room.less(border)
+                },
+                open,
+                keeps_footer,
+                growth,
+                sight,
+            };
+            card.child(Card::new().child(sheet))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(12.))
+                        .border_2()
+                        .border_color(p.focus_ring.opacity(ring)),
+                )
+                .test_support()
+                .into_any_element()
+        })
+    }
+
+    /// The wheel over the card scrolls its questions, from its header and its footer too, and the
+    /// conversation behind only once they cannot go that way.
+    fn wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let by = event.delta.pixel_delta(window.line_height()).y;
+        if by == px(0.) {
+            return;
+        }
+        let inside = self.sight.scroll.bounds().contains(&event.position);
+        if self.folded || !self.sight.wheel(by, inside) {
+            self.page
+                .update(cx, |page, cx| {
+                    page.conversation()
+                        .update(cx, |conversation, cx| conversation.scroll_by(-by, cx))
+                })
+                .ok();
+        }
+        cx.notify();
     }
 }
 
@@ -966,9 +979,6 @@ impl gpui_kit::Focusable for QuestionCard {
         self.focus.clone()
     }
 }
-
-/// The least height the questions keep when the page has no room left: about one option.
-const LEAST: f32 = 72.;
 
 /// How long the ring of a card asked for from the conversation takes to light and to fade.
 const PULSE: Duration = gpui_design_system::motion::PANEL;
