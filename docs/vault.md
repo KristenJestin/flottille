@@ -669,8 +669,10 @@ asks its promisor remote for no missing object while the daemon reads it), an em
 file and the repositories standing in it included:
 
 - its `.git` must still lead to the project it was made from: the git folder it names is one of the
-  project's own worktrees, and that one names the workspace back. Else no git runs there, and what
-  asked says so, with the `git worktree repair` that puts it back. When it does, git is given that
+  project's own worktrees, where the project was when the workspace was made or where it is now, and
+  that one names the workspace back. Else no git runs there, and what asked says so, with what puts
+  it back (`git worktree repair` in the project's folder). A workspace whose disk does not answer is
+  refused after the limit of a call, then at once, and holds no other folder's git. When it does, git is given that
   folder, the project's and the workspace's (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`) rather
   than left to read the file again. The place of a pull request's review is checked the same way,
   against the projects' repositories. What is read of an agent's own command line (the alias it
@@ -681,8 +683,12 @@ file and the repositories standing in it included:
 - `log.showSignature=false`: it checks no signature where it reads a history;
 - its environment is a list, not the daemon's: the paths (`PATH`, `HOME`, the `XDG_*` folders), the
   language, the user's git settings and name (`GIT_CONFIG_*`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`), the
-  proxies and certificates. The forges' tokens and their command lines' folders, and what a password
-  manager reads, are given only to a call that reaches an HTTPS remote, for the user's credential helper.
+  proxies and certificates. A call that reaches a remote also gets `KRB5CCNAME` and `KRB5_CONFIG`;
+  one that reaches an HTTPS remote, the forges' tokens and their command lines' folders, the client
+  certificates (`GIT_SSL_CERT`, `GIT_SSL_KEY`, `GIT_PROXY_SSL_*`), `GCM_*`, `GNUPGHOME` and
+  `PASSWORD_STORE_DIR`, for the user's credential helper. **Any other variable a helper of yours
+  reads is not given to it**: put it in the helper's own configuration file, or on its line in your
+  git settings (`helper = "!ACME_PROFILE=work acme-credentials"`).
 
 A call that reaches a remote also gets:
 

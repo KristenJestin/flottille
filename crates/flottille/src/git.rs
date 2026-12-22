@@ -125,6 +125,7 @@ pub async fn output_remote(
         None => command(dir, &args),
     };
     git.envs(held::pins(dir).await?);
+    git.envs(inherited(reaches));
     if protocol.starts_with("http") {
         git.envs(inherited(signs_in));
     }
@@ -623,17 +624,23 @@ fn needed(name: &str) -> bool {
         || name.starts_with("GIT_CONFIG_VALUE_")
 }
 
-/// What the user's credential helper may sign in to an HTTPS remote with, beside [`NEEDED`].
+/// What reaching a remote may take beside [`NEEDED`]: a Kerberos sign-in, over SSH as over HTTPS.
+fn reaches(name: &str) -> bool {
+    ["KRB5CCNAME", "KRB5_CONFIG"].contains(&name)
+}
+
+/// What git and the user's credential helper may sign in to an HTTPS remote with, beside those.
 fn signs_in(name: &str) -> bool {
     crate::runs::FORGE_TOKENS.contains(&name)
         || crate::runs::FORGE_CONFIGS.contains(&name)
         || [
             "GNUPGHOME",
             "PASSWORD_STORE_DIR",
-            "KRB5CCNAME",
-            "KRB5_CONFIG",
+            "GIT_SSL_CERT",
+            "GIT_SSL_KEY",
         ]
         .contains(&name)
+        || name.starts_with("GIT_PROXY_SSL_")
         || name.starts_with("GCM_")
 }
 
@@ -968,7 +975,11 @@ pub(crate) mod tests {
         ] {
             assert!(!needed(name), "{name}");
         }
-        assert!(signs_in("GH_TOKEN") && !signs_in("ACME_API_KEY"));
+        for name in ["GH_TOKEN", "GIT_SSL_KEY", "GIT_PROXY_SSL_CERT"] {
+            assert!(signs_in(name) && !reaches(name), "{name}");
+        }
+        assert!(reaches("KRB5CCNAME"));
+        assert!(!signs_in("ACME_API_KEY"));
     }
 
     #[test]

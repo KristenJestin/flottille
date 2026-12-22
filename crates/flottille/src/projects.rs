@@ -328,12 +328,14 @@ pub async fn removal(daemon: Arc<Daemon>, params: Value) -> std::result::Result<
     let runs: Vec<Value> = running_runs(&daemon, &name)?.iter().map(run_json).collect();
     let mut workspaces = Vec::new();
     for workspace in workspaces_of(&daemon, &name)? {
-        let (state, losses) = match workspaces::loss_state(&daemon, &workspace).await {
-            Ok(found) => found,
-            Err(failure) => ("unknown", vec![failure.message]),
-        };
+        let read = workspaces::looked_once(async {
+            let found = workspaces::loss_state(&daemon, &workspace).await;
+            (found, workspaces::digest(&workspace).await)
+        });
+        let (found, digest) = read.await;
+        let (state, losses) = found.unwrap_or_else(|failure| ("unknown", vec![failure.message]));
         // A state not read matches none: the workspace is kept.
-        let digest = workspaces::digest(&workspace).await.unwrap_or_default();
+        let digest = digest.unwrap_or_default();
         workspaces.push(json!({
             "name": workspace.name,
             "branch": workspace.branch,
@@ -501,13 +503,12 @@ async fn remove_marked(
     let mut failed = Vec::new();
     for workspace in workspaces_of(daemon, name)? {
         // A workspace whose losses cannot be read is kept: nothing is lost on a guess.
-        let read = match workspaces::loss_state(daemon, &workspace).await {
-            Ok((_, losses)) => workspaces::digest(&workspace)
-                .await
-                .map(|digest| (losses, digest)),
-            Err(failure) => Err(failure),
-        };
-        let (losses, digest) = match read {
+        let read = workspaces::looked_once(async {
+            let (_, losses) = workspaces::loss_state(daemon, &workspace).await?;
+            let digest = workspaces::digest(&workspace).await?;
+            Ok::<_, Failure>((losses, digest))
+        });
+        let (losses, digest) = match read.await {
             Ok(read) => read,
             Err(failure) => {
                 done.kept

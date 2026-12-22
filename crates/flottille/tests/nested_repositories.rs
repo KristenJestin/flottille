@@ -197,20 +197,151 @@ fn every_nested_repository_of_a_project_on_github_is_named_by_the_removal() {
     names_each(&Fixture::on_github());
 }
 
+/// A project `app` of two repositories, `libs/web` and `libs/api`, each ignoring `cache/`.
+fn pair(user: User) -> Fixture {
+    let folder = user.path("work/pair");
+    for name in ["libs/web", "libs/api"] {
+        let repository_folder = folder.join(name);
+        repository(&user, &repository_folder);
+        std::fs::write(repository_folder.join(".gitignore"), "cache/\n").unwrap();
+        user.git(&repository_folder, &["add", "."]);
+        user.git(&repository_folder, &["commit", "--quiet", "-m", "ignore"]);
+    }
+    Fixture::over(user, folder, &["libs/web", "libs/api"])
+}
+
 #[test]
 fn a_repository_beside_the_copies_of_a_workspace_is_named_whole() {
-    let user = User::new();
-    let folder = user.path("work/pair");
-    for name in ["web", "api"] {
-        repository(&user, &folder.join(name));
-    }
-    let fixture = Fixture::over(user, folder, &["web", "api"]);
+    let fixture = pair(User::new());
     let workspace = fixture.create("login");
     repository(&fixture.user, &workspace.join("other"));
 
     let (_, why) = fixture.remove("login").unwrap_err();
 
     assert!(why.ends_with(&format!(": other/ {NESTED}")), "{why}");
+}
+
+/// The losses of the copies, whatever repository is made around them at `around`, which `named` is
+/// the name of.
+fn around_the_copies(around: &str, named: &str) {
+    let fixture = pair(User::new());
+    let user = &fixture.user;
+    let workspace = fixture.create("login");
+    std::fs::write(workspace.join("libs/web/a.txt"), "changed\n").unwrap();
+    std::fs::write(workspace.join("libs/api/new.txt"), "new\n").unwrap();
+    repository(user, &workspace.join("libs/api/cache/kit"));
+    user.git_init(&workspace.join(around));
+
+    let (_, why) = fixture.remove("login").unwrap_err();
+
+    let (_, said) = why.split_once("nothing was touched: ").unwrap();
+    let mut said: Vec<&str> = said.split("; ").collect();
+    said.sort();
+    let mut lost = [
+        "libs/web/a.txt holds work that is not committed".to_owned(),
+        "libs/api/new.txt holds work that is not committed".to_owned(),
+        format!("libs/api/cache/kit/ {NESTED}"),
+        format!("{named} {NESTED}"),
+    ];
+    lost.sort();
+    assert_eq!(said, lost);
+}
+
+#[test]
+fn a_repository_around_the_copies_hides_none_of_their_losses() {
+    around_the_copies("libs", "libs/");
+}
+
+#[test]
+fn a_repository_at_the_workspace_s_own_folder_is_named_and_hides_no_loss() {
+    around_the_copies("", "./");
+}
+
+#[test]
+fn a_workspace_of_a_project_that_was_moved_is_read_once_its_copies_are_repaired() {
+    let fixture = Fixture::new(User::new());
+    let folder = fixture.create("login");
+    std::fs::write(folder.join("new.txt"), "new\n").unwrap();
+    let moved = fixture.user.path("work/moved");
+    std::fs::rename(&fixture.app, &moved).unwrap();
+    let fixture = Fixture::over(fixture.user, moved.clone(), &["."]);
+
+    let (_, why) = fixture.remove("login").unwrap_err();
+    let advice = format!("`git worktree repair`, run in {}", moved.display());
+    assert!(why.contains(&advice), "{why}");
+    fixture.user.git(&moved, &["worktree", "repair"]);
+
+    let shown = fixture.show("login");
+    assert_eq!(shown["repositories"][0]["uncommitted"], 1, "{shown}");
+}
+
+#[test]
+fn a_workspace_on_a_disk_that_does_not_answer_holds_no_other_git() {
+    let user = User::new();
+    let dead = user.path("work/app-work/dead");
+    let user = user
+        .with_env("FLOTTILLE_TEST_HUNG_FOLDER", dead.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_PINS_MS", "500");
+    let fixture = Fixture::new(user);
+    fixture.create("dead");
+    fixture.create("login");
+    let pipe = dead.join(".hangs");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+
+    let (send, told) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| {
+            let login = fixture.show("login")["repositories"][0].clone();
+            let project = fixture.user.call("project.show", json!({"name": "app"}));
+            let dead = fixture.show("dead")["repositories"][0].clone();
+            let _ = send.send((login, project.unwrap(), dead));
+        });
+        let told = told.recv_timeout(Duration::from_secs(15));
+        // It answers again, whatever was said: nothing is left waiting.
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe)
+            .unwrap();
+        std::fs::remove_file(&pipe).unwrap();
+        drop(writer);
+        let (login, project, dead) = told.expect("one dead disk held the others");
+        asked.join().unwrap();
+        assert_eq!(login["uncommitted"], 0, "{login}");
+        assert_eq!(project["repositories"][0]["branch"], "main", "{project}");
+        assert_eq!(dead["uncommitted"], Value::Null, "{dead}");
+    });
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_is_named_and_an_empty_one_refuses_nothing() {
+    // SAFETY: geteuid cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root reads every folder");
+        return;
+    }
+    let fixture = Fixture::new(User::new());
+    let folder = fixture.create("login");
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let closed = folder.join("cache/closed");
+    std::fs::create_dir_all(&closed).unwrap();
+    std::fs::write(closed.join("kept.txt"), "kept\n").unwrap();
+    mode(&closed, 0o000);
+
+    let (_, why) = fixture.remove("login").unwrap_err();
+
+    assert!(
+        why.contains(closed.to_str().unwrap()) && why.contains("change its owner or its mode"),
+        "{why}"
+    );
+    mode(&closed, 0o700);
+    std::fs::remove_file(closed.join("kept.txt")).unwrap();
+    mode(&closed, 0o000);
+    fixture.remove("login").unwrap();
+    assert!(!folder.exists());
 }
 
 #[test]

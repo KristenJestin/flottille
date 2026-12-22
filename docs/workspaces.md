@@ -371,7 +371,9 @@ branch (`kept on its branch <branch>`: the removal leaves that branch, so they a
 and only those on no branch are lost), and each repository of its own standing in the workspace,
 untracked, ignored by the project, linked by it, bare or beside the copies, which goes whole, its
 commits with it (it is looked for in the folders, and no git runs in it, whose settings may name a
-program: how many commits it has is not said); the tracked files changed, one by one up to 20 of a
+program: how many commits it has is not said; one made around the copies, at the workspace's own
+folder too (`./`), is said beside their own losses. A folder that cannot be read stops the removal,
+which names it); the tracked files changed, one by one up to 20 of a
 repository and past them by folder at the top (`src/: 42 files hold work that is not committed`); then
 what git does not track, a folder it tracks nothing of being one line, as `git status` says it
 (`target-x/: 14,264 files hold work that is not committed`); then what is in no repository. The list

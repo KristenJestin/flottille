@@ -689,7 +689,8 @@ async fn settle(
     request: Request,
     discard: bool,
 ) -> (&'static str, String, Option<Value>) {
-    let (outcome, body, pictures) = performed(&daemon, &request, discard).await;
+    let performing = performed(&daemon, &request, discard);
+    let (outcome, body, pictures) = crate::workspaces::looked_once(performing).await;
     store_answer_with(&daemon, &request, outcome, &body, &pictures);
     let connection = match request.tool == "connections" {
         true => crate::extensions::family_settled(&daemon, &request, outcome == "done"),
@@ -751,7 +752,8 @@ pub fn reword_at_start(daemon: &Arc<Daemon>) {
 /// is as it was (#2217). One whose workspace is no longer in the state it was asked in is left as
 /// it is.
 async fn reword(daemon: &Arc<Daemon>, request: &Request) {
-    let Some((says, digest)) = said_now(daemon, request).await else {
+    let said = crate::workspaces::looked_once(said_now(daemon, request));
+    let Some((says, digest)) = said.await else {
         return;
     };
     let written = daemon.write(|store| {
