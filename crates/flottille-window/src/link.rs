@@ -151,6 +151,9 @@ pub enum Update {
     /// A key of one of Flottille's features was set, removed or refused, from any client: the
     /// vault's "Feature keys" and the tracker's dialog read them again.
     KeysChanged,
+    /// The settings of the bot of that id changed on its machine, from any client: its picture and
+    /// its role are read again.
+    BotChanged(String),
     /// A program's own sign-in or sign-out moved (`signin.changed`): its name, its state and,
     /// when it failed, Flottille's sentence of why; never what the program printed.
     ProgramSignIn {
@@ -842,6 +845,7 @@ fn settings_changed(event: &Event) -> Option<Update> {
         "notifications.settings_changed" => Update::NotificationSettingsChanged,
         "vault.changed" => Update::VaultChanged,
         "key.changed" => Update::KeysChanged,
+        "bot.updated" => Update::BotChanged(event.data["bot"]["id"].as_str()?.to_owned()),
         "signin.changed" => Update::ProgramSignIn {
             program: text("program").unwrap_or_default(),
             state: text("state").unwrap_or_default(),
@@ -1733,6 +1737,18 @@ mod tests {
 
         drop(said);
         watcher.join().unwrap();
+    }
+
+    /// Another machine's list told again names no bot: it says a state, at each of its turns.
+    #[test]
+    fn a_bot_whose_settings_changed_is_said_and_a_list_told_again_is_not() {
+        let changed = event("bot.updated", json!({"bot": {"id": "b1", "name": "Ada"}}));
+        assert_eq!(
+            settings_changed(&changed),
+            Some(Update::BotChanged("b1".into()))
+        );
+        let told = event("bot.updated", json!({"machine": "server"}));
+        assert_eq!(settings_changed(&told), None);
     }
 
     #[test]

@@ -662,6 +662,10 @@ what waits for it waits there; it comes back by itself with its machine.
   name, then how many of the sessions it launched are open (`2 sessions`; the line folds away at
   none), its mark on the right. A right click on the row opens the same menu as its page's "⋯",
   from the same code (#2042).
+- **The quick switcher** (Ctrl K) finds it under **Bots**, by its name or the first words of its role
+  (`docs/design.md` §10). The role of a bot of another machine is read from its machine
+  (`bot.show`) once it is listed and its machine is on, again when its settings change there, and
+  30 seconds after a read that failed.
 - **Its state is said once** (#2112, the window's rule): working (its own turn, or a session it
   launched works), at rest, needing the user (a question or a held request of its waits for the
   user, or a session it launched needs them), its machine off. A bot whose look is a face says it
