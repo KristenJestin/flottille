@@ -8,7 +8,7 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     AnyElement, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    ScrollHandle, SharedString, Styled, TestSupportExt as _, div, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _, div, px,
 };
 use serde_json::Value;
 
