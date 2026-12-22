@@ -414,6 +414,47 @@ mod task_words {
     }
 
     #[test]
+    fn a_session_message_reads_without_the_line_that_says_who_the_bot_is() {
+        let body = format!(
+            "Ada wrote to this session:\n\nShip it.\n\n{}",
+            who_the_bot_is("Ada")
+        );
+        assert_eq!(session_said(&body), Some(("Ada", "Ship it.")));
+        assert_eq!(
+            session_message(&body),
+            "Ada wrote to this session:\n\nShip it."
+        );
+        assert_eq!(session_message("Done."), "Done.");
+    }
+
+    #[test]
+    fn a_message_that_quotes_the_line_in_its_middle_keeps_every_word() {
+        let quoted = format!(
+            "You were told:\n\n{}\n\nSo answer here.",
+            who_the_bot_is("Ada")
+        );
+        let body = format!("Ada wrote to this session:\n\n{quoted}");
+        assert_eq!(session_said(&body), Some(("Ada", quoted.as_str())));
+        // Only the bot's own line, whole: a sentence that begins the same is the writer's.
+        let body = "Ada wrote to this session:\n\nHi.\n\nAda is the user's bot: she says so.";
+        assert_eq!(
+            session_said(body),
+            Some(("Ada", "Hi.\n\nAda is the user's bot: she says so."))
+        );
+        // Never from a session's message.
+        let body = format!(
+            "the session (agent 0123) wrote to this session:\n\nHi.\n\n{}",
+            who_the_bot_is("the session (agent 0123)")
+        );
+        assert!(
+            session_said(&body)
+                .unwrap()
+                .1
+                .ends_with("goes to the user.")
+        );
+    }
+
+    #[test]
     fn an_open_task_s_rail_state_and_its_rank() {
         assert_eq!(
             task_rail_state("waiting_for_you", Some(4)),
@@ -454,46 +495,5 @@ mod task_words {
         );
         assert_eq!(worked_said(12_000, None), "Worked 12 s");
         assert_eq!(worked_said(2 * 3_600_000, None), "Worked 2 h");
-    }
-
-    #[test]
-    fn a_session_message_reads_without_the_line_that_says_who_the_bot_is() {
-        let body = format!(
-            "Ada wrote to this session:\n\nShip it.\n\n{}",
-            who_the_bot_is("Ada")
-        );
-        assert_eq!(session_said(&body), Some(("Ada", "Ship it.")));
-        assert_eq!(
-            session_message(&body),
-            "Ada wrote to this session:\n\nShip it."
-        );
-        assert_eq!(session_message("Done."), "Done.");
-    }
-
-    #[test]
-    fn a_message_that_quotes_the_line_in_its_middle_keeps_every_word() {
-        let quoted = format!(
-            "You were told:\n\n{}\n\nSo answer here.",
-            who_the_bot_is("Ada")
-        );
-        let body = format!("Ada wrote to this session:\n\n{quoted}");
-        assert_eq!(session_said(&body), Some(("Ada", quoted.as_str())));
-        // Only the bot's own line, whole: a sentence that begins the same is the writer's.
-        let body = "Ada wrote to this session:\n\nHi.\n\nAda is the user's bot: she says so.";
-        assert_eq!(
-            session_said(body),
-            Some(("Ada", "Hi.\n\nAda is the user's bot: she says so."))
-        );
-        // Never from a session's message.
-        let body = format!(
-            "the session (agent 0123) wrote to this session:\n\nHi.\n\n{}",
-            who_the_bot_is("the session (agent 0123)")
-        );
-        assert!(
-            session_said(&body)
-                .unwrap()
-                .1
-                .ends_with("goes to the user.")
-        );
     }
 }

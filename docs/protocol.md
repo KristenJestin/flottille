@@ -3721,7 +3721,8 @@ the configuration folder says it, the defaults for what it does not:
 {"kinds": {"request": "ring", "question": "ring", "report": "ring", "failure": "ring",
            "pull_request": "centre", "ticket": "centre", "paused": "centre", "vault": "centre",
            "daemon": "centre", "routine": "centre", "incident": "centre"},
- "sound": {"on": true, "volume": 100, "kinds": {"request": true, "report": false}},
+ "sound": {"on": true, "volume": 100, "choice": "soft-chime", "own": {"request": "bell"},
+           "kinds": {"request": true, "report": false}, "desktop": true},
  "quiet": {"on": false, "from": "22:00", "to": "08:00",
            "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
  "do_not_disturb": {"on": false, "until": null},
@@ -3734,7 +3735,12 @@ toast, and a sound), **`centre`** (kept in the centre, nothing more) or **`off`*
 all). The kinds are the notification centre's, `daemon` being what the daemon says of a run's
 agent folders and of a dropped message. A kind that waits for the user (`request`, `question`,
 `vault`) is never `off`: only its ringing can be lowered to `centre`. `sound.kinds` says for every
-kind whether it rings with its sound; `sound.volume` is from 0 to 100. `quiet` is a daily range on
+kind whether it rings with its sound; `sound.volume` is from 0 to 100. `sound.choice` is the sound
+of every kind: `soft-chime`, `glass`, `pop`, `bell`, `tick`, `desktop` (the desktop's own) or
+`none`; `sound.own` holds only the kinds that have another (never `none`: `sound.kinds` says it),
+`told`, a bot's message, being one there. `sound.desktop` says whether the desktop has a sound of
+its own to play (its server says `sound`). These two are kept in `notification-sounds.toml`, where a
+sound this version does not know is the default. `quiet` is a daily range on
 the user's clock, `days` the days it starts on (Friday's `22:00`–`08:00` ends on Saturday
 morning). `do_not_disturb.on` is `true` while it holds: until turned off, or until `until`
 (milliseconds since the epoch), after which it is `false` with nobody turning it off. `projects`
@@ -3750,17 +3756,19 @@ the daemon restarting forgets none of it.
 
 ### `notifications.set_settings`
 
-What changes, each key optional, at least one given: `{"kinds": {"<kind>": "ring" | "centre" |
-"off" | "default"}, "sound": {"on", "volume", "kinds": {"<kind>": true | false}}, "quiet": {"on",
-"from", "to", "days"}, "do_not_disturb": {"on", "until"}}`, and `"project": "<name>"` with `kinds`
-alone to set that project's own levels (`default` removes its own, so that it follows the defaults
-again). `do_not_disturb` with `on: true` holds until turned off, or until `until`; with `on:
-false` it ends. Everything is checked before anything is written: an unknown kind, a level, a
-volume past 100, a time that is not `HH:MM`, a range from and to the same time, a day that is not
-`mon` … `sun`, an unknown project, and `off` for a request, a question or a vault ask are
-`invalid-params` and nothing is kept. Answers what `notifications.settings` answers, and says
-`notifications.settings_changed` (`docs/events.md`). No tool of an agent reaches these methods, and
-no proposal path: what rings is the user's alone.
+What changes, each key optional, at least one given: `{"kinds": {"<kind>": "ring" | "centre" | "off"
+| "default"}, "sound": {"on", "volume", "choice", "kinds": {"<kind>": true | false}, "own":
+{"<kind>": "<sound>" | "default"}, "preview"}, "quiet": {"on", "from", "to", "days"},
+"do_not_disturb": {"on", "until"}}`, and `"project": "<name>"` with `kinds` alone to set that
+project's own levels (`default` removes its own, so that it follows the defaults again).
+`sound.preview: true` plays once, at the volume set, what the request chose (a kind's own, else
+`choice`), even while nothing rings. `do_not_disturb` with `on: true` holds until turned off, or
+until `until`; with `on: false` it ends. Everything is checked before anything is written: an
+unknown kind, a level, a sound, a volume past 100, a time that is not `HH:MM`, a range from and to
+the same time, a day that is not `mon` … `sun`, an unknown project, and `off` for a request, a
+question or a vault ask are `invalid-params` and nothing is kept. Answers what
+`notifications.settings` answers, and says `notifications.settings_changed` (`docs/events.md`). No
+tool of an agent reaches these methods, and no proposal path: what rings is the user's alone.
 
 ### `notifications.unshown`
 

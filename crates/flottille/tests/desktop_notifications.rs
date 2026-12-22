@@ -303,7 +303,7 @@ fn nothing_is_sent_for_the_session_open_in_the_focused_window() {
     );
     // One sound, the other session's: the one in sight rang nothing.
     eventually("the sound", || !desktop::played(&desk.played).is_empty());
-    assert_eq!(desktop::played(&desk.played), ["needs-you"]);
+    assert_eq!(desktop::played(&desk.played), ["soft-chime"]);
 }
 
 #[test]
@@ -352,7 +352,7 @@ fn with_the_window_unfocused_or_closed_it_is_a_system_notification() {
 }
 
 #[test]
-fn a_request_plays_the_needs_you_sound_once() {
+fn a_request_plays_the_chosen_sound_once() {
     let Some(desk) = desk(&["actions", "body"]) else {
         return;
     };
@@ -372,7 +372,7 @@ fn a_request_plays_the_needs_you_sound_once() {
     });
     assert_eq!(
         desktop::played(&desk.played),
-        ["needs-you", "needs-you"],
+        ["soft-chime", "soft-chime"],
         "one sound for each request, once"
     );
 }
@@ -392,7 +392,7 @@ fn the_sound_plays_once_for_a_notification_the_window_shows_too() {
     held(&other_mcp);
     eventually("the others", || desktop::played(&desk.played).len() >= 2);
     // The one for the session in sight rang nothing: two sounds, for the two that were not.
-    assert_eq!(desktop::played(&desk.played), ["needs-you", "needs-you"]);
+    assert_eq!(desktop::played(&desk.played), ["soft-chime", "soft-chime"]);
     assert!(desk.server.notified().is_empty());
 }
 
@@ -519,7 +519,7 @@ fn a_question_rings_too_and_what_only_tells_of_the_daemon_does_not() {
     let told = server.wait_for(1);
     assert_eq!(told[0].summary, "Asks you a question");
     assert!(told[0].body.contains("Which database?"), "{:?}", told[0]);
-    eventually("its sound", || desktop::played(&played) == ["needs-you"]);
+    eventually("its sound", || desktop::played(&played) == ["soft-chime"]);
 }
 
 #[test]
@@ -765,7 +765,7 @@ fn a_toast_the_window_could_not_show_goes_to_the_desktop() {
     assert_eq!(told[0].summary, format!("Request #{number} waits for you"));
     // Its sound played once, with the toast that was not drawn.
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(desktop::played(&desk.played), ["needs-you"]);
+    assert_eq!(desktop::played(&desk.played), ["soft-chime"]);
 }
 
 #[test]
