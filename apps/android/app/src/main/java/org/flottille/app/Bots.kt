@@ -568,9 +568,7 @@ private fun ProofLine(task: Task, onLink: (String) -> Unit, onFile: (FileLink) -
         Modifier
     }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(Space.Xs)) {
-        if (task.proofLabel.isNotEmpty()) {
-            Crossfade(task.proofLabel, animationSpec = Motion.spec(Motion.HOVER), label = "proof word") { Label(it, style = Type.Small, color = palette.mute) }
-        }
+        Label("Proof:", style = Type.Small, color = palette.mute)
         Crossfade(task.proof, animationSpec = Motion.spec(Motion.HOVER), label = "proof") {
             Label(it, opens.testTag(tag), style = Type.Small, color = if (web || file != null) palette.acc else palette.mute)
         }

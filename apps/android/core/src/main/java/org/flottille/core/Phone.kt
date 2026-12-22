@@ -141,8 +141,6 @@ data class Task(
     val reason: String = "",
     /** How many days it had not moved when its bot was last woken for it, while it still has not; none once it moved. */
     val stuckDays: Long? = null,
-    /** The word before [proof], as the window says it. */
-    val proofLabel: String = "",
     /** The file kept of a [proof] that is no link, opened as a path of a message is. */
     val proofFile: FileLink? = null,
 )

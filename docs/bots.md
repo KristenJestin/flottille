@@ -312,8 +312,8 @@ task, but a note, a memory or a routine.
   `bot.task_proof` and served by `agent.file`, on every device by the one way. **Machines are one**:
   a file the bot read on another machine is copied from there, and a report or a run is asked of
   the machine that has it, which checks the bot's scope by the same code (`docs/remote.md`).
-  The task's card says it (`Done: logo.svg`, `Done: Report of «Login»`), and so does its line in the
-  rail once unfolded when it was given before the task is done (`Proof:`): a click opens it.
+  The task's card says it (`Proof: logo.svg`, `Proof: Report of «Login»`), and so does its line in the
+  rail once unfolded when it was given before the task is done: a click opens it.
 - **Its state is the bot's judgement**, no copy of its sessions': a session that ends changes
   nothing of it. Flottille draws each attached session's state and pull request from what it
   knows of it now, on this machine or another (its ghost there), and reads them again as they

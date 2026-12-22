@@ -259,9 +259,6 @@ pub struct TaskView {
     pub watches: Vec<String>,
     /// What proves it done, a link or the name of what `proof_file` opens; empty until it is given.
     pub proof: String,
-    /// The word before it (`Done:`, `Proof:`), as the window says it.
-    #[uniffi(default = "")]
-    pub proof_label: String,
     /// The file kept of a proof that is no link, opened as a path of a message is.
     #[uniffi(default = None)]
     pub proof_file: Option<FileLink>,
@@ -2153,7 +2150,6 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         id: task["id"].as_u64().unwrap_or_default(),
         title: text(&task["title"]),
         said: words::task_state_said(&state).to_owned(),
-        proof_label: words::task_proof_label(&state).to_owned(),
         open: !matches!(state.as_str(), "done" | "dropped"),
         state,
         line: words::task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
@@ -4289,13 +4285,11 @@ mod tests {
         // As a daemon of before says it: a link, and no file.
         let view = task_view("server", &done);
         assert_eq!((view.proof.as_str(), &view.proof_file), (link, &None));
-        assert_eq!(view.proof_label, "Done:");
 
         let mut open = task(2, "Draw the logo", "waiting_for_you", serde_json::json!([]));
         open["proof"] = "logo.svg".into();
         open["proof_file"] = serde_json::json!({"shown": 12, "name": "logo.svg"});
         let view = task_view("server", &open);
-        assert_eq!(view.proof_label, "Proof:");
         let file = view.proof_file.unwrap();
         assert_eq!((file.shown, file.name.as_str()), (12, "logo.svg"));
         assert!(!file.folder && !file.program && file.refused.is_empty());

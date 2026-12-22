@@ -120,8 +120,8 @@ class BotRailTest {
 
     @Test
     fun a_task_s_proof_opens_from_its_card_and_from_the_rail() {
-        val logo = Task(8, "Draw the logo", "waiting_for_you", "Waiting for you", open = true, proof = "logo.svg", proofLabel = "Proof:", proofFile = FileLink("logo.svg", 12, "logo.svg", false))
-        val report = Task(9, "Check the login", "done", "Done", open = false, proof = "Report of «Login»", proofLabel = "Done:", proofFile = FileLink("Report of «Login»", 13, "report.txt", false))
+        val logo = Task(8, "Draw the logo", "waiting_for_you", "Waiting for you", open = true, proof = "logo.svg", proofFile = FileLink("logo.svg", 12, "logo.svg", false))
+        val report = Task(9, "Check the login", "done", "Done", open = false, proof = "Report of «Login»", proofFile = FileLink("Report of «Login»", 13, "report.txt", false))
         val phone = phone(page(listOf(logo, report)).copy(entries = listOf(Entry(1, "user", "Ship the export"), Entry(5, "task", "Check the login", task = 9))))
         // Neither file is there: what the machine answers names the one the tap asked for. A copy that
         // arrives opens as a path of a message does (`TunnelPageTest`), whose FileProvider keeps the

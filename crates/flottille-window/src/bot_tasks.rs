@@ -750,7 +750,6 @@ fn proof_row(
     p: Palette,
     row: impl FnOnce() -> gpui_kit::Div + 'static,
 ) -> gpui_design_system::PresenceOf {
-    let label = words::task_proof_label(&task.state);
     let number = task.id;
     let task = task.clone();
     let proof = task.proof.clone().map(SharedString::from);
@@ -761,10 +760,10 @@ fn proof_row(
             let shown = said.clone();
             changing(
                 ElementId::Name(format!("task-{number}-{key}-fade").into()),
-                SharedString::from(format!("{label} {said}")),
+                said,
                 move |_| {
                     row()
-                        .child(div().flex_none().child(label))
+                        .child(div().flex_none().child(words::TASK_PROOF))
                         .child(proof_link(id, &task, shown, shell, p))
                         .into_any_element()
                 },

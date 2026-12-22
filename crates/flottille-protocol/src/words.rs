@@ -657,15 +657,9 @@ pub fn task_handoff_said(state: &str, title: &str, why: Option<&str>) -> Option<
     }
 }
 
-/// The word before what proves a task, on its card and under its line in the rail: `Done:` once it
-/// is done, `Proof:` when it was given before.
-pub fn task_proof_label(state: &str) -> &'static str {
-    match state {
-        "done" => "Done:",
-        _ => "Proof:",
-    }
-}
-
+/// The word before what proves a task, on its card and under its line in the rail, done or not: its
+/// state is said beside it.
+pub const TASK_PROOF: &str = "Proof:";
 /// The words before a task's own pull request on its card, its link after them.
 pub const TASK_PULL: &str = "Pull request";
 /// The words before a ticket of a task on its card.

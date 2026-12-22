@@ -307,7 +307,7 @@ class PhoneViewTest {
                         ),
                         line = "Sessions · 1 launched · 1 running", tickets = listOf("ABC-12"), pulls = listOf("#7"),
                         watches = listOf("ticket ABC-12 of api"), proof = "logo.svg", reason = "",
-                        stuckDays = 4uL, proofLabel = "Proof:",
+                        stuckDays = 4uL,
                         proofFile = org.flottille.core.ffi.FileLink(src = "logo.svg", shown = 12uL, name = "logo.svg", folder = false, program = false, refused = "", machine = ""),
                     ),
                 ),
@@ -333,7 +333,7 @@ class PhoneViewTest {
                 3, "Add the export", "in_progress", "In progress", true,
                 listOf(TaskSession("server", "s1", "Export", "working", "working")), "Sessions · 1 launched · 1 running",
                 tickets = listOf("ABC-12"), pulls = listOf("#7"), watches = listOf("ticket ABC-12 of api"),
-                proof = "logo.svg", stuckDays = 4, proofLabel = "Proof:", proofFile = FileLink("logo.svg", 12, "logo.svg", false),
+                proof = "logo.svg", stuckDays = 4, proofFile = FileLink("logo.svg", 12, "logo.svg", false),
             ),
             page.tasks.single(),
         )
