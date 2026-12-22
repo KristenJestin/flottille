@@ -558,6 +558,9 @@ pub async fn prepared(
     if !TOOLS.contains(&tool) {
         return Ok(Vec::new());
     }
+    if lists_machines(tool, args) {
+        return Ok(Vec::new());
+    }
     let project = own(daemon, grant)?;
     match tool {
         "tasks" => {
@@ -1830,6 +1833,9 @@ async fn performed(
     tool: &str,
     args: Value,
 ) -> Result<String, Outcome> {
+    if lists_machines(tool, &args) {
+        return machines_text(daemon).await;
+    }
     let project = own(daemon, grant)?;
     let name = project.name.clone();
     match tool {
@@ -2993,7 +2999,57 @@ fn workspace_text(workspace: &Workspace, ready_at: Option<u64>) -> String {
     text
 }
 
-const PROJECT_ACTIONS: &str = "settings, set_settings, rules, set_rules, about and set_about";
+const PROJECT_ACTIONS: &str =
+    "settings, set_settings, rules, set_rules, about, set_about and machines";
+
+/// Whether a call lists the user's machines: it is of no project, and a bot, which has none, makes
+/// it too.
+fn lists_machines(tool: &str, args: &Value) -> bool {
+    tool == "project" && args["action"] == "machines"
+}
+
+/// The user's machines as `remote.machines` says them to the window: each one's name, role, state
+/// and agent providers, never its key nor how it is reached.
+async fn machines_text(daemon: &Arc<Daemon>) -> Result<String, Outcome> {
+    if daemon.link().is_none() {
+        return Ok(
+            "This machine is linked to no other (remote is off): machine takes no name.".into(),
+        );
+    }
+    let read = crate::link::call(daemon.clone(), "remote.machines", json!({}))
+        .await
+        .map_err(refusal)?;
+    let mut text = "The user's machines. agent_launch and bot_create take as machine the name of \
+                    another one that is a runner and online."
+        .to_owned();
+    text.push_str(&machine_line(&read["this"], true));
+    for machine in read["machines"].as_array().into_iter().flatten() {
+        text.push_str(&machine_line(machine, false));
+    }
+    Ok(text)
+}
+
+/// A machine of `remote.machines` as an agent reads it.
+fn machine_line(machine: &Value, this: bool) -> String {
+    let name = machine["name"].as_str().unwrap_or("not paired yet");
+    let role = machine["role"].as_str().unwrap_or("role not known");
+    let state = match this {
+        true => "online",
+        false => machine["state"].as_str().unwrap_or("offline"),
+    };
+    let agents: Option<Vec<&str>> = machine["offers"]["agents"]
+        .as_array()
+        .map(|agents| agents.iter().filter_map(Value::as_str).collect());
+    let runs = match agents {
+        _ if ["controller", "viewer"].contains(&role) => "runs no agent for the others".to_owned(),
+        Some(agents) if agents.is_empty() => "no agent provider signed in".to_owned(),
+        Some(agents) => format!("runs {}", agents.join(", ")),
+        None if state == "online" => "has not said yet what it runs".to_owned(),
+        None => "what it runs is said once it is back".to_owned(),
+    };
+    let here = if this { " (this machine)" } else { "" };
+    format!("\n- {name}{here}: {role}, {state}, {runs}")
+}
 
 /// What `about` says before what `about.show` answers.
 const ABOUT_READ: &str = "About you, as about.show answers it: what every agent started from now \
@@ -3662,6 +3718,7 @@ mod tests {
             ("commands", "list"),
             ("commands", "show"),
             ("project", "settings"),
+            ("project", "machines"),
         ] {
             assert_eq!(call(tool, action), None, "{tool} {action}");
         }

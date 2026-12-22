@@ -1409,20 +1409,25 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
   the focus goes back to what had it. It finds, in groups with their headings, **Sessions** (by
   title; each with its project and place and its state as the tree shows it, `NEEDS YOU` or
-  running, else how long ago), **Projects** (a project and each of its workspaces, which open
-  the project's page) and **Actions** (New session, Add a project, Notifications, Settings
-  and each tab of it, each project's settings: one list in code, `actions()` of the switcher,
-  where a new screen adds its entry). It
+  running, else how long ago), **Bots** (by name and by the first words of their role, those of
+  every machine alike; each with its look and, on another machine, `bot on server` and that
+  machine's mark; it opens the bot's page, and a bot is never listed as a session), **Projects** (a
+  project and each of its workspaces, which open the project's page) and **Actions** (New
+  session, Add a project, New bot, Notifications, Settings and each tab of it, each project's
+  settings, each bot's: one list in code, `actions()` of the switcher, where a new screen adds
+  its entry). It
   matches each word typed, ignoring case, accents and ligatures, in the title (its letters in
   order, close together, are enough) or as a whole in the words around it (the project and
-  the place a session is in), the best match first and the most recently active among equal
-  ones, and draws what matched in the accent; the best match of all groups is the marked one.
-  With nothing typed it lists the recent sessions and the actions. While it is open, a read of
+  the place a session is in), a name typed whole first whatever its group, then the best match,
+  and the most recently active among equal ones, and draws what matched in the accent; the best
+  match of all groups is the marked one.
+  With nothing typed it lists the recent sessions, the bots whose page was opened since the window
+  started, the last one first, and the actions. While it is open, a read of
   the daemon changes what the results say (a state, how long ago) but not their order: nothing
   moves under the pointer until something is typed. The arrows move the marked result, Enter
   chooses it, and the pointer marks the row it is on and a click chooses it. Ctrl K waits while
   a dialog or a list is open. It searches what the window already holds from the daemon (the
-  tree, the projects), never the content of conversations (that needs an index);
+  tree, the bots, the projects), never the content of conversations (that needs an index);
 - left: the sidebar, each project and, under it, **its sessions in one flat list**, those of every
   machine of the user together (a session of another machine carries that machine's mark alone on
   its second line, never its name: its icon in its colour and the badge of its state, saying
@@ -2081,7 +2086,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   sent while the root works stays under the
   conversation, above the composer, drawn as waiting (quieter, with its pictures as small
   thumbnails, and one short line, "Queued · after this step", whose tooltip says "Sent when the
-  agent finishes its step"), until the root reads it between its turns and it is a message like
+  agent finishes its step"; a bot's never waits so: it takes the message at once, `docs/bots.md`),
+  until the root reads it between its turns and it is a message like
   the others (the queued deliveries of `agent.tree`), with three buttons while it waits: Send now (stops the
   root's turn and hands it this message next), Edit (takes it back into the composer, text and
   pictures, after what is typed) and Cancel (takes it back); the daemon checks that the root has
