@@ -51,7 +51,10 @@ impl Room {
 /// An element made for the room it is given.
 pub type Fitted = Box<dyn FnOnce(Room) -> AnyElement>;
 
-/// Lays `element` out at `width`, as tall as it is.
+/// An element made for the most height it may take.
+pub type Capped = Box<dyn FnOnce(Pixels) -> AnyElement>;
+
+/// Lays `element`, which fills its width, out at `width`, as tall as it is.
 fn natural(element: &mut AnyElement, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
     let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
     element.layout_as_root(space, window, cx).height
@@ -192,19 +195,22 @@ impl Element for Stage {
     }
 }
 
-/// The card with what stays in sight above it (`above`: how many asks wait, the steps), `apart`
-/// from the composer. Leaving, it goes down into the composer, `open` from 1 to 0.
+/// The card with what stays in sight above it (how many asks wait, the steps), `apart` from the
+/// composer. Leaving, it goes down into the composer, `open` from 1 to 0.
 pub struct Dock {
     pub above: AnyElement,
+    /// The steps, and how far they are unfolded; none for a card that has none.
+    pub steps: Option<(AnyElement, f32)>,
     pub card: Option<Fitted>,
     pub room: Room,
     pub open: f32,
     pub apart: Pixels,
 }
 
-/// A [`Dock`] laid out: its card, where it begins and how much of it is in sight.
+/// A [`Dock`] laid out: its card, where the steps and it begin and how much of it is in sight.
 pub struct Docked {
     card: AnyElement,
+    steps: Pixels,
     top: Pixels,
     seen: Pixels,
 }
@@ -237,12 +243,23 @@ impl Element for Dock {
         cx: &mut App,
     ) -> (LayoutId, Option<Docked>) {
         let width = self.room.width;
-        let top = natural(&mut self.above, width, window, cx);
+        let above = natural(&mut self.above, width, window, cx);
+        // The card has the room the steps leave once unfolded, from the first frame: were it
+        // theirs as they unfold, the header would go up and down by two movements.
+        let (steps, shown) = match &mut self.steps {
+            Some((steps, open)) => {
+                let height = natural(steps, width, window, cx);
+                (height, window.pixel_snap(height * *open))
+            }
+            None => (px(0.), px(0.)),
+        };
+        let top = above + shown;
         let docked = self.card.take().map(|card| {
-            let mut card = card(self.room.less(top + self.apart));
+            let mut card = card(self.room.less(above + steps + self.apart));
             let height = natural(&mut card, width, window, cx) + self.apart;
             Docked {
                 card,
+                steps: above,
                 top,
                 seen: window.pixel_snap(height * self.open),
             }
@@ -263,6 +280,12 @@ impl Element for Dock {
         self.above.prepaint_at(bounds.origin, window, cx);
         if let Some(docked) = docked {
             let at = point(bounds.left(), bounds.top() + docked.top);
+            if let Some((steps, _)) = &mut self.steps {
+                let from = point(bounds.left(), bounds.top() + docked.steps);
+                window.with_content_mask(clip(bounds, from.y, at.y), |window| {
+                    steps.prepaint_at(from, window, cx);
+                });
+            }
             let mask = clip(bounds, at.y, bounds.bottom() - self.apart);
             window.with_content_mask(mask, |window| {
                 docked.card.prepaint_at(at, window, cx);
@@ -282,11 +305,12 @@ impl Element for Dock {
     ) {
         self.above.paint(window, cx);
         if let Some(docked) = docked {
-            let mask = clip(
-                bounds,
-                bounds.top() + docked.top,
-                bounds.bottom() - self.apart,
-            );
+            let top = bounds.top() + docked.top;
+            if let Some((steps, _)) = &mut self.steps {
+                let mask = clip(bounds, bounds.top() + docked.steps, top);
+                window.with_content_mask(mask, |window| steps.paint(window, cx));
+            }
+            let mask = clip(bounds, top, bounds.bottom() - self.apart);
             window.with_content_mask(mask, |window| docked.card.paint(window, cx));
         }
     }
@@ -520,8 +544,8 @@ impl Element for Kept {
 /// footer that stays (`keeps_footer`).
 pub struct Sheet {
     pub header: AnyElement,
-    /// The questions, at most as tall as they are told.
-    pub questions: Option<Box<dyn FnOnce(Pixels) -> AnyElement>>,
+    /// The questions, at most as tall as they are told; none once the card is folded.
+    pub questions: Option<Capped>,
     pub footer: AnyElement,
     pub room: Room,
     pub open: f32,
@@ -572,13 +596,12 @@ impl Element for Sheet {
             questions: None,
             footer: None,
         };
-        let shows = self.open > 0.;
         let mut body = px(0.);
-        if shows || self.keeps_footer {
+        if self.questions.is_some() || self.keeps_footer {
             let footer = natural(&mut self.footer, width, window, cx);
             body = footer;
             let room = self.room.less(header + footer);
-            if let Some(questions) = self.questions.take().filter(|_| shows) {
+            if let Some(questions) = self.questions.take() {
                 self.sight.step(window, cx);
                 let most = room.height.max(LEAST.min(room.whole));
                 let mut questions = questions(most);

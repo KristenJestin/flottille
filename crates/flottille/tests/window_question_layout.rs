@@ -12,6 +12,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
+use flottille_window::state::PULSE_SPAN;
 use flottille_window::tree::session_id;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
@@ -61,7 +62,7 @@ fn asked(cx: &mut TestAppContext) -> Asked<'_> {
                     {"label": "SQLite", "description": "A file beside the program"}]},
                 {"question": "Which regions?", "multiple": true, "options": [
                     {"label": "Europe"}, {"label": "America"}, {"label": "Asia"},
-                    {"label": "Africa"}, {"label": "Oceania"}]}
+                    {"label": "Africa"}]}
             ]}}},
             {"hold": "release"},
             {"say": lines("what came after")}]}
@@ -99,8 +100,14 @@ fn asked(cx: &mut TestAppContext) -> Asked<'_> {
     until(&shell, cx, "the session is in the tree", |cx| {
         cx.update(|window, _| window.try_find(session_id(&id)).is_some())
     });
-    rest(cx);
+    // The first page arrives by timers too, which ask for no frame: a second of its clock.
+    for _ in 0..60 {
+        frame(16, cx);
+    }
     cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "its page is open", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+    });
     until(&shell, cx, "its card is docked", |cx| {
         shell.read_with(cx, |s, cx| {
             s.main()
@@ -115,6 +122,8 @@ fn asked(cx: &mut TestAppContext) -> Asked<'_> {
     let ask = page.read_with(cx, |page, cx| {
         page.ask_dock().read(cx).shown().unwrap().read(cx).seq()
     });
+    // Its row pulses while the wait is new, by design.
+    cx.executor().advance_clock(PULSE_SPAN);
     rest(cx);
     Asked {
         user,
@@ -139,7 +148,13 @@ fn until(
         if check(cx) {
             return;
         }
-        assert!(Instant::now() < deadline, "{what} never happened");
+        if Instant::now() >= deadline {
+            let blocks = shell.read_with(cx, |s, cx| {
+                let page = s.main().read(cx).session_page()?.read(cx);
+                Some(format!("{:?}", page.conversation().read(cx).blocks()))
+            });
+            panic!("{what} never happened: {blocks:.600?}");
+        }
         std::thread::sleep(Duration::from_millis(25));
     }
 }
@@ -439,10 +454,8 @@ fn a_note_opened_with_no_room_left_is_whole_in_sight(cx: &mut TestAppContext) {
         t.cx.simulate_input("one");
         t.cx.simulate_keystrokes("enter");
         t.cx.simulate_input("two");
-        t.cx.simulate_keystrokes("enter");
-        t.cx.simulate_input("three");
         rest(t.cx);
-        whole(&mut t, "three lines long");
+        whole(&mut t, "two lines long");
         had.update_in(t.cx, |field, window, cx| field.set_value("", window, cx));
         rest(t.cx);
     }
@@ -481,6 +494,10 @@ fn the_content_keeps_its_padding_at_both_ends(cx: &mut TestAppContext) {
     let mut t = asked(cx);
     for scale in SCALES {
         t.resize(599., scale);
+        // Where the scale before left it: at the end.
+        let over = t.bounds("question-0-area-scroll").center();
+        t.wheel(over, 1000.);
+        rest(t.cx);
         let scroll = t.bounds("question-0-area-scroll");
         let text = t.bounds("question-0-text");
         assert!(

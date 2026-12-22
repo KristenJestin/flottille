@@ -37,7 +37,7 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::commands::{spaced, stack};
-use crate::dock_layout::{Fitted, Growth, Room, Sheet, Sight};
+use crate::dock_layout::{Capped, Fitted, Growth, Room, Sheet, Sight};
 use crate::session::{MarkdownText, SessionPage};
 
 /// What a question's card says once its answer was sent while the agent works: a message of the
@@ -803,7 +803,9 @@ impl QuestionCard {
         let header = hoverable(header, move |d, hover| d.bg(p.hover.opacity(hover * 0.5)));
         let line = || div().flex_none().h(look().border).bg(p.line);
         let header = div()
-            .px(space::LG)
+            .w_full()
+            .pl(space::LG)
+            .pr(space::MD)
             .py(space::MD)
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
@@ -818,6 +820,7 @@ impl QuestionCard {
                 .fading(p.card)
                 .child(question);
             div()
+                .w_full()
                 .flex()
                 .flex_col()
                 .child(above)
@@ -901,7 +904,7 @@ impl QuestionCard {
             .child(presence(id("answer-open"), !sent, send))
             .child(presence(id("answer-sent"), sent, waits))
             .test_support();
-        let footer = div().flex().flex_col().child(line()).child(footer);
+        let footer = div().w_full().flex().flex_col().child(line()).child(footer);
         let open = fade(
             id("question-open"),
             !self.folded,
@@ -909,6 +912,8 @@ impl QuestionCard {
             window,
             cx,
         );
+        // Folded, and the fold over, nothing of the questions is drawn.
+        let shows = open > 0. || !self.folded;
         // Folded, the footer stays once every question is answered: Answer is one click away.
         let keeps_footer = ready;
         let (growth, sight) = (self.growth.clone(), self.sight.clone());
@@ -943,7 +948,7 @@ impl QuestionCard {
             let border = look().border * 2.;
             let sheet = Sheet {
                 header: header.into_any_element(),
-                questions: Some(Box::new(questions)),
+                questions: shows.then(|| Box::new(questions) as Capped),
                 footer: footer.into_any_element(),
                 room: Room {
                     width: room.width - border,

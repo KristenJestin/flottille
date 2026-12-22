@@ -9,7 +9,7 @@
 
 use flottille_core::question::Question;
 use gpui_design_system::motion::PANEL;
-use gpui_design_system::{fade, palette, presence, presence_of, sliding, space};
+use gpui_design_system::{fade, palette, presence_of, sliding, space};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, TestSupportExt as _,
@@ -183,28 +183,13 @@ impl AskDock {
         }
     }
 
-    /// Above the part that scrolls, so that it stays in sight: `1 of 2 asks`, then the steps of
-    /// the card shown (Previous, `2 of 4` and its dots, Next).
-    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// `1 of 2 asks`, above the steps.
+    fn count(&self, cx: &App) -> AnyElement {
         let p = palette(cx);
         let count = (self.cards.len() > 1)
             .then(|| SharedString::from(format!("1 of {} asks", self.cards.len())));
-        let several = !self.cards.is_empty()
-            && self
-                .last
-                .as_ref()
-                .is_some_and(|card| card.read(cx).several() && !card.read(cx).is_folded());
-        // The steps move with their card's page: the next card's come in as it does.
-        let steps = match &self.last {
-            Some(card) => {
-                let seq = card.read(cx).seq();
-                let steps = card.update(cx, |card, cx| card.steps(cx));
-                sliding("ask-dock-steps-page", seq as usize, steps).into_any_element()
-            }
-            None => div().into_any_element(),
-        };
         div()
-            .flex_none()
+            .w_full()
             .flex()
             .flex_col()
             .child(presence_of("ask-dock-count-line", count, move |said| {
@@ -218,55 +203,82 @@ impl AskDock {
                     .test_support()
                     .into_any_element()
             }))
-            .child(presence("ask-dock-steps", several, steps))
             .into_any_element()
     }
 }
 
 impl AskDock {
+    /// The steps of the card shown (Previous, `2 of 4` and its dots, Next), above the part that
+    /// scrolls, so that they stay in sight, and how far they are unfolded.
+    fn steps(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
+        let card = self.last.clone()?;
+        let (seq, several, folded) = {
+            let card = card.read(cx);
+            (card.seq(), card.several(), card.is_folded())
+        };
+        let shown = several && !folded && !self.cards.is_empty();
+        let open = fade("ask-dock-steps", shown, PANEL, window, cx);
+        // The steps move with their card's page: the next card's come in as it does.
+        (shown || open > 0.).then(|| {
+            let steps = card.update(cx, |card, cx| card.steps(cx));
+            let steps = div().w_full().opacity(open).child(sliding(
+                "ask-dock-steps-page",
+                seq as usize,
+                steps,
+            ));
+            (steps.into_any_element(), open)
+        })
+    }
+
     /// The dock as the page draws it, made once the page knows the room it has: `beside` is the
-    /// space it leaves on each side.
+    /// space it leaves on each side. None while no card is there.
     pub fn docked(
         &mut self,
         beside: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Fitted {
+    ) -> Option<Fitted> {
         let open = fade("ask-dock-open", !self.cards.is_empty(), PANEL, window, cx);
-        let above = self.header(cx);
-        let card = self.last.clone().filter(|_| open > 0.).map(|card| {
-            let seq = card.read(cx).seq();
-            (seq, card.update(cx, |card, cx| card.sheet(window, cx)))
-        });
-        Box::new(move |room| {
-            let frame = div()
+        // One that comes is there from its first frame, before any of it is in sight.
+        if open == 0. && self.cards.is_empty() {
+            return None;
+        }
+        let shown = self.last.clone()?;
+        let above = self.count(cx);
+        let steps = self.steps(window, cx);
+        let seq = shown.read(cx).seq();
+        let sheet = shown.update(cx, |card, cx| card.sheet(window, cx));
+        Some(Box::new(move |room| {
+            let card: Fitted = Box::new(move |room| {
+                div()
+                    .w_full()
+                    .opacity(open)
+                    .child(sliding("ask-dock-page", seq as usize, sheet(room)))
+                    .into_any_element()
+            });
+            let dock = div()
+                .id("ask-dock")
+                .child(Dock {
+                    above,
+                    steps,
+                    card: Some(card),
+                    room: Room {
+                        width: room.width - beside * 2.,
+                        ..room
+                    },
+                    open,
+                    apart: space::SM,
+                })
+                .test_support();
+            div()
                 .id("ask-dock-frame")
                 .w_full()
                 .flex()
                 .flex_col()
-                .px(beside);
-            let dock = card.map(|(seq, card)| {
-                let card: Fitted = Box::new(move |room| {
-                    div()
-                        .opacity(open)
-                        .child(sliding("ask-dock-page", seq as usize, card(room)))
-                        .into_any_element()
-                });
-                div()
-                    .id("ask-dock")
-                    .child(Dock {
-                        above,
-                        card: Some(card),
-                        room: Room {
-                            width: room.width - beside * 2.,
-                            ..room
-                        },
-                        open,
-                        apart: space::SM,
-                    })
-                    .test_support()
-            });
-            frame.children(dock).test_support().into_any_element()
-        })
+                .px(beside)
+                .child(dock)
+                .test_support()
+                .into_any_element()
+        }))
     }
 }

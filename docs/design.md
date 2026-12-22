@@ -2069,7 +2069,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   on the composer, not a part of it). The card and the composer never overlap: the conversation
   gives up its room to the card first, keeping 160 px when it can, and a card taller than the room
   scrolls its questions inside itself, its header and its footer (Answer, `n of m answered`)
-  staying in sight and clickable. The card shows **one question at a time**:
+  staying in sight and clickable: a bar and the edge that fades say so, what has the focus (a
+  note, a field that grows by a line) is brought whole into sight, and the wheel over the card
+  scrolls it, then the conversation once it cannot go further. The page lays the card out before
+  the conversation, in the same frame, and keeps no height of it from one frame to the next: the
+  card stands at the same distance from the composer in every frame, moves up with a line typed
+  in it and does not move when a message comes. The card shows **one question at a time**:
   above it, Previous, `2 of 4` and a dot per question (filled once it has a choice or words, the
   one shown longer), and Next, which stay in sight above the questions; `←` and `→` move
   too while the focus is on the card and not in a field. Picking an option of a single-choice
@@ -2089,7 +2094,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   several, paged or not; "Fold the question" / "Unfold the question", its chevron turning), folds
   the card to that header, and so does a click on the header's empty space, so that a long card leaves the message above it in sight: the title,
   the `asks you` tag and the count stay, the steps, the questions and the footer fold away, and
-  what was chosen or written is kept; once every question has an answer the footer stays, so
+  what was chosen or written is kept, the card going down into the composer as one sheet; once every question has an answer the footer stays, so
   Answer is one click away. The fold is the card's own, and a new card comes unfolded. Once the agent took the answers, the dock
   folds away and the line becomes the card folded to the answers (each question and what was
   chosen). Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next

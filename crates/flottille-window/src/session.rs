@@ -4737,6 +4737,7 @@ impl Render for SessionPage {
                     .on_click(cx.listener(|this, _, window, cx| this.quote_offer(window, cx))),
             );
         let lines = div()
+            .w_full()
             // A follow that cannot start again says so once, and the line folds away when it
             // follows again (#2143).
             .child(presence_of(
@@ -4802,13 +4803,19 @@ impl Render for SessionPage {
             .flex_col()
             .child(self.section(0, header))
             // The conversation gives up its room to the dock first, down to what it keeps: past
-            // that the questions of the card scroll.
-            .child(crate::dock_layout::Stage::new(
-                conversation,
-                lines,
-                docked,
-                px(780.),
-            ))
+            // that the questions of the card scroll. Laid out after the card, the conversation has
+            // the whole page drawn again with it, so only while a card is there.
+            .map(|d| match docked {
+                Some(docked) => d.child(crate::dock_layout::Stage::new(
+                    conversation,
+                    lines,
+                    docked,
+                    px(780.),
+                )),
+                None => d
+                    .child(div().flex_1().min_h_0().child(conversation))
+                    .child(lines),
+            })
             // A bot's rail holds its tasks and its agents (#2124): the requests it holds for the
             // user wait here, the same cards with Deny and Allow, above its composer.
             .when(self.bot.is_some(), |d| {
