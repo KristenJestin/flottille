@@ -1607,7 +1607,10 @@ fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Do
             .collect(),
     };
     if children.is_empty() {
-        return Ok(Outcome::Done("You have no children.".into()));
+        return Ok(Outcome::Done(format!(
+            "You have no children.{}",
+            leading(daemon, caller)?
+        )));
     }
     let blocks: Vec<String> = children
         .iter()
@@ -1630,6 +1633,30 @@ fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Do
         );
     }
     Ok(Outcome::Done(text))
+}
+
+/// What `agent_status` says to a pilot with no child: the sessions it leads and has not ended,
+/// here then on other machines, and what reads them. Empty for an agent that leads none.
+fn leading(daemon: &Daemon, caller: &Agent) -> Result<String, Outcome> {
+    let here = daemon.read(|store| store.live_agents()).map_err(failed)?;
+    let here = here
+        .iter()
+        .filter(|session| leads(caller, session))
+        .map(|session| format!("\n- {}", line(daemon, session)));
+    let there = crate::across::led_elsewhere_by(daemon, &caller.id)
+        .into_iter()
+        .map(|(launch, machine)| {
+            let title = launch.asked["title"].as_str().unwrap_or_default();
+            let id = launch.agent.unwrap_or_default();
+            format!("\n- \"{title}\" (agent {id}), on {machine}")
+        });
+    let sessions: String = here.chain(there).collect();
+    if sessions.is_empty() {
+        return Ok(sessions);
+    }
+    Ok(format!(
+        " You lead these sessions, each read with session_read {{\"session\": \"<id>\"}}:{sessions}"
+    ))
 }
 
 /// One line of what a child is and does, as `agent_status` and `children-status` give it.

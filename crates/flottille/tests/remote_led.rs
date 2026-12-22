@@ -408,6 +408,15 @@ fn the_pilot_reaches_its_led_session_on_another_machine_without_a_leave() {
         "{}",
         status.text
     );
+    // Without an id, it names the session with its machine, as one it leads here.
+    let status = mcp.call("agent_status", json!({}));
+    assert!(
+        done(&status).contains(&format!(
+            "\n- \"Finish the export\" (agent {session}), on server"
+        )),
+        "{}",
+        status.text
+    );
     // No leave was asked of the user there, as for a session it leads here.
     assert!(server.requests().is_empty(), "{:#?}", server.requests());
 

@@ -867,6 +867,34 @@ fn led_titled(user: &User, mcp: &Mcp, title: &str) -> (String, Mcp) {
     session.unwrap()
 }
 
+#[test]
+fn agent_status_names_the_sessions_a_pilot_with_no_child_leads() {
+    let user = User::with_fake_agent();
+    let (_, mcp) = lead(&user);
+    let status = || mcp.call("agent_status", json!({})).text;
+    assert_eq!(status(), "You have no children.");
+    let (login, _) = led_titled(&user, &mcp, "Login");
+    let (export, _) = led_titled(&user, &mcp, "Export");
+
+    let said = status();
+
+    assert!(said.starts_with("You have no children. "), "{said}");
+    for (title, id) in [("Login", &login), ("Export", &export)] {
+        assert!(
+            said.contains(&format!("\n- \"{title}\" (agent {id}), on ")),
+            "{said}"
+        );
+    }
+    assert!(said.contains("session_read"), "{said}");
+
+    // One that ended is led no more.
+    let stopped = mcp.call("agent_stop", json!({"agent_id": login}));
+    assert!(!stopped.error, "{}", stopped.text);
+    eventually("the session's end", || has_ended(&user, &login));
+    let said = status();
+    assert!(!said.contains(&login) && said.contains(&export), "{said}");
+}
+
 fn has_ended(user: &User, id: &str) -> bool {
     shown(user, id)["state"] == "ended"
 }
