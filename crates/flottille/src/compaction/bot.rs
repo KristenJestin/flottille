@@ -495,7 +495,7 @@ fn last_checkpoint(daemon: &Daemon, agent: &str) -> Option<String> {
 }
 
 /// What Flottille holds of the bot's work: its open tasks, each with its sessions and their
-/// states.
+/// states, and its agents that run, on this machine and others, with what each waits for.
 fn state(daemon: &Daemon, agent: &str) -> String {
     let Ok(listed) = crate::bot_tasks::listed(daemon, agent) else {
         return "Its tasks could not be read.".to_owned();
@@ -532,10 +532,26 @@ fn state(daemon: &Daemon, agent: &str) -> String {
             line
         })
         .collect();
-    match tasks.is_empty() {
+    let mut state = match tasks.is_empty() {
         true => "Open tasks: none.".to_owned(),
         false => format!("Open tasks:\n{}", tasks.join("\n")),
+    };
+    let launches = daemon
+        .read(flottille_core::store::Store::children_elsewhere)
+        .unwrap_or_default();
+    let agents: Vec<String> = crate::tree::running_children(daemon, agent)
+        .iter()
+        .map(|child| crate::tree::line(daemon, child))
+        .chain(crate::across::children_there(daemon, agent, &launches))
+        .map(|line| format!("- {line}"))
+        .collect();
+    if !agents.is_empty() {
+        state.push_str(&format!(
+            "\n\nYour agents that run (agent_send answers one that waits for you):\n{}",
+            agents.join("\n")
+        ));
     }
+    state
 }
 
 /// The bot's memory-first turn ended: its answer is its checkpoint when the turn was that one and

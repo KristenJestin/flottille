@@ -32,8 +32,8 @@ tools only, the gate on every call, judged in the bot's mode (Ask, Auto or Full)
 (`$XDG_DATA_HOME/flottille/bots/<id>/`, made with the bot and removed with it), never a project's
 checkout (`docs/research/bot.md`, "Decided": no home project). Any work in a project goes through
 the sessions it launches. Its tools are a root's, but those it has no use
-of: it has no child (`agent_send`, `agent_status`; `agent_launch` starts sessions only, "The
-sessions it launches"), answers none of the gate's requests (they stay the user's), titles no
+of: it follows no child (`agent_status`; `agent_launch` starts sessions, "The sessions it
+launches", and its short reads, whose questions it answers with `agent_send`, "Its agents"), answers none of the gate's requests (they stay the user's), titles no
 session and reports to nobody. It has no project of its own, so what acts on the agent's own project
 is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`, `spec`), and its `project` lists the
 user's machines alone. It has `sessions`, and `agent_stop` for the sessions of its scope
@@ -334,7 +334,7 @@ from one to the other. It does so for a reason, never to talk.
   turn ends, its calls and its agents' are judged in **the stricter of the two bots' modes**, on every
   machine, whatever else the turn read: written to by a bot in Ask, a bot in Full asks the user; a bot
   in Ask gains nothing from one in Full. A session, a bot or a routine it starts in that turn takes that
-  mode at most, one of its agents started in it keeps the bound for its whole life, and what it writes to a third bot then is said in that mode, so that it goes round by
+  mode at most, one of its agents started or written to in it keeps the bound for its whole life, and what it writes to a third bot then is said in that mode, so that it goes round by
   nobody. Its next turn is its own again. What a mode cannot hold is in its role: it gives nothing
   outside the writer's scope, and does nothing for it that the user refused it: it asks the user.
 - **The user sees it all**: each message is an event of both conversations (`bot.talked`,
@@ -620,7 +620,8 @@ session resumed after its cache expired**).
   a 200,000 window, so that it compacts first on every window. A session's threshold is not
   changed by it.
 - **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
-  `run_status`, `fs_write`, `fs_edit`) or now and then (`history`, `session_read`, `routine`, `bot_create`) are
+  `run_status`, `fs_write`, `fs_edit`) or now and then (`history`, `session_read`, `routine`,
+  `agent_send`, `bot_create`) are
   listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
   always holds or refuses on a command or a write is in their guides rather than in its
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
@@ -681,19 +682,29 @@ helpers, with a tool of their own, until then).
   given, else the bot's helpers' model (its settings), else the smallest of its provider when this
   machine's provider offers it, else the provider's default; its effort the one given, else the
   helpers' effort of its settings with their model, else its provider's default.
-- **Read only, in every mode**: it has a worker's tools less `ask` (no one answers it), and
-  every call that writes (a file, a `run`, a commit, the forge, the tracker) is refused before
-  anything is asked, with the flag a read-only routine's session has.
+- **Judged as any agent** (#2223): it has the tools of a session's sub-agent and the mode of the
+  bot that launched it, through the same gate. What the gate knows as a read passes in every mode
+  (`git show origin/<branch>:<file>` reads a branch), and a write is judged, or asked, as for
+  everyone. No list says what it may call: a command that should pass and does not is the gate's to
+  mend, for all. Its role says, in a sentence, that it reads and reports and that work is a
+  session's.
+- **Its question goes to the bot** (`ask`), as a session's child's goes to its parent: the bot
+  answers it with `agent_send`, and the agent waits for the answer. A bot at rest is reminded of
+  its agents that run, those that wait for it included, as a session is of its children
+  (`children-status`, `docs/design.md` §5.4), and its compaction lists them.
+- **The bot's mode changed while it runs** is its mode at once, and it is told of a change into
+  Full or out of it, as every agent of a tree is; one on another machine keeps the mode it was
+  launched in, as every tree does.
 - **Counted in that project's children cap**: above it, the launch is refused with the cap's
   sentence, never queued.
 - **Its held calls go to the user**, as an extension's agent's do: the bot answers none of the
   gate's requests, so it is never asked to.
 - **Ended by its `report`**: the report is delivered to the bot as its next message ("Your
   child … reported"), and the agent ends with its turn. **A turn that ends without a report
-  ends it too** (once nothing waits for it: a request held for the user, a message queued), and
+  ends it too** (once it waits for nothing: a request held for the user, its question to the bot, a message queued), and
   the bot is told that it ended without a report, with its last message whole (past 40,000
   characters its beginning, and the `session_read` of that agent that reads the rest, which the bot
-  alone may call): it is never reminded and never waits.
+  alone may call): it is never reminded.
 - **No session**: it is its bot's child, in no list of sessions (`agent.list`, `agent.trees`, the
   sidebar, the lists other machines read). The bot's tree (`agent.tree`) has it, with its title,
   while it runs; one that ended leaves the list.

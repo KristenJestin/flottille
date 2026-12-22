@@ -68,6 +68,19 @@ const VAULT_LOAD: Duration = Duration::from_secs(5);
 /// How long a client may take nothing of what is written to it before it is let go: below the
 /// watchdog's limit.
 const CLIENT_WAIT: Duration = Duration::from_secs(20);
+/// How long a request answered off the runtime's thread may take, its files and the system it asks
+/// included, before its client is told it did not answer.
+const SYSTEM_WAIT: Duration = Duration::from_secs(20);
+/// The same for one that also runs programs (git, a provider's `--version`), each with a limit of
+/// its own.
+const PROGRAMS_WAIT: Duration = Duration::from_secs(120);
+/// How long `daemon.status` waits for the sandbox's state before it says the last one it knew.
+const SANDBOX_WAIT: Duration = Duration::from_secs(3);
+/// The threads one method may hold at once: past it, what it reads is taken not to answer.
+const ASIDE_MAX: usize = 16;
+/// How long the threads that answer off the runtime's have to end when the daemon stops: one that
+/// waits for a file that never answers goes with the process.
+const ASIDE_GRACE: Duration = Duration::from_secs(10);
 /// How long a refused client is answered before it is let go.
 const REFUSED_FOR: Duration = Duration::from_secs(10);
 
@@ -92,6 +105,16 @@ pub(crate) struct Asked {
 /// The request a device signed that is being served, when it is one.
 pub(crate) fn asked() -> Option<Arc<Asked>> {
     ASKED_BY.try_with(Arc::clone).ok()
+}
+
+/// [`as_asked_by`], what it serves named to the watchdog while the runtime's thread runs it.
+async fn answering_for<F: std::future::Future>(
+    watch: Arc<watchdog::Watch>,
+    served: Arc<watchdog::Served>,
+    asked_by: Option<Arc<Asked>>,
+    future: F,
+) -> F::Output {
+    watch.serving(served, as_asked_by(asked_by, future)).await
 }
 
 /// `future` run as the member `asked_by` asked, when one did.
@@ -227,11 +250,13 @@ pub fn run(paths: &Paths) -> Result<()> {
             .spawn_scoped(scope, || {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
+                    // Requests are answered there too (`aside`).
+                    .thread_stack_size(STACK / 4)
                     .build()
                     .map_err(|error| error.to_string())?;
                 let served = runtime.block_on(serve(paths, store, projects, machine_key, updated));
                 // Everything it held is let go before another daemon takes its place.
-                drop(runtime);
+                runtime.shutdown_timeout(ASIDE_GRACE);
                 // What failed is only said: its text crosses back to this thread.
                 served.map_err(|error| error.to_string())
             })
@@ -515,6 +540,12 @@ pub struct Daemon {
     pub extensions: extensions::Live,
     /// What the watchdog reads: the requests that wait, and whether the runtime runs.
     pub watch: Arc<watchdog::Watch>,
+    /// The turn of each change answered off the runtime's thread.
+    turns: crate::turn::Turns,
+    /// How many threads each method holds (`aside`).
+    aside: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+    /// The sandbox's state as last read.
+    sandbox: std::sync::Mutex<Option<Value>>,
     /// The link to the user's other machines, with remote on: none with remote off, the reason
     /// when it could not start. Remote is turned on and off while the daemon runs
     /// (`remote_config`), so it is read through [`Daemon::link`].
@@ -701,6 +732,9 @@ impl Daemon {
             vault: crate::vault::Keyring::open(paths),
             extensions: extensions::Live::default(),
             watch: Arc::default(),
+            turns: Default::default(),
+            aside: Arc::default(),
+            sandbox: std::sync::Mutex::default(),
             remote: std::sync::RwLock::new(None),
             updates: crate::updates::Live::default(),
             whatsnew: crate::whatsnew::Live::default(),
@@ -1511,9 +1545,12 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         {
             let (daemon, out) = (daemon.clone(), out.clone());
             let (asked, method) = (request.id.clone(), request.method.clone());
-            tokio::spawn(as_asked_by(asked_by.clone(), async move {
+            let watch = daemon.watch.clone();
+            let served = watchdog::Served::request(&method, &named);
+            let member = asked_by.clone();
+            tokio::spawn(answering_for(watch, served, asked_by.clone(), async move {
                 let timings = daemon.clone();
-                let serving = crate::timings::Request::scope(timed.as_ref(), async move {
+                let serving = async move {
                     let answer = if request.method.starts_with("agent.") {
                         agents::call(daemon, &request.method, request.params).await
                     } else if request.method.starts_with("bot.") {
@@ -1588,23 +1625,30 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                         Ok(result) => Message::result(request.id, result),
                         Err(failure) => failure.answer(Some(request.id)),
                     }
-                });
+                };
                 // A handler that panics still answers: its client never waits on an answer
                 // that cannot come. The log names the method, never what it was asked (#2143).
-                let answer =
-                    match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(serving))
+                let answering = async {
+                    if settings_with_programs(&method) {
+                        return programs_aside(&timings, &method, member, serving).await;
+                    }
+                    futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(serving))
                         .await
-                    {
-                        Ok(answer) => answer,
-                        Err(_) => {
-                            eprintln!("flottille daemon: answering {method} failed: it panicked");
-                            Message::error(
-                                Some(asked),
-                                code::INTERNAL,
-                                format!("Flottille failed while answering {method}"),
-                            )
-                        }
-                    };
+                        .map_err(|_| None)
+                };
+                let answering = crate::timings::Request::scope(timed.as_ref(), answering);
+                let answer = match answering.await {
+                    Ok(answer) => answer,
+                    Err(Some(why)) => Message::error(Some(asked), "unavailable", why),
+                    Err(None) => {
+                        eprintln!("flottille daemon: answering {method} failed: it panicked");
+                        Message::error(
+                            Some(asked),
+                            code::INTERNAL,
+                            format!("Flottille failed while answering {method}"),
+                        )
+                    }
+                };
                 if let Some(timed) = timed {
                     timings.timings.request(timed, &answer);
                 }
@@ -1614,9 +1658,26 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         }
         // Only these count for the watchdog: one answered by a task of its own may wait on work
         // outside (git, a setup step, an agent) for as long as it takes.
-        let waiting = daemon.watch.asked(&request.method, &named);
-        let (answer, subscription) =
-            crate::timings::Request::sync_scope(timed.as_ref(), || handle(&daemon, request));
+        let served = watchdog::Served::request(&request.method, &named);
+        let waiting;
+        let (answer, subscription) = if on_the_runtime(&request.method) {
+            // Read before: the check of the sandbox asks the system.
+            let sandbox = match request.method == "daemon.status" {
+                true => sandbox(&daemon).await,
+                false => Value::Null,
+            };
+            waiting = daemon.watch.asked(&request.method, &named);
+            let _serving = daemon.watch.serves(&served);
+            crate::timings::Request::sync_scope(timed.as_ref(), || {
+                handle(&daemon, request, sandbox)
+            })
+        } else {
+            let method = request.method.clone();
+            let answer = aside(&daemon, request, asked_by.clone());
+            let answer = crate::timings::Request::scope(timed.as_ref(), answer).await;
+            waiting = daemon.watch.asked(&method, &named);
+            (answer, None)
+        };
         if let Some(timed) = timed {
             daemon.timings.request(timed, &answer);
         }
@@ -1650,11 +1711,236 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
     daemon.timings.connections.fetch_sub(1, Ordering::Relaxed);
 }
 
-fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscription>) {
+/// Whether `handle` answers `method` on the runtime's thread: what acts on the sessions as they
+/// are now, between two of the runtime's tasks, and asks the store alone. Every other one reads or
+/// writes files, which a disk or a network that does not answer holds for ever (`aside`).
+fn on_the_runtime(method: &str) -> bool {
+    matches!(
+        method,
+        "daemon.status"
+            | "daemon.stop"
+            | "events.watch"
+            | "notifications.unshown"
+            | "notifications.list"
+            | "notifications.read"
+            | "notifications.status"
+            | "routine.add"
+            | "routine.edit"
+            | "routine.run"
+            | "routine.pause"
+            | "routine.resume"
+            | "routine.remove"
+            | "routine.open"
+            | "update.hold"
+            | "update.release"
+    ) || ["subscription.", "exception.", "leave.", "inbox."]
+        .iter()
+        .any(|prefix| method.starts_with(prefix))
+}
+
+/// Whether `method`, answered by a task of its own, reads or writes the settings and runs
+/// programs, and touches no session: played off the runtime's thread whole.
+fn settings_with_programs(method: &str) -> bool {
+    method.starts_with("provider.")
+        || matches!(
+            method,
+            "project.show"
+                | "project.repositories"
+                | "project.add_repository"
+                | "project.remove_repository"
+                | "project.settings"
+                | "project.programs"
+                | "project.set_settings"
+                | "project.commit_checks"
+                | "project.set_commit_checks"
+        )
+}
+
+/// Whether `method` changes nothing though a viewer may not ask it: it takes no turn.
+fn only_reads(method: &str) -> bool {
+    flottille_protocol::class(method) == Some(flottille_protocol::Class::Read)
+        || matches!(
+            method,
+            "project.folders" | "project.detect" | "project.hidden" | "window.get"
+        )
+}
+
+/// A thread a method holds, let go with it.
+struct Held {
+    held: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+    method: String,
+}
+
+impl Held {
+    /// `None` when `method` holds `ASIDE_MAX` already: what they read does not answer, and one
+    /// more would only wait with them.
+    fn take(daemon: &Daemon, method: &str) -> Option<Held> {
+        let mut held = daemon.aside.lock().unwrap();
+        let count = held.entry(method.to_owned()).or_default();
+        if *count >= ASIDE_MAX {
+            return None;
+        }
+        *count += 1;
+        Some(Held {
+            held: daemon.aside.clone(),
+            method: method.to_owned(),
+        })
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut held = self.held.lock().unwrap();
+        if let Some(count) = held.get_mut(&self.method) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.method);
+            }
+        }
+    }
+}
+
+/// `serve` on a blocking thread, given `wait`: a file or a program that does not answer leaves
+/// that thread waiting, never the daemon. `Err(None)` when it panicked, else why there is no
+/// answer. `in_turn`, it waits for the change before it (`turn`), which may go on after its own
+/// client was told it did not answer.
+async fn off_the_runtime<T: Send + 'static>(
+    daemon: &Daemon,
+    method: &str,
+    wait: Duration,
+    in_turn: bool,
+    serve: impl FnOnce() -> T + Send + 'static,
+) -> std::result::Result<T, Option<String>> {
+    let late = |after: &str| {
+        format!(
+            "{method} did not answer within {}: a file or a program of the system it waits for \
+             does not answer{after}",
+            crate::locks::seconds(wait)
+        )
+    };
+    let Some(held) = Held::take(daemon, method) else {
+        return Err(Some(late(
+            ", and neither did those asked before it: it was not tried",
+        )));
+    };
+    let asking = Arc::new(crate::turn::Asking::default());
+    let answering = async {
+        let turn = match in_turn {
+            true => Some(daemon.turns.take(method, &asking).await),
+            false => None,
+        };
+        let asking = asking.clone();
+        crate::timings::spawn_blocking(move || {
+            let _held = held;
+            crate::turn::played(asking, turn, serve)
+        })
+        .await
+    };
+    match tokio::time::timeout(wait, answering).await {
+        Ok(answer) => answer.map_err(|_| None),
+        Err(_) => {
+            asking.lost.store(true, Ordering::SeqCst);
+            // It never had its turn, or lost it to another while it read a folder.
+            if asking.waits.load(Ordering::SeqCst) {
+                let holder = daemon.turns.holder();
+                let holder = holder.as_deref().unwrap_or("another change");
+                let why = format!(
+                    "{method} did not get its turn within {}: {holder} is still being done, and \
+                     what it waits for does not answer. Nothing was changed",
+                    crate::locks::seconds(wait)
+                );
+                eprintln!("flottille daemon: {why}");
+                return Err(Some(why));
+            }
+            eprintln!(
+                "flottille daemon: {method} did not answer within {}: its client is told",
+                crate::locks::seconds(wait)
+            );
+            Err(Some(late(match only_reads(method) {
+                true => "",
+                false => ". It may have been done: look before you ask it again",
+            })))
+        }
+    }
+}
+
+/// `request` answered by `handle` off the runtime's thread.
+async fn aside(daemon: &Arc<Daemon>, request: Request, asked_by: Option<Arc<Asked>>) -> Message {
+    let (id, method) = (request.id.clone(), request.method.clone());
+    let wait = crate::test_time::tuned("FLOTTILLE_TEST_SYSTEM_WAIT_MS", SYSTEM_WAIT);
+    let served = daemon.clone();
+    let serve = move || {
+        let handle = || handle(&served, request, Value::Null).0;
+        match asked_by {
+            Some(asked) => ASKED_BY.sync_scope(asked, handle),
+            None => handle(),
+        }
+    };
+    match off_the_runtime(daemon, &method, wait, !only_reads(&method), serve).await {
+        Ok(answer) => answer,
+        Err(Some(why)) => Message::error(Some(id), "unavailable", why),
+        Err(None) => {
+            eprintln!("flottille daemon: answering {method} failed: it panicked");
+            Message::error(
+                Some(id),
+                code::INTERNAL,
+                format!("Flottille failed while answering {method}"),
+            )
+        }
+    }
+}
+
+/// `serving`, which reads files and runs programs, played whole off the runtime's thread, which
+/// still drives its timers and its processes.
+async fn programs_aside<T: Send + 'static>(
+    daemon: &Daemon,
+    method: &str,
+    asked_by: Option<Arc<Asked>>,
+    serving: impl std::future::Future<Output = T> + Send + 'static,
+) -> std::result::Result<T, Option<String>> {
+    let runtime = tokio::runtime::Handle::current();
+    let wait = crate::test_time::tuned("FLOTTILLE_TEST_SYSTEM_WAIT_MS", PROGRAMS_WAIT);
+    off_the_runtime(daemon, method, wait, false, move || {
+        let serve = || runtime.block_on(serving);
+        match asked_by {
+            Some(asked) => ASKED_BY.sync_scope(asked, serve),
+            None => serve(),
+        }
+    })
+    .await
+}
+
+/// The sandbox's state for `daemon.status`, read off the runtime's thread: it walks the user's
+/// `ssh` configuration. One that does not come is the last one read, which says so.
+async fn sandbox(daemon: &Arc<Daemon>) -> Value {
+    let wait = crate::test_time::tuned("FLOTTILLE_TEST_SYSTEM_WAIT_MS", SANDBOX_WAIT);
+    let read = off_the_runtime(daemon, "daemon.status", wait, false, crate::mounts::sandbox).await;
+    let mut last = daemon.sandbox.lock().unwrap();
+    match read {
+        Ok(read) => last.insert(read).clone(),
+        Err(_) => {
+            let mut known = last.clone().unwrap_or_else(|| json!({}));
+            let mut warnings = known["warnings"].as_array().cloned().unwrap_or_default();
+            warnings.push(json!(
+                "the state of the sandbox could not be read: a file of the system does not \
+                 answer; the last one known is said"
+            ));
+            known["warnings"] = json!(warnings);
+            known
+        }
+    }
+}
+
+/// Answers a request; `sandbox` is what `daemon.status` says of it.
+fn handle(
+    daemon: &Arc<Daemon>,
+    request: Request,
+    sandbox: Value,
+) -> (Message, Option<Subscription>) {
     let id = request.id;
     match request.method.as_str() {
         "daemon.status" => (
-            match status(daemon) {
+            match status(daemon, sandbox) {
                 Ok(status) => Message::result(id, status),
                 Err(error) => Message::error(Some(id), "unavailable", error.to_string()),
             },
@@ -1920,7 +2206,7 @@ fn handle(daemon: &Arc<Daemon>, request: Request) -> (Message, Option<Subscripti
     }
 }
 
-fn status(daemon: &Daemon) -> flottille_core::Result<Value> {
+fn status(daemon: &Daemon, sandbox: Value) -> flottille_core::Result<Value> {
     let (running, failed) = daemon.read(Store::running_and_failed)?;
     Ok(json!({
         "version": VERSION,
@@ -1932,7 +2218,7 @@ fn status(daemon: &Daemon) -> flottille_core::Result<Value> {
             "waiting_for_user": approvals::waiting_for_user(daemon)?,
             "failed": failed,
         },
-        "sandbox": crate::mounts::sandbox(),
+        "sandbox": sandbox,
         "github": forge::budget::status(),
     }))
 }
@@ -2313,7 +2599,7 @@ pub(crate) mod tests {
 
         let began = std::time::Instant::now();
         let (status, accesses) =
-            crate::tree::tests::store_accesses(&daemon, || status(&daemon).unwrap());
+            crate::tree::tests::store_accesses(&daemon, || status(&daemon, Value::Null).unwrap());
         println!(
             "daemon.status: {accesses} store accesses, {:.1} ms",
             began.elapsed().as_secs_f64() * 1000.0

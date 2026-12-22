@@ -489,8 +489,8 @@ pub fn silenced(daemon: &Daemon, writer: &str) -> bool {
 
 /// The mode the calls of the agent `id`, of the tree of `root`, are judged in: `root`'s own, and,
 /// when `root` is a bot in a turn that read another bot's message, the stricter of the two bots', so
-/// that no right travels with a message. One of the bot's agents started in such a turn keeps that
-/// bound after it.
+/// that no right travels with a message. One of the bot's agents started or written to in such a
+/// turn keeps that bound after it.
 pub fn mode(daemon: &Daemon, id: &str, root: &Agent) -> GateMode {
     let own = root.gate_mode;
     // A bot alone has no project.
@@ -504,7 +504,12 @@ pub fn mode(daemon: &Daemon, id: &str, root: &Agent) -> GateMode {
             if id != root.id
                 && let Some(agent) = under(store, id, &root.id)?
             {
-                modes.extend(read_in(store, &root.id, agent.created_at)?);
+                // And one written to in such a turn, whoever it was started for.
+                let written = store.last_deliveries_of(&agent.id, "parent", LOOKED_AT)?;
+                let times = written.iter().map(|delivery| delivery.created_at);
+                for at in times.chain([agent.created_at]) {
+                    modes.extend(read_in(store, &root.id, at)?);
+                }
             }
             Ok(modes
                 .into_iter()

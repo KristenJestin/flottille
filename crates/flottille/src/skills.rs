@@ -470,16 +470,19 @@ fn write_skill(
     name: &str,
     skill: &Skill,
     text: Option<String>,
-    fits: impl FnOnce(&Project) -> Result<(), Failure>,
+    fits: impl Fn(&Project) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
+    // Before anything else is read: the project's folder is asked outside the turn.
+    if let Some(path) = &skill.path {
+        let known = projects::load_project(daemon, project)?;
+        fits(&known)?;
+        crate::turn::outside(|| check_reachable(&known, path))?;
+    }
     let file = Skill::text_file(&daemon.paths.data, project, name);
     let former = std::fs::read_to_string(&file).ok();
     let mut written_text = false;
     let written = projects::rewrite(daemon, project, |project, document| {
         fits(project)?;
-        if let Some(path) = &skill.path {
-            check_reachable(project, path)?;
-        }
         if let Some(text) = &text {
             let unavailable = |error: std::io::Error| {
                 Failure::new("unavailable", format!("the text of skill {name}: {error}"))

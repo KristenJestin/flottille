@@ -162,11 +162,20 @@ fn child_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome>
         {
             Ok(agent)
         }
-        Ok(_) => Err(refused(format!(
-            "refused: {id} is not one of your children: agent_status lists them"
-        ))),
+        Ok(_) => Err(not_a_child(daemon, caller, id)),
         Err(error) => Err(failed(error)),
     }
+}
+
+/// The refusal of an id that is no child of the caller's: where it finds them, which for a bot,
+/// without `agent_status`, is what `agent_launch` answered.
+fn not_a_child(daemon: &Daemon, caller: &Agent, id: &str) -> Outcome {
+    refused(match crate::bots::acts_as_bot(daemon, &caller.id) {
+        true => format!(
+            "refused: {id} is not one of your agents: give the id agent_launch answered with"
+        ),
+        false => format!("refused: {id} is not one of your children: agent_status lists them"),
+    })
 }
 
 // Launching.
@@ -643,12 +652,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             (Some(name), true)
         }
     };
-    // A bot's agent is made as any child is, its tools and its read-only flag its own.
-    let create = match bot_child {
-        true => crate::bots::child_created,
-        false => agents::create,
-    };
-    let child = create(
+    let child = agents::create(
         daemon,
         &project,
         New {
@@ -789,8 +793,8 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     }
     if bot_child {
         return Ok(Outcome::Done(format!(
-            "Launched {} on {runs}, in {place}. It reads only; its report comes to you as a \
-             message, and it ends with it: go on meanwhile.",
+            "Launched {} on {runs}, in {place}. It reads and reports: its report comes to you \
+             as a message, and it ends with it: go on meanwhile.",
             named(&child)
         )));
     }
@@ -1740,6 +1744,17 @@ pub fn line(daemon: &Daemon, agent: &Agent) -> String {
     parts.join("; ")
 }
 
+/// The children of `id` on this machine that have not ended, those an extension launched left out.
+pub fn running_children(daemon: &Daemon, id: &str) -> Vec<Agent> {
+    daemon
+        .read(|store| store.children(id))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|child| !child.state.is_final())
+        .filter(|child| !crate::extensions::hidden(daemon, id, &child.id))
+        .collect()
+}
+
 /// How much of its context the agent used at its last report, in percent; `None` before one,
 /// and while the window's size is not known.
 pub fn context_used(daemon: &Daemon, agent: &Agent) -> Option<u64> {
@@ -2141,9 +2156,7 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
             if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str())
                 && crate::extensions::hidden(daemon, &caller.id, &agent.id) =>
         {
-            Err(refused(format!(
-                "refused: {id} is not one of your children: agent_status lists them"
-            )))
+            Err(not_a_child(daemon, caller, id))
         }
         Some(agent)
             if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>
@@ -3666,8 +3679,8 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
     if !queued.is_empty() || asking || agent.waiting_on_answer || children_run {
         return;
     }
-    // A bot's agent is one-shot: its turn over, it ends, reported or not, and its bot, which has
-    // no tool to remind or stop it, is told.
+    // A bot's agent is one-shot: its turn over with nothing it waits for, it ends, reported or
+    // not, and its bot is told.
     if crate::bots::is_bot_child(daemon, &agent) {
         let last = last_messages(daemon, id)
             .pop()

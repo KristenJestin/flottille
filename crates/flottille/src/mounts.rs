@@ -150,6 +150,12 @@ fn bus_path(address: &str) -> Option<PathBuf> {
 /// ABI, whether confined commands get their private mount namespace, and the warnings that say
 /// each gap.
 pub fn sandbox() -> serde_json::Value {
+    // A file of the system that does not answer, in a test build: a FIFO no one writes.
+    if cfg!(debug_assertions)
+        && let Some(file) = std::env::var_os("FLOTTILLE_TEST_SANDBOX_FILE")
+    {
+        let _ = std::fs::read(file);
+    }
     let namespaces = namespaces();
     let mut warnings: Vec<&str> = match namespaces {
         Namespaces::Refused => vec![REFUSED_GAP],

@@ -27,12 +27,11 @@ use crate::roles;
 
 type Answer = Result<Value, Failure>;
 
-/// The tools of a root a bot has not: it directs no child (its agents are its short reads, which
-/// report and end), answers no request of the gate's (they stay the user's), titles
+/// The tools of a root a bot has not: it follows no child (its agents are its short reads, which
+/// ask, report and end), answers no request of the gate's (they stay the user's), titles
 /// no session and reports to nobody. It ends a session of its scope with `agent_stop`. Those that
 /// act on the agent's own project can only fail for a bot, which has none.
-const LEFT_OUT: [&str; 12] = [
-    "agent_send",
+const LEFT_OUT: [&str; 11] = [
     "agent_status",
     "approval_answer",
     "session_title",
@@ -1730,6 +1729,7 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         .read(|store| store.bots())?
         .into_iter()
         .find(|other| other.default && other.id != bot.id);
+    let record = daemon.read(|store| store.agent(&bot.id))?;
     daemon.write(|store| {
         store.update_bot(&bot, picture.as_ref().map(|p| p.as_deref()))?;
         if let Some(mode) = mode {
@@ -1767,6 +1767,10 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         }
         Ok(((), None::<flottille_core::protocol::Event>))
     })?;
+    // Its agents follow its mode, and are told as those of any tree.
+    if let (Some(record), Some(mode)) = (record, mode) {
+        crate::agents::tell_mode(daemon, &record, record.gate_mode, mode);
+    }
     if rewritten || remodelled {
         crate::agents::release(daemon, &bot.id);
     }
@@ -1901,8 +1905,6 @@ pub fn notebook_given(daemon: &Daemon, agent: &Agent) -> Option<crate::deliverie
 
 // Its agents.
 
-/// The tools of a worker a bot's agent has not: no one answers its questions.
-const CHILD_LEFT_OUT: [&str; 3] = ["ask", "ask_user", "ask_parent"];
 /// The reason a bot's agent ends with its bot.
 const ITS_BOT_REMOVED: &str = "its bot was removed";
 
@@ -1915,8 +1917,11 @@ pub fn is_bot_child(daemon: &Daemon, agent: &Agent) -> bool {
     }
     match (agent.parent_here(), agent.parent.as_deref()) {
         (Some(parent), _) => is_bot(daemon, parent),
-        // Launched here by a bot of another machine: its stand-in acts as that bot.
-        (None, Some(parent)) => acts_as_bot(daemon, parent),
+        // Launched here by a bot of another machine: its stand-in acts as that bot once it called
+        // since this daemon started, and its launch says it whenever.
+        (None, Some(parent)) => {
+            acts_as_bot(daemon, parent) || crate::across::child_of_bot(daemon, agent)
+        }
         (None, None) => false,
     }
 }
@@ -1938,15 +1943,6 @@ pub fn without_bot_children(daemon: &Daemon, agents: &mut Vec<Agent>) {
     }
 }
 
-/// A worker's tools as a bot's agent has them: no question to anyone.
-pub fn child_tools(provider: &crate::providers::Provider, tools: &mut Vec<String>) {
-    tools.retain(|tool| {
-        provider
-            .tool_of(tool)
-            .is_none_or(|t| !CHILD_LEFT_OUT.contains(&t))
-    });
-}
-
 /// The smallest model of `provider`, while this machine's provider offers it: what a bot's agent
 /// runs on when the bot has no helpers' model.
 pub fn smallest(daemon: &Daemon, provider: &str) -> Option<String> {
@@ -1955,26 +1951,6 @@ pub fn smallest(daemon: &Daemon, provider: &str) -> Option<String> {
         .find(|(of, _)| *of == provider)
         .map(|(_, model)| (*model).to_owned())
         .filter(|model| crate::providers::lacks(daemon, provider, Some(model)).is_none())
-}
-
-/// A bot's agent, made and written as any child is, but with a worker's tools less its questions,
-/// and read only before its first call can be made: the flag a read-only routine's session has.
-/// The same on the bot's machine and on the one it was launched on (`docs/bots.md`, "Its agents").
-pub fn child_created(
-    daemon: &Arc<Daemon>,
-    project: &Project,
-    new: crate::agents::New,
-) -> Result<Agent, Failure> {
-    let mut child = crate::agents::made(daemon, project, new)?;
-    if let Ok(provider) = crate::providers::of(&child) {
-        child_tools(provider, &mut child.tools);
-    }
-    crate::agents::write_new(daemon, &child)?;
-    if let Err(error) = daemon.read(|store| store.set_read_only(&child.id)) {
-        crate::tree::stop_tree(daemon, &child.id, "it could not be made read only");
-        return Err(error.into());
-    }
-    Ok(child)
 }
 
 /// The bot's agents end with it, before its rows go.

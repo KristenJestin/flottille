@@ -1,6 +1,6 @@
 //! The scenarios of a bot's agents (`docs/bots.md`, "Its agents"): its short reads, started as a
 //! session starts its children, `agent_launch {"kind": "child"}` with a short title of the bot's,
-//! not sessions, read only in every mode, on the bot's helpers' model, in the main checkout of a
+//! not sessions, with the tools and the gate of a session's agent, on the bot's helpers' model, in the main checkout of a
 //! project of its scope, counted in that project's children cap, ended by their `report`, which
 //! wakes the bot, and stopped with the bot. The agents are fake ACP agents
 //! (`crates/flottille-fake-agent`), in throwaway repositories and temporary XDG folders.
@@ -141,8 +141,7 @@ fn shown_agents(user: &User, bot: &str) -> Vec<Value> {
 }
 
 #[test]
-fn a_bot_launches_a_child_with_its_title_read_only_on_its_helpers_model_and_no_session_row_appears()
-{
+fn a_bot_launches_a_child_with_its_title_on_its_helpers_model_and_no_session_row_appears() {
     let user = user();
     let folder = project(&user);
     let id = bot(&user, "auto");
@@ -169,8 +168,6 @@ fn a_bot_launches_a_child_with_its_title_read_only_on_its_helpers_model_and_no_s
     assert_eq!(agents[0]["id"], helper.as_str());
     assert_eq!(agents[0]["title"], TITLE, "{agents:#?}");
     assert!(agents[0].get("helper").is_none(), "{agents:#?}");
-    // Read only, as a read-only routine's session is.
-    assert!(store(&user).read_only(&helper).unwrap());
 }
 
 #[test]
@@ -285,33 +282,176 @@ fn with_no_helpers_model_its_child_runs_on_the_smallest_model_offered_else_the_d
     }
 }
 
-#[test]
-fn its_childs_fs_read_passes_and_its_fs_write_and_run_are_refused_in_every_mode() {
-    for mode in ["ask", "auto", "full"] {
-        let user = user();
-        let folder = project(&user);
-        let id = bot(&user, mode);
-        let mcp = talked_to(&user, &id);
-        let (_, helper) = helper(&user, &mcp);
+/// Gives `folder` a branch only its remote has, `origin/feature`, with the file `BRANCH.md`.
+fn with_a_remote_branch(user: &User, folder: &std::path::Path) {
+    user.git(folder, &["checkout", "--quiet", "-b", "feature"]);
+    std::fs::write(folder.join("BRANCH.md"), "written on the branch\n").unwrap();
+    user.git(folder, &["add", "."]);
+    user.git(folder, &["commit", "--quiet", "-m", "branch"]);
+    user.git(
+        folder,
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+    );
+    user.git(folder, &["checkout", "--quiet", "main"]);
+    user.git(folder, &["branch", "--quiet", "-D", "feature"]);
+}
 
-        let read = helper.call("fs_read", json!({"path": "README.md"}));
-        assert!(!read.error, "{mode}: {}", read.text);
-        assert!(read.text.contains("app"), "{mode}: {}", read.text);
-        let written = helper.call("fs_write", json!({"path": "NOTES.md", "content": "a\n"}));
-        assert!(written.error, "{mode}: {}", written.text);
-        assert!(
-            written.text.contains("a bot's agent"),
-            "{mode}: {}",
-            written.text
-        );
-        assert!(!folder.join("NOTES.md").exists(), "{mode}");
-        let ran = helper.call("run", json!({"line": "touch RAN"}));
-        assert!(ran.error, "{mode}: {}", ran.text);
-        assert!(!folder.join("RAN").exists(), "{mode}");
-        // Nothing was held for the user: refused, never asked.
-        let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
-        assert_eq!(requests, json!([]), "{mode}");
+/// What the gate answers in `mode` to each call of an agent a bot started, or of one a session
+/// started: the tools it has, then for each call whether it passed, was refused (and why) or was
+/// held (its class and its reasons).
+fn judged_in(mode: &str, of_a_bot: bool) -> (Vec<String>, Vec<(String, Vec<String>)>) {
+    let user = user().with_allowing_judge();
+    let folder = project(&user);
+    with_a_remote_branch(&user, &folder);
+    let starter = match of_a_bot {
+        true => talked_to(&user, &bot(&user, mode)),
+        false => {
+            let opened = user.received_requests("session/new").len();
+            user.call(
+                "agent.run",
+                json!({"project": "app", "message": "hello", "gate_mode": mode}),
+            )
+            .unwrap();
+            let (url, authorization) = server_of(&user, opened);
+            Mcp::initialize(&url, &authorization)
+        }
+    };
+    let (id, agent) = helper(&user, &starter);
+    let answers = [
+        ("run", json!({"line": "git show origin/feature:BRANCH.md"})),
+        ("run", json!({"line": "git log --oneline"})),
+        ("run", json!({"line": "git grep app"})),
+        ("fs_read", json!({"path": "README.md"})),
+        ("run", json!({"line": "git log | head"})),
+        ("fs_write", json!({"path": "NOTES.md", "content": "a\n"})),
+        ("run", json!({"line": "touch RAN"})),
+        ("run", json!({"line": "git reset --hard HEAD"})),
+    ]
+    .into_iter()
+    .map(|(tool, args)| {
+        let held = |user: &User| store(user).pending_requests_of(&id).unwrap();
+        let before = held(&user).len();
+        let answer = agent.call(tool, args);
+        let after = held(&user);
+        match (answer.error, after.len() > before) {
+            (true, _) => ("refused".to_owned(), vec![answer.text]),
+            (false, false) => ("passed".to_owned(), Vec::new()),
+            (false, true) => {
+                let request = after.last().unwrap();
+                let class = if request.base { "base" } else { "judge" };
+                (format!("held, {class}"), request.reasons.clone())
+            }
+        }
+    })
+    .collect();
+    let mut names = agent.names();
+    names.sort();
+    (names, answers)
+}
+
+#[test]
+fn a_bot_s_agent_is_judged_as_a_session_s_agent() {
+    for mode in ["ask", "auto", "full"] {
+        let (bots_tools, bots) = judged_in(mode, true);
+        let (sessions_tools, sessions) = judged_in(mode, false);
+
+        assert_eq!(bots_tools, sessions_tools, "{mode}");
+        assert_eq!(bots, sessions, "{mode}");
+        // What the gate knows as a read passes in every mode, and what it holds is held.
+        for read in &bots[..4] {
+            assert_eq!(read.0, "passed", "{mode}: {bots:#?}");
+        }
+        assert_eq!(bots[4].0, "refused", "{mode}: {bots:#?}");
+        let write = if mode == "ask" {
+            "held, judge"
+        } else {
+            "passed"
+        };
+        assert_eq!(bots[5].0, write, "{mode}: {bots:#?}");
     }
+}
+
+#[test]
+fn its_child_reads_a_branch_with_git_in_ask_with_no_card() {
+    let user = user();
+    let folder = project(&user);
+    with_a_remote_branch(&user, &folder);
+    let id = bot(&user, "ask");
+    let mcp = talked_to(&user, &id);
+    let (_, helper) = helper(&user, &mcp);
+
+    let shown = helper.call("run", json!({"line": "git show origin/feature:BRANCH.md"}));
+
+    assert!(!shown.error, "{}", shown.text);
+    assert!(
+        shown.text.contains("written on the branch"),
+        "{}",
+        shown.text
+    );
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert_eq!(requests, json!([]));
+}
+
+#[test]
+fn its_childs_write_in_ask_is_a_card_of_the_users_done_once_allowed() {
+    let user = user();
+    let folder = project(&user);
+    let id = bot(&user, "ask");
+    let mcp = talked_to(&user, &id);
+    let (helper_id, helper) = helper(&user, &mcp);
+
+    let written = helper.call("fs_write", json!({"path": "NOTES.md", "content": "a\n"}));
+
+    assert!(written.text.starts_with("Waiting for"), "{}", written.text);
+    assert!(!folder.join("NOTES.md").exists());
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert_eq!(requests.as_array().unwrap().len(), 1, "{requests:#}");
+    assert_eq!(requests[0]["agent"], helper_id.as_str(), "{requests:#}");
+    assert_eq!(requests[0]["held_by"], "user", "{requests:#}");
+    user.call("approval.approve", json!({"number": requests[0]["number"]}))
+        .unwrap();
+    eventually("the write", || folder.join("NOTES.md").exists());
+}
+
+#[test]
+fn its_childs_question_reaches_the_bot_which_answers_it_with_agent_send() {
+    let user = user();
+    user.fake_script(json!({"models": ["fake-large", "fake-small"], "turns": [
+        {"when": "hello", "do": [{"say": "Hello from the bot."}]},
+        {"when": "Read the export code", "times": 1, "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": "Which export?"}}},
+            {"say": "Waiting."}]},
+        {"when": "The CSV one.", "times": 1, "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "It is in src/export.rs."}}},
+            {"say": "Done."}]}
+    ]}));
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let prompted = |text: &str| {
+        user.received_requests("session/prompt")
+            .iter()
+            .any(|prompt| prompt["params"]["prompt"].to_string().contains(text))
+    };
+
+    let asked = mcp.call("agent_launch", child(json!({})));
+    assert!(!asked.error, "{}", asked.text);
+    let helper_id = id_in(&asked.text);
+    eventually("the bot asked", || prompted("Which export?"));
+    // Its turn ended with its question open: it waits for the answer.
+    eventually("the helper at rest", || {
+        state_of(&user, &helper_id) == "idle"
+    });
+    let answered = mcp.call(
+        "agent_send",
+        json!({"agent_id": helper_id, "message": "The CSV one."}),
+    );
+    assert!(!answered.error, "{}", answered.text);
+
+    eventually("its report", || prompted("It is in src/export.rs."));
+    eventually("the helper's end", || {
+        state_of(&user, &helper_id) == "ended"
+    });
 }
 
 #[test]
@@ -571,4 +711,136 @@ fn a_bot_reads_the_rest_of_its_agent_s_last_message_with_session_read() {
         read = mcp.call("session_read", args.unwrap());
     }
     assert!(read.text.contains("The last line."), "{}", read.text);
+}
+
+/// The user, whose daemon's clock the test moves, with a bot's agent that asks its bot at once.
+fn asking_user() -> User {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    user.fake_script(json!({"models": ["fake-large", "fake-small"], "turns": [
+        {"when": "hello", "do": [{"say": "Hello from the bot."}]},
+        {"when": "Read the export code", "times": 1, "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": "Which export?"}}},
+            {"say": "Waiting."}]}
+    ]}));
+    user
+}
+
+#[test]
+fn a_bot_is_reminded_of_its_agent_whose_question_waits() {
+    let user = asking_user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let asked = mcp.call("agent_launch", child(json!({})));
+    assert!(!asked.error, "{}", asked.text);
+    let helper_id = id_in(&asked.text);
+    let prompt = |text: &str| {
+        user.received_requests("session/prompt")
+            .iter()
+            .map(|prompt| prompt["params"]["prompt"].to_string())
+            .find(|prompt| prompt.contains(text))
+    };
+    eventually("the bot asked", || prompt("Which export?").is_some());
+    eventually("both at rest", || {
+        state_of(&user, &helper_id) == "idle" && state_of(&user, &id) == "idle"
+    });
+
+    user.call("test.advance", json!({"ms": 21 * 60 * 1000}))
+        .unwrap();
+
+    eventually("the bot reminded", || {
+        prompt("[flottille:children-status]").is_some()
+    });
+    let told = prompt("[flottille:children-status]").unwrap();
+    assert!(told.contains(&helper_id), "{told}");
+    assert!(told.contains("waiting for its parent's answer"), "{told}");
+}
+
+#[test]
+fn its_child_is_told_the_bot_s_mode_changed_into_full_and_out_of_it() {
+    let user = user();
+    let folder = project(&user);
+    let id = bot(&user, "ask");
+    let mcp = talked_to(&user, &id);
+    let (helper_id, helper) = helper(&user, &mcp);
+    let told = || {
+        store(&user)
+            .last_deliveries(&helper_id, 64)
+            .unwrap()
+            .into_iter()
+            .filter(|delivery| delivery.kind == "mode")
+            .map(|delivery| delivery.body)
+            .collect::<Vec<_>>()
+    };
+
+    user.call("bot.set", json!({"bot": id, "mode": "full"}))
+        .unwrap();
+    assert!(
+        told().iter().any(|body| body.contains("to Full mode")),
+        "{:?}",
+        told()
+    );
+    let written = helper.call("fs_write", json!({"path": "NOTES.md", "content": "a\n"}));
+    assert!(!written.error, "{}", written.text);
+    assert!(folder.join("NOTES.md").exists(), "{}", written.text);
+
+    user.call("bot.set", json!({"bot": id, "mode": "ask"}))
+        .unwrap();
+    assert!(
+        told()
+            .iter()
+            .any(|body| body.contains("out of Full mode, to Ask")),
+        "{:?}",
+        told()
+    );
+    let held = helper.call("fs_write", json!({"path": "MORE.md", "content": "a\n"}));
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+}
+
+#[test]
+fn a_bot_s_message_to_a_wrong_id_names_no_tool_it_lacks() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+
+    let sent = mcp.call(
+        "agent_send",
+        json!({"agent_id": "aaaaaaaaaaaa", "message": "The CSV one."}),
+    );
+
+    assert!(sent.error, "{}", sent.text);
+    assert!(sent.text.contains("agent_launch"), "{}", sent.text);
+    assert!(!sent.text.contains("agent_status"), "{}", sent.text);
+}
+
+#[test]
+fn a_bot_s_agent_that_runs_as_flottille_is_updated_loses_its_mark_and_a_routine_s_run_keeps_it() {
+    let user = asking_user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let asked = mcp.call("agent_launch", child(json!({})));
+    assert!(!asked.error, "{}", asked.text);
+    let helper_id = id_in(&asked.text);
+    let session = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // As the Flottille of before left them.
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    db.execute_batch(&format!(
+        "UPDATE agents SET read_only = 1 WHERE id IN ('{helper_id}', '{session}');
+         DELETE FROM named_migrations WHERE name = 'bot_agents_unmarked';"
+    ))
+    .unwrap();
+    drop(db);
+
+    user.status();
+
+    assert!(!store(&user).read_only(&helper_id).unwrap());
+    assert!(store(&user).read_only(&session).unwrap());
 }

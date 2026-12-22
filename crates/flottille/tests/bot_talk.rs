@@ -430,10 +430,16 @@ fn an_agent_started_for_another_bot_keeps_the_bound() {
         user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["gate_mode"].clone()
     };
     let own = launch("For the user");
+    let told = launch("For both");
     passed(&write(&his, "Grace", "Read it for me."));
     read(&user, &grace, "Read it for me.");
     let lent = launch("For Ada");
     assert_eq!(mode(&lent), "ask");
+    let sent = hers.call(
+        "agent_send",
+        json!({"agent_id": told, "message": "For Ada too."}),
+    );
+    passed(&sent);
 
     user.call("bot.send", json!({"bot": grace, "message": "Carry on."}))
         .unwrap();
@@ -441,6 +447,7 @@ fn an_agent_started_for_another_bot_keeps_the_bound() {
 
     assert_eq!(mode(&own), "full");
     assert_eq!(mode(&lent), "ask");
+    assert_eq!(mode(&told), "ask");
 }
 
 #[test]

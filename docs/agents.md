@@ -1453,7 +1453,7 @@ Every 5 seconds, the daemon looks at what only time decides:
   agent's own running or ended within 5 minutes: the agent is stuck (`agent.stuck`), its parent
   told (`child-stuck`), and its session replaced;
 - a lead between turns whose children run, with no delivery for 20 minutes: it is sent one line
-  per child (`children-status`). The interval doubles with each such delivery in a row, up to
+  per child (`children-status`), a bot of its agents too. The interval doubles with each such delivery in a row, up to
   160 minutes.
 
 ## For tests and development

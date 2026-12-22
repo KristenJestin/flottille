@@ -241,6 +241,20 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     serve(daemon, method, params).await
 }
 
+/// Tells the tree of `root` that the user changed its mode from `was`: into Full or out of it,
+/// which changes what its commands are.
+pub fn tell_mode(daemon: &Daemon, root: &Agent, was: GateMode, mode: GateMode) {
+    match (was, mode) {
+        (GateMode::Full, GateMode::Full) => {}
+        (_, GateMode::Full) => crate::project_map::tell_switched_to_full(daemon, root),
+        (GateMode::Full, GateMode::Ask) => crate::project_map::tell_left_full(daemon, root, "Ask"),
+        (GateMode::Full, GateMode::Auto) => {
+            crate::project_map::tell_left_full(daemon, root, "Auto")
+        }
+        _ => {}
+    }
+}
+
 /// Answers an `agent.*` request of a session, or of a bot's agent record when `bots` asks.
 pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
     let daemon = &daemon;
@@ -547,17 +561,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 Ok(((), event))
             })?;
             let agent = find(daemon, &agent.id)?;
-            match (was, mode) {
-                (GateMode::Full, GateMode::Full) => {}
-                (_, GateMode::Full) => crate::project_map::tell_switched_to_full(daemon, &agent),
-                (GateMode::Full, GateMode::Ask) => {
-                    crate::project_map::tell_left_full(daemon, &agent, "Ask")
-                }
-                (GateMode::Full, GateMode::Auto) => {
-                    crate::project_map::tell_left_full(daemon, &agent, "Auto")
-                }
-                _ => {}
-            }
+            tell_mode(daemon, &agent, was, mode);
             Ok(json!({"agent": agent.to_json()}))
         }
         "agent.pin" => {
