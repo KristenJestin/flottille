@@ -93,19 +93,26 @@ internal fun faceExpression(said: String): Expression =
     Expression.entries.firstOrNull { it.name.lowercase() == said } ?: Expression.Loading
 
 /**
+ * [faceExpression], while a message the user sent waits to be read: a bot awake listens with the
+ * expression of a turn, busy, from the moment it is sent, as the window's (#2118).
+ */
+internal fun faceExpression(said: String, listening: Boolean): Expression =
+    if (listening && said == "awake") Expression.Busy else faceExpression(said)
+
+/**
  * A bot's avatar: its face when its look is one, else its picture or its colour. A face is still
  * in a list's row (it blinks, glances and changes) and [alive] on its page; a new look
- * cross-fades in over the one leaving.
+ * cross-fades in over the one leaving. [listening] while a message sent to it waits to be read.
  */
 @Composable
-internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modifier = Modifier, alive: Boolean = false) {
+internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modifier = Modifier, alive: Boolean = false, listening: Boolean = false) {
     Crossfade(bot.faceHead.isNotEmpty(), modifier, animationSpec = Motion.spec(Motion.PANEL), label = "avatar look") { isFace ->
         if (isFace) {
             Face(
                 id = "bot-${if (alive) "page" else "row"}-face-${bot.machine}-${bot.bot}",
                 head = Head.of(bot.faceHead),
                 colour = faceShadeOf(bot.faceColour),
-                expression = faceExpression(bot.expression),
+                expression = faceExpression(bot.expression, listening),
                 modifier = Modifier.testTag("bot-face:${bot.bot}"),
                 size = FaceSize.of(size.value),
                 side = size,

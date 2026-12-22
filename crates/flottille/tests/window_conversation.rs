@@ -2243,6 +2243,50 @@ fn bubble_height(delivery: &str, cx: &mut VisualTestContext) -> f32 {
     })
 }
 
+/// The case a bot takes at once (#2118, `window_bot_no_queue`): a session keeps its queue.
+#[gpui_kit::test]
+fn a_message_written_to_a_session_in_a_step_still_shows_its_queue(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "work a while"}),
+    )
+    .unwrap();
+    let reply = shell
+        .read_with(cx, |s, _| s.reply_of(&lead).cloned())
+        .unwrap();
+    until(&shell, cx, "the turn runs", |cx| {
+        reply.read_with(cx, |r, _| r.is_running())
+    });
+    let field = reply.read_with(cx, |reply, _| reply.field().clone());
+    field.update_in(cx, |field, window, cx| {
+        field.set_value("and update the docs", window, cx)
+    });
+    reply.update_in(cx, |reply, window, cx| reply.send(window, cx));
+
+    until(&shell, cx, "the message waits", |cx| {
+        queued(&page, cx) == ["and update the docs"]
+    });
+    settle(cx);
+    let delivery = page.read_with(cx, |page, cx| {
+        page.queued().read(cx).messages()[0].delivery.clone()
+    });
+    let key = ["pending-0", delivery.as_str()]
+        .into_iter()
+        .find(|key| has(queued_id(key), cx))
+        .expect("its bubble")
+        .to_owned();
+    assert_eq!(
+        label(format!("queued-{key}-waits"), cx).as_deref(),
+        Some(WAITS)
+    );
+    for which in ["send-now", "edit", "cancel"] {
+        assert!(has(queued_button(&key, which), cx), "{which}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_queued_message_says_queued_in_one_short_line(cx: &mut TestAppContext) {
     let user = user();
