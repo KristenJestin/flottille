@@ -11991,13 +11991,19 @@ mod tests {
 
     #[test]
     fn a_conversation_with_an_event_that_cannot_be_read_opens() {
-        let store = Store::open_in_memory().unwrap();
-        let first = store
-            .append_event("agent.told", json!({"agent": "a1", "text": "one"}))
+        let mut store = Store::open_in_memory().unwrap();
+        let agent = an_agent();
+        store
+            .create_agent(&agent, ("agent.created", json!({"agent": agent.id})))
             .unwrap();
-        let broken = store
-            .append_event("agent.told", json!({"agent": "a1", "text": "two"}))
-            .unwrap();
+        let id = agent.id.clone();
+        let told = |store: &mut Store, text: &str| {
+            store
+                .append_agent_event(&id, "agent.told", json!({"agent": id, "text": text}), false)
+                .unwrap()
+        };
+        let first = told(&mut store, "one");
+        let broken = told(&mut store, "two");
         store
             .connection
             .execute(
@@ -12005,13 +12011,14 @@ mod tests {
                 [broken.seq],
             )
             .unwrap();
-        let third = store
-            .append_event("agent.told", json!({"agent": "a1", "text": "three"}))
-            .unwrap();
+        let third = told(&mut store, "three");
 
         let all = vec![first, third];
-        assert_eq!(store.agent_events("a1", 0, 10).unwrap(), all);
-        assert_eq!(store.agent_events_before("a1", u64::MAX, 10).unwrap(), all);
+        let created = store.agent_events(&id, 0, 1).unwrap();
+        let after = created.first().map_or(0, |event| event.seq);
+        assert_eq!(store.agent_events(&id, after, 10).unwrap(), all);
+        let before = store.agent_events_before(&id, u64::MAX, 10).unwrap();
+        assert_eq!(before[before.len() - 2..], all[..]);
     }
 
     fn an_item(project: &str, kind: &str, repository: &str, key: &str, state: &str) -> Item {
