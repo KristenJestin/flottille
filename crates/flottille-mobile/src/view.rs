@@ -664,8 +664,8 @@ struct Held {
     tool: String,
     kind: String,
     call: String,
-    /// What is asked, in a few words, as the window titles its card.
-    asked: String,
+    /// The title of a workspace's removal, as the window's card says it.
+    removal: String,
     arguments: Vec<ArgumentView>,
     base: bool,
     says: Vec<String>,
@@ -1555,7 +1555,7 @@ impl View {
                 at,
                 agent: text(&request["agent"]),
                 call: call_line(&tool, &request["call"]),
-                asked: flottille_core::notification::asked(&tool, &request["call"]),
+                removal: words::removal_title(request["call"]["name"].as_str()),
                 arguments: arguments_of(&tool, &request["call"]),
                 tool,
                 kind: match request["kind"].as_str() {
@@ -1667,7 +1667,7 @@ impl View {
         let groups = words::loss_groups(lines);
         let (first, hidden) = words::first_losses(&groups);
         let says = match words::losses_in(&held.says).filter(|_| !lines.is_empty()) {
-            Some((_, lines)) => std::iter::once(held.asked.clone())
+            Some((_, lines)) => std::iter::once(held.removal.clone())
                 .chain(held.says[lines.end..].iter().cloned())
                 .collect(),
             None => held.says.clone(),

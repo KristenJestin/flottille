@@ -35,6 +35,14 @@ pub const THEN_IN_MAIN: &str = "This session then goes on in the project's folde
 /// The word of the action that removes a workspace with what its card says, once it was read.
 pub const DISCARD: &str = "Remove and discard";
 
+/// What a workspace's removal is titled: the one its call names, or the session's own.
+pub fn removal_title(name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("Remove the workspace {name}"),
+        None => "Remove its own workspace".to_owned(),
+    }
+}
+
 /// The lines of these a card shows before Show all.
 pub const LINES_SHOWN: usize = 8;
 
