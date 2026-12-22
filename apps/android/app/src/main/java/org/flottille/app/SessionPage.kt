@@ -1296,9 +1296,9 @@ private fun Composer(
         scope.launch {
             try {
                 if (toBot) {
-                    phone.sendBot(key.machine, key.agent, text.trim(), attached.toList(), kept.map { it.quote() })
+                    phone.sendBot(key.machine, key.agent, written(text, kept), attached.toList(), kept.map { it.quote() })
                 } else {
-                    phone.send(key.machine, key.agent, text.trim(), attached.toList(), kept.map { it.quote() })
+                    phone.send(key.machine, key.agent, written(text, kept), attached.toList(), kept.map { it.quote() })
                 }
                 text = ""
                 attached.clear()
@@ -1422,6 +1422,7 @@ private fun Spinner() {
 private fun MessageField(text: String, onChange: (String) -> Unit, quotes: MutableList<Quoting>) {
     val palette = LocalPalette.current
     var focused by remember { mutableStateOf(false) }
+    val words = remember { FocusRequester() }
     val ring by animateColorAsState(if (focused) palette.faint else palette.line2, Motion.spec(Motion.HOVER), label = "composer ring")
     Column(
         Modifier
@@ -1442,7 +1443,8 @@ private fun MessageField(text: String, onChange: (String) -> Unit, quotes: Mutab
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("composer")
-                .semantics { contentDescription = "Message" },
+                .semantics { contentDescription = "Message" }
+                .focusRequester(words),
             decorationBox = { field ->
                 Box {
                     if (text.isEmpty() && quotes.none { !it.removed }) Label("Write to the agent", color = palette.faint)
@@ -1454,7 +1456,9 @@ private fun MessageField(text: String, onChange: (String) -> Unit, quotes: Mutab
         val kept = quotes.filter { !it.removed }
         quotes.toList().forEach { quoting ->
             androidx.compose.runtime.key(quoting.id) {
-                QuoteChip(quoting, kept.indexOf(quoting) + 1, onGone = { quotes.remove(quoting) })
+                // What is written before it: the answer after the chip before, else the words.
+                val before = kept.indexOf(quoting).let { at -> if (at > 0) kept[at - 1].focus else words }
+                QuoteChip(quoting, kept.indexOf(quoting) + 1, before, onGone = { quotes.remove(quoting) })
             }
         }
     }
@@ -1594,8 +1598,19 @@ class Quoting(val id: Long, val text: String, val agent: String, val seq: Long) 
         shown.targetState = false
     }
 
-    /** What the core sends: the answer as typed, without its blanks; empty sends the quote alone. */
-    fun quote() = Quote(text, answer.trim(), agent, seq)
+    /** What the core sends beside the message: the passage, its words being in the text (#2122). */
+    fun quote() = Quote(text, "", agent, seq)
+}
+
+/**
+ * The message as the agent reads it, in the order it was written (#2122): the words, then each
+ * chip as its marker (`[Quote 1]`, as the window sends it) with what was typed after it, a line each.
+ */
+fun written(text: String, quotes: List<Quoting>): String {
+    val lines = mutableListOf<String>()
+    if (text.isNotBlank()) lines += text.trim()
+    quotes.forEachIndexed { at, quoting -> lines += "[Quote ${at + 1}] ${quoting.answer.trim()}".trim() }
+    return lines.joinToString("\n")
 }
 
 /** How many of the passage's words its chip says. */
@@ -1615,7 +1630,7 @@ fun firstWords(passage: String): String {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuoteChip(quoting: Quoting, number: Int, onGone: () -> Unit) {
+private fun QuoteChip(quoting: Quoting, number: Int, before: FocusRequester, onGone: () -> Unit) {
     val palette = LocalPalette.current
     if (quoting.shown.isIdle && !quoting.shown.currentState) LaunchedEffect(quoting) { onGone() }
     AnimatedVisibility(
@@ -1657,6 +1672,8 @@ private fun QuoteChip(quoting: Quoting, number: Int, onGone: () -> Unit) {
             BasicTextField(
                 value = quoting.answer,
                 onValueChange = { quoting.answer = it },
+                // Folding away, it takes no more typing: the focus went before it.
+                readOnly = quoting.removed,
                 maxLines = 4,
                 textStyle = Type.Body.copy(color = palette.text),
                 cursorBrush = SolidColor(palette.acc),
@@ -1670,6 +1687,8 @@ private fun QuoteChip(quoting: Quoting, number: Int, onGone: () -> Unit) {
                     // Backspace right after the chip takes it away, as in the window.
                     .onPreviewKeyEvent {
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Backspace && quoting.answer.isEmpty()) {
+                            // The keyboard stays: the focus goes at once to what is written before.
+                            before.requestFocus()
                             quoting.remove()
                             true
                         } else {

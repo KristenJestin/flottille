@@ -174,7 +174,9 @@ class QuotesTest {
         rule.onNodeWithTag("quote:0:answer").performTextInput("done")
         rule.waitForIdle()
         send()
-        assertEquals(listOf(Quote("Migrations", "done", "a1", 2)), phone.sent.single().quotes)
+        val sent = phone.sent.single()
+        assertEquals("[Quote 1] done", sent.text)
+        assertEquals(listOf(Quote("Migrations", "", "a1", 2)), sent.quotes)
     }
 
     @Test
@@ -202,9 +204,10 @@ class QuotesTest {
         send()
 
         assertEquals(1, phone.sent.size)
-        assertEquals("and ship it", phone.sent[0].text)
+        // What was written, in its order: the words, then each chip's marker with what follows it.
+        assertEquals("and ship it\n[Quote 1] done\n[Quote 2] still broken", phone.sent[0].text)
         assertEquals(
-            listOf(Quote("Migrations", "done", "a1", 2), Quote("Fix", "still broken", "a1", 1)),
+            listOf(Quote("Migrations", "", "a1", 2), Quote("Fix", "", "a1", 1)),
             phone.sent[0].quotes,
         )
         // The composer is empty again: the chips folded away.
@@ -244,6 +247,7 @@ class QuotesTest {
         send()
 
         assertEquals(listOf(Quote("Merged", "", "b1", 2)), phone.sentToBots.single().quotes)
+        assertEquals("[Quote 1]", phone.sentToBots.single().text)
         assertEquals(0, phone.sent.size)
     }
 
@@ -263,6 +267,7 @@ class QuotesTest {
 
         send()
         assertEquals(listOf(Quote("Tests", "", "a1", 3)), phone.sent.single().quotes)
+        assertEquals("[Quote 1]", phone.sent.single().text)
     }
 
     @Test
@@ -281,6 +286,38 @@ class QuotesTest {
     }
 
     @Test
+    fun backspace_on_a_chip_moves_the_typing_to_what_is_before_it() {
+        val phone = phone()
+        start(phone)
+
+        quote(2, "Migrations")
+        quote(3, "Tests")
+        rule.onNodeWithTag("quote:1:answer").performKeyInput { pressKey(Key.Backspace) }
+        // At once, before the chip has folded away: the keyboard is on what is written before it.
+        rule.onNodeWithTag("quote:0:answer").assertIsFocused()
+        rule.onNodeWithTag("quote:0:answer").performTextInput("first")
+        rule.waitForIdle()
+        send()
+        assertEquals("[Quote 1] first", phone.sent.single().text)
+        assertEquals(listOf(Quote("Migrations", "", "a1", 2)), phone.sent.single().quotes)
+    }
+
+    @Test
+    fun backspace_on_the_first_chip_moves_the_typing_to_the_words() {
+        val phone = phone()
+        start(phone)
+
+        quote(2, "Migrations")
+        rule.onNodeWithTag("quote:0:answer").performKeyInput { pressKey(Key.Backspace) }
+        rule.onNodeWithTag("composer").assertIsFocused()
+        rule.onNodeWithTag("composer").performTextInput("no quote after all")
+        rule.waitForIdle()
+        send()
+        assertEquals("no quote after all", phone.sent.single().text)
+        assertEquals(emptyList<Quote>(), phone.sent.single().quotes)
+    }
+
+    @Test
     fun a_quote_with_an_empty_answer_is_sent_alone() {
         val phone = phone()
         start(phone)
@@ -291,7 +328,7 @@ class QuotesTest {
         send()
 
         val sent = phone.sent.single()
-        assertEquals("", sent.text)
+        assertEquals("[Quote 1]", sent.text)
         assertEquals(listOf(Quote("Migrations", "", "a1", 2)), sent.quotes)
     }
 
