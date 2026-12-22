@@ -1002,10 +1002,17 @@ impl Shell {
         let sidebar = cx.new(|_| Sidebar::new(this.clone()));
         let modals = cx.new(|_| Modals::new());
         {
-            let this = this.clone();
+            let (this, host) = (this.clone(), modals.downgrade());
+            let handle = window.window_handle();
             crate::dialogs::on_change(
-                std::rc::Rc::new(move |open, cx| {
+                std::rc::Rc::new(move |change, cx| {
+                    let open = crate::dialogs::any_open(cx);
                     this.update(cx, |shell, _| shell.hold_update(open)).ok();
+                    handle
+                        .update(cx, |_, window, cx| {
+                            host.update(cx, |host, cx| host.changed(change, window, cx))
+                        })
+                        .ok();
                 }),
                 cx,
             );
@@ -1143,9 +1150,48 @@ impl Shell {
         })
         .detach();
         let switcher = {
-            let (this, focus) = (this.clone(), focus.clone());
-            cx.new(|cx| Switcher::new(this, focus, window, cx))
+            let this = this.clone();
+            cx.new(|cx| Switcher::new(this, window, cx))
         };
+        let bot_notebook = cx.new(|_| crate::bots::BotNotebook::new());
+        let bot_memory = cx.new(|_| crate::bots::BotMemory::new());
+        let bot_task_history = cx.new(|_| crate::bot_tasks::TaskHistory::new());
+        modals.update(cx, |modals, cx| {
+            modals.add_view("add-project-modal", &add_project, AddProject::is_open, cx);
+            modals.add_view(crate::rename::RENAME, &rename, RenameSession::is_open, cx);
+            modals.add_view(
+                crate::group_name::GROUP_NAME,
+                &group_form,
+                GroupName::is_open,
+                cx,
+            );
+            modals.add_view("new-bot-dialog", &new_bot, crate::bots::NewBot::is_open, cx);
+            modals.add_view(
+                "bot-settings",
+                &bot_settings,
+                crate::bots::BotSettings::is_shown,
+                cx,
+            );
+            modals.add_view(
+                "bot-notebook",
+                &bot_notebook,
+                crate::bots::BotNotebook::is_open,
+                cx,
+            );
+            modals.add_view(
+                "bot-memory",
+                &bot_memory,
+                crate::bots::BotMemory::is_open,
+                cx,
+            );
+            modals.add_view(
+                "bot-task-history",
+                &bot_task_history,
+                crate::bot_tasks::TaskHistory::is_open,
+                cx,
+            );
+            modals.add_view(switcher::SWITCHER, &switcher, Switcher::is_open, cx);
+        });
         let extensions = cx.new(|_| Registry::new(this.clone().into()));
         let reading = extensions.clone();
         cx.defer(move |cx| reading.update(cx, |registry, cx| registry.read(cx)));
@@ -1273,9 +1319,9 @@ impl Shell {
             bots_section,
             new_bot,
             bot_settings,
-            bot_notebook: cx.new(|_| crate::bots::BotNotebook::new()),
-            bot_memory: cx.new(|_| crate::bots::BotMemory::new()),
-            bot_task_history: cx.new(|_| crate::bot_tasks::TaskHistory::new()),
+            bot_notebook,
+            bot_memory,
+            bot_task_history,
             bot_statuses: HashMap::new(),
             bot_pictures: HashMap::new(),
             bot_menus: HashMap::new(),
@@ -8789,6 +8835,7 @@ impl Shell {
         // The window's root holds the keys under a modal: Escape closes the topmost dialog
         // first, then the modal.
         if modal && !from_a_modal {
+            self.modals.update(cx, |modals, _| modals.forget_focus());
             window.focus(&self.focus, cx);
         }
         // Opened, the session's changes are seen: its mark goes, and its notifications are read.
@@ -9464,16 +9511,14 @@ impl Render for Shell {
             .id("shell")
             .track_focus(&self.focus)
             // Any input, wherever it goes: the user is at this window.
-            .capture_any_mouse_down(
-                cx.listener(|this, _, window, _| {
-                    this.tell_presence(window.is_window_active(), true)
-                }),
-            )
-            .capture_key_down(
-                cx.listener(|this, _, window, _| {
-                    this.tell_presence(window.is_window_active(), true)
-                }),
-            )
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                this.tell_presence(window.is_window_active(), true);
+                this.modals.update(cx, |modals, cx| modals.note(window, cx));
+            }))
+            .capture_key_down(cx.listener(|this, _, window, cx| {
+                this.tell_presence(window.is_window_active(), true);
+                this.modals.update(cx, |modals, cx| modals.note(window, cx));
+            }))
             // Reading by the wheel is an input too; no scroll in the window stops it on its way.
             .on_scroll_wheel(
                 cx.listener(|this, _, window, _| {
@@ -9560,15 +9605,6 @@ impl Render for Shell {
             .when_some(notices[1].clone(), |d, text| {
                 d.child(self.notice_card(false, compaction_notice, text, cx))
             })
-            .child(self.add_project.clone())
-            .child(self.rename.clone())
-            .child(self.group_form.clone())
-            .child(self.new_bot.clone())
-            .child(self.bot_settings.clone())
-            .child(self.bot_notebook.clone())
-            .child(self.bot_memory.clone())
-            .child(self.bot_task_history.clone())
-            .child(self.switcher.clone())
             .when(bell_drawn, |d| {
                 let scrim = div()
                     .id("bell-scrim")

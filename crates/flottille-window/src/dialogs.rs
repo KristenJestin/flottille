@@ -9,15 +9,23 @@
 //!
 //! A dialog is known by its id and the view that draws it (each machine's Settings has its own
 //! sections, so one id may be drawn by several views), and only its changes are said: nothing is
-//! read or drawn again for it at every frame.
+//! read or drawn again for it at every frame. The window's host of dialogs (`modals.rs`) hears each
+//! change and gives the focus back, whichever view draws the dialog.
 
 use std::rc::Rc;
 
 use gpui_design_system::{Confirm, Modal};
 use gpui_kit::{AnyWeakEntity, App, Context, ElementId, Entity, EntityId, Global, SharedString};
 
-/// What is told when the window goes from no dialog open to one, or back.
-pub type OnChange = Rc<dyn Fn(bool, &mut App)>;
+/// A dialog that opened or closed: its id, the view that draws it, and whether it is open now.
+pub struct Change {
+    pub id: ElementId,
+    pub owner: EntityId,
+    pub open: bool,
+}
+
+/// What is told of each dialog that opens or closes.
+pub type OnChange = Rc<dyn Fn(&Change, &mut App)>;
 
 /// The dialogs open, by id and the view that draws them, and who is told.
 #[derive(Default)]
@@ -75,14 +83,18 @@ fn said_by(id: &ElementId, open: bool, owner: EntityId, weak: AnyWeakEntity, cx:
         }
         _ => return,
     }
+    let change = Change {
+        id: id.clone(),
+        owner,
+        open,
+    };
     // Told once the view is drawn: the one told may update entities of its own.
-    cx.defer(|cx| {
-        let open = any_open(cx);
+    cx.defer(move |cx| {
         if let Some(on_change) = cx
             .try_global::<Dialogs>()
             .and_then(|dialogs| dialogs.on_change.clone())
         {
-            on_change(open, cx);
+            on_change(&change, cx);
         }
     });
 }
@@ -126,8 +138,13 @@ pub fn confirm<T: 'static>(
     Confirm::new(id, question).open(open)
 }
 
-/// Whether a dialog is open; one whose view is gone is forgotten.
+/// Whether a dialog is open.
 pub fn any_open(cx: &mut App) -> bool {
+    open_count(cx) > 0
+}
+
+/// How many dialogs are open; one whose view is gone is forgotten.
+pub fn open_count(cx: &mut App) -> usize {
     let gone = cx.try_global::<Dialogs>().is_some_and(|dialogs| {
         dialogs
             .open
@@ -140,10 +157,10 @@ pub fn any_open(cx: &mut App) -> bool {
             .retain(|(_, _, view)| view.upgrade().is_some());
     }
     cx.try_global::<Dialogs>()
-        .is_some_and(|dialogs| !dialogs.open.is_empty())
+        .map_or(0, |dialogs| dialogs.open.len())
 }
 
-/// `on_change` is told each time a dialog opens or closes, with whether one is open.
+/// `on_change` is told each time a dialog opens or closes.
 pub fn on_change(on_change: OnChange, cx: &mut App) {
     cx.default_global::<Dialogs>().on_change = Some(on_change);
 }

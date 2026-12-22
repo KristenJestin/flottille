@@ -2276,7 +2276,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   scrim, in the order they were opened: a dialog that opens another (the request's dialog, then
   the vault's form for the entry it names) has it stacked over it, Escape and Cancel close the
   one on top and the focus returns to the one below, which reads again what changed (the request
-  reads itself again once the entry is saved). A page that really is a destination (a project's
+  reads itself again once the entry is saved). When the last one closes, by Escape, Cancel or its
+  action, the focus goes back to what had it before it was opened (the composer, its caret where it
+  was), else to the window, so that the keyboard works at once. A page that really is a destination (a project's
   settings from "Set up Jira API access", Settings from a notice) is a navigation, and opens no
   dialog;
 - narrow and portrait windows: the rail, then the left tree, become drawers.

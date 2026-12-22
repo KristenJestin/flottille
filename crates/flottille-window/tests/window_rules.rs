@@ -256,6 +256,57 @@ fn every_dialog_of_the_window_says_it_is_open() {
     );
 }
 
+/// What the shell draws itself: the top bar, the sidebar (and its drawer), the page, the bell's
+/// list, the host of the dialogs and the toasts.
+const SHELL_DRAWS: [&str; 7] = ["top", "sidebar", "main", "left", "bell", "modals", "toasts"];
+
+/// The views the shell draws that are none of [`SHELL_DRAWS`]: a dialog beside the host.
+fn drawn_beside_the_host(source: &str) -> Vec<(usize, String)> {
+    code(source)
+        .skip_while(|(_, line)| *line != "impl Render for Shell {")
+        .skip(1)
+        .take_while(|(_, line)| !line.starts_with("impl "))
+        .filter(|(_, line)| {
+            line.split(".child(self.").skip(1).any(|child| {
+                let (view, rest) = child.split_once('.').unwrap_or((child, ""));
+                rest.starts_with("clone()") && !SHELL_DRAWS.contains(&view)
+            })
+        })
+        .map(|(at, line)| (at, line.to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_dialog_drawn_outside_the_host_is_found() {
+    let sample = "impl Render for Shell {\n    .child(self.top.clone())\n    \
+                  .child(self.bot_settings.clone())\n    .child(self.notice_card(true, cx))\n    \
+                  .child(self.modals.clone())\n}\nimpl Render for TopBar {\n    \
+                  .child(self.update.clone())\n}";
+    assert_eq!(
+        drawn_beside_the_host(sample),
+        vec![(3, ".child(self.bot_settings.clone())".to_owned())]
+    );
+}
+
+#[test]
+fn no_dialog_is_drawn_outside_the_host() {
+    let shell: Vec<_> = window()
+        .into_iter()
+        .filter(|(file, _)| file.ends_with("src/shell.rs"))
+        .collect();
+    assert!(
+        shell[0].1.contains("\nimpl Render for Shell {\n"),
+        "the shell's render is found"
+    );
+    let found = offenders_in(shell, drawn_beside_the_host);
+    assert!(
+        found.is_empty(),
+        "a dialog of the window is given to its host (`Modals::add_view`), never drawn by the \
+         shell beside it:\n{}",
+        found.join("\n")
+    );
+}
+
 // ── 9. Spacing: the scale ──────────────────────────────────────────────────────────────────────
 
 /// The gaps and paddings given as a literal instead of a step of `space`.

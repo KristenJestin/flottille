@@ -7,6 +7,12 @@
 //! Escape and Cancel close the top one (the window's root asks the kit for the topmost open
 //! overlay), and the focus goes back to the one below, where the user was.
 //!
+//! The host is also what gives the focus back once a dialog closes (#2175), of those it draws and
+//! of those a page draws in its own view (a confirmation of one of its rows): it hears of each from
+//! `dialogs.rs`, notes what has the focus before each press and key ([`Modals::note`]), since the
+//! press that opens a dialog or its menu takes the focus first, and gives it back to that. None is
+//! drawn as a child of the shell beside it (`tests/window_rules.rs`).
+//!
 //! A dialog keeps the state of its form where it always was (its section's entity: the fields,
 //! what the daemon answered), and says whether it is open; the host holds the order and draws.
 //! Opening is `Modals::open`, called by whatever fills the form: a page's button and a request's
@@ -15,11 +21,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_design_system::Modal;
+use gpui_design_system::{Modal, keys_held};
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, Entity, EntityId, FocusHandle, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    AnyView, App, AppContext as _, Context, ElementId, Entity, EntityId, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Window, div,
 };
+
+use crate::dialogs::{self, Change};
 
 /// What gives a dialog's focus handle, when it has a field to take the focus.
 type Focus = Rc<dyn Fn(&App) -> Option<FocusHandle>>;
@@ -35,11 +44,20 @@ struct Slot {
     /// What takes the focus when it is the top one again, if it has a field to give it to.
     focus: Focus,
     /// What gets the focus back when it closes, if it kept what had it when it opened.
-    back: Focus,
+    back: Option<Focus>,
+    /// The view draws every dialog of its owner, not only the one of this id.
+    whole: bool,
     /// Whether it was open when the host was last drawn: one that closed gives the focus back.
     was_open: bool,
     /// How many times its view drew it, for a modal of a section ([`Modals::draws`]).
     draws: Rc<Cell<usize>>,
+}
+
+/// A dialog open: what `dialogs.rs` said of it, and what had the focus before it.
+struct Level {
+    id: ElementId,
+    owner: EntityId,
+    before: Option<FocusHandle>,
 }
 
 /// The dialogs open changed: one opened or closed. The window's root, which says which overlays
@@ -53,6 +71,12 @@ pub struct Modals {
     slots: Vec<Slot>,
     /// The window's own focus: where the keys go when the dialog on top has no field to take them.
     fallback: Option<FocusHandle>,
+    /// The host's own: what is within it is in a dialog it draws. Made at its first frame.
+    within: Option<FocusHandle>,
+    /// What had the focus before the last press or key that no list held.
+    noted: Option<FocusHandle>,
+    /// The dialogs open, whichever view draws them, the first opened first.
+    levels: Vec<Level>,
     _watching: Vec<Subscription>,
 }
 
@@ -79,6 +103,9 @@ impl Modals {
         Self {
             slots: Vec::new(),
             fallback: None,
+            within: None,
+            noted: None,
+            levels: Vec::new(),
             _watching: Vec::new(),
         }
     }
@@ -112,7 +139,8 @@ impl Modals {
             view: view.into(),
             open: Rc::new(move |cx| open(opened.read(cx))),
             focus: Rc::new(move |cx| focus(focused.read(cx), cx)),
-            back: Rc::new(|_| None),
+            back: None,
+            whole: false,
             was_open: false,
             draws,
         });
@@ -128,7 +156,7 @@ impl Modals {
         open: fn(&V) -> bool,
         cx: &mut Context<Self>,
     ) {
-        self.add_view_back(id, view, open, |_| None, cx);
+        self.push_view(id, view, open, None, cx);
     }
 
     /// A view that draws its own modal and keeps what had the focus when it opened: `back` gives
@@ -141,24 +169,142 @@ impl Modals {
         back: fn(&V) -> Option<FocusHandle>,
         cx: &mut Context<Self>,
     ) {
-        let (opened, kept) = (view.clone(), view.clone());
+        let kept = view.clone();
+        let back: Focus = Rc::new(move |cx| back(kept.read(cx)));
+        self.push_view(id, view, open, Some(back), cx);
+    }
+
+    fn push_view<V: Render>(
+        &mut self,
+        id: &'static str,
+        view: &Entity<V>,
+        open: fn(&V) -> bool,
+        back: Option<Focus>,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = view.clone();
         self.slots.push(Slot {
             id,
             owner: view.entity_id(),
             view: view.clone().into(),
             open: Rc::new(move |cx| open(opened.read(cx))),
             focus: Rc::new(|_| None),
-            back: Rc::new(move |cx| back(kept.read(cx))),
+            back,
+            whole: true,
             was_open: false,
             draws: Rc::default(),
         });
-        self._watching
-            .push(cx.observe(view, |_, _, cx| cx.notify()));
+        // The view draws itself again; the host only when the view opens or closes.
+        self._watching.push(cx.observe(view, move |this, view, cx| {
+            let (owner, now) = (view.entity_id(), open(view.read(cx)));
+            if this
+                .slots
+                .iter()
+                .any(|slot| slot.owner == owner && slot.was_open != now)
+            {
+                cx.notify();
+            }
+        }));
     }
 
     /// The focus a closed dialog gives to the one below when that one has no field of its own.
     pub fn fallback(&mut self, focus: FocusHandle) {
         self.fallback = Some(focus);
+    }
+
+    /// A press or a key is about to be handled: what has the focus now is what a dialog it opens
+    /// gives it back to. Under an open list (the menu a dialog is chosen in) or Settings, what had
+    /// it before stays noted.
+    pub fn note(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if dialogs::open_count(cx) == 0 {
+            self.levels.clear();
+        }
+        if self.levels.is_empty() && keys_held(cx) {
+            return;
+        }
+        self.noted = window.focused(cx);
+    }
+
+    /// Settings opens over the page: nothing under it gets the focus back.
+    pub fn forget_focus(&mut self) {
+        self.noted = None;
+        for level in &mut self.levels {
+            level.before = None;
+        }
+    }
+
+    /// A dialog of the window opened or closed: one that closed gives the focus back.
+    pub fn changed(&mut self, change: &Change, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self
+            .levels
+            .iter()
+            .position(|level| level.id == change.id && level.owner == change.owner);
+        let closed = at.map(|at| (at, self.levels.remove(at)));
+        if change.open {
+            self.levels.push(Level {
+                id: change.id.clone(),
+                owner: change.owner,
+                before: self.noted.clone(),
+            });
+            return;
+        }
+        // The window's root says again which overlays are open.
+        cx.emit(StackChanged);
+        let Some((at, closed)) = closed else {
+            return;
+        };
+        // One opened from it is still there: that one gives the focus back.
+        if let Some(above) = self.levels.get_mut(at) {
+            above.before = closed.before;
+            return;
+        }
+        self.noted = closed.before.clone();
+        // Another opened in the same frame, and has the focus.
+        if dialogs::open_count(cx) > self.levels.len() {
+            return;
+        }
+        self.give_back(closed, window, cx);
+    }
+
+    /// Gives the focus back to what had it before `closed`, if the window still draws it: a handle
+    /// nothing draws would take the keys from the window. Else to the dialog below, or to the
+    /// window itself.
+    fn give_back(&self, closed: Level, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.fallback.clone() else {
+            return;
+        };
+        let drawn = |handle: &FocusHandle| root.contains(handle, window);
+        let back = match self.levels.last() {
+            Some(below) => closed
+                .before
+                .filter(|before| {
+                    *before != root && Some(before) != below.before.as_ref() && drawn(before)
+                })
+                .or_else(|| {
+                    let top = self.slots.iter().rev().find(|slot| (slot.open)(cx))?;
+                    (top.focus)(cx)
+                }),
+            None => {
+                // What was chosen in a dialog of the host took the focus (a page's composer).
+                let hosted = self.slots.iter().any(|slot| {
+                    slot.owner == closed.owner
+                        && (slot.whole || closed.id == ElementId::from(slot.id))
+                });
+                let taken = window.focused(cx).is_some_and(|focused| {
+                    focused != root
+                        && drawn(&focused)
+                        && !self
+                            .within
+                            .as_ref()
+                            .is_some_and(|within| within.contains(&focused, window))
+                });
+                if hosted && taken {
+                    return;
+                }
+                closed.before.filter(drawn)
+            }
+        };
+        window.focus(&back.unwrap_or(root), cx);
     }
 
     /// The dialog `id` is being opened: it goes on top of the ones already open.
@@ -217,17 +363,23 @@ impl Default for Modals {
 
 impl Render for Modals {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A dialog that closed gives the focus back to the one that is on top now: the user is
-        // where they were, and Escape goes on closing the one in front.
+        // One that opens goes on top of those already open.
+        let (opening, others) = std::mem::take(&mut self.slots)
+            .into_iter()
+            .partition::<Vec<_>, _>(|slot| !slot.was_open && (slot.open)(cx));
+        self.slots = others;
+        self.slots.extend(opening);
+        // A dialog that keeps itself what had the focus (What's new, which `dialogs.rs` does not
+        // hold) gives it back here; every other one in `changed`.
         let mut closed = false;
         let mut changed = false;
         let mut back = None;
         for slot in &mut self.slots {
             let open = (slot.open)(cx);
-            if slot.was_open && !open {
-                back = Some(slot.back.clone());
+            if slot.was_open && !open && slot.back.is_some() {
+                back = slot.back.clone();
+                closed = true;
             }
-            closed |= slot.was_open && !open;
             changed |= slot.was_open != open;
             slot.was_open = open;
         }
@@ -260,8 +412,10 @@ impl Render for Modals {
                 }
             });
         }
+        let within = self.within.get_or_insert_with(|| cx.focus_handle()).clone();
         div()
             .absolute()
+            .track_focus(&within)
             .children(self.slots.iter().map(|slot| slot.view.clone()))
     }
 }
