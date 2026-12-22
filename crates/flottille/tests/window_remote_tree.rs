@@ -3105,7 +3105,7 @@ fn a_bot_s_task_opens_its_session_on_another_machine_from_its_line_and_its_card(
     let (shell, cx) = window(&pc, cx);
     // Its line is in the Tasks section of the bot's rail, folded at first (#2124).
     until(&shell, cx, "the bot's rail", |cx| {
-        present(cx, flottille_window::bot_tasks::TASKS_HEADING)
+        present(cx, flottille_window::bot_tasks::TASKS_HEADING.into())
     });
     settle(&shell, cx);
     cx.update(|window, cx| window.click(flottille_window::bot_tasks::TASKS_HEADING, cx));
