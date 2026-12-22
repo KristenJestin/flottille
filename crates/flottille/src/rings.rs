@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use flottille_core::notification::{self, Notification};
-use flottille_core::notification_settings::Level;
+use flottille_core::notification_settings::{DEFAULT_SOUND, DESKTOP_SOUND, Level, NO_SOUND};
 use flottille_core::secrets;
 use flottille_protocol::Event;
 use serde_json::{Value, json};
@@ -25,22 +25,13 @@ use tokio::sync::{broadcast, watch};
 use crate::daemon::Daemon;
 use flottille_core::notification_settings::Settings;
 
-use crate::sounds::{Sound, Sounds};
+use crate::sounds::Sounds;
 use crate::system_notifications::{Desktop, Heard, Hears, Outgoing, Shown};
 
 /// Whether the user's settings say a notification of this kind in this project rings, quiet hours
 /// and Do not disturb aside: the one place #1003's choices plug in.
 fn rings(settings: &Settings, notification: &Notification) -> bool {
     settings.level(&notification.kind, notification.project.as_deref()) == Level::Ring
-}
-
-/// The sound of a notification that rings: one for what needs the user, another for the rest.
-fn sound_of(notification: &Notification) -> Sound {
-    if notification.needs_you {
-        Sound::NeedsYou
-    } else {
-        Sound::Tell
-    }
 }
 
 /// A notification of the centre the desktop shows.
@@ -83,6 +74,11 @@ impl Rings {
     pub fn desktop(&self) -> Value {
         let why = self.desktop.why_not();
         json!({"shows": why.is_none(), "why": why, "sound": self.sounds.why_not()})
+    }
+
+    /// Whether the desktop has a sound of its own to play.
+    pub fn desktop_sounds(&self) -> bool {
+        self.desktop.sounds()
     }
 
     fn shown_as(&self, notification: u64) -> Option<Shown> {
@@ -181,11 +177,18 @@ async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, 
     let waited = daemon
         .read(|store| store.take_held_notifications())
         .unwrap_or(0);
-    if settings.sounds(&notification.kind) && settings.sound.volume > 0 {
-        let (sound, volume) = (sound_of(notification), settings.volume());
-        let sounding = daemon.clone();
-        tokio::spawn(async move { sounding.rings.sounds.play(sound, volume).await });
+    let sound = settings.sound_of(&notification.kind);
+    // The desktop's own sound comes with its notification: with a window focused there is none,
+    // and Flottille's default stands in, as where the desktop plays no sound.
+    let desktop_s =
+        sound == Some(DESKTOP_SOUND) && focused.is_empty() && daemon.rings.desktop_sounds();
+    if let Some(sound) = sound
+        && !desktop_s
+    {
+        play(daemon, sound, settings.volume());
     }
+    // One at a time, as Flottille's: one that rings while a sound plays has none.
+    let hinted = desktop_s && daemon.rings.sounds.desktop_plays();
     let request = request_of(source);
     let whole = request.and_then(|number| whole_of(daemon, number));
     if !focused.is_empty() {
@@ -208,13 +211,66 @@ async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, 
         );
         return;
     }
-    to_the_desktop(daemon, hears, notification, request, whole, waited).await;
+    let shown = to_the_desktop(daemon, hears, notification, request, whole, waited, hinted).await;
+    // The desktop left meanwhile: the sound still tells the user.
+    if hinted && !shown {
+        daemon.rings.sounds.desktop_did_not();
+        play(daemon, DESKTOP_SOUND, settings.volume());
+    }
+}
+
+/// Plays a sound, which nothing waits for; the desktop's own is the default here.
+fn play(daemon: &Arc<Daemon>, sound: &str, volume: f32) {
+    let sound = match sound {
+        DESKTOP_SOUND => DEFAULT_SOUND,
+        sound => sound,
+    }
+    .to_owned();
+    let daemon = daemon.clone();
+    tokio::spawn(async move { daemon.rings.sounds.play(&sound, volume).await });
+}
+
+/// The sound the user just chose, heard once at the volume set: what they asked for now is not
+/// muted by the quiet hours nor Do not disturb. The desktop's is heard with a notification of its
+/// own, which it does not keep.
+pub fn preview(daemon: &Arc<Daemon>, sound: &str, volume: f32) {
+    if sound == NO_SOUND || volume <= 0.0 {
+        return;
+    }
+    if sound != DESKTOP_SOUND || !daemon.rings.desktop_sounds() {
+        play(daemon, sound, volume);
+        return;
+    }
+    if !daemon.rings.sounds.desktop_plays() {
+        return;
+    }
+    let daemon = daemon.clone();
+    tokio::spawn(async move {
+        let outgoing = Outgoing {
+            summary: "Flottille".into(),
+            body: "This is the sound of your desktop.".into(),
+            marked: None,
+            image: None,
+            allows: false,
+            denies: false,
+            stays: false,
+            sounds: true,
+            passes: true,
+        };
+        let hears = hears_of(&daemon);
+        let shown = daemon.rings.desktop.notify(&hears, &outgoing).await;
+        if shown.is_none() {
+            daemon.rings.sounds.desktop_did_not();
+            play(&daemon, DESKTOP_SOUND, volume);
+        }
+    });
 }
 
 /// A notification told to the desktop. Allow is offered on what the notification says whole
 /// alone, and never while a confined command may be what answers on the bus: where the kernel
 /// gives it no private mount namespace, or the bus found at the start was replaced, a run could
 /// own the server's name and click Allow on its own request (`docs/vault.md`, "The gaps").
+/// `sounds` asks for the desktop's own sound. Answers whether the desktop shows it.
 async fn to_the_desktop(
     daemon: &Arc<Daemon>,
     hears: &Hears,
@@ -222,7 +278,8 @@ async fn to_the_desktop(
     request: Option<u64>,
     whole: Option<String>,
     waited: usize,
-) {
+    sounds: bool,
+) -> bool {
     let allows = whole.is_some() && !bus_reachable_by_runs();
     let outgoing = match told_of(daemon, notification) {
         // A bot's message: its name, the start of what it said, its face.
@@ -234,6 +291,8 @@ async fn to_the_desktop(
             allows: false,
             denies: false,
             stays: false,
+            sounds,
+            passes: false,
         },
         None => Outgoing {
             summary: masked(&notification.title),
@@ -243,20 +302,24 @@ async fn to_the_desktop(
             allows,
             denies: request.is_some(),
             stays: notification.needs_you,
+            sounds,
+            passes: false,
         },
     };
-    if let Some(shown) = daemon.rings.desktop.notify(hears, &outgoing).await {
-        daemon.rings.shown.lock().unwrap().insert(
-            shown,
-            Showing {
-                notification: notification.id,
-                request,
-                allows,
-                session: notification.session.clone(),
-                link: notification.link.clone(),
-            },
-        );
-    }
+    let Some(shown) = daemon.rings.desktop.notify(hears, &outgoing).await else {
+        return false;
+    };
+    daemon.rings.shown.lock().unwrap().insert(
+        shown,
+        Showing {
+            notification: notification.id,
+            request,
+            allows,
+            session: notification.session.clone(),
+            link: notification.link.clone(),
+        },
+    );
+    true
 }
 
 /// What a notification is titled by where it rings: a bot's message by the bot's name, as the
@@ -390,7 +453,7 @@ pub async fn unshown(daemon: &Arc<Daemon>, notification: u64) -> flottille_core:
     let hears = hears_of(daemon);
     let request = request_of(&source);
     let whole = request.and_then(|number| whole_of(daemon, number));
-    to_the_desktop(daemon, &hears, &notification, request, whole, 0).await;
+    to_the_desktop(daemon, &hears, &notification, request, whole, 0, false).await;
     Ok(())
 }
 
@@ -521,6 +584,8 @@ async fn refused(daemon: &Arc<Daemon>, number: u64, why: &str) {
         allows: false,
         denies: false,
         stays: false,
+        sounds: false,
+        passes: false,
     };
     daemon
         .rings
@@ -600,14 +665,6 @@ mod tests {
         assert_eq!(waited_line("body".into(), 0), "body");
         assert_eq!(waited_line("body".into(), 3), "body\n3 new while quiet");
         assert_eq!(waited_line(String::new(), 1), "1 new while quiet");
-    }
-
-    #[test]
-    fn what_needs_the_user_has_one_sound_and_the_rest_another() {
-        assert_eq!(sound_of(&notification("request", true)), Sound::NeedsYou);
-        assert_eq!(sound_of(&notification("question", true)), Sound::NeedsYou);
-        assert_eq!(sound_of(&notification("failure", false)), Sound::Tell);
-        assert_eq!(sound_of(&notification("report", false)), Sound::Tell);
     }
 
     #[test]

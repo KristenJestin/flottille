@@ -1160,7 +1160,8 @@ user's request does so on the `client` side, with the device's signature.
 
 `agent_launch {kind: "child" | "led", machine?, title, brief, model?, role?, …}`. **No other tool**:
 the agent has the same `agent_launch`, with one more optional field, `machine`, the name of a
-runner; left out, this machine, and nothing changes. `handed` takes it too.
+runner; left out, this machine, and nothing changes. `handed` takes it too. `project {"action":
+"machines"}` lists the names it takes (`docs/tools.md`, "The project").
 
 **The transport is the daemons', never the agent's.** The agent gets no network, no remote git and
 no tool to move code: bare mode is unchanged. Its daemon sends the code and brings the commits back.
@@ -2148,14 +2149,15 @@ core reads what each notice is about and the app draws it.
   notification, on a channel of the lowest importance (silent, which the user may hide), says
   **Flottille is connected**, **Reconnecting to your hub…** with the last reason while the core dials
   again, or **Not connected to your hub** with the refusal of a hub that refused the phone.
-- **The notifications**: on a channel of their own (high importance), one per notice, tagged with
-  its machine and numbered with the runner's number, drawn once for the life of the process (a
-  notice swiped away or tapped is not drawn again), removed once dismissed. Its title is the row's,
-  its text the machine and the excerpt; it is private on the lock screen, which shows the title and
-  the machine, never the excerpt. A tap opens its session through the app's own `OpenSession` (#826);
-  a request has **Allow** and **Deny** (**Deny** only for a proposal to write a connection, as the
-  window; neither on a `viewer`, nor while its `request` is 0), each asking for the phone's unlock
-  before it is sent (`setAuthenticationRequired`): a phone left on a table answers nothing.
+- **The notifications**: on a channel of their own (high importance; "Notification sound" below),
+  one per notice, tagged with its machine and numbered with the runner's number, drawn once for the
+  life of the process (a notice swiped away or tapped is not drawn again), removed once dismissed.
+  Its title is the row's, its text the machine and the excerpt; it is private on the lock screen,
+  which shows the title and the machine, never the excerpt. A tap opens its session through the
+  app's own `OpenSession` (#826); a request has **Allow** and **Deny** (**Deny** only for a proposal
+  to write a connection, as the window; neither on a `viewer`, nor while its `request` is 0), each
+  asking for the phone's unlock before it is sent (`setAuthenticationRequired`): a phone left on a
+  table answers nothing.
 - **Allow and Deny** go to `AnswerReceiver`, not exported: with the app killed, the process starts
   for it, the service comes back, the receiver holds the connection, waits for the machine to be
   linked and answers, both within 8 seconds (the ten Android gives), signed by the core as any
@@ -2166,6 +2168,13 @@ core reads what each notice is about and the app draws it.
   optimisation; otherwise what is missing, each with its way: **Allow notifications** (the system's
   page of the app's notifications) and **Keep it awake** (the system's question to exempt it). The
   app asks for the notifications' permission once it joined.
+- **Settings, Notification sound** (#2139): this phone's own choice, whatever its computers': **The
+  phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same
+  files) or **None**; the one tapped is heard once. Android fixes a channel's sound when it is made,
+  and gives a channel made again under an old name its old settings, so each change of sound makes a
+  channel of a new name (`needs-you`, then `needs-you-bell-1`, …), of which only the last is kept,
+  with the importance the user gave the one before; a channel that still shows a notification goes
+  once it shows none.
 - **Tested** on the emulator against a played core (`NotificationsOnThePhoneTest`, one test per
   scenario of the issue), the core against a hub and a runner on loopback (`mobile_core`). Not
   proved by them: a whole night in Doze on a real phone, and its battery (#823).
@@ -3602,7 +3611,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   in the mode the launch took, its role the caller's choice (`worker` for a child, `lead` for a
   session by default). A child's first message is its brief; a session's says `agent <id> of
   <machine> started this session for the user with this message:` above the brief, never the
-  user's words; a bot's, `"Ada" (agent <id> of <machine>) started …`. A bot's machine sends its
+  user's words; a bot's, by its name alone as on one machine, `Ada started …`. A bot's machine sends its
   list of bots on the link, answered, before it forwards a launch or a call of a bot (#2049), so
   the other machine always knows the bot by its name first: the session it starts works for that
   bot, as on one machine.

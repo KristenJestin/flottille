@@ -71,7 +71,11 @@ struct Read {
     all: Option<bool>,
 }
 
-pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failure> {
+pub fn call(
+    daemon: &std::sync::Arc<Daemon>,
+    method: &str,
+    params: Value,
+) -> Result<Value, Failure> {
     match method {
         "notifications.list" => list(
             daemon,

@@ -59,14 +59,24 @@ pub struct Task {
     /// `to_do`, `in_progress`, `waiting_for_you`, `done` or `dropped`.
     pub state: String,
     pub sessions: Vec<TaskSession>,
-    pub pull: Option<String>,
-    pub ticket: Option<String>,
+    /// Its pull requests and its tickets, as the bot gave them (#2126).
+    pub pulls: Vec<String>,
+    pub tickets: Vec<String>,
+    /// The bot's watches that belong to it.
+    pub watches: Vec<Watch>,
     pub proof: Option<String>,
     pub reason: Option<String>,
     /// The days it had not moved when its bot was last woken for it, while it still has not.
     pub stuck_days: Option<u64>,
     /// What the last session its bot stopped left it (#2077).
     pub handoff: Option<Handoff>,
+}
+
+/// A watch of a task: a subscription of its bot's that belongs to it, and what it follows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Watch {
+    pub id: String,
+    pub named: String,
 }
 
 /// The handoff of the last session a bot stopped before the work of its task was done.
@@ -113,6 +123,15 @@ fn text_of(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn texts_of(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(text_of)
+        .collect()
+}
+
 impl TaskSession {
     fn of(value: &Value) -> TaskSession {
         let pull = &value["pull_request"];
@@ -151,8 +170,19 @@ impl Task {
                 .flatten()
                 .map(TaskSession::of)
                 .collect(),
-            pull: text_of(&value["pull"]),
-            ticket: text_of(&value["ticket"]),
+            pulls: texts_of(&value["pulls"]),
+            tickets: texts_of(&value["tickets"]),
+            watches: value["watches"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|watch| {
+                    Some(Watch {
+                        id: text_of(&watch["id"])?,
+                        named: text_of(&watch["named"]).unwrap_or_default(),
+                    })
+                })
+                .collect(),
             proof: text_of(&value["proof"]),
             reason: text_of(&value["reason"]),
             stuck_days: value["stuck_days"].as_u64(),
@@ -250,9 +280,22 @@ pub fn card_session_runs_id(task: u64, session: &str) -> ElementId {
 pub fn card_session_link_id(task: u64, session: &str) -> ElementId {
     ElementId::Name(format!("task-card-{task}-session-{session}-link").into())
 }
-/// The card's own pull request line, a link when its page is known.
-pub fn card_pull_id(task: u64) -> ElementId {
-    ElementId::Name(format!("task-card-{task}-pull-said").into())
+/// One of the card's own pull requests, a link when its page is known.
+pub fn card_pull_id(task: u64, pull: &str) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-pull-{pull}-said").into())
+}
+/// One of the card's tickets: `Ticket #5`.
+pub fn card_ticket_id(task: u64, ticket: &str) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-ticket-{ticket}-said").into())
+}
+/// One of the card's watches: `Watching ticket #5 of api: commented`.
+pub fn card_watch_id(task: u64, watch: &str) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-watch-{watch}-said").into())
+}
+/// The row of a ticket (`ticket:<it>`), a pull request (`pull:<it>`) or a watch (`watch:<id>`)
+/// on the card, which unfolds as it comes and folds away as it leaves.
+pub fn card_held_id(task: u64, key: &str) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-held-{key}").into())
 }
 /// The card's title, which wraps on words at the card's width.
 pub fn card_title_id(task: u64) -> ElementId {
@@ -394,10 +437,10 @@ pub fn pilled(state: AgentState) -> bool {
     )
 }
 
-/// The page the card's own pull request opens: the one it names when it is a link, else the page
-/// of the attached session's pull request of that key (`#12`).
-pub fn task_pull_url(task: &Task) -> Option<String> {
-    let pull = task.pull.as_deref()?.trim();
+/// The page one of the card's own pull requests opens: the one it names when it is a link, else
+/// the page of the attached session's pull request of that key (`#12`).
+pub fn task_pull_url(task: &Task, pull: &str) -> Option<String> {
+    let pull = pull.trim();
     if pull.starts_with("https://") || pull.starts_with("http://") {
         return Some(pull.to_owned());
     }
@@ -415,6 +458,16 @@ type Marks = (Entity<Status>, Entity<StateIcon>, Entity<Pill>);
 pub struct CardParts {
     sessions: Listing<TaskSession>,
     marks: HashMap<String, Marks>,
+    /// Its tickets, pull requests and watches as they come and go.
+    held: Listing<Held>,
+}
+
+/// What a task holds, a row each on its card.
+#[derive(Clone, Debug, PartialEq)]
+enum Held {
+    Ticket(String),
+    Pull(String),
+    Watch(Watch),
 }
 
 impl Default for CardParts {
@@ -422,6 +475,7 @@ impl Default for CardParts {
         Self {
             sessions: Listing::default().at_rest(),
             marks: HashMap::new(),
+            held: Listing::default().at_rest(),
         }
     }
 }
@@ -888,8 +942,9 @@ pub fn card(
         title: title.to_owned(),
         state: "to_do".into(),
         sessions: Vec::new(),
-        pull: None,
-        ticket: None,
+        pulls: Vec::new(),
+        tickets: Vec::new(),
+        watches: Vec::new(),
         proof: None,
         reason: None,
         stuck_days: None,
@@ -942,25 +997,31 @@ pub fn card(
             },
         )
     };
-    // Its pull request, a link when its page is known.
-    let pull_url = task_pull_url(&task);
-    let pull_shell = shell.clone();
-    let pull = presence_of(
-        ElementId::Name(format!("task-card-{id}-pull").into()),
-        task.pull.clone().map(SharedString::from),
-        move |pull| {
-            div()
-                .pt(space::XS)
-                .flex()
-                .items_center()
-                .gap(space::XS)
-                .text_size(px(12.5))
-                .text_color(p.mute)
-                .child(words::TASK_PULL)
-                .child(link(card_pull_id(id), pull, pull_url, pull_shell, p))
-                .into_any_element()
-        },
-    );
+    // Its tickets, pull requests and watches, a row each, which unfolds as it comes and folds
+    // away as it leaves.
+    let held = task
+        .tickets
+        .iter()
+        .map(|ticket| (format!("ticket:{ticket}"), Held::Ticket(ticket.clone())))
+        .chain(
+            task.pulls
+                .iter()
+                .map(|pull| (format!("pull:{pull}"), Held::Pull(pull.clone()))),
+        )
+        .chain(
+            task.watches
+                .iter()
+                .map(|watch| (format!("watch:{}", watch.id), Held::Watch(watch.clone()))),
+        );
+    parts.held.sync(held, now, reduce);
+    let held: Vec<AnyElement> = parts
+        .held
+        .rows()
+        .map(|row| {
+            let shown = held_row(id, &task, row.value, shell.clone(), p);
+            Item::new(card_held_id(id, row.key), row.placement, shown).into_any_element()
+        })
+        .collect();
     let launched_by = bot.map(|bot| SharedString::from(words::task_launched_by(&bot)));
     // The handoff's line, and its text under it only with Show its work: each unfolds and fades
     // in, cross-fades as it changes, and folds away.
@@ -1121,14 +1182,69 @@ pub fn card(
                 })),
         )
         .child(div().flex().flex_col().children(lines))
-        .child(pull)
-        .child(fact("ticket", "Ticket", task.ticket.clone()))
+        .child(div().flex().flex_col().children(held))
         .child(fact("proof", "Done:", task.proof.clone()))
         .child(fact("reason", "Dropped:", task.reason.clone()))
         .child(handoff_said)
         .child(handoff_text)
         .test_support()
         .into_any_element()
+}
+
+/// A ticket, a pull request or a watch of the task, its row on the card: a ticket and a pull
+/// request are links when their page is known.
+fn held_row(id: u64, task: &Task, held: &Held, shell: WeakEntity<Shell>, p: Palette) -> AnyElement {
+    let row = || {
+        div()
+            .pt(space::XS)
+            .flex()
+            .items_center()
+            .gap(space::XS)
+            .text_size(px(12.5))
+            .text_color(p.mute)
+    };
+    let page = |link: &str| {
+        let link = link.trim();
+        (link.starts_with("https://") || link.starts_with("http://")).then(|| link.to_owned())
+    };
+    match held {
+        Held::Pull(pull) => row()
+            .child(words::TASK_PULL)
+            .child(link(
+                card_pull_id(id, pull),
+                SharedString::from(pull.clone()),
+                task_pull_url(task, pull),
+                shell,
+                p,
+            ))
+            .into_any_element(),
+        Held::Ticket(ticket) => row()
+            .id(card_ticket_id(id, ticket))
+            .aria_label(SharedString::from(format!(
+                "{} {ticket}",
+                words::TASK_TICKET
+            )))
+            .child(words::TASK_TICKET)
+            .child(link(
+                ElementId::Name(format!("task-card-{id}-ticket-{ticket}-link").into()),
+                SharedString::from(ticket.clone()),
+                page(ticket),
+                shell,
+                p,
+            ))
+            .test_support()
+            .into_any_element(),
+        Held::Watch(watch) => {
+            let said = SharedString::from(format!("{} {}", words::TASK_WATCH, watch.named));
+            row()
+                .id(card_watch_id(id, &watch.id))
+                .min_w_0()
+                .aria_label(said.clone())
+                .child(div().min_w_0().child(said))
+                .test_support()
+                .into_any_element()
+        }
+    }
 }
 
 pub fn card_handoff_id(task: u64) -> ElementId {
@@ -1293,19 +1409,36 @@ mod tests {
 
     #[test]
     fn the_card_s_pull_request_opens_its_link_or_its_session_s() {
-        let mut task = Task::of(&serde_json::json!({"id": 1, "title": "Fix", "pull": "#12",
+        let task = Task::of(
+            &serde_json::json!({"id": 1, "title": "Fix", "pulls": ["#12"],
             "sessions": [{"id": "s1", "title": "Login", "state": "idle", "pull_request":
-                {"key": "#12", "state": "open", "url": "https://forge.example/pull/12"}}]}));
+                {"key": "#12", "state": "open", "url": "https://forge.example/pull/12"}}]}),
+        );
+        assert_eq!(task.pulls, ["#12"]);
         assert_eq!(
-            task_pull_url(&task).as_deref(),
+            task_pull_url(&task, "#12").as_deref(),
             Some("https://forge.example/pull/12")
         );
-        task.pull = Some("https://forge.example/pull/7".into());
         assert_eq!(
-            task_pull_url(&task).as_deref(),
+            task_pull_url(&task, "https://forge.example/pull/7").as_deref(),
             Some("https://forge.example/pull/7")
         );
-        task.pull = Some("#3".into());
-        assert_eq!(task_pull_url(&task), None);
+        assert_eq!(task_pull_url(&task, "#3"), None);
+    }
+
+    #[test]
+    fn a_task_reads_its_tickets_pull_requests_and_watches() {
+        let task = Task::of(&serde_json::json!({"id": 1, "title": "Admin dashboards",
+            "tickets": ["ABC-12", "ABC-13"], "pulls": ["#7"],
+            "watches": [{"id": "sub-1", "source": "tickets", "named": "ticket ABC-12"}]}));
+        assert_eq!(task.tickets, ["ABC-12", "ABC-13"]);
+        assert_eq!(task.pulls, ["#7"]);
+        assert_eq!(
+            task.watches,
+            [Watch {
+                id: "sub-1".into(),
+                named: "ticket ABC-12".into()
+            }]
+        );
     }
 }

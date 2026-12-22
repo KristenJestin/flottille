@@ -253,7 +253,7 @@ fn notifications_is_a_tab_between_features_and_vault(cx: &mut TestAppContext) {
         "notifications-sound-title",
         "notifications-quiet-title",
     ] {
-        assert!(visible(cx, id), "{id}");
+        scroll_to(&shell, cx, id);
     }
 }
 
