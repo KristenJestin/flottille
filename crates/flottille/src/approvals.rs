@@ -689,8 +689,7 @@ async fn settle(
     request: Request,
     discard: bool,
 ) -> (&'static str, String, Option<Value>) {
-    let performing = performed(&daemon, &request, discard);
-    let (outcome, body, pictures) = crate::workspaces::looked_once(performing).await;
+    let (outcome, body, pictures) = performed(&daemon, &request, discard).await;
     store_answer_with(&daemon, &request, outcome, &body, &pictures);
     let connection = match request.tool == "connections" {
         true => crate::extensions::family_settled(&daemon, &request, outcome == "done"),

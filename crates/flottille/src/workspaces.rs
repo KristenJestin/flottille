@@ -2783,7 +2783,9 @@ async fn removed(
         .unwrap()
         .insert(workspace.id);
     let removal = remove_held(&daemon, &workspace, approved, digest, moving, by, &chosen);
-    let removed = looked_once(removal).await;
+    // A look of its own, whatever was looked at before: what runs in the workspace was being
+    // stopped meanwhile, and may have made a repository in it.
+    let removed = LOOK.scope(Default::default(), Box::pin(removal)).await;
     daemon
         .removing_workspaces
         .lock()
@@ -3345,6 +3347,11 @@ tokio::task_local! {
     static LOOK: std::cell::RefCell<HashMap<PathBuf, Standing>>;
 }
 
+/// Forgets what was found: the next look goes through the folders again.
+fn look_again() {
+    let _ = LOOK.try_with(|look| look.borrow_mut().clear());
+}
+
 /// `request`, which looks once for the repositories standing in a workspace, however often it says
 /// what a removal loses: the look goes through every folder.
 pub async fn looked_once<F: Future>(request: F) -> F::Output {
@@ -3787,7 +3794,9 @@ async fn remove_held(
             }
         )));
     }
-    // Read after the losses: a file written since the user saw it, even one said the same.
+    // Read after the losses: a file written since the user saw it, even one said the same, or a
+    // repository made since they were read, which is looked for again.
+    look_again();
     if let Some(shown) = shown
         && digest(workspace).await? != shown
     {
@@ -3809,7 +3818,7 @@ async fn remove_held(
     // allowed forces every worktree, and takes it.
     if approved.is_none() && teardown.iter().any(|step| step["outcome"] != "skipped") {
         // The steps may have made one: looked for again.
-        let _ = LOOK.try_with(|look| look.borrow_mut().clear());
+        look_again();
         let left = checked(daemon, workspace).await?.problems;
         if !left.is_empty() {
             return Err(Failure::refused(format!(
