@@ -17,6 +17,8 @@ struct Bridge {
     stdin: Option<ChildStdin>,
     lines: mpsc::Receiver<Value>,
     next: u64,
+    /// What `initialize` said it takes.
+    capabilities: Value,
 }
 
 impl Bridge {
@@ -44,6 +46,7 @@ impl Bridge {
             stdin,
             lines,
             next: 0,
+            capabilities: Value::Null,
         };
         let (initialized, _) = bridge.request(
             "initialize",
@@ -56,6 +59,7 @@ impl Bridge {
             initialized["agentCapabilities"]["sessionCapabilities"],
             json!({"resume": {}})
         );
+        bridge.capabilities = initialized["agentCapabilities"].clone();
         bridge
     }
 
@@ -354,6 +358,67 @@ fn a_prompt_streams_text_thoughts_and_tool_calls_then_the_usage_and_its_stop_rea
         &json!({"threadId": session,
             "input": [{"type": "text", "text": "hello there", "text_elements": []}],
             "model": "gpt-fake", "effort": "medium", "environments": []})
+    );
+}
+
+/// The input of the one turn the fake `codex` was given for this prompt, on a bridge that says it
+/// takes images.
+fn input_of(blocks: Value) -> Value {
+    let user = User::with_fake_codex();
+    let mut bridge = Bridge::start(&user);
+    assert_eq!(
+        bridge.capabilities["promptCapabilities"],
+        json!({"image": true, "audio": false, "embeddedContext": false})
+    );
+    let (session, _) = bridge.open(&user, &[]);
+
+    let (answer, _) = bridge.request(
+        "session/prompt",
+        json!({"sessionId": session, "prompt": blocks}),
+    );
+
+    assert_eq!(answer.unwrap()["stopReason"], "end_turn");
+    let turns = sent(&user, "turn/start");
+    assert_eq!(turns.len(), 1);
+    turns[0]["params"]["input"].clone()
+}
+
+#[test]
+fn an_image_reaches_codex() {
+    let input = input_of(json!([
+        {"type": "text", "text": "what is this?"},
+        {"type": "image", "mimeType": "image/png", "data": "aW52ZW50ZWQ="},
+    ]));
+
+    assert_eq!(
+        input,
+        json!([
+            {"type": "text", "text": "what is this?", "text_elements": []},
+            {"type": "image", "url": "data:image/png;base64,aW52ZW50ZWQ="},
+        ])
+    );
+}
+
+#[test]
+fn several_images_keep_their_order_in_the_message() {
+    let input = input_of(json!([
+        {"type": "image", "mimeType": "image/png", "data": "b25l"},
+        {"type": "text", "text": "before"},
+        {"type": "text", "text": "and between"},
+        {"type": "image", "mimeType": "image/jpeg", "data": "dHdv"},
+        {"type": "image", "mimeType": "image/webp", "data": "dGhyZWU="},
+        {"type": "text", "text": "after"},
+    ]));
+
+    assert_eq!(
+        input,
+        json!([
+            {"type": "image", "url": "data:image/png;base64,b25l"},
+            {"type": "text", "text": "before\n\nand between", "text_elements": []},
+            {"type": "image", "url": "data:image/jpeg;base64,dHdv"},
+            {"type": "image", "url": "data:image/webp;base64,dGhyZWU="},
+            {"type": "text", "text": "after", "text_elements": []},
+        ])
     );
 }
 
