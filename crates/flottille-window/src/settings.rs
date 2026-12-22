@@ -33,6 +33,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
+use crate::a11y::Told as _;
 use crate::about::AboutEditor;
 use crate::actions::{Command, KeyTyped, SessionsSetting};
 use crate::all_settings::{AllSettings, Scope};
@@ -1080,7 +1081,7 @@ impl SettingsPage {
                 state == name,
                 div()
                     .id(SharedString::from(format!("web-key-{name}")))
-                    .aria_label(SharedString::from(format!("Key: {text}")))
+                    .reads(SharedString::from(format!("Key: {text}")))
                     .text_size(px(12.))
                     .text_color(ink)
                     .child(format!("Key: {text}"))
@@ -1107,7 +1108,7 @@ impl SettingsPage {
             .child(
                 div()
                     .id("web-sentence")
-                    .aria_label(WEB_SENTENCE)
+                    .reads(WEB_SENTENCE)
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(WEB_SENTENCE)
@@ -1248,7 +1249,7 @@ impl SettingsPage {
                     Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * turned)),
                 ))
                 .child("More settings")
-                .on_click({
+                .presses({
                     let fold = fold.clone();
                     move |_, _, cx| {
                         fold.update(cx, |fold, cx| fold.toggle(cx));
@@ -1403,7 +1404,7 @@ impl SettingsPage {
                             .id("compaction-lifetimes")
                             .text_size(px(12.))
                             .text_color(p.faint)
-                            .aria_label(SharedString::from(format!(
+                            .reads(SharedString::from(format!(
                                 "Prompt cache lifetimes. {lifetimes}"
                             )))
                             .child(format!("Prompt cache lifetimes. {lifetimes}"))
@@ -1900,7 +1901,7 @@ impl SettingsPage {
                     move |why| {
                         div()
                             .id("desktop-notifications")
-                            .aria_label("This desktop shows no notifications")
+                            .reads("This desktop shows no notifications")
                             .flex()
                             .flex_col()
                             .text_size(px(12.5))
@@ -2112,7 +2113,7 @@ impl SettingsPage {
                                     .child(
                                         div()
                                             .id("findings-open")
-                                            .aria_label(SharedString::from(format!("{open} open")))
+                                            .reads(SharedString::from(format!("{open} open")))
                                             .text_color(p.mute)
                                             .child(format!("{open} open"))
                                             .test_support(),
@@ -2192,7 +2193,7 @@ impl SettingsPage {
                     let this = this.clone();
                     div()
                         .id("developer-file")
-                        .aria_label(file.clone())
+                        .reads(file.clone())
                         .flex()
                         .items_center()
                         .gap(space::SM)
@@ -2267,7 +2268,7 @@ impl SettingsPage {
             .child(
                 div()
                     .id("timings-file")
-                    .aria_label(SharedString::from(file.clone()))
+                    .reads(SharedString::from(file.clone()))
                     .flex()
                     .items_center()
                     .gap(space::SM)
@@ -2942,7 +2943,7 @@ impl SettingsPage {
                     move |why| {
                         div()
                             .id("appearance-omarchy-why")
-                            .aria_label(why.clone())
+                            .reads(why.clone())
                             .text_size(px(12.5))
                             .text_color(p.faint)
                             .child(why)
@@ -2961,7 +2962,7 @@ impl SettingsPage {
                     move |line| {
                         div()
                             .id("appearance-unread")
-                            .aria_label(line.clone())
+                            .reads(line.clone())
                             .text_size(px(12.5))
                             .text_color(p.faint)
                             .child(line)
@@ -3088,7 +3089,7 @@ impl SettingsPage {
             move |said| {
                 div()
                     .id("new-sessions-fallback")
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .pt(space::SM)
                     .text_size(px(12.5))
                     .text_color(p.mute)
@@ -3135,7 +3136,7 @@ impl SettingsPage {
                     .child(
                         div()
                             .id("new-sessions-mode-hint")
-                            .aria_label(NEW_SESSION_MODE_HINT)
+                            .reads(NEW_SESSION_MODE_HINT)
                             .text_size(px(12.5))
                             .text_color(p.mute)
                             .child(NEW_SESSION_MODE_HINT)
@@ -3149,7 +3150,7 @@ impl SettingsPage {
             move |said| {
                 div()
                     .id("new-sessions-full-note")
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(12.5))
                     .text_color(p.wait)
                     .child(said)
@@ -3246,7 +3247,7 @@ impl SettingsPage {
                 .child(
                     div()
                         .id(ElementId::Name(state_id.into()))
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .flex_1()
                         .min_w_0()
                         .child(said)
@@ -3318,7 +3319,7 @@ impl SettingsPage {
                 .id(ElementId::Name(
                     format!("provider-version-{}", provider.name).into(),
                 ))
-                .aria_label(SharedString::from(version.clone()))
+                .reads(SharedString::from(version.clone()))
                 .flex_none()
                 .mono(11.)
                 .text_color(p.faint)
@@ -3374,7 +3375,7 @@ impl SettingsPage {
                     changing(format!("{id}-change"), limits, move |limits| {
                         div()
                             .id(ElementId::Name(id.into()))
-                            .aria_label(limits.clone())
+                            .reads(limits.clone())
                             .text_size(px(12.5))
                             .text_color(p.mute)
                             .child(limits)
@@ -3397,7 +3398,7 @@ impl SettingsPage {
                 move |warnings| {
                     div()
                         .id(ElementId::Name(id.clone().into()))
-                        .aria_label(warnings.clone())
+                        .reads(warnings.clone())
                         .text_size(px(12.5))
                         .text_color(p.faint)
                         .child(warnings)
@@ -3427,7 +3428,7 @@ impl SettingsPage {
                             .text_color(p.run)
                             .cursor_pointer()
                             .child(SharedString::from(format!("How to install {title}")))
-                            .on_click(move |_, _, cx| {
+                            .presses(move |_, _, cx| {
                                 cx.stop_propagation();
                                 shell.update(cx, |shell, _| shell.open_link(&opened)).ok();
                             }),
@@ -4130,7 +4131,7 @@ impl SettingsPage {
         // inside it, so that it narrows away with it.
         let picker = div()
             .id("settings-machine-field")
-            .aria_label("Settings of")
+            .reads("Settings of")
             .flex_none()
             .pl(space::LG)
             .children(picker)
@@ -4170,7 +4171,7 @@ impl SettingsPage {
                 .child(
                     div()
                         .id("settings-own")
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .text_size(px(12.5))
                         .text_color(p.mute)
                         .child(said)

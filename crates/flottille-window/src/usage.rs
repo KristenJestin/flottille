@@ -29,10 +29,11 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, px,
+    SharedString, Styled, TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::ShellOf;
 
@@ -331,7 +332,7 @@ impl UsageSection {
                 move |text| {
                     div()
                         .id(ElementId::Name(id.into()))
-                        .aria_label(text.clone())
+                        .reads(text.clone())
                         .flex_none()
                         .whitespace_nowrap()
                         .text_size(px(13.))
@@ -408,7 +409,7 @@ impl UsageSection {
                         div()
                             .id("usage-summary-period-note")
                             .pt(space::SM)
-                            .aria_label(PERIOD_NOTE)
+                            .reads(PERIOD_NOTE)
                             .text_size(px(12.5))
                             .text_color(p.mute)
                             .child(PERIOD_NOTE)
@@ -421,7 +422,7 @@ impl UsageSection {
                             move |line| {
                                 div()
                                     .id("usage-summary-unknown")
-                                    .aria_label(line.clone())
+                                    .reads(line.clone())
                                     .text_size(px(12.5))
                                     .text_color(p.mute)
                                     .child(line)
@@ -521,7 +522,7 @@ impl UsageSection {
                     move |text| {
                         div()
                             .id(ElementId::Name(id.into()))
-                            .aria_label(text.clone())
+                            .reads(text.clone())
                             .flex_none()
                             .whitespace_nowrap()
                             .text_size(px(13.))
@@ -621,7 +622,7 @@ impl UsageSection {
                         move |line| {
                             div()
                                 .id(ElementId::Name(format!("usage-{by}-empty").into()))
-                                .aria_label(line.clone())
+                                .reads(line.clone())
                                 .text_size(px(13.))
                                 .text_color(p.mute)
                                 .child(line)
@@ -696,7 +697,7 @@ impl UsageSection {
                     move |text| {
                         div()
                             .id(ElementId::Name(id.into()))
-                            .aria_label(text.clone())
+                            .reads(text.clone())
                             .flex_none()
                             .whitespace_nowrap()
                             .text_size(px(13.))
@@ -743,7 +744,7 @@ impl UsageSection {
                         move |line| {
                             div()
                                 .id("usage-calls-empty")
-                                .aria_label(line.clone())
+                                .reads(line.clone())
                                 .text_size(px(13.))
                                 .text_color(p.mute)
                                 .child(line)
@@ -781,7 +782,7 @@ impl UsageSection {
                     move |text| {
                         div()
                             .id(ElementId::Name(id.into()))
-                            .aria_label(text.clone())
+                            .reads(text.clone())
                             .flex_none()
                             .whitespace_nowrap()
                             .text_size(px(13.))
@@ -1185,7 +1186,7 @@ fn amount(id: &str, text: String, ink: gpui_kit::Hsla) -> AnyElement {
         move |text| {
             div()
                 .id(ElementId::Name(id.into()))
-                .aria_label(text.clone())
+                .reads(text.clone())
                 .flex_none()
                 .whitespace_nowrap()
                 .text_size(px(13.))
@@ -1219,7 +1220,7 @@ fn meter(id: &str, share: f64) -> AnyElement {
 fn muted(id: &str, line: SharedString, ink: gpui_kit::Hsla) -> AnyElement {
     div()
         .id(ElementId::Name(id.to_owned().into()))
-        .aria_label(line.clone())
+        .reads(line.clone())
         .text_size(px(12.5))
         .text_color(ink)
         .child(line)

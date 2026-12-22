@@ -186,7 +186,10 @@ start another agent (no `Task`, no `claude --bg`, no background shell) except th
 does is the user's own, §7.1). Nor can it drive the daemon from
 a command it runs: the daemon refuses a client that descends from it (`docs/protocol.md`,
 "Transport"), but in Full, where nothing confines a command, one it runs can start a process
-that does not descend from it (`systemd-run --user`), which the daemon then accepts. The agent's own permission
+that does not descend from it (`systemd-run --user`), which the daemon then accepts, or drive Flottille's window through the
+desktop's accessibility bus: it can then answer a card there (Allow, Deny, a vault entry, the
+mode), its own session's or another's, and the daemon takes and records the answer as the user's.
+Its instructions say never to; nothing enforces it in Full. The agent's own permission
 prompts answer themselves: Flottille's tools are allowed, anything else is rejected.
 
 ### 4.3 The tools an agent gets (first milestones)
@@ -1116,12 +1119,19 @@ line names, every program a wrapper or a runner runs included:
   `systemd-run`, `tmux`, `screen`, `zellij`, `dtach`, `abduco`, `setsid`, `at`, `batch`,
   `crontab`, `dbus-send`, `gdbus`, `busctl`, `loginctl`, `systemctl` but for its reads (`status`,
   `show`, `cat`, `list-*`, `is-*`…), a desktop's or a terminal's remote control (`hyprctl`,
-  `swaymsg`, `i3-msg`, `niri msg`, `kitty @`, `wezterm cli`), `ssh`, `scp`, `sftp` and `rsync`
+  `swaymsg`, `i3-msg`, `niri msg`, `kitty @`, `wezterm cli`; what drives the user's windows is
+  refused in Ask and Auto and passes in Full, below), `ssh`, `scp`, `sftp` and `rsync`
   to any host or with `-e`/`--rsync-path` (`ssh` to this machine runs a line through the user's
   shell, and an alias may be this machine). It is refused as a line's program, behind any wrapper
   the gate unwraps (`nice`, `ionice`, `chrt`, `taskset`, `chronic`, `env`, `timeout`, `stdbuf`,
   `nohup`…), and as what a runner runs (`uv run`, `poetry run`, `npm exec`…, what follows `--`
   of `cargo run`). Anywhere else its name is only a word (`cargo test tmux`, `git commit -m ssh`);
+- **in Ask and Auto alone, a program that drives the user's windows**: `agent-desktop`,
+  `xdotool`, `ydotool`, `dotool`, `wtype`, `wlrctl`, `kdotool`, also behind a wrapper, a runner or
+  `npx`. What it clicks is taken for the user's hand, so it could answer Flottille's own cards. In
+  Full a command is the user's own, as in their terminal, and it passes: **a run in Full can then
+  answer a card by the window, another session's too, recorded as the user's**. The agent is told
+  that Allow, Deny, the mode and the vault's cards are never its to click;
 - **a container's bind mount** (`docker`, `podman`, `nerdctl` `run` or `create`, `-v`,
   `--volume`, `--mount type=bind,source=…`) of any place above: the container reads and writes
   the host's folder it names. A container itself, and a named volume, are not refused.

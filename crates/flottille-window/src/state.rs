@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, AppContext, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement,
-    PathBuilder, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, TestSupportExt, Window, canvas, div, point, px, relative,
+    PathBuilder, Pixels, Render, SharedString, Styled, Subscription, Task, TestSupportExt, Window,
+    canvas, div, point, px, relative,
 };
 
+use crate::a11y::Told as _;
 use gpui_design_system::motion::{Motion, PANEL, SWAP_FROM};
 use gpui_design_system::theme::{Palette, palette, radius};
 use gpui_design_system::{Icon, Type};
@@ -429,7 +430,7 @@ impl Render for StateIcon {
         div()
             .id(icon_id(state))
             .test_support()
-            .aria_label(state.label().to_lowercase())
+            .reads(state.label().to_lowercase())
             .size(px(16.))
             .flex_none()
             .flex()
@@ -565,7 +566,7 @@ impl Render for Pill {
         div()
             .id(pill_id(state))
             .test_support()
-            .aria_label(state.label().to_lowercase())
+            .noted(state.label().to_lowercase())
             .flex_none()
             .px(px(6. * scale))
             .py(px(4. * scale))

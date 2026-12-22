@@ -1000,6 +1000,30 @@ fn in_full_a_launcher_behind_a_wrapper_a_runner_or_a_desktop_is_refused() {
 }
 
 #[test]
+fn a_program_that_drives_the_user_s_windows_runs_in_full_only() {
+    let user = User::with_fake_agent()
+        .with_allowing_judge()
+        .with_fake_launchers();
+    let (id, mcp, _) = session(&user);
+    let line = json!({"line": "agent-desktop click @s1:e2"});
+
+    for mode in ["ask", "auto"] {
+        set_mode(&user, &id, mode);
+        let said = refused(mcp.call("run", line.clone()));
+        assert!(
+            said.contains("drives the user's windows: in Full only"),
+            "{mode}: {said}"
+        );
+    }
+    assert!(user.launches().is_empty(), "{:?}", user.launches());
+
+    set_mode(&user, &id, "full");
+    mcp.call("run", line);
+    assert_eq!(user.launches(), ["agent-desktop click @s1:e2"]);
+    assert!(no_request(&user));
+}
+
+#[test]
 fn in_full_a_push_past_the_wall_is_refused_naming_git_push() {
     let user = User::with_fake_agent().with_allowing_judge();
     let (id, mcp, _) = session(&user);

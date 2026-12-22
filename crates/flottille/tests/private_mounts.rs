@@ -128,6 +128,24 @@ fn a_run_cannot_connect_to_the_session_bus_by_its_path() {
 }
 
 #[test]
+fn a_run_cannot_connect_to_the_accessibility_bus_of_the_cache_folder() {
+    if skipped_without_user_namespaces() {
+        return;
+    }
+    let user = User::with_fake_agent().with_allowing_judge();
+    // Where at-spi puts its socket in a session with no runtime folder.
+    let folder = user.path("home/.cache/at-spi");
+    std::fs::create_dir_all(&folder).unwrap();
+    let bus = folder.join("bus_0");
+    let _listening = std::os::unix::net::UnixListener::bind(&bus).unwrap();
+    let (mcp, place) = session(&user);
+
+    let out = ran(&mcp, &place, &connect("bus", bus.to_str().unwrap()));
+
+    assert_eq!(out["bus"], "FileNotFoundError", "{out}");
+}
+
+#[test]
 fn a_run_cannot_connect_to_the_session_bus_through_the_daemon_s_root() {
     if skipped_without_user_namespaces() {
         return;
@@ -202,6 +220,12 @@ fn a_run_starts_where_user_namespaces_are_refused() {
     assert_eq!(report["sandbox"]["private_mounts"], false, "{report}");
     assert!(
         report["warnings"].to_string().contains("no user namespace"),
+        "{report}"
+    );
+    assert!(
+        report["warnings"]
+            .to_string()
+            .contains("accessibility bus, by which a run could answer a card"),
         "{report}"
     );
     if user_namespaces() {

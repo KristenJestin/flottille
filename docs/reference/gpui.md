@@ -390,6 +390,84 @@ The components that hold them:
 `cargo run --example components`, in the kit, shows them on one page (`--dialog`, `--confirm`,
 `--drawer`, `--menu` open one of them), for a capture in a headless compositor.
 
+## Accessibility: what a client is told, and how an agent drives the window
+
+A screen reader, or an agent with a tool such as `agent-desktop`, reads the window through the
+desktop's accessibility bus and acts in it without the pointer or the screen. GPUI tells it an
+element only when it has an id **and** a role: a label alone is dropped. The kit's components say
+theirs (its README, "What an accessibility client is told"); what the window draws itself goes
+through `crates/flottille-window/src/a11y.rs`:
+
+- **a text that is read** is `.reads(text)`, whole however much of it is drawn. A block that only
+  holds others and needs a name is a `Role::Group` with its label (a request's card, a question);
+- **a label a client is not told** is `.noted(text)`: what the element is in says these words
+  already, or they are kept from it (a one-time code). A label with no role, `noted` aside, is
+  refused by `window_rules.rs`;
+- **what is clicked** is `.aria_label(name).presses(f)` in place of `.on_click(f)`: a client's
+  click runs `f`, never GPUI's own answer, a press at the middle of the element, which may be
+  scrolled out of sight. On the page it does nothing while a dialog or a list is open;
+- **a message** is an article named by its author (`You`, the bot, the provider), whose last label
+  is its whole text. A long reply is several items of the list: the first one drawn is the article
+  (`a11y::article`), so that a page at its end still gives the reply from its first word;
+- **a state is told once**, by its icon (`StateIcon`), not again by the pill or the words beside it;
+- **a field** is `TokenField::label(..)` or `text_input(..)` around gpui-kit's `Input`, which says
+  nothing of itself. The fields of the settings' forms are not told yet. A secret is never told: a
+  masked field gives no text;
+- **two elements with a role never have the same ids above and on them**: a debug build panics on
+  the second once a client is attached. `window_accessibility.rs` goes through the pages with one.
+
+The scenarios are in `crates/flottille/tests/window_accessibility.rs`, over a platform with a
+client attached (`tests/kit_common/client.rs`): GPUI's own test platform builds no tree.
+
+### Driving the window
+
+This is for an agent that checks or uses the window **at the user's request**, in a session in
+Full: in Ask and Auto the gate refuses `agent-desktop` and its like. A click there is the user's
+hand to the daemon, so **the user's answers stay the user's**. For its own session or any other,
+such an agent never clicks Allow or Deny, never changes the mode, and never touches the vault's
+cards.
+
+**Hold one listener for the length of the work.** Since at-spi2-core 2.61 the desktop turns
+accessibility off when the last client's event listener leaves the bus, and the window leaves the
+bus with it. A command-line client that listens only while a command runs finds the window with its
+first command and loses it after. The window does not hold a listener itself: it would switch
+accessibility on for the whole desktop. A small process that does, stopped once the work is done
+(Python with PyGObject):
+
+```python
+import time
+from gi.repository import Gio, GLib
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+address = bus.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress",
+                        None, None, 0, -1, None).unpack()[0]
+flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+         | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
+a11y = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+a11y.call_sync("org.a11y.atspi.Registry", "/org/a11y/atspi/registry", "org.a11y.atspi.Registry",
+               "RegisterEvent", GLib.Variant("(sass)", ("object:state-changed:active", [], "")),
+               None, 0, -1, None)
+while True:
+    time.sleep(3600)
+```
+
+Then, in another terminal, each command sees the window, which is named `Flottille`:
+
+```
+agent-desktop list-windows --app flottille
+agent-desktop snapshot --app flottille        # the tree, a ref for each element
+agent-desktop click @<snapshot>:<element>     # a session's row, a bot's row
+```
+
+What AT-SPI does not carry, on Linux: that a button is disabled or something unfolded, a row's
+menu, and **setting a field's text**. The composer is read there but not written: without the
+keyboard, which would take the user's focus, a message is sent with the command line
+(`flottille agent send`, `flottille bot send`) and its answer read in the window. That is for an
+agent run outside Flottille: one of Flottille's is refused `flottille` in every mode, and writes
+to another session with its own tools. A
+conversation's list draws only what is in view: older messages are told once they are
+scrolled to.
+
 ## Pitfalls
 
 - **The first frame is drawn before the daemon answers**, so what the daemon owns and the window

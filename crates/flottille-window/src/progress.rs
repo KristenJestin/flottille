@@ -30,6 +30,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::perform_later;
 use crate::glyphs;
@@ -564,7 +565,7 @@ impl ProgressPage {
         let part = |name: &str| SharedString::from(format!("{id}-{name}"));
         let name = div()
             .id(part("name"))
-            .aria_label(SharedString::from(milestone.name.clone()))
+            .reads(SharedString::from(milestone.name.clone()))
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
@@ -594,7 +595,7 @@ impl ProgressPage {
                     .child(
                         div()
                             .id(part("meta"))
-                            .aria_label(SharedString::from(meta.clone()))
+                            .reads(SharedString::from(meta.clone()))
                             .text_size(px(12.))
                             .text_color(p.faint)
                             .child(SharedString::from(meta))
@@ -612,7 +613,7 @@ impl ProgressPage {
                     .id(part("counts"))
                     .flex_none()
                     .w(space::XL * 6.)
-                    .aria_label(SharedString::from(milestone.counts_said()))
+                    .reads(SharedString::from(milestone.counts_said()))
                     .text_size(px(12.))
                     .text_color(p.mute)
                     .whitespace_normal()
@@ -738,7 +739,7 @@ impl ProgressPage {
             .aria_label(SharedString::from(key.clone()))
             .mono(11.5)
             .when(opens, |d| d.cursor_pointer())
-            .on_click(move |_, _, cx| {
+            .presses(move |_, _, cx| {
                 cx.stop_propagation();
                 if let (Some(shell), Some(url)) = (shell.upgrade(), &url) {
                     shell.read(cx).open_link(url);
@@ -750,7 +751,7 @@ impl ProgressPage {
         });
         let title = div()
             .id(part("title"))
-            .aria_label(SharedString::from(ticket.title.clone()))
+            .reads(SharedString::from(ticket.title.clone()))
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
@@ -882,7 +883,7 @@ impl ProgressPage {
             .children(parts.into_iter().map(|(key, said, colour)| {
                 div()
                     .id(SharedString::from(format!("progress-legend-{key}")))
-                    .aria_label(said)
+                    .reads(said)
                     .flex()
                     .items_center()
                     .gap(space::XS)
@@ -1074,7 +1075,7 @@ impl Render for ProgressPage {
                 presence_of(key("problem"), problem, move |why| {
                     div()
                         .id("progress-problem")
-                        .aria_label(why.clone())
+                        .reads(why.clone())
                         .text_size(px(12.5))
                         .text_color(p.fail)
                         .child(why)

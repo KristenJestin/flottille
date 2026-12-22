@@ -10,6 +10,7 @@ use gpui_design_system::{
     Button, Icon, Palette, Toast, Type, fade, hoverable, icon, palette, presence, presence_of,
     space, tint, tipped, toast,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
@@ -17,6 +18,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, stack};
 use crate::shell::Shell;
@@ -362,6 +364,15 @@ fn line_of<B: FnOnce(SharedString) -> AnyElement + 'static>(
 
 /// A command with the button that copies it.
 pub(crate) fn command_row(id: String, command: SharedString, p: Palette) -> AnyElement {
+    copied_row(id, command, true, p)
+}
+
+/// A one-time code with the button that copies it: an accessibility client is not told it.
+pub(crate) fn code_row(id: String, code: SharedString, p: Palette) -> AnyElement {
+    copied_row(id, code, false, p)
+}
+
+fn copied_row(id: String, command: SharedString, told: bool, p: Palette) -> AnyElement {
     let copied = command.clone();
     div()
         .flex()
@@ -370,7 +381,10 @@ pub(crate) fn command_row(id: String, command: SharedString, p: Palette) -> AnyE
         .child(
             div()
                 .id(ElementId::Name(id.clone().into()))
-                .aria_label(command.clone())
+                .map(|d| match told {
+                    true => d.reads(command.clone()),
+                    false => d.noted(command.clone()),
+                })
                 .flex_1()
                 .min_w_0()
                 .mono(12.)
@@ -387,7 +401,8 @@ pub(crate) fn command_row(id: String, command: SharedString, p: Palette) -> AnyE
                 .on_click(move |_: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copied.to_string()));
-                    toast(Toast::success("Copied").detail(copied.clone()), cx);
+                    // Never said: it may be a sign-in's one-time code, which a toast would be read out with.
+                    toast(Toast::success("Copied"), cx);
                 }),
         )
         .into_any_element()
@@ -426,7 +441,7 @@ impl RenderOnce for StateLine {
                     move |said| {
                         div()
                             .id(ElementId::Name(line_id.into()))
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .text_size(px(12.))
                             .text_color(ink)
                             .child(said)
@@ -513,7 +528,7 @@ impl RenderOnce for ProgramValue {
         };
         let value = div()
             .id(self.id)
-            .aria_label(SharedString::from(aria))
+            .reads(SharedString::from(aria))
             .flex()
             .items_center()
             .gap(space::XS)
@@ -548,7 +563,7 @@ impl RenderOnce for ProgramValue {
             .child(
                 div()
                     .id(self.label_id)
-                    .aria_label(self.label)
+                    .reads(self.label)
                     .text_size(px(11.))
                     .text_color(p.faint)
                     .child(self.label)
@@ -589,7 +604,7 @@ pub fn program_block(
                     .text_color(p.run)
                     .cursor_pointer()
                     .child(SharedString::from(format!("Install it: {page}")))
-                    .on_click(move |_: &ClickEvent, _, cx| {
+                    .presses(move |_: &ClickEvent, _, cx| {
                         // The row under it opens its dialog on a click: not this one.
                         cx.stop_propagation();
                         shell.update(cx, |shell, _| shell.open_link(&opened)).ok();

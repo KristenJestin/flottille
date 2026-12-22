@@ -513,6 +513,7 @@ impl Render for Modals {
         }
         let within = self.within.get_or_insert_with(|| cx.focus_handle()).clone();
         div()
+            .id(crate::a11y::DIALOGS)
             .absolute()
             .track_focus(&within)
             .children(self.slots.iter().map(|slot| slot.view.clone()))

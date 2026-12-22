@@ -10,10 +10,11 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     AnyElement, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _, div, px,
+    ScrollHandle, SharedString, Styled, TestSupportExt as _, div, px,
 };
 use serde_json::{Value, json};
 
+use crate::a11y::Told as _;
 use crate::actions::{Actions, Command};
 use crate::session::SessionPage;
 
@@ -280,7 +281,7 @@ pub(crate) fn dialog(asked: Option<&RunLine>, cx: &mut Context<SessionPage>) -> 
         .children(asked.changed.then(|| {
             div()
                 .id("run-line-changed")
-                .aria_label(CHANGED)
+                .reads(CHANGED)
                 .pb(space::SM)
                 .text_size(px(13.))
                 .line_height(px(20.))
@@ -292,7 +293,7 @@ pub(crate) fn dialog(asked: Option<&RunLine>, cx: &mut Context<SessionPage>) -> 
             let place = SharedString::from(read.place(asked.machine.as_deref()));
             div()
                 .id("run-line-place")
-                .aria_label(place.clone())
+                .reads(place.clone())
                 .pb(space::MD)
                 .text_size(px(13.))
                 .line_height(px(20.))
@@ -325,7 +326,7 @@ pub(crate) fn dialog(asked: Option<&RunLine>, cx: &mut Context<SessionPage>) -> 
                     .id("run-line-more")
                     .text_size(px(12.))
                     .text_color(p.wait)
-                    .aria_label(MORE)
+                    .reads(MORE)
                     .child(MORE)
                     .test_support(),
             )
@@ -335,7 +336,7 @@ pub(crate) fn dialog(asked: Option<&RunLine>, cx: &mut Context<SessionPage>) -> 
             let why = SharedString::from(why);
             div()
                 .id("run-line-refused")
-                .aria_label(why.clone())
+                .reads(why.clone())
                 .pt(space::MD)
                 .text_size(px(13.))
                 .line_height(px(20.))
@@ -401,7 +402,7 @@ fn value(id: ElementId, text: &SharedString, p: &Palette) -> AnyElement {
         .child(
             div()
                 .id(id)
-                .aria_label(shown.clone())
+                .reads(shown.clone())
                 .min_w_0()
                 .px(space::SM)
                 .py(space::XS)
