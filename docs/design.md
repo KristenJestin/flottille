@@ -2093,9 +2093,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the card to that header, and so does a click on the header's empty space, so that a long card leaves the message above it in sight: the title,
   the `asks you` tag and the count stay, the steps, the questions and the footer fold away, and
   what was chosen or written is kept; once every question has an answer the footer stays, so
-  Answer is one click away. The fold is the card's own, and a new card comes unfolded. After it, a cross ("Close without an
-  answer") closes the ask with no answer (`docs/tools.md`, "Answering an ask"); it fades out once an
-  answer went. Once the agent took the answers, the dock
+  Answer is one click away. The fold is the card's own, and a new card comes unfolded. Before it, a cross ("Close without an
+  answer") closes the ask with no answer (`docs/tools.md`, "Answering an ask"), off once an answer
+  went. Once the agent took the answers, the dock
   folds away and the line becomes the card folded to the answers (each question and what was
   chosen). Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")

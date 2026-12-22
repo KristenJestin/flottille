@@ -793,18 +793,18 @@ impl QuestionCard {
             .child(tipped(frame, tip, 28., window, cx))
     }
 
-    /// The cross that ends the header: it closes the question with no answer.
-    fn close_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The cross before the fold: it closes the question with no answer, until one was sent.
+    fn close_control(&self, sent: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let id = ElementId::Name(format!("{}-question-close", self.prefix()).into());
         // As tall as the header's line, as the fold beside it.
         div().flex_none().h(px(20.)).flex().items_center().child(
-            Button::icon(id, Icon::Close, "Close without an answer").on_click(cx.listener(
-                |this, _, _, cx| {
+            Button::icon(id, Icon::Close, "Close without an answer")
+                .disabled(sent || self.sending)
+                .on_click(cx.listener(|this, _, _, cx| {
                     // The header around it folds on a click.
                     cx.stop_propagation();
                     this.close(cx);
-                },
-            )),
+                })),
         )
     }
 
@@ -857,12 +857,8 @@ impl Render for QuestionCard {
                     .child(self.meta(cx))
                     .test_support(),
             )
+            .child(self.close_control(sent, cx))
             .child(self.fold_control(window, cx))
-            .child(presence(
-                id("question-close-open"),
-                !sent,
-                self.close_control(cx),
-            ))
             .into_any_element();
         // The time is the header's, before the fold that ends it; a click on what is left of the
         // header folds the card as the control does.

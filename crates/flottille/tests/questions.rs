@@ -211,11 +211,8 @@ fn a_question_asked_in_full_mode_shows_like_in_ask_mode() {
     eventually("the turn's end", || state(&user, &session) == "idle");
     let root = root_of_tree(&user, &session);
     assert_eq!(root["needs_user"], true, "{root}");
-    user.call(
-        "agent.send",
-        json!({"agent": session, "message": "Use the median."}),
-    )
-    .unwrap();
+    let asked = open_seqs(&user, &session);
+    seen(&user, &session, "Use the median.", &asked);
     eventually("the answer taken", || {
         root_of_tree(&user, &session)["questions"]
             .as_array()
@@ -267,11 +264,8 @@ fn session_read_says_the_open_questions_of_a_session() {
 
     release(&user);
     eventually("the turn's end", || state(&user, &session) == "idle");
-    user.call(
-        "agent.send",
-        json!({"agent": session, "message": "Use the median."}),
-    )
-    .unwrap();
+    let asked = open_seqs(&user, &session);
+    seen(&user, &session, "Use the median.", &asked);
     eventually("the answer taken", || {
         !mcp.call("session_read", json!({"session": session}))
             .text

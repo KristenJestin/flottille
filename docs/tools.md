@@ -2442,7 +2442,7 @@ message does not answer it, and its answer comes apart: <question>`. So does an 
 written before, from the command line or from the phone, whose messages name no card. A **bot's**
 conversation goes on while its questions wait: no message to it answers one, only its card does.
 
-The **cross** at the end of the card's header closes the ask without an answer, a bot's too: the
+The **cross** in the card's header closes the ask without an answer, a bot's too: the
 agent gets, as the answer of each question, `Closed without an answer: go on without it.`
 
 A question of a session **a bot leads** that went to the user (asked before the bot took the

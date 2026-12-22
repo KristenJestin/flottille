@@ -956,7 +956,12 @@ fn a_secret_in_a_message_that_answers_is_masked_in_its_entry() {
     let id = root(&user, "app", "ASK-USER now");
     eventually("the question", || question_of(&user, &id).is_some());
 
-    send(&user, &id, &format!("Keep it, the key is {SECRET}"));
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": format!("Keep it, the key is {SECRET}"),
+            "seen": [question_of(&user, &id).unwrap()]}),
+    )
+    .unwrap();
 
     let answer = entry_once(&user, "answer", |_| true);
     no_secret_in(&answer);
