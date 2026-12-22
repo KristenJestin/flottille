@@ -6,9 +6,11 @@
 use crate::common;
 use crate::remote_asks::offline;
 use crate::remote_bot_reads::machines;
-use crate::remote_bot_scope::{bot, passed};
+use crate::remote_bot_scope::{bot, machines_with, passed};
 use crate::remote_deliveries::{off, on, prompts_with, script};
-use crate::remote_launch::{Machine, a_while, eventually, prompted, refused};
+use crate::remote_launch::{
+    Machine, a_while, allowing, eventually, prompted, refused, server_user,
+};
 
 use common::mcp::{Mcp, server_of};
 use serde_json::{Value, json};
@@ -263,4 +265,39 @@ fn a_message_refused_once_its_machine_is_back_is_said_to_the_bot() {
     on(&server);
 
     prompted(&pc, "Grace takes no message of other bots");
+}
+
+#[test]
+fn a_message_dropped_after_thirty_days_is_told_to_the_bot_that_wrote_it() {
+    let user = server_user(allowing()).with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let (_hub, pc, server, _, _) = machines_with(user);
+    bot(&pc, "full", json!("all"));
+    let (id, hers) = grace(&server);
+    lists(&hers, "Ada · pc · at rest");
+    off(&pc);
+    offline(&server, "pc");
+    passed(&hers.call("bot_send", json!({"bot": "Ada", "text": "Still there?"})));
+
+    server
+        .user
+        .call(
+            "test.advance",
+            json!({"ms": 30u64 * 24 * 3600 * 1000 + 60_000}),
+        )
+        .unwrap();
+
+    prompted(&server, "Your message to the bot Ada on pc");
+    eventually("said not taken", || {
+        waiting(&server, &id).last() == Some(&("bot.talk_settled".to_owned(), false))
+    });
+    // The bot's to weigh: nothing of it in the user's inbox.
+    let entries = server.user.call("inbox.list", json!({})).unwrap()["entries"].clone();
+    assert!(
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["kind"] != "dropped"),
+        "{entries:#}"
+    );
 }
