@@ -98,7 +98,7 @@ struct Typed {
 type DayRows = (String, usize, Vec<(String, Placement, Entry)>);
 
 /// A day of the list: its key (`2026-11-12`) and its date as the user reads it.
-fn day_of(ms: u64) -> (String, String) {
+pub(crate) fn day_of(ms: u64) -> (String, String) {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];

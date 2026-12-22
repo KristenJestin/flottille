@@ -462,6 +462,7 @@ pub struct Shell {
     bot_settings: Entity<crate::bots::BotSettings>,
     bot_notebook: Entity<crate::bots::BotNotebook>,
     bot_memory: Entity<crate::bots::BotMemory>,
+    bot_done: Entity<crate::done::BotDone>,
     /// Each bot's state, as its page reads it, and its picture once read.
     bot_statuses: HashMap<String, Entity<Status>>,
     bot_pictures: HashMap<String, Arc<gpui_kit::Image>>,
@@ -1193,6 +1194,7 @@ impl Shell {
         };
         let bot_notebook = cx.new(|_| crate::bots::BotNotebook::new());
         let bot_memory = cx.new(|_| crate::bots::BotMemory::new());
+        let bot_done = cx.new(|_| crate::done::BotDone::default());
         modals.update(cx, |modals, cx| {
             modals.add_view("add-project-modal", &add_project, AddProject::is_open, cx);
             modals.add_view(crate::rename::RENAME, &rename, RenameSession::is_open, cx);
@@ -1221,6 +1223,7 @@ impl Shell {
                 crate::bots::BotMemory::is_open,
                 cx,
             );
+            modals.add_view("bot-done", &bot_done, crate::done::BotDone::is_open, cx);
             modals.add_view(switcher::SWITCHER, &switcher, Switcher::is_open, cx);
         });
         let extensions = cx.new(|_| Registry::new(this.clone().into()));
@@ -1358,6 +1361,7 @@ impl Shell {
             bot_settings,
             bot_notebook,
             bot_memory,
+            bot_done,
             bot_statuses: HashMap::new(),
             bot_pictures: HashMap::new(),
             bot_menus: HashMap::new(),
@@ -6149,6 +6153,27 @@ impl Shell {
                 answer,
             } => self.memory_answered(then, answer, window, cx),
             Outcome::Asked {
+                then: crate::extensions::Then::Done(then),
+                answer,
+            } => {
+                let tab = match &then.of {
+                    crate::done::Of::Project(project) => self
+                        .main
+                        .read(cx)
+                        .project_page()
+                        .filter(|page| page.read(cx).name() == project)
+                        .map(|page| page.read(cx).done().clone()),
+                    of @ crate::done::Of::Bot { .. } => self
+                        .bot_done
+                        .read(cx)
+                        .tab()
+                        .filter(|tab| tab.read(cx).of() == of),
+                };
+                if let Some(tab) = tab {
+                    tab.update(cx, |tab, cx| tab.answered(then, answer, cx));
+                }
+            }
+            Outcome::Asked {
                 then: crate::extensions::Then::Tunnels(then),
                 answer,
             } => self
@@ -9240,7 +9265,7 @@ impl Shell {
         {
             let tab = match (visit.tab, page.read(cx).tab()) {
                 (Some(tab), _) => Some(tab),
-                (None, PageTab::Progress | PageTab::Routines | PageTab::Memory) => {
+                (None, PageTab::Progress | PageTab::Routines | PageTab::Memory | PageTab::Done) => {
                     Some(PageTab::Work)
                 }
                 (None, _) => None,
@@ -9438,7 +9463,11 @@ impl Shell {
     pub fn tab_chosen(&mut self, project: &str, tab: PageTab, cx: &mut Context<Self>) {
         self.history.show_tab(
             project,
-            matches!(tab, PageTab::Progress | PageTab::Routines | PageTab::Memory).then_some(tab),
+            matches!(
+                tab,
+                PageTab::Progress | PageTab::Routines | PageTab::Memory | PageTab::Done
+            )
+            .then_some(tab),
         );
         self.feed_progress(cx);
     }
@@ -11309,6 +11338,11 @@ impl Shell {
         &self.bot_notebook
     }
 
+    /// The dialog of what was done in a bot's scope.
+    pub fn bot_done_dialog(&self) -> &Entity<crate::done::BotDone> {
+        &self.bot_done
+    }
+
     pub fn bot_memory_dialog(&self) -> &Entity<crate::bots::BotMemory> {
         &self.bot_memory
     }
@@ -11779,6 +11813,26 @@ impl Shell {
             .rail_sections
             .get(&(bot.to_owned(), section.to_owned()));
         Some(serde_json::json!(kept.copied().unwrap_or(true)))
+    }
+
+    /// Opens what was done in the scope of the bot `id`, read on the machine it runs on.
+    pub fn open_bot_done(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id).cloned() else {
+            return;
+        };
+        // Asked as its other dialogs are: through the machine in front, signed for another.
+        let machine = bot
+            .machine
+            .clone()
+            .filter(|machine| Some(machine) != self.front.as_ref());
+        let asks = crate::commands::ShellOf::on(cx.entity().downgrade(), self.front.clone());
+        let of = crate::done::Of::Bot {
+            id: bot.id.clone(),
+            machine,
+        };
+        let tab = cx.new(|_| crate::done::DoneTab::new(asks, of));
+        self.bot_done
+            .update(cx, |dialog, cx| dialog.show(&bot.name, tab, cx));
     }
 
     /// The daemon answered a write of a bot's rail: one it could not take is asked again, later,

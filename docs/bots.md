@@ -135,6 +135,8 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   ("Its process").
 - **`project {"action": "machines"}`** lists the user's machines, whose names `agent_launch` and
   `bot_create` take as `machine` (`docs/tools.md`, "The project"): it is of no project.
+- **`project {"action": "done"}`** says what was done in its scope, or in one `project` of it, between
+  two days ([`done.md`](done.md)): a read, which a routine asks with no more than its brief.
 - **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine` and
   `agent_launch` take the only project of its scope when it has one; otherwise the call is refused
   before anything is asked, with the projects it may name (`refused: name the project: one of app,
@@ -848,7 +850,8 @@ what waits for it waits there; it comes back by itself with its machine.
   nothing of it is on its page), `Routines (n)` (how many
   routines it owns: it opens the Routines of their project, showing its own with `Show all`; they
   stay in its settings too), Memory (its own memory, read
-  from its machine: the list and actions of a project's Memory tab, its entries alone), Show its
+  from its machine: the list and actions of a project's Memory tab, its entries alone), What was done
+  (between two days, in the projects of its scope, [`done.md`](done.md)), Show its
   work (a check that shows its work beside what it tells, "What the user sees"), Mark as
   default, Hide on this machine, and Remove bot…, the danger entry after a line (the one confirmation, which says that
   its conversation, its settings and its own memory go with it, and that what it noted in a

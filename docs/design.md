@@ -1725,6 +1725,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   listed: a page not known yet is a skeleton (#1579); then its tabs, **Work**, **Pull
   requests** and **Tickets**, **Specs** while Specs is on in the project, and **Progress** while
   the project declares a tracker (the fifth), and **Routines** in every project, after Progress,
+  then **Memory** while it is on and **Done**, the last, what was done in the project between two
+  days ([`done.md`](done.md), "In the window"),
   the chosen one alone below them (`reference/gpui.md`, rule 13). **Progress** is a project's
   milestones and their tickets (`tickets.md`, "Progress"), read when the tab opens. **Routines**
   (§5.10) lists the project's routines, each with its trigger, its mode and its last run, and a
