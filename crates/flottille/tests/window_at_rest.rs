@@ -982,6 +982,27 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_project(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_with_an_account_s_limits(cx: &mut TestAppContext) {
+    let user = User::with_fake_codex();
+    user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    user.codex_script(json!({"limits": {"limitId": "codex",
+        "primary": {"usedPercent": 67, "windowDurationMins": 300, "resetsAt": null}}}));
+    idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the limits are shown", |cx| {
+        cx.update(|window, _| window.try_find("provider-limits-codex").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_bot(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);

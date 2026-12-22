@@ -326,6 +326,7 @@ private fun Form(
                     }
                 }
                 Message(agent?.warnings?.takeIf { it.isNotEmpty() }?.joinToString(" · "), tag = "new-session-warning", failed = false)
+                Message(agent?.let { limitsLine(it.limits, System.currentTimeMillis(), zone) }, tag = "new-session-limits", failed = false)
                 Section("Mode") {
                     StartModes.forEach { (value, name) ->
                         Choice(name, form.mode == value, {

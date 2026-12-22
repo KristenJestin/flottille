@@ -6,8 +6,9 @@
 //! real daemons, each with its own temporary HOME and XDG folders and no keyring, a hub served in
 //! the test on 127.0.0.1. No window opens on a screen; the servers are invented.
 
+use crate::common::User;
 use crate::remote::{Machine, NoKeyring, pc_and_server_on, signed};
-use crate::window_any_machine::{click, present, runner, settle, step, until, window};
+use crate::window_any_machine::{click, present, project, runner, settle, step, until, window};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -636,4 +637,82 @@ fn all_machines_shares_the_title_rule_typed_in_new_sessions(cx: &mut TestAppCont
         title_rule(&server) == TITLE_RULE
     });
     assert_eq!(title_rule(&pc), TITLE_RULE);
+}
+
+/// A user whose agents are Codex's, on the fake `codex`, its account's windows used at `five_hour`
+/// and `weekly` percent, with the project `app`.
+fn codex_runner(five_hour: u64, weekly: u64) -> User {
+    let user = User::with_fake_codex().with_env("FLOTTILLE_TEST_OFFER_MS", "300");
+    user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    codex_limits(&user, five_hour, weekly);
+    user
+}
+
+/// The windows the next Codex session of `user` says.
+fn codex_limits(user: &User, five_hour: u64, weekly: u64) {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let window = |used: u64, minutes: u64, ahead: u64| json!({"usedPercent": used, "windowDurationMins": minutes, "resetsAt": now + ahead});
+    user.codex_script(json!({"limits": {"limitId": "codex",
+        "primary": window(five_hour, 300, 3600),
+        "secondary": window(weekly, 10_080, 5 * 86_400)}}));
+}
+
+/// A Codex session of `machine` that said hello.
+fn codex_session(machine: &Machine) {
+    machine
+        .user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn codexs_usage_windows_are_shown_as_claudes(cx: &mut TestAppContext) {
+    let (_hub, pc, server) =
+        pc_and_server_on(Machine::of(codex_runner(67, 11)), codex_runner(23, 4));
+    for machine in [&pc, &server] {
+        project(&machine.user, "app");
+    }
+    codex_session(&server);
+    let (shell, cx) = window(&pc, cx);
+    settings(&shell, "agents", cx);
+    until(&shell, cx, "the providers are listed", |cx| {
+        present(cx, "provider-state-codex")
+    });
+    assert!(!present(cx, "provider-limits-codex"), "none said yet");
+
+    // On this machine, as soon as a session said them, with the page open.
+    codex_session(&pc);
+    let says = |five_hour: u64, weekly: u64| {
+        move |cx: &mut VisualTestContext| {
+            label(cx, "provider-limits-codex").is_some_and(|said| {
+                said.starts_with(&format!("5-hour limit: {five_hour}% used, resets "))
+                    && said.contains(&format!(" · Weekly limit: {weekly}% used, resets on "))
+            })
+        }
+    };
+    until(&shell, cx, "pc's limits are shown", says(67, 11));
+    settle(&shell, cx);
+
+    // Its numbers move while it stays: the line fades to them, never jumps.
+    codex_limits(&pc.user, 70, 12);
+    codex_session(&pc);
+    let faded = std::cell::Cell::new(false);
+    let drawn = || gpui_design_system::seen::seen("provider-limits-codex-change");
+    until(&shell, cx, "pc's new limits are shown", |cx| {
+        faded.set(faded.get() || drawn().is_some_and(|t| 0. < t && t < 1.));
+        says(70, 12)(cx) && drawn() == Some(1.)
+    });
+    assert!(faded.get(), "the line moved, not a jump");
+
+    // On another one, its own, on the same row.
+    choose(&shell, "server", cx);
+    until(&shell, cx, "the server's limits are shown", says(23, 4));
+
+    // A provider that gives none shows none.
+    assert!(present(cx, "provider-state-claude"));
+    assert!(!present(cx, "provider-limits-claude"));
 }
