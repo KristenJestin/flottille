@@ -127,7 +127,8 @@ provider is enabled or an enabled one cannot run; a provider that is not enabled
 failure. A program of another version than the one this Flottille was checked against is a
 warning that names both, not a failure, except OpenCode's and Codex's, which cannot run unless the user
 allows it (`allow_unqualified_version`, `docs/agents.md`); so is a provider with no login file and no API key, which
-may be signed in where Flottille does not look (the macOS Keychain). `--json` prints the report: `{"providers": [{"name",
+may be signed in where Flottille does not look (the macOS Keychain); so are the switches of its bare
+mode that Codex said it ignores, named (`docs/agents.md`, "Bare mode for Codex"). `--json` prints the report: `{"providers": [{"name",
 "title", "enabled", "ready", "why", "program": {"name", "present", "path", "version", "checked"},
 "login": {"present", "path", "api_key"}, "override"}], "warnings", "ready"}` (`provider.list`,
 `docs/protocol.md`, gives the same with the models).
