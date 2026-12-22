@@ -88,6 +88,7 @@ sentence.
 | `refused` | The request is understood and cannot be done; the message is a sentence the user can act on (for example, a folder with no repository). |
 | `not-found` | What the request names does not exist (for example, no project of that name). |
 | `invalid-config` | A configuration file cannot be used; the message names the file and the key (`docs/projects.md`). |
+| `internal` | The daemon failed while answering (a defect of its own): the message names the method, the daemon's log says it, never what was asked. The connection goes on. |
 
 ### Event (daemon to client)
 
@@ -487,6 +488,12 @@ The result is `{"after": <n>}`, the number the stream starts after. It is writte
 first event. Then every event follows, in the order of its number, none missing and none twice,
 until the connection closes. A client that lost its connection resumes with the `seq` of the last
 event it saw as `after`.
+
+A subscription that ends while its client stays (its events could not be read) ends its
+connection: a client never waits on a watch that sends nothing more, it watches again after its
+last event. So does one carried to this machine by its own name. A stored event that cannot be
+read is passed, said by its number in the daemon's log, and a client passes a line of an event it
+cannot read in the same way: one bad event never stops a stream nor fails its page.
 
 ### The project methods
 
