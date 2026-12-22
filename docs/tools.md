@@ -58,7 +58,9 @@ do is the gate's business, not the list's), `skills`, `commands`, `setup` and `p
   under 40,000 characters (`docs/reference/mcp.md` §4 rules 5 and 8: an agent in bare mode cannot
   read a result Claude Code saved to a file) and is cut well before, at the user's limit ("Long
   results" below), a refusal or a failure under 2,000. A failure reads
-  `the call failed: …`. A result and a failure are masked of the daemon's and the place's secrets
+  `the call failed: …`, and so does a call whose handling panics (`Flottille failed while answering
+  <tool>; it may have been done in part`): every call is answered. A result and a failure are
+  masked of the daemon's and the place's secrets
   (a file read or a search hit shows `[masked]` for them). A call the gate held is answered with
   the waiting text, not as an error (below). Every result, refusal and failure is escaped as a
   delivery's body is (`docs/agents.md`, "Deliveries"): what a file, an output or another agent
