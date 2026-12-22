@@ -18,6 +18,7 @@ use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use flottille_core::paths::Paths;
+use flottille_core::provider::middle_effort;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -52,6 +53,12 @@ const BARE_ITEMS: [&str; 5] = [
     "contextCompaction",
 ];
 
+/// The reasoning efforts Flottille offers, of those Codex lists. `persistent` is not one: it tells the
+/// model it has a day's budget. Nor is one Codex adds later, until what it does is known.
+const EFFORTS: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
 /// Codex's tools that read the resources of its MCP servers, here Flottille's alone; it reports
 /// the two lists as calls of the server `codex` when the model names none
 /// (`core/src/tools/handlers/mcp_resource/list_mcp_resources.rs:79`).
@@ -76,6 +83,7 @@ pub fn run(paths: &Paths) -> Result<ExitCode, Box<dyn std::error::Error>> {
         turn: None,
         breach: None,
         streamed: HashSet::new(),
+        calls: Vec::new(),
     };
     let code = runtime.block_on(bridge.serve())?;
     // The standard input is read on a thread of the runtime that a dead `codex` leaves blocked.
@@ -98,6 +106,8 @@ struct Bridge {
     breach: Option<String>,
     /// The replies under way whose text came as deltas, by item id.
     streamed: HashSet<String>,
+    /// The tool calls started and not ended, by item id.
+    calls: Vec<Value>,
 }
 
 /// The user's `codex`, running one thread.
@@ -458,10 +468,30 @@ impl Bridge {
         if let Some(breach) = &self.breach {
             return Err((INTERNAL, breach.clone()));
         }
-        let mut texts = Vec::new();
+        // Text and images, as `initialize` said, each picture where the user put it. Texts that
+        // follow each other are one.
+        let mut input: Vec<Value> = Vec::new();
         for block in params["prompt"].as_array().into_iter().flatten() {
             match block["type"].as_str() {
-                Some("text") => texts.push(block["text"].as_str().unwrap_or_default()),
+                Some("text") => {
+                    let text = block["text"].as_str().unwrap_or_default();
+                    match input.last_mut().filter(|last| last["type"] == "text") {
+                        Some(last) => {
+                            let before = last["text"].as_str().unwrap_or_default();
+                            last["text"] = format!("{before}\n\n{text}").into();
+                        }
+                        None => {
+                            input.push(json!({"type": "text", "text": text, "text_elements": []}));
+                        }
+                    }
+                }
+                Some("image") => {
+                    let mime = block["mimeType"].as_str().unwrap_or_default();
+                    let data = block["data"].as_str().unwrap_or_default();
+                    input.push(
+                        json!({"type": "image", "url": format!("data:{mime};base64,{data}")}),
+                    );
+                }
                 other => {
                     return Err((
                         INVALID,
@@ -472,7 +502,7 @@ impl Bridge {
         }
         let mut turn = json!({
             "threadId": codex.thread,
-            "input": [{"type": "text", "text": texts.join("\n\n"), "text_elements": []}],
+            "input": input,
             "model": codex.model,
             // Every turn again: no environment, so no command, file or image tool.
             "environments": [],
@@ -627,7 +657,10 @@ impl Bridge {
                     update_limits(&mut codex.limits, &params["rateLimits"]);
                 }
             }
-            "turn/completed" => self.turn_completed(&params["turn"]).await,
+            "turn/completed" => {
+                self.end_calls().await;
+                self.turn_completed(&params["turn"]).await;
+            }
             "configWarning" => {
                 let ignored = codex::Ignored::of(params);
                 let Some(codex) = self.codex.as_mut().filter(|_| !ignored.is_empty()) else {
@@ -662,6 +695,7 @@ impl Bridge {
 
     async fn item_started(&mut self, item: &Value) {
         if item["type"] == "mcpToolCall" {
+            self.calls.push(item["id"].clone());
             let tool = item["tool"].as_str().unwrap_or_default();
             let tool = if RESOURCE_TOOLS.contains(&tool) {
                 tool.to_owned()
@@ -723,6 +757,7 @@ impl Bridge {
     async fn item_completed(&mut self, item: &Value) {
         match item["type"].as_str() {
             Some("mcpToolCall") => {
+                self.calls.retain(|id| *id != item["id"]);
                 let failed = item["status"] == "failed";
                 let output = if failed {
                     item["error"].clone()
@@ -757,6 +792,18 @@ impl Bridge {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A turn ended: Codex says no end for a call it was interrupted in, so the bridge does.
+    async fn end_calls(&mut self) {
+        for id in std::mem::take(&mut self.calls) {
+            self.update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                "status": "failed",
+                "rawOutput": "the turn ended before the call did"}),
+            )
+            .await;
         }
     }
 
@@ -1221,7 +1268,7 @@ fn initialize() -> Value {
         "protocolVersion": 1,
         "agentCapabilities": {
             "loadSession": false,
-            "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false},
+            "promptCapabilities": {"image": true, "audio": false, "embeddedContext": false},
             "mcpCapabilities": {"http": true, "sse": false},
             "sessionCapabilities": {"resume": {}},
         },
@@ -1346,7 +1393,7 @@ fn model_values(models: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The reasoning efforts a model offers.
+/// The reasoning efforts a model offers, those Flottille knows.
 fn efforts(models: &[Value], model: &str) -> Vec<String> {
     models
         .iter()
@@ -1354,15 +1401,22 @@ fn efforts(models: &[Value], model: &str) -> Vec<String> {
         .and_then(|m| m["supportedReasoningEfforts"].as_array())
         .into_iter()
         .flatten()
-        .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned))
+        .filter_map(|e| e["reasoningEffort"].as_str())
+        .filter(|effort| EFFORTS.contains(effort))
+        .map(str::to_owned)
         .collect()
 }
 
+/// The effort a model starts with: its own default, else, when that one is not offered, the middle
+/// of those that are. Empty when it offers none.
 fn default_effort(models: &[Value], model: &str) -> String {
+    let offered = efforts(models, model);
     models
         .iter()
         .find(|m| m["model"] == model)
         .and_then(|m| m["defaultReasoningEffort"].as_str())
+        .filter(|own| offered.iter().any(|effort| effort == own))
+        .or(middle_effort(&offered).map(String::as_str))
         .unwrap_or_default()
         .to_owned()
 }

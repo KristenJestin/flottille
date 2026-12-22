@@ -959,14 +959,17 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
   `mcp__flottille__<tool>` as its title, or the resource tool's own name, its arguments as
   `rawInput`) whose id is Codex's item id,
   and its end a `tool_call_update` (`completed` with the result's content, or `failed` with its
-  error); a `contextCompaction` a completed `tool_call` with `_meta.contextCompaction`; an `error`
+  error); a call still open when its turn ends, which Codex says nothing more of once it is
+  cancelled, a `tool_call_update` `failed`, before the prompt's answer; a `contextCompaction` a completed `tool_call` with `_meta.contextCompaction`; an `error`
   Codex retries a `session_info_update` with a `jetbrains.air` `sessionFailure` of severity
   `warning`. Any other item is a breach of bare mode (above).
 - **Usage during a turn**: each `thread/tokenUsage/updated` is a `usage_update` at once, at most
   one a second; Codex gives the window's size with every one.
-- **A prompt** is its text blocks, parted by a blank line, sent as one `turn/start` with the model,
-  the effort (left out when the model has none) and `environments: []`; any other block is
-  refused. `turn/completed` ends it: first a
+- **A prompt** is its text and image blocks, in their order (`initialize` says `image: true`; texts
+  that follow each other are one, parted by a blank line; an image is Codex's `image` input, its
+  bytes in a `data:` URL), sent as one `turn/start` with the model, the effort (left out when the
+  model has none) and `environments: []`; any other block is refused. The image a tool shows needs
+  nothing of the bridge: Codex reads it in the MCP result. `turn/completed` ends it: first a
   `usage_update` (the context of the last request and the model's context window, as
   `thread/tokenUsage/updated` said; unless the last one sent during the turn said the same), then the answer with the turn's tokens, what it used with its model (`_meta.flottille.usage`, `docs/reference/acp.md`, "What a turn used"), and its stop reason:
   `cancelled` for an interrupted turn, `end_turn` otherwise. A failed turn ends `end_turn` too,
@@ -977,7 +980,10 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
 - **A cancel** (`session/cancel`) is a `turn/interrupt`.
 - **The model** is an option (`model`) whose values are the models `model/list` gave, hidden ones
   left out, the thread's own first set; **the effort** an option (`effort`, category
-  `thought_level`) of the model's `supportedReasoningEfforts`, its default first set. Both go with
+  `thought_level`) of the model's `supportedReasoningEfforts`, its default first set (the middle of those offered
+  when that one is not). Only the efforts Flottille knows are offered (`none`, `minimal`, `low`,
+  `medium`, `high`, `xhigh`, `max`, `ultra`), here and in the listing of the models: not
+  `persistent`, which tells the model it has a day's budget, nor one Codex adds later. Both go with
   the next `turn/start`, which Codex keeps for the turns after; a model without the effort set
   takes its own default. There is no mode option.
 - **A death**: once the session is open, the end of `codex` ends the bridge with its exit code
