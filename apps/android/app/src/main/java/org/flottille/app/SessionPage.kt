@@ -32,8 +32,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,7 +73,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -383,6 +393,14 @@ fun SessionPage(
         // A path of a message: its machine sends a copy into the app's cache, which the phone's own
         // handler is given. A folder is not copied.
         file = file@{ link ->
+            if (link.refused.isNotEmpty()) {
+                onToast("Not opened: ${link.refused}")
+                return@file
+            }
+            if (link.program) {
+                onToast("Not opened: ${link.src} is a program of ${key.machine}, which a tap never runs")
+                return@file
+            }
             if (link.folder) {
                 onToast("Not opened: ${link.src} is a folder of ${key.machine}, and only a file is copied here")
                 return@file
@@ -452,6 +470,11 @@ fun SessionPage(
             Header(
                 phone = phone,
                 bot = bot,
+                // The machine a bot runs on, marked after its name as on its row (#2101).
+                botMachine = bot?.let {
+                    val on = machine?.let { known -> stateLine(known, zone).lowercase() } ?: "not known"
+                    Triple(view.members.firstOrNull { member -> member.name == it.machine }, badgeOf(machine?.state), "${it.machine}, $on")
+                },
                 listening = sending.isNotEmpty(),
                 page = page,
                 // Named as the window's header names it (#1661): what it is about, never its key.
@@ -698,6 +721,7 @@ private fun pressedFill(source: MutableInteractionSource): androidx.compose.ui.g
 private fun Header(
     phone: Phone,
     bot: org.flottille.core.Bot?,
+    botMachine: Triple<org.flottille.core.Member?, Badge, String>?,
     listening: Boolean,
     page: Conversation?,
     title: String,
@@ -731,20 +755,9 @@ private fun Header(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (bot != null) {
-                // Its state is its face's or its row's to say (#2112): the header names its machine
-                // only while it is off, the line unfolding and folding away.
-                val off = bot.state == "offline"
-                var machine by remember { mutableStateOf(bot.machine) }
-                if (off) machine = bot.machine
-                AnimatedVisibility(
-                    visible = off,
-                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.PANEL)),
-                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-                ) {
-                    BasicText("$machine is off", Modifier.testTag("bot-state"), style = Type.Small.copy(color = palette.faint), maxLines = 1)
-                }
-            } else {
+            // A bot's state is its face's or its row's to say (#2112); its machine being off is its
+            // machine mark's badge (#2101), whose description keeps the words.
+            if (bot == null) {
                 BasicText(
                     listOfNotNull(key.machine, project).joinToString(" · "),
                     style = Type.Small.copy(color = palette.faint),
@@ -752,6 +765,10 @@ private fun Header(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (botMachine != null) {
+            val (member, badge, said) = botMachine
+            MachineMark(member, badge, Modifier.padding(horizontal = Space.Xs).testTag("bot-page-machine"), size = 22.dp, said = said)
         }
         if (readOnly) Tag("View only")
         AnimatedVisibility(
@@ -902,7 +919,7 @@ private fun ConversationList(
                             val toggle: () -> Unit = { if (open) unfolded -= line.key else unfolded += line.key }
                             when (line) {
                                 is Block.Message -> when (line.entry.kind) {
-                                    "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening)
+                                    "link" -> LinkCard(line.entry.seq, line.entry.text, line.entry.link, opening, line.entry.files.firstOrNull())
                                     "task" -> TaskCard(line.entry, page.tasks.firstOrNull { it.id == line.entry.task }, page.tasksRead, onOpenSession)
                                     "dropped" -> DroppedLine(line.entry)
                                     else -> MessageView(phone, key, line.entry, line.id, opening, onCopied, onQuote)
@@ -959,7 +976,14 @@ private fun MessageView(
     val palette = LocalPalette.current
     // A link of the message opens as a link card's Open: the machine's own through a tunnel, a page
     // of the web in the user's browser, any other scheme not at all.
-    val onLink: (String) -> Unit = { url -> opening.open("message:$id", null, url, false) }
+    val onLink: (String) -> Unit = { url ->
+        // A link to a path the machine did not say is no file of the session's: a tap says so.
+        if (url.startsWith("/") || url.startsWith("~/") || url.startsWith("file:")) {
+            opening.file(FileLink(url, 0, "", false, refused = "$url is no file this agent showed"))
+        } else {
+            opening.open("message:$id", null, url, false)
+        }
+    }
     val quote = onQuote?.let { add -> { passage: String -> add(entry, passage) } }
     if (entry.kind != "user") {
         Markdown(entry.text, Modifier.fillMaxWidth().testTag("entry:$id"), onCopied, onLink, entry.files, opening.file, quote)
@@ -1361,10 +1385,10 @@ private fun Composer(
         scope.launch {
             try {
                 if (toBot) {
-                    phone.sendBot(key.machine, key.agent, text.trim(), going.map { it.picture }, kept.map { it.quote() })
-                    onSent(text.trim())
+                    phone.sendBot(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
+                    onSent(readAs(text, kept))
                 } else {
-                    phone.send(key.machine, key.agent, text.trim(), going.map { it.picture }, kept.map { it.quote() })
+                    phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
                 }
                 text = ""
                 attached.removeAll(going)
@@ -1385,8 +1409,6 @@ private fun Composer(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         ComposerStatus(page.working, waiting)
-        // Each passage quoted, a chip that unfolds in, opens on its answer and folds away on ×.
-        quotes.toList().forEach { quoting -> androidx.compose.runtime.key(quoting.id) { QuoteChip(quoting, onGone = { quotes.remove(quoting) }) } }
         // Measured after the field and Send, in what is left: they keep their place on a short screen.
         AttachmentStrip(attached, onRemove = { attached.remove(it) }, Modifier.weight(1f, fill = false))
         Row(
@@ -1396,7 +1418,7 @@ private fun Composer(
         ) {
             IconButton(Icons.Image, "Gallery", { pictures.gallery(::attach) }, size = 40.dp)
             IconButton(Icons.Camera, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } }, size = 40.dp)
-            Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, { text = it }) }
+            Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, { text = it }, quotes) }
             // Stop takes Send's place while a turn runs and Send has nothing to send.
             Crossfade(targetState = page.working && !canSend, animationSpec = Motion.spec(Motion.PANEL), label = "send or stop") { stop ->
                 if (stop) {
@@ -1459,33 +1481,57 @@ private fun Spinner() {
     }
 }
 
-/** The composer's field: round, its placeholder said until something is written; its ring fades in with the focus. */
+/**
+ * The composer's field: round, its placeholder said until something is written; its ring fades in
+ * with the focus. Each passage quoted is a chip in it, under the message's words (#2122), the
+ * answer typed right after it.
+ */
 @Composable
-private fun MessageField(text: String, onChange: (String) -> Unit) {
+private fun MessageField(text: String, onChange: (String) -> Unit, quotes: MutableList<Quoting>) {
     val palette = LocalPalette.current
     var focused by remember { mutableStateOf(false) }
+    val words = remember { FocusRequester() }
     val ring by animateColorAsState(if (focused) palette.faint else palette.line2, Motion.spec(Motion.HOVER), label = "composer ring")
-    BasicTextField(
-        value = text,
-        onValueChange = onChange,
-        maxLines = 6,
-        textStyle = Type.Body.copy(color = palette.text),
-        cursorBrush = SolidColor(palette.acc),
-        modifier = Modifier
+    Column(
+        Modifier
             .fillMaxWidth()
-            .testTag("composer")
-            .semantics { contentDescription = "Message" }
+            .testTag("composer-field")
             .background(palette.field, RoundedCornerShape(20.dp))
             .border(BorderStroke(1.dp, ring), RoundedCornerShape(20.dp))
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.hasFocus }
             .padding(horizontal = 14.dp, vertical = 10.dp),
-        decorationBox = { field ->
-            Box {
-                if (text.isEmpty()) Label("Write to the agent", color = palette.faint)
-                field()
+        verticalArrangement = Arrangement.spacedBy(Space.Xs),
+    ) {
+        BasicTextField(
+            value = text,
+            onValueChange = onChange,
+            maxLines = 6,
+            textStyle = Type.Body.copy(color = palette.text),
+            cursorBrush = SolidColor(palette.acc),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("composer")
+                .semantics { contentDescription = "Message" }
+                .focusRequester(words),
+            decorationBox = { field ->
+                Box {
+                    if (text.isEmpty() && quotes.none { !it.removed }) Label("Write to the agent", color = palette.faint)
+                    field()
+                }
+            },
+        )
+        // Numbered in their order, a chip that folds away taking no number.
+        val kept = quotes.filter { !it.removed }
+        quotes.toList().forEach { quoting ->
+            androidx.compose.runtime.key(quoting.id) {
+                // What is written before it: the answer after the chip before, else the words.
+                val before = kept.indexOf(quoting).let { at -> if (at > 0) kept[at - 1].focus else words }
+                // A chip folding away keeps the number it had.
+                val number = if (quoting.removed) quoting.number else (kept.indexOf(quoting) + 1).also { quoting.number = it }
+                QuoteChip(quoting, number, before, onGone = { quotes.remove(quoting) })
             }
-        },
-    )
+        }
+    }
 }
 
 private fun size(bytes: Int): String =
@@ -1688,82 +1734,141 @@ private fun ModeChoices(mode: String, onChoose: (String) -> Unit) {
     }
 }
 
-/** What a quote's field says: the window's words. */
-const val ANSWER_LABEL = "Your answer to this (optional)"
-
 /**
  * A passage of the conversation quoted into the composer ([id] names its chip), where it was
- * written ([agent], [seq]) and the user's [answer]. [remove] folds its chip away: from then on it
- * is not sent, and the page forgets it once it is gone.
+ * written ([agent], [seq]) and the user's [answer], typed right after its chip. [remove] folds its
+ * chip away: from then on it is not sent, and the page forgets it once it is gone.
  */
 class Quoting(val id: Long, val text: String, val agent: String, val seq: Long) {
     var answer by mutableStateOf("")
-    var open by mutableStateOf(false)
     val shown = MutableTransitionState(false).apply { targetState = true }
     val removed: Boolean get() = !shown.targetState
+    /** The number its chip said last: one folding away keeps it. */
+    var number = 0
+    /** Where the keyboard goes once it is quoted: right after its chip. */
+    val focus = FocusRequester()
 
     fun remove() {
         shown.targetState = false
     }
 
-    /** What the core sends: the answer as typed, without its blanks; empty sends the quote alone. */
-    fun quote() = Quote(text, answer.trim(), agent, seq)
+    /** What the core sends beside the message: the passage, its words being in the text (#2122). */
+    fun quote() = Quote(text, "", agent, seq)
 }
 
-/** A quote above the composer: its first words, a tap opens its answer, × folds it away. */
+/**
+ * The message as the agent reads it, in the order it was written (#2122): the words, then each
+ * chip as its marker (`[Quote 1]`, as the window sends it) with what was typed after it, a line each.
+ */
+fun written(text: String, quotes: List<Quoting>): String {
+    val lines = mutableListOf<String>()
+    if (text.isNotBlank()) lines += typed(text.trim())
+    quotes.forEachIndexed { at, quoting -> lines += "[Quote ${at + 1}] ${typed(quoting.answer.trim())}".trim() }
+    return lines.joinToString("\n")
+}
+
+/** A quote's marker written by hand: a word joiner after its `[`, so that it stays words (as the window does). */
+private val TypedMarker = Regex("""\[(Quote \d+])""")
+
+fun typed(text: String): String = TypedMarker.replace(text, "[\u2060$1")
+
+/** The same message as the agent reads it, each passage a block quote where its chip was: never a marker. */
+fun readAs(text: String, quotes: List<Quoting>): String {
+    val read = StringBuilder()
+    if (text.isNotBlank()) read.append(typed(text.trim()))
+    for (quoting in quotes) {
+        if (read.isNotEmpty() && !read.endsWith("\n")) read.append("\n")
+        read.append(quoting.text.trim('\n').lines().joinToString("\n") { line -> if (line.isBlank()) ">" else "> ${line.trimEnd()}" })
+        // A blank line after the passage: what follows is never read as part of it.
+        read.append("\n\n")
+        if (quoting.answer.isNotBlank()) read.append(typed(quoting.answer.trim()))
+    }
+    return read.toString().trim()
+}
+
+/** How many of the passage's words its chip says. */
+private const val FIRST_WORDS = 3
+
+/** The first words of a passage, between guillemets, as its chip says them: the window's. */
+fun firstWords(passage: String): String {
+    val words = passage.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val cut = if (words.size > FIRST_WORDS) "…" else ""
+    return "«" + words.take(FIRST_WORDS).joinToString(" ") + cut + "»"
+}
+
+/**
+ * A quote in the composer's field: its chip (`Quote <number>`, the passage's first words, ×) and
+ * what is typed right after it, its answer. It unfolds in, the keyboard on its answer, and folds
+ * away on × or on Backspace right after it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuoteChip(quoting: Quoting, onGone: () -> Unit) {
+private fun QuoteChip(quoting: Quoting, number: Int, before: FocusRequester, onGone: () -> Unit) {
     val palette = LocalPalette.current
-    val source = remember { MutableInteractionSource() }
     if (quoting.shown.isIdle && !quoting.shown.currentState) LaunchedEffect(quoting) { onGone() }
     AnimatedVisibility(
         visibleState = quoting.shown,
         enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
         exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(palette.card2, RoundedCornerShape(10.dp))
-                .testTag("quote:${quoting.id}"),
+        LaunchedEffect(quoting) { quoting.focus.requestFocus() }
+        // What is typed after the chip goes on its line when there is room, under it on a narrow
+        // phone, as text wraps after a chip in the window.
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Space.Xs),
+            verticalArrangement = Arrangement.spacedBy(Space.Xs),
         ) {
             Row(
                 Modifier
-                    .fillMaxWidth()
-                    .background(pressedFill(source), RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button, indication = null, interactionSource = source) { quoting.open = !quoting.open }
-                    .testTag("quote:${quoting.id}:line")
-                    .padding(start = Space.Md, top = Space.Xs, bottom = Space.Xs),
+                    .align(Alignment.CenterVertically)
+                    .background(palette.card2, RoundedCornerShape(6.dp))
+                    .border(BorderStroke(1.dp, palette.line), RoundedCornerShape(6.dp))
+                    .testTag("quote:${quoting.id}")
+                    .padding(start = Space.Sm),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+                horizontalArrangement = Arrangement.spacedBy(Space.Xs),
             ) {
-                // A block quote's bar, as the message sent will draw it.
-                Box(Modifier.width(3.dp).height(18.dp).background(palette.line2, RoundedCornerShape(2.dp)))
+                // The number changes as one before it goes: it fades from one to the other.
+                Crossfade(targetState = number, animationSpec = Motion.spec(Motion.HOVER), label = "quote number") {
+                    Label("Quote $it", style = Type.Label, color = palette.text)
+                }
                 BasicText(
-                    quoting.text.lines().joinToString(" ") { it.trim() },
-                    Modifier.weight(1f),
-                    style = Type.Label.copy(color = palette.text),
+                    firstWords(quoting.text),
+                    Modifier.widthIn(max = 96.dp),
+                    style = Type.Label.copy(color = palette.faint),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Chevron(quoting.open, down = true)
-                IconButton(Icons.Close, "Remove quote", { quoting.remove() }, modifier = Modifier.testTag("quote:${quoting.id}:remove"), size = 36.dp)
+                IconButton(Icons.Close, "Remove quote", { quoting.remove() }, modifier = Modifier.testTag("quote:${quoting.id}:remove"), size = 28.dp)
             }
-            AnimatedVisibility(
-                visible = quoting.open,
-                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.PANEL)),
-                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-            ) {
-                Field(
-                    ANSWER_LABEL,
-                    quoting.answer,
-                    { quoting.answer = it },
-                    tag = "quote:${quoting.id}:answer",
-                    modifier = Modifier.padding(start = Space.Md, end = Space.Md, bottom = Space.Sm),
-                    singleLine = false,
-                    maxLines = 4,
-                )
-            }
+            BasicTextField(
+                value = quoting.answer,
+                onValueChange = { quoting.answer = it },
+                // Folding away, it takes no more typing: the focus went before it.
+                readOnly = quoting.removed,
+                maxLines = 4,
+                textStyle = Type.Body.copy(color = palette.text),
+                cursorBrush = SolidColor(palette.acc),
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .weight(1f)
+                    .widthIn(min = 96.dp)
+                    .testTag("quote:${quoting.id}:answer")
+                    .semantics { contentDescription = "Answer to quote $number" }
+                    .focusRequester(quoting.focus)
+                    // Backspace right after the chip takes it away, as in the window.
+                    .onPreviewKeyEvent {
+                        if (it.type == KeyEventType.KeyDown && it.key == Key.Backspace && quoting.answer.isEmpty()) {
+                            // The keyboard stays: the focus goes at once to what is written before.
+                            before.requestFocus()
+                            quoting.remove()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+            )
         }
     }
 }

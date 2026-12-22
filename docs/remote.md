@@ -893,32 +893,39 @@ to update rather than refuse each other's frames without saying why.
   a frame ("Pictures sent to another machine"); files other than pictures and pasted texts are left
   for later.
 - **A link or a file an agent shows** (`web` `show_link`) belongs to its machine: a `localhost`
-  address of another machine opens through a tunnel ("Tunnels"); a picture or a video of another
-  machine is sent by that machine ("A file an agent showed"); any other file of another machine is
-  shown with its machine and path, and never opened here (a file of another machine is not on this
-  one).
+  address of another machine opens through a tunnel ("Tunnels"); any file of another machine is
+  sent by that machine and opened here as a copy ("A file an agent showed"), as a path of its
+  message is (#2137); a folder of it, and the folder of a program of it, open in that machine's
+  folder picker. One route opens a line of a card, its toast and a link of a message alike.
 
 ### A file an agent showed
 
-A picture or a video an agent showed (`web` `show_link`, a file of its machine), or a picture it
-wrote in its message (`docs/tools.md`, "A picture in the message"), is displayed on any device
-(#1150, #1733): the client asks the session's machine for it over the link, and the machine sends
-it in chunks. A picture written in a message is read so by every window, the session's own machine
+A file an agent showed (`web` `show_link`, a file of its machine, #2137), or a picture or a path
+it wrote in its message (`docs/tools.md`, "A picture in the message", "A path in the message"), is
+displayed or opened on any device (#1150, #1733): the client asks the session's machine for it
+over the link, and the machine sends it in chunks. A picture written in a message is read so by every window, the session's own machine
 too.
 
 - **Only a file the session showed is served**, named by the session and the number of the
   `agent.link_shown`, `agent.picture_shown` or `agent.path_shown` event that showed it (`agent.file {agent, shown, offset?, length?}`,
   `protocol.md`), never by a path: the method takes none. The event must be that session's, say a
-  file, and the file must be a picture or a video by its extension (`.png`, `.jpg`, `.jpeg`,
-  `.gif`, `.webp`; `.mp4`, `.m4v`, `.webm`, `.mkv`, `.mov`, `.ogv`), or any document of its place
-  whose path it wrote in its message (`docs/tools.md`, "A path in the message", #1932): an HTML
-  file is sent as it is, its sibling files (its CSS, its pictures) not fetched. It is opened again at each
-  chunk on the checks Open makes (no link followed, a regular file, no execute bit), and the file
-  opened must be the very path recorded when it was shown (`/proc/self/fd`): a folder of its path
-  made a link since leads elsewhere and is refused. It must also be the very file: the device and
-  inode recorded at show time are compared at each chunk (another file put at the path is
-  refused), and a file with more than one hard link is refused, since another name of it may be
-  outside the place.
+  file, and the file must be a picture by its extension (`.png`, `.jpg`, `.jpeg`, `.gif`,
+  `.webp`) for a picture written in a message, or any document a session showed with `show_link`
+  or wrote the path of in its message (`docs/tools.md`, "A path in the message", #1932, #2137),
+  a picture or a video sent with its type (`.mp4`, `.m4v`, `.webm`, `.mkv`, `.mov`, `.ogv`), any
+  other as bytes: an HTML file is sent as it is, its sibling files (its CSS, its pictures) not
+  fetched. **What stays on its machine**, whatever event showed it: a file of secrets or of a
+  repository's own folder (`.env`, `.env.*`, anything through `.git`: `kept on its machine: it
+  holds secrets`, which the card says), and what a read refuses in every mode (a login,
+  Flottille's keys, `gate::forbidden`), decided where the path leads now, once per file before its
+  first chunk. It needs no session: a finished one whose workspace is gone still serves what it
+  showed elsewhere. It is opened again at each chunk on the checks Open makes (no link followed, a
+  regular file, no execute bit), and the file opened must be at the very path recorded when it was
+  shown (`/proc/self/fd`): a folder of its path made a link since leads elsewhere and is refused.
+  **A document edited since it was shown is sent as it is now** (#2137), on every machine as on
+  its own: the path is judged again, the inode no longer decides; a link, a program or a folder
+  put in its place is refused. A file with more than one hard link is refused, since another name
+  of it may be outside the place.
 - `agent.file` is a `read` method: a `viewer` sees what a session showed as it sees the
   conversation.
 - **Bounds**: a chunk is at most 512 KiB (in base64 it fits a link's 1 MiB frame), a file at
@@ -1871,10 +1878,14 @@ recreated.
   folded under it until a tap. What replays the conversation after a compaction is left out.
 - **Writing**: the composer sends text, pictures and quotes (`send`: `agent.send` with `images`
   and `quotes`). **Quote** puts the passage selected in a message (the agent's, the user's own)
-  above the composer as a chip, its first words and a × that folds it away; a tap opens the field
-  of its answer (`Your answer to this (optional)`). Several passages can be quoted before sending,
-  each sent in order with its answer and where it was written (`{agent, seq}`), as the window
-  sends them (#1933): the agent reads each as a block quote, its answer under it, then the text. Pictures
+  in the composer's field as a chip under its words, as the window does (#2122): `Quote 1`, the
+  passage's first words between guillemets and a × that folds it away, as Backspace right after
+  it does; the keyboard opens right after the chip, what is typed there follows it, and Backspace
+  right after a chip moves the keyboard at once to what is written before it. Several passages can
+  be quoted before sending, numbered in their order. The message is sent as the window sends it
+  (#2122): the words, then each chip as its marker (`[Quote 1]`) with what was typed after it, and
+  the passages with where each was written (`{agent, seq}`); the agent reads each passage where
+  its chip was. Pictures
   come from the gallery (the system's photo picker, no storage permission), the camera (it writes one
   shot into a file of the app's cache that a `FileProvider` gives the camera app alone, then the
   file is deleted) and the share sheet (an intent filter for `image/*` only: the pictures wait in
@@ -2020,15 +2031,18 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   avatar, its name and its state said once, as in the window (`docs/bots.md`, "In the window",
   #2112): a face says it alone, with the pulsing dot while it needs the user and the dashed ring
   while its machine is off; another look by its mark (a spinner, the dot, the ring); no state in
-  words. A tap opens its page, an offline bot's too.
+  words. A tap opens its page, an offline bot's too. Each row ends with the mark of the machine
+  the bot runs on, and its page's header has it too (#2101): the mark a session's row has, its
+  colours moving over `PANEL`; the phone runs nothing, so every bot is another machine's to it.
+  The phone hides no bot, as it hides no project: hiding is a window's view of its own machine.
 - **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
   "Its face"), still in its row and alive in its page's header, its expression following its
   state (awake, thinking, asking, offline, loading). The phone's face and the window's are held
   to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
-- **The bot's page** is the session page with the bot's header (its avatar, its name, and
-  `server is off` while its machine is; no mode, no tree), the light list of its open tasks above the messages (nothing when
+- **The bot's page** is the session page with the bot's header (its avatar, its name and
+  its machine's mark, whose badge says the machine is off, #2101; no mode, no tree), the light list of its open tasks above the messages (nothing when
   there is none; a tap on a task unfolds its sessions, each opening its page on its machine; a task
   that has not moved says `stuck for 4 days` under its line, as the window's does), its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
@@ -2564,7 +2578,7 @@ kit's `Field::trailing` and `SetHere::tag`): the label is cut before it, never d
 the line is one line high, so that the mark pushes nothing; a field changed there is that machine's
 own: its edge takes the colour of what waits (`wait`), its mark says `This machine` (or the
 machine's name) and **Use all machines' value** beside it drops it. The section does not say it again in a sentence. A section that
-belongs to the machine alone (Providers, Forges, Vault, Hidden projects, the folder of travelled
+belongs to the machine alone (Providers, Forges, Vault, Hidden, the folder of travelled
 projects, Developer mode, Check) says so with a tag of the same kind at the right of its heading,
 `This machine only`. Each of these moves: a block's line unfolds and
 folds with its gap, a mark fades in and out and fades to its other word (the kit's `Tag`), the way back

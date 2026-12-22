@@ -37,6 +37,7 @@ fn script() -> Value {
         {"when": "SHOW NESTED", "do": [file("pics/shot.png")]},
         {"when": "SHOW CLIP", "do": [file("clip.mp4")]},
         {"when": "SHOW NOTES", "do": [file("notes.md")]},
+        {"when": "SHOW ENV", "do": [file(".env")]},
         {"when": "SHOW PAGE", "do": [link("https://example.org/t/42")]}
     ]})
 }
@@ -269,9 +270,9 @@ fn a_machine_serves_no_file_its_session_did_not_show() {
     );
     // The file another session showed is not this one's.
     refused(json!({"agent": other, "shown": shot}), "another session's");
-    // A file shown that is no picture or video.
-    let why = refused(json!({"agent": agent, "shown": notes}), "a document");
-    assert!(why.contains("picture or a video"), "{why}");
+    // A document shown is served as any file shown is: the card opens it on another machine.
+    let answer = ask(&pc, json!({"agent": agent, "shown": notes}));
+    assert_eq!(bytes_of(&answer), b"# notes\n", "{answer}");
 
     // The file shown, put back as a link to another one: not followed.
     std::fs::remove_file(place.join("shot.png")).unwrap();
@@ -403,18 +404,212 @@ fn a_file_that_is_a_hard_link_or_another_file_than_the_one_shown_is_not_served()
         "a hard link was served: {answer}"
     );
     assert!(!answer.to_string().contains("not to be seen"), "{answer}");
+}
 
-    // A file shown, then another file put in its place (a rename over it): not the one shown.
-    std::fs::write(place.join("clip.mp4"), clip(1000)).unwrap();
-    std::fs::write(place.join("other.mp4"), b"not to be seen either").unwrap();
-    let shown = show(&server, &agent, "SHOW CLIP");
-    let before = ask(&pc, json!({"agent": agent, "shown": shown}));
-    assert_eq!(bytes_of(&before), clip(1000), "{before}");
-    std::fs::rename(place.join("other.mp4"), place.join("clip.mp4")).unwrap();
-    let answer = ask(&pc, json!({"agent": agent, "shown": shown}));
-    assert!(
-        answer["error"].is_object(),
-        "another file was served: {answer}"
+#[test]
+fn a_document_edited_after_it_was_shown_is_sent_as_it_is_now() {
+    let (_hub, pc, server, agent) = machines();
+    let place = server.user.path("work/app");
+    std::fs::write(place.join("notes.md"), "# before\n").unwrap();
+    let shown = show(&server, &agent, "SHOW NOTES");
+    assert_eq!(
+        bytes_of(&ask(&pc, json!({"agent": agent, "shown": shown}))),
+        b"# before\n"
     );
-    assert!(!answer.to_string().contains("either"), "{answer}");
+
+    // Saved again as an editor saves, a new file renamed over it: it opens as it is now.
+    std::fs::write(place.join("notes.md.tmp"), "# after\n").unwrap();
+    std::fs::rename(place.join("notes.md.tmp"), place.join("notes.md")).unwrap();
+    let answer = ask(&pc, json!({"agent": agent, "shown": shown}));
+    assert_eq!(bytes_of(&answer), b"# after\n", "{answer}");
+
+    // A program put in its place is not sent, nor a folder.
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(
+            place.join("notes.md"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let answer = ask(&pc, json!({"agent": agent, "shown": shown}));
+    assert!(answer["error"].is_object(), "a program was sent: {answer}");
+    std::fs::remove_file(place.join("notes.md")).unwrap();
+    std::fs::create_dir(place.join("notes.md")).unwrap();
+    let answer = ask(&pc, json!({"agent": agent, "shown": shown}));
+    assert!(answer["error"].is_object(), "a folder was sent: {answer}");
+}
+
+/// An `agent.link_shown` of `agent` naming the file `target`, written to the server's store as a
+/// session that showed it would have: what `agent.file` is asked by.
+fn shown_as(server: &Machine, agent: &str, target: &std::path::Path) -> u64 {
+    let mut store =
+        flottille_core::store::Store::open(&server.user.path("state/flottille/flottille.db"))
+            .unwrap();
+    let event = store
+        .append_agent_event(
+            agent,
+            "agent.link_shown",
+            json!({"agent": agent, "kind": "file", "target": target, "title": null,
+                "host": null, "shown": target}),
+            false,
+        )
+        .unwrap();
+    event.seq
+}
+
+#[test]
+fn agent_file_never_sends_a_file_of_secrets_a_login_or_a_key() {
+    let (_hub, pc, server, agent) = machines();
+    let place = server.user.path("work/app");
+    std::fs::write(place.join(".env"), "TOKEN=not to be seen\n").unwrap();
+    std::fs::write(
+        place.join(".npmrc"),
+        "//registry/:_authToken=not to be seen\n",
+    )
+    .unwrap();
+    let ssh = server.user.path("home/.ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    std::fs::write(ssh.join("id_ed25519"), "not to be seen\n").unwrap();
+
+    for (target, why) in [
+        (place.join(".env"), "kept on its machine"),
+        (place.join(".npmrc"), "login"),
+        (ssh.join("id_ed25519"), "login"),
+    ] {
+        let target = std::fs::canonicalize(&target).unwrap();
+        let shown = shown_as(&server, &agent, &target);
+        let answer = ask(&pc, json!({"agent": agent, "shown": shown}));
+        assert!(
+            answer["error"].is_object(),
+            "{} was sent: {answer}",
+            target.display()
+        );
+        assert!(!answer.to_string().contains("not to be seen"), "{answer}");
+        let said = error_of(&answer);
+        assert!(said.contains(why), "{}: {said}", target.display());
+    }
+}
+
+#[test]
+fn a_bot_s_file_link_opens_on_another_machine_as_a_shown_file() {
+    let (_hub, pc, server, _agent) = machines();
+    // The project `site` of the server, with a mock-up, in the scope of its bot Ada, in Auto: its
+    // read there passes with no word (#2150), so its message's link is said.
+    let site = server.user.path("work/site");
+    server.user.git_init(&site);
+    std::fs::write(site.join("README.md"), "site\n").unwrap();
+    server.user.git(&site, &["add", "."]);
+    server
+        .user
+        .git(&site, &["commit", "--quiet", "-m", "start"]);
+    server
+        .user
+        .call("project.add", json!({"folder": site, "name": "site"}))
+        .unwrap();
+    std::fs::write(site.join("mock-up.html"), "<p>mock-up</p>").unwrap();
+    let mut turns = script();
+    turns["turns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"when": "SHOW THE MOCK-UP",
+        "do": [{"say": format!("Here is [the mock-up]({}/mock-up.html).", site.display())}]}));
+    server.user.fake_script(turns);
+    let bot = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "auto"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server
+        .user
+        .call("bot.set", json!({"bot": bot, "scope": ["site"]}))
+        .unwrap();
+    server
+        .user
+        .call(
+            "bot.send",
+            json!({"bot": bot, "message": "SHOW THE MOCK-UP"}),
+        )
+        .unwrap();
+
+    let deadline = Instant::now() + WAIT;
+    let said = loop {
+        if let Some(event) = events(&server).into_iter().find(|event| {
+            event["name"] == "agent.path_shown" && event["data"]["agent"] == bot.as_str()
+        }) {
+            break event;
+        }
+        assert!(Instant::now() < deadline, "the bot's link was never said");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(said["data"]["kind"], "file", "{said}");
+
+    // The very path a file of its message takes from another machine: `agent.file`.
+    let answer = ask(&pc, json!({"agent": bot, "shown": said["seq"]}));
+    assert_eq!(bytes_of(&answer), b"<p>mock-up</p>", "{answer}");
+}
+
+#[test]
+fn a_env_shown_in_full_stays_on_its_machine() {
+    let (_hub, pc, server, agent) = machines();
+    std::fs::write(server.user.path("work/app/.env"), "TOKEN=not to be seen\n").unwrap();
+    let output = server.user.run(&["agent", "mode", &agent, "full"]);
+    assert!(output.status.success(), "{output:?}");
+    // In Full the user's own machine shows it, as its read passes there.
+    let shown = show(&server, &agent, "SHOW ENV");
+
+    let answer = ask(&pc, json!({"agent": agent, "shown": shown}));
+
+    assert!(answer["error"].is_object(), "a .env was sent: {answer}");
+    assert!(!answer.to_string().contains("not to be seen"), "{answer}");
+    assert!(
+        error_of(&answer).contains("kept on its machine: it holds secrets"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_finished_session_whose_workspace_is_gone_still_serves_what_it_showed_elsewhere() {
+    let (_hub, pc, server, _agent) = machines();
+    let user = &server.user;
+    std::fs::write(user.path("work/app/notes.md"), "# notes\n").unwrap();
+    let workspace = json!({"project": "app", "name": "w"});
+    user.call("workspace.create", workspace.clone()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while user.call("workspace.show", workspace.clone()).unwrap()["state"] != "ready" {
+        assert!(Instant::now() < deadline, "the workspace was never ready");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let agent = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "workspace": "w", "message": "lead the work"}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    idle(&server, &agent);
+    // It showed a file of the project's own folder, out of its workspace.
+    let notes = std::fs::canonicalize(user.path("work/app/notes.md")).unwrap();
+    let shown = shown_as(&server, &agent, &notes);
+    user.call("agent.stop", json!({"agent": agent})).unwrap();
+    // Removed once its session let it go.
+    let deadline = Instant::now() + WAIT;
+    while let Err(why) = user.call("workspace.remove", workspace.clone()) {
+        assert!(
+            Instant::now() < deadline,
+            "the workspace was never removed: {why:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let answer = ask(&pc, json!({"agent": agent, "shown": shown}));
+
+    assert_eq!(bytes_of(&answer), b"# notes\n", "{answer}");
 }

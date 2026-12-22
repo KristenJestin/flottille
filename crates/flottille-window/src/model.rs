@@ -1309,6 +1309,10 @@ pub struct LinkShown {
     pub whence: String,
     /// The number of the event: what names a file to the machine that serves it.
     pub seq: u64,
+    /// A folder, opened in the file manager.
+    pub folder: bool,
+    /// A file a desktop would run: its folder opens with it, never the file.
+    pub program: bool,
 }
 
 impl LinkShown {
@@ -1324,6 +1328,8 @@ impl LinkShown {
             title: text("title").map(str::to_owned),
             whence: text("host").or_else(|| text("shown"))?.to_owned(),
             seq: event.seq,
+            folder: data["kind"] == "folder",
+            program: data["program"] == true,
         })
     }
 
