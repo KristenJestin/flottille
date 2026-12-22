@@ -473,7 +473,9 @@ fn a_bot_s_file_of_its_scope_is_judged_as_its_read_and_shown_in_full() {
     );
     assert!(shown(&user, &bot).is_empty());
 
-    set_mode(&user, &bot, "full");
+    // A bot's mode is its own setting.
+    user.call("bot.set", json!({"bot": bot, "mode": "full"}))
+        .unwrap();
     done(mcp.call(
         "web",
         json!({"action": "show_link", "path": mock_up, "title": "Mock-up"}),

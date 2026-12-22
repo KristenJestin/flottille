@@ -422,7 +422,8 @@ fn a_file_that_is_a_hard_link_or_another_file_than_the_one_shown_is_not_served()
 #[test]
 fn a_bot_s_file_link_opens_on_another_machine_as_a_shown_file() {
     let (_hub, pc, server, _agent) = machines();
-    // The project `site` of the server, with a mock-up, in the scope of its bot Ada.
+    // The project `site` of the server, with a mock-up, in the scope of its bot Ada, in Full: its
+    // read there passes with no word, so its message's link is said.
     let site = server.user.path("work/site");
     server.user.git_init(&site);
     std::fs::write(site.join("README.md"), "site\n").unwrap();
@@ -446,7 +447,7 @@ fn a_bot_s_file_link_opens_on_another_machine_as_a_shown_file() {
         .user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "auto"}),
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "full"}),
         )
         .unwrap()["bot"]["id"]
         .as_str()
