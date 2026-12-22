@@ -16,7 +16,7 @@ use flottille_window::conversation::{Block, ROUTINE_KIND, WAKE_KIND};
 use flottille_window::session::{SessionPage, bot_empty, bot_placeholder, pending_part};
 use flottille_window::session_link::SessionUpdate;
 use flottille_window::shell::Selection;
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 

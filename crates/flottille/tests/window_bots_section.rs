@@ -17,7 +17,7 @@ use flottille_window::Shell;
 use flottille_window::bots::{bot_row_id, new_bot_id};
 use flottille_window::link::Connect;
 use gpui_design_system::omarchy::Environment;
-use gpui_kit::test::{ClickOptions, TestQueryExt, TestWindowExt};
+use gpui_kit::test::{ClickOptions, TestWindowExt};
 use gpui_kit::{
     ElementId, Entity, MouseButton, TestAppContext, VisualTestContext, point, px, size,
 };
