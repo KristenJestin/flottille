@@ -52,6 +52,8 @@ const SHOWN_BUDGET: usize = 30_000;
 /// The end of the output kept, with a margin before it is cut back.
 pub(crate) const OUTPUT_KEPT: usize = 64 * 1024;
 const OUTPUT_MARGIN: usize = 16 * 1024;
+/// What is read of the pipe once the run ended, at most: more than a pipe holds.
+const DRAINED_MAX: usize = 256 * 1024;
 /// A run asked to stop has this long before its group is killed.
 fn stop_grace() -> Duration {
     crate::test_time::tuned("FLOTTILLE_TEST_RUN_GRACE_MS", Duration::from_secs(5))
@@ -864,6 +866,7 @@ pub async fn run(
         url,
         url_error,
         workspace: None,
+        by_user: false,
     };
     // A line the gate let through at once only reads, or writes the files it names; a task, or
     // a line of the same words, may run anything.
@@ -1015,6 +1018,7 @@ pub async fn run_for_user(
         url,
         url_error,
         workspace: place.workspace.clone(),
+        by_user: false,
     };
     start(
         daemon,
@@ -1036,6 +1040,230 @@ pub async fn run_for_user(
     )?;
     keep_params(daemon, &id, params);
     Ok(id)
+}
+
+/// A command of the conversation of an agent, as it would run for the user: what its dialog shows
+/// (`run.check`), and what `run.start` runs.
+pub struct UserLine {
+    /// The program, then each argument as it is given; empty for a line that could not be read.
+    pub words: Vec<String>,
+    /// Where it runs.
+    pub place: Place,
+    pub folder: std::path::PathBuf,
+    /// This machine's name, when it has one for the user's others.
+    pub machine: Option<String>,
+    /// Why it does not run, in the user's words.
+    pub refused: Option<String>,
+}
+
+/// What the user confirmed: what `run.check` answered and their dialog showed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Confirmed {
+    words: Vec<String>,
+    folder: String,
+    machine: Option<String>,
+}
+
+impl UserLine {
+    /// Its folder as the user reads it: `~/…` in their home.
+    pub fn folder_shown(&self) -> String {
+        let home = self.place.home.as_deref();
+        match home.and_then(|home| self.folder.strip_prefix(home).ok()) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+            Some(rest) => format!("~/{}", rest.display()),
+            None => self.folder.display().to_string(),
+        }
+    }
+
+    fn is(&self, confirmed: &Confirmed) -> bool {
+        self.words == confirmed.words
+            && self.folder_shown() == confirmed.folder
+            && self.machine == confirmed.machine
+    }
+}
+
+/// Why a line of the user's did not start.
+pub enum NotStarted {
+    /// It would run something else, or elsewhere, than what the user confirmed.
+    Changed,
+    Refused(String),
+}
+
+/// Reads `line`, a command of a message of `agent`, for the user: its words as their shell gives
+/// them (`flottille_core::user_line`), where it runs, and why it does not when it does not. All
+/// that can be known before it starts is said here, before the user answers.
+pub fn read_user_line(daemon: &Daemon, agent: &str, line: &str) -> Result<UserLine, String> {
+    // A caller of another machine stood in for here is no agent of this machine's.
+    let agent = daemon
+        .read(|store| store.agent(agent))
+        .map_err(|error| error.to_string())?
+        .filter(|agent| !crate::across::is_stand_in(&agent.id))
+        .ok_or_else(|| format!("there is no agent {agent}"))?;
+    let place = crate::mcp::grant_of(daemon, &agent)?.place;
+    // A bot has no project: it runs in the user's home.
+    let folder = match (&place.home, place.project.is_empty()) {
+        (Some(home), true) => home.clone(),
+        _ => place.root.clone(),
+    };
+    let (words, refused) = match user_words(&place, line) {
+        Ok(words) => {
+            let refused = if agent.state.is_final() {
+                Some("The session has ended: resume it to run a command in it.".to_owned())
+            } else if crate::workspaces::being_removed(daemon, &agent.id, "run").is_some() {
+                Some("Its workspace is being removed: ask again once it is.".to_owned())
+            } else {
+                not_runnable(&place, &folder, &words)
+            };
+            (words, refused)
+        }
+        Err(why) => (Vec::new(), Some(why)),
+    };
+    Ok(UserLine {
+        words,
+        place,
+        folder,
+        machine: crate::across::own_name(daemon),
+        refused,
+    })
+}
+
+/// The words of a line of the user's, or why it is not read.
+fn user_words(place: &Place, line: &str) -> Result<Vec<String>, String> {
+    if line.contains(secrets::MASK) {
+        return Err(format!(
+            "It holds a secret, shown as {}: copy it into a terminal and write the secret there.",
+            secrets::MASK
+        ));
+    }
+    // What the user reads must be what is there: nothing invisible, nothing that turns the text.
+    let unseen = |c: char| {
+        flottille_link::hidden(c)
+            || (c.is_control() && !matches!(c, '\n' | '\t'))
+            || (c.is_whitespace() && !c.is_ascii())
+    };
+    if let Some(c) = line.chars().find(|c| unseen(*c)) {
+        return Err(format!(
+            "It holds a character that does not show (U+{:04X}): what you read is not what would \
+             run.",
+            u32::from(c)
+        ));
+    }
+    let home = place.home.as_ref().and_then(|home| home.to_str());
+    flottille_core::user_line::read(line, home.unwrap_or_default())
+}
+
+/// Why words that were read do not run, when it is known before they start.
+fn not_runnable(place: &Place, folder: &Path, words: &[String]) -> Option<String> {
+    let Ok(layers) = gate::layers(words) else {
+        return Some(
+            "It gives a shell a command that Flottille cannot read: copy it into a terminal to \
+             run it."
+                .into(),
+        );
+    };
+    if layers
+        .iter()
+        .any(|layer| gate::base(&layer[0]) == "flottille")
+    {
+        return Some(
+            "It is a command of Flottille's own, which answers no command run from a \
+             conversation: copy it into a terminal to run it."
+                .into(),
+        );
+    }
+    if !folder.is_dir() {
+        return Some(format!("Its folder {} is gone.", folder.display()));
+    }
+    let runs = |file: &Path| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    let program = &words[0];
+    let found = match program.contains('/') {
+        true => runs(&folder.join(program)),
+        // An empty part of the `PATH` is the folder it runs in.
+        false => search_path(place, ".").is_some_and(|path| {
+            std::env::split_paths(&path).any(|at| runs(&folder.join(at).join(program)))
+        }),
+    };
+    (!found).then(|| format!("There is no program {program} on this machine."))
+}
+
+/// A line of the conversation of `agent` the user runs (`run.start`): the user's word, so the gate
+/// is not asked, in their own environment and confined in no way, as in their terminal, so that a
+/// graphical program shows. It is a run of the agent's, which reads it (`run_status`) and is told
+/// of its end as of a run that outlived its call. There is no shell: it runs as `read_user_line`
+/// says, or not at all, and only what the user `confirmed`, where they read it: the place may have
+/// changed since (its workspace removed, the session is in the project's own folder).
+pub async fn run_line_for_user(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    line: &str,
+    confirmed: &Confirmed,
+) -> Result<Run, NotStarted> {
+    let read = read_user_line(daemon, agent, line).map_err(NotStarted::Refused)?;
+    if !read.is(confirmed) {
+        return Err(NotStarted::Changed);
+    }
+    if let Some(why) = read.refused {
+        return Err(NotStarted::Refused(why));
+    }
+    start_user_line(daemon, agent, read)
+        .await
+        .map_err(NotStarted::Refused)
+}
+
+/// Starts a line as it was read, in the very folder that was read: one gone since fails it.
+async fn start_user_line(daemon: &Arc<Daemon>, agent: &str, read: UserLine) -> Result<Run, String> {
+    let place = read.place;
+    let folder = place.at(&read.folder);
+    let mut env = own_environment(&place, ".")?;
+    copy_settings(&daemon.paths.data, &folder, &mut env).await;
+    let id = new_id().map_err(|error| error.to_string())?;
+    let run = Run {
+        id: id.clone(),
+        agent: Some(agent.to_owned()),
+        name: None,
+        // As it was read, not as it was written: a comment or a line continued is no part of it.
+        line: masked(&flottille_core::user_line::written(&read.words), &place),
+        folder: folder.path,
+        state: RunState::Running,
+        exit_code: None,
+        signal: None,
+        started_at: now_ms(),
+        ended_at: None,
+        output: String::new(),
+        dismissed: false,
+        project: place.project.clone(),
+        ready: None,
+        url: None,
+        url_error: None,
+        workspace: None,
+        by_user: true,
+    };
+    start(
+        daemon,
+        run,
+        read.words,
+        env,
+        None,
+        None,
+        place.secret_values(),
+        // No call waits for it: its end is delivered.
+        Phase::Detached,
+        Readying {
+            probe: None,
+            down: None,
+            notify: false,
+        },
+        None,
+        &[],
+        true,
+    )?;
+    view(daemon, &id)
+        .map(|view| view.run)
+        .ok_or_else(|| "the run ended at once".to_owned())
 }
 
 /// The agent asks to be told when the run is ready: kept, for the run a daemon's next start
@@ -1554,7 +1782,7 @@ fn start(
     let reader = tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())
         .map_err(|e| format!("cannot read the output of {}: {e}", words[0]))?;
     let event = json!({"agent": run.agent, "project": run.project, "run": run.id,
-        "name": run.name, "line": run.line, "folder": run.folder,
+        "name": run.name, "line": run.line, "folder": run.folder, "by_user": run.by_user,
         "ready": run.ready.map(Readiness::as_str), "url": run.url, "url_error": run.url_error});
     let store = |store: &mut Store| {
         let event = store.create_run(&run, ("run.started", event))?;
@@ -2033,18 +2261,33 @@ async fn follow(
     // waiting for it.
     // Through the session's members' pidfds: the leader is reaped, so its pid, and its group's
     // number, may be a stranger's by now.
-    crate::children::end_session(pid).await;
+    // What a line the user ran left open stays, as from their terminal: `xdg-open` ends once it
+    // started the browser.
+    let left_open = going.run.by_user && status.is_some();
+    if !left_open {
+        crate::children::end_session(pid).await;
+    }
     // Its display goes with it.
     going.display.lock().unwrap().take();
     let push_folder = going.push_folder.lock().unwrap().take();
     if let Some(push_folder) = push_folder {
         push_folder.written_back().await;
     }
-    while let Ok(read) = reader.try_read(&mut buffer) {
-        if read == 0 {
-            break;
-        }
+    // Bounded: a noisy program left open fills the pipe as fast as it is read, and would hold the
+    // end of the run for ever.
+    let mut drained = 0;
+    while drained < DRAINED_MAX
+        && let Ok(read) = reader.try_read(&mut buffer)
+        && read > 0
+    {
+        drained += read;
         going.output.lock().unwrap().push(&buffer[..read]);
+    }
+    if left_open {
+        // Read on, for nobody: writing to a closed pipe would end what it left open.
+        tokio::spawn(async move {
+            while matches!(reader.read(&mut buffer).await, Ok(read) if read > 0) {}
+        });
     }
     // What it wrote in an agent folder of its place without naming it is put back, and its
     // result says so. The user hears of it too: the agent may not tell them.
@@ -2193,10 +2436,14 @@ fn tell_end(daemon: &Arc<Daemon>, going: &Going, end: End, output: &str, missed:
 fn ended_text(daemon: &Daemon, going: &Going, end: End, output: &str, missed: bool) -> String {
     let state = state_text(Some(end));
     let seconds = (now_ms() - going.run.started_at) as f64 / 1000.0;
-    let mut text = format!(
-        "Your command `{}` (run {}) {state} after {seconds:.1} s.",
-        going.run.line, going.run.id
-    );
+    let (line, id) = (&going.run.line, &going.run.id);
+    // Read back by the window (`conversation.rs`, `command_ended`).
+    let mut text = match going.run.by_user {
+        true => format!(
+            "The user ran `{line}` (run {id}) from your message: it {state} after {seconds:.1} s."
+        ),
+        false => format!("Your command `{line}` (run {id}) {state} after {seconds:.1} s."),
+    };
     if missed {
         text.push_str(" It ended before it was ready.");
     }
@@ -2444,6 +2691,14 @@ pub async fn restart_by_user(
     restart(daemon, old, Again::User).await
 }
 
+/// How the agent of a run is told whose command it is.
+fn whose(run: &Run) -> &'static str {
+    match run.by_user {
+        true => "The command the user ran from your message,",
+        false => "Your command",
+    }
+}
+
 /// Who starts a run again.
 #[derive(Clone, Copy)]
 enum Again<'a> {
@@ -2467,7 +2722,11 @@ async fn restart(
 ) -> Result<(Run, Option<String>), String> {
     let _restarting = Restarting::begin(&daemon.mcp.runs, &old.id)?;
     // All is read before the run is stopped: a refusal leaves it running.
-    let project = projects::load_project(daemon, &old.project).map_err(|f| f.message)?;
+    // A bot's run is of no project.
+    let project = match old.project.is_empty() && old.agent.is_some() {
+        true => None,
+        false => Some(projects::load_project(daemon, &old.project).map_err(|f| f.message)?),
+    };
     let owner = old
         .agent
         .as_ref()
@@ -2484,7 +2743,10 @@ async fn restart(
         // becomes the project's main folder.
         Some(Err(why)) if alive.is_some() || matches!(asked, Again::Start) => return Err(why),
         // A task the user ran from a session's rail runs again in its workspace.
-        _ => user_place(daemon, &project, old.workspace.as_deref())?,
+        _ => match &project {
+            Some(project) => user_place(daemon, project, old.workspace.as_deref())?,
+            None => return Err("the bot that ran it is gone".into()),
+        },
     };
     if matches!(asked, Again::Start) && !old.folder.is_dir() {
         return Err(format!("its folder {} is gone", old.folder.display()));
@@ -2546,7 +2808,10 @@ async fn restart(
                     old.id
                 ));
             }
-            let words = split_line(&old.line)?;
+            let words = match old.by_user {
+                true => user_words(&place, &old.line)?,
+                false => split_line(&old.line)?,
+            };
             (
                 None,
                 old.line.clone(),
@@ -2582,7 +2847,11 @@ async fn restart(
                 name.as_deref().unwrap_or_default()
             )
         })?;
-    let env = environment(daemon, &place, &repository)?;
+    // A line the user ran is still the user's own, as when it first ran.
+    let env = match old.by_user {
+        true => own_environment(&place, &repository)?,
+        false => environment(daemon, &place, &repository)?,
+    };
     let secret_values = place.secret_values();
     let Readied {
         url,
@@ -2634,6 +2903,7 @@ async fn restart(
             Some(_) => None,
             None => place.workspace.clone(),
         },
+        by_user: old.by_user,
     };
     // An agent's run is detached from the start: its end wakes the agent, as its call's would
     // have, even when it comes before this function goes on.
@@ -2656,8 +2926,8 @@ async fn restart(
         },
     };
     let guarded = match owner {
-        Some(_) => guard(daemon, &place, &run).await.map(Some),
-        None => Ok(None),
+        Some(_) if !old.by_user => guard(daemon, &place, &run).await.map(Some),
+        _ => Ok(None),
     };
     if let Err(why) = guarded.and_then(|guarded| {
         start(
@@ -2672,7 +2942,7 @@ async fn restart(
             readying,
             guarded,
             &needs,
-            false,
+            old.by_user,
         )
     }) {
         // The stop was the user's and its end was not told: the agent hears of both.
@@ -2684,9 +2954,11 @@ async fn restart(
                 }
             };
             let body = format!(
-                "Your command `{}` (run {}) {who}, but it could not start again: {why}. Nothing \
+                "{} `{}` (run {}) {who}, but it could not start again: {why}. Nothing \
                  runs it now.",
-                old.line, old.id
+                whose(old),
+                old.line,
+                old.id
             );
             deliveries::deliver(
                 daemon,
@@ -2707,10 +2979,16 @@ async fn restart(
             Again::Task(task) => format!("as {task} asks"),
             Again::User | Again::Start => "by the user".to_owned(),
         };
+        let still = match old.by_user {
+            true => "",
+            false => ", still yours",
+        };
         let body = format!(
-            "Your command `{}` (run {}) was restarted {who}: it now runs as run {id}, still \
-             yours (read it with run_status {{\"run\": \"{id}\"}}).",
-            old.line, old.id
+            "{} `{}` (run {}) was restarted {who}: it now runs as run {id}{still} (read it with \
+             run_status {{\"run\": \"{id}\"}}).",
+            whose(old),
+            old.line,
+            old.id
         );
         // Its own id: the first run's end may already have been delivered, or a second restart
         // of it told.
@@ -2958,6 +3236,9 @@ fn list(daemon: &Daemon, agent: &str) -> Outcome {
             state_text(end),
             crate::tree::ago(now.saturating_sub(run.started_at)),
         ));
+        if run.by_user {
+            text.push_str(", run by the user");
+        }
         if let Some(said) = needs_said(&needs_stopped(daemon, &run.id)) {
             text.push_str(&format!(", {said}"));
         }
@@ -3633,6 +3914,7 @@ pub(crate) fn start_service(
         url: start.url,
         url_error: start.url_error,
         workspace: None,
+        by_user: false,
     };
     self::start(
         daemon,
@@ -3967,7 +4249,7 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
             continue;
         }
         // A service's run is of no project: its service says what it does after a stop.
-        if run.project.is_empty() {
+        if run.project.is_empty() && run.agent.is_none() {
             continue;
         }
         let again = match &run.name {
@@ -4009,6 +4291,9 @@ pub async fn after_stop_at_start(daemon: Arc<Daemon>, updated: bool) {
                  {{\"run\": \"{new}\"}})."
             ),
             Some(Err(why)) => format!("It could not start again: {why}. Nothing runs it now."),
+            None if run.by_user => {
+                "The user ran it from your message: nothing runs it now.".to_owned()
+            }
             None => format!("Start it again: run {}.", run_again(&daemon, &run)),
         };
         // A daemon that stopped says who stopped its runs; the cleanup after a crash does not.
@@ -4306,6 +4591,7 @@ mod tests {
                 url: None,
                 url_error: None,
                 workspace: Some("x".into()),
+                by_user: false,
             },
             end: Some(End {
                 state: RunState::Exited,

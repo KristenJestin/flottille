@@ -88,6 +88,7 @@ sentence.
 | `refused` | The request is understood and cannot be done; the message is a sentence the user can act on (for example, a folder with no repository). |
 | `not-found` | What the request names does not exist (for example, no project of that name). |
 | `invalid-config` | A configuration file cannot be used; the message names the file and the key (`docs/projects.md`). |
+| `internal` | The daemon failed while answering (a defect of its own): the message names the method, the daemon's log says it, never what was asked. The connection goes on. |
 
 ### Event (daemon to client)
 
@@ -323,6 +324,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `items.refresh` | drive |
 | `run.list` | read |
 | `run.output` | read |
+| `run.check` | drive |
+| `run.start` | drive |
 | `run.stop` | drive |
 | `run.restart` | drive |
 | `run.dismiss` | drive |
@@ -484,6 +487,12 @@ The result is `{"after": <n>}`, the number the stream starts after. It is writte
 first event. Then every event follows, in the order of its number, none missing and none twice,
 until the connection closes. A client that lost its connection resumes with the `seq` of the last
 event it saw as `after`.
+
+A subscription that ends while its client stays (its events could not be read) ends its
+connection: a client never waits on a watch that sends nothing more, it watches again after its
+last event. So does one carried to this machine by its own name. A stored event that cannot be
+read is passed, said by its number in the daemon's log, and a client passes a line of an event it
+cannot read in the same way: one bad event never stops a stream nor fails its page.
 
 ### The project methods
 
@@ -1843,8 +1852,9 @@ was removed on 2026-11-21).
   click, the wheel). The daemon stamps the input with its clock, keeps it, and tells the hub
   (`{active, last_input}`, seconds since 1970), which tells the runners; it answers `{}`. The
   window says it when its focus changes and at an input, every 20 seconds at most. With remote off
-  it is answered and kept nowhere. A runner tells the phone only when no client of the user had an
-  input in the last 2 minutes (`docs/remote.md`, "Notifications").
+  the hub is told nothing. The daemon counts the page of a focused window as in sight only while an
+  input is less than two minutes old (`docs/design.md`, §11). A runner tells the phone only when no
+  client of the user had an input in the last 2 minutes (`docs/remote.md`, "Notifications").
 
 - `remote.machines` answers `{"this": {"name", "key", "fingerprint", "version"}, "machines":
   [{"name", "key", "fingerprint", "state", "since", "reason", "reached", "version", "behind"}]}`:
@@ -3151,6 +3161,7 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
   "workspace": "login",
   "name": "server",
   "line": "npm run dev",
+  "by_user": false,
   "folder": "/home/me/.local/share/flottille/workspaces/app/login",
   "state": "running",
   "exit_code": null,
@@ -3165,7 +3176,8 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
 }
 ```
 
-`name` is the task it runs, `null` for a line of the agent's. `agent` and `root` are `null` for a
+`name` is the task it runs, `null` for a line of the agent's. `by_user` is `true` for a command of
+the conversation the user ran (`run.start`): a run of its `agent`. `agent` and `root` are `null` for a
 task the user ran; `project` is always the project's; `workspace` is its agent's, or for a task the
 user ran, the one it runs in (`null` in the project folder). `state` is `running`,
 `exited`, `stopped` or `interrupted` (`docs/events.md`, "The events of a run"), and `stopped_by`
@@ -3199,6 +3211,29 @@ their session, and the daemon forgets them when the session is over for good (`d
 `tail` lines (200 by default, 1 to 1000) of what it wrote, standard output and error together, masked
 and as the program wrote it, and `earlier`, whether lines before them were left out. Of a
 command running, what it wrote so far. `not-found` when there is no such run.
+
+#### `run.check`
+
+`{"agent", "line"}`. What `run.start` would run for the same two, read by the same code, for the
+dialog that asks the user: `{"words", "folder", "project", "workspace", "machine", "refused"}`.
+`words` is the program then each argument as it is given (empty for a line that is not read),
+`folder` where it runs (`~/…` in the user's home), `project` and `workspace` its place (`null`
+for a bot, and in the project folder), `machine` this machine's name (`null` when it has none for
+the user's others), and `refused` why it does not run, in the user's words, `null` when it does. It
+starts nothing. `refused` as an error for an unknown agent.
+
+#### `run.start`
+
+`{"agent", "line", "read"}`. `{"run": {...}}`, answered as it starts: the user runs a command of the
+conversation of `agent` (**Run** on a shell block, #2140). `read` is `{"words", "folder", "machine"}` as `run.check` gave
+them and the user confirmed them: when the machine now reads any of them otherwise, nothing starts
+and the error's code is `changed` (`the place changed since you read it: nothing ran`), for the
+dialog to check again. It is the user's word, so the gate is not
+asked, and the run is the agent's, with `by_user`: it is in its runs, `run_status` reads it, and its
+end is delivered to it (`command-ended`). How the line is read, what is refused, and what environment
+it has are in `docs/tools.md` ("Tasks and runs"); the run's `line` is the words read, written so that
+a shell reads them the same. `refused` with the reason `run.check` gives, or when the program cannot
+be started. Emits `run.started`, then `run.ended` (`docs/events.md`).
 
 #### `run.stop`
 
@@ -3669,7 +3704,7 @@ bot's conversation.
 | `question` | `Asks you a question` | the first question, as plain text | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
 | `report` | `Reported` | the start of its report, as plain text | never: it tells |
-| `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window | never: it tells |
+| `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window that had an input in the last two minutes | never: it tells |
 | `failure` | `Failed` | its reason | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
@@ -3703,12 +3738,17 @@ false` until it is decided. Every change is told by the event `notifications.cha
 ### `notifications.status`
 
 No params. What the daemon says of the desktop and of the window (#1002):
-`{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session"} | null}`. `shows` is
-`false` when the desktop shows none of Flottille's notifications (no session bus, or no notification
-server on it), and `why` says it (`no notification server answers on the session bus (…)`), which
-Settings words as "This desktop shows no notifications"; `sound` says why no sound is played (no
-sound server), `null` while there is one. `window` is the presence the daemon has: a focused
-window's, else any window's, `null` when no window is connected.
+`{"desktop": {"shows", "why", "sound"}, "window": {"focused", "session", "active"} | null,
+"elsewhere": [{"machine", "session"}]}`. `shows` is `false` when the desktop shows none of
+Flottille's notifications (no session bus, or no notification server on it), and `why` says it (`no
+notification server answers on the session bus (…)`), which Settings words as "This desktop shows no
+notifications"; `sound` says why no sound is played (no sound server), `null` while there is one.
+`window` is the presence the daemon has: a focused window's, else any window's, `null` when no
+window is connected; `active` says whether a window of this machine had an input in the last two
+minutes: a focused page with none is not in sight. `elsewhere` lists this machine's sessions and
+bots whose page is in front in a focused window of another of the user's machines, as that machine
+says over the link (#2128, `docs/remote.md`, `in_front`): they are in sight as those of a window
+here.
 
 ### `notifications.settings`
 
@@ -3779,14 +3819,14 @@ of this machine (`local`).
 ### `presence.set`
 
 `{"focused", "session"?}`. A window tells the daemon its presence: whether it is the window the
-user is in, and the session its page shows (its root agent's id; none for another page). Answers
-`{}`. The presence belongs to **the connection that tells it** and goes with it: a window that
-closes, or dies, is no longer there, and the daemon counts the user as away. The window says it again
-on any change, and every 30 seconds, so that a daemon that started again is told; a focus not said
-again for 75 seconds (a window that hangs) counts as away. Only a client of
-this machine (`local`). With a focused window the daemon sends no system notification: it says
-`notification.rang` (`docs/events.md`) and the window draws a toast; for the session the window
-shows, it rings nothing (`docs/design.md`, §11).
+user is in, and the session its page shows (its root agent's id, `<id>@<machine>` for one of another
+machine, which this daemon tells that machine; none for another page). Answers `{}`. The presence
+belongs to **the connection that tells it** and goes with it: a window that closes, or dies, is no
+longer there, and the daemon counts the user as away. The window says it again on any change, and
+every 30 seconds, so that a daemon that started again is told; a focus not said again for 75 seconds
+(a window that hangs) counts as away. Only a client of this machine (`local`). With a focused window
+the daemon sends no system notification: it says `notification.rang` (`docs/events.md`) and the
+window draws a toast; for the session the window shows, it rings nothing (`docs/design.md`, §11).
 
 ### The bot methods
 

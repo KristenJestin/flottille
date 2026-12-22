@@ -199,15 +199,31 @@ impl Client {
 
     /// The next event of a subscription, `None` when the daemon closed the connection.
     pub fn next_event(&mut self) -> Result<Option<Event>> {
-        match self.connection.next_event(None) {
+        self.next_event_saying(&mut std::io::stderr())
+    }
+
+    /// [`Client::next_event`], an event passed because it cannot be read said on `said` (#2143).
+    fn next_event_saying(&mut self, said: &mut impl std::io::Write) -> Result<Option<Event>> {
+        let next = match self.connection.next_event(None) {
             Err(flottille_client::Error::Closed) => Ok(None),
             next => Ok(next?),
-        }
+        };
+        self.say_passed(said);
+        next
     }
 
     /// The next event of a subscription, `None` when none came within `wait`.
     pub fn next_event_within(&mut self, wait: Duration) -> Result<Option<Event>> {
-        Ok(self.connection.next_event(Some(wait))?)
+        let next = self.connection.next_event(Some(wait));
+        self.say_passed(&mut std::io::stderr());
+        Ok(next?)
+    }
+
+    /// Each event the connection passed, a line of `said`.
+    fn say_passed(&mut self, said: &mut impl std::io::Write) {
+        for passed in self.connection.passed() {
+            let _ = writeln!(said, "flottille: {passed}");
+        }
     }
 }
 
@@ -650,6 +666,34 @@ mod tests {
     use std::io::{BufRead, BufReader};
 
     use super::*;
+
+    #[test]
+    fn a_watch_says_an_event_it_passes_and_goes_on() {
+        let (ours, mut daemon) = UnixStream::pair().unwrap();
+        let mut client = Client {
+            connection: Connection::new(ours),
+        };
+        use std::io::Write;
+        writeln!(
+            daemon,
+            r#"{{"event": {{"seq": 7, "at": 0, "name": 3, "data": {{}}}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            daemon,
+            r#"{{"event": {{"seq": 8, "at": 0, "name": "agent.told", "data": {{}}}}}}"#
+        )
+        .unwrap();
+
+        let mut said = Vec::new();
+        let next = client.next_event_saying(&mut said).unwrap();
+        assert_eq!(next.map(|event| event.seq), Some(8));
+        let said = String::from_utf8(said).unwrap();
+        assert!(
+            said.starts_with("flottille: the event 7 cannot be read"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn a_daemon_is_started_from_the_new_binary_when_this_one_was_replaced() {
