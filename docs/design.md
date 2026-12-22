@@ -1499,9 +1499,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   a project is chosen (the quick switcher's Projects, a vault entry's project, a task's copy),
   but its sessions are still found by the switcher, and **a session of it that needs the user is
   still in the notification centre and rings as it would**: hiding hides the project from view,
-  never a question waiting for the user. Settings, General, has **Hidden projects** (this machine
-  only): one list of the one pattern, each row with a **Show** that brings the project back, its
-  row unfolding in the sidebar. `flottille project hide|unhide <name>` and
+  never a question waiting for the user. A bot is hidden the same way, from its row's menu or its
+  page's "⋯" (`docs/bots.md`, #2101). Settings, General, has **Hidden** (this machine
+  only): one list of the one pattern for the projects and the bots, each row with a **Show** that
+  brings the project or the bot back, its row unfolding in the sidebar. `flottille project hide|unhide <name>` and
   `project list --hidden` are the same methods. The order and the groups are the user's, so they are kept by the
   daemon under their own key (`arrangement`: `order`, `groups`, `docs/protocol.md`), apart from the
   sidebar's folds so that one window's fold never erases another's groups, read by a window when
@@ -1966,7 +1967,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   Flottille's data folder`, `Beside each project` and `A folder you choose`, each line the folder
   it gives relative to `~`; the last opens the dialog its **Folder** is typed in, and once kept
   the page says the folder under the radios with **Change** (`docs/projects.md`, "Where the
-  workspaces go"). Then **Hidden projects** and **Projects from other machines**, whose folder is
+  workspaces go"). Then **Hidden** and **Projects from other machines**, whose folder is
   said on the page with **Change**, its dialog, and Use the data folder. Then **Check
   Flottille**, then **Version** (`releases.md`, "Updating"): the build, the **Channel** as a
   Stable, Beta or Next choice that acts at once, the line saying what Next is under it (an alpha

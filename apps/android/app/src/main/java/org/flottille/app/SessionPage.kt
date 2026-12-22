@@ -460,6 +460,11 @@ fun SessionPage(
             Header(
                 phone = phone,
                 bot = bot,
+                // The machine a bot runs on, marked after its name as on its row (#2101).
+                botMachine = bot?.let {
+                    val on = machine?.let { known -> stateLine(known, zone).lowercase() } ?: "not known"
+                    Triple(view.members.firstOrNull { member -> member.name == it.machine }, badgeOf(machine?.state), "${it.machine}, $on")
+                },
                 listening = sending.isNotEmpty(),
                 page = page,
                 // Named as the window's header names it (#1661): what it is about, never its key.
@@ -706,6 +711,7 @@ private fun pressedFill(source: MutableInteractionSource): androidx.compose.ui.g
 private fun Header(
     phone: Phone,
     bot: org.flottille.core.Bot?,
+    botMachine: Triple<org.flottille.core.Member?, Badge, String>?,
     listening: Boolean,
     page: Conversation?,
     title: String,
@@ -739,20 +745,9 @@ private fun Header(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (bot != null) {
-                // Its state is its face's or its row's to say (#2112): the header names its machine
-                // only while it is off, the line unfolding and folding away.
-                val off = bot.state == "offline"
-                var machine by remember { mutableStateOf(bot.machine) }
-                if (off) machine = bot.machine
-                AnimatedVisibility(
-                    visible = off,
-                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.PANEL)),
-                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-                ) {
-                    BasicText("$machine is off", Modifier.testTag("bot-state"), style = Type.Small.copy(color = palette.faint), maxLines = 1)
-                }
-            } else {
+            // A bot's state is its face's or its row's to say (#2112); its machine being off is its
+            // machine mark's badge (#2101), whose description keeps the words.
+            if (bot == null) {
                 BasicText(
                     listOfNotNull(key.machine, project).joinToString(" · "),
                     style = Type.Small.copy(color = palette.faint),
@@ -760,6 +755,10 @@ private fun Header(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (botMachine != null) {
+            val (member, badge, said) = botMachine
+            MachineMark(member, badge, Modifier.padding(horizontal = Space.Xs).testTag("bot-page-machine"), size = 22.dp, said = said)
         }
         if (readOnly) Tag("View only")
         AnimatedVisibility(

@@ -525,7 +525,7 @@ pub struct SettingsPage {
     /// Claude's accounts, and the one new sessions start on.
     accounts: Entity<crate::accounts::AccountsSection>,
     /// The projects this machine hides: this machine's own, whichever machine's page this is.
-    hidden: Entity<crate::hidden_projects::HiddenProjects>,
+    hidden: Entity<crate::hidden::Hidden>,
     /// The tab chosen: the index of its section in [`SECTIONS`].
     tab: usize,
     /// The row of Features whose page is open, by its key: kept while another tab is shown.
@@ -607,7 +607,7 @@ impl SettingsPage {
         version: Entity<crate::version::VersionSection>,
         sign_in: Entity<crate::sign_in::SignInSection>,
         accounts: Entity<crate::accounts::AccountsSection>,
-        hidden: Entity<crate::hidden_projects::HiddenProjects>,
+        hidden: Entity<crate::hidden::Hidden>,
         filing: Entity<crate::findings::Filing>,
         check: Entity<crate::check::CheckSection>,
         usage: Entity<crate::usage::UsageSection>,
@@ -1434,7 +1434,7 @@ impl SettingsPage {
     }
 
     /// The section of the projects this machine hides.
-    pub fn hidden(&self) -> &Entity<crate::hidden_projects::HiddenProjects> {
+    pub fn hidden(&self) -> &Entity<crate::hidden::Hidden> {
         &self.hidden
     }
 
