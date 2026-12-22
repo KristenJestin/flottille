@@ -1729,15 +1729,18 @@ pub async fn run(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
                         | "agent.failed"
                         | "agent.died"
                 )
-            ) && let Some(pilot) = daemon
-                .read(|store| store.agent(&crate::tree::root_of(&daemon, &agent)))
-                .ok()
-                .flatten()
-                .filter(|session| session.led)
-                .and_then(|session| session.launched_by)
-                .filter(|pilot| is_bot(&daemon, pilot))
-            {
-                say_state(&daemon, &pilot);
+            ) {
+                let root = crate::tree::root_of(&daemon, &agent);
+                if let Some(pilot) = daemon
+                    .read(|store| store.agent(&root))
+                    .ok()
+                    .flatten()
+                    .filter(|session| session.led)
+                    .and_then(|session| session.launched_by)
+                    .filter(|pilot| is_bot(&daemon, pilot))
+                {
+                    say_state(&daemon, &pilot);
+                }
             }
             continue;
         }
