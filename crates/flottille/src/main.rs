@@ -1155,7 +1155,7 @@ fn print_status(status: &Value) {
         }
     }
     if let Some(limit) = github["limit"].as_str() {
-        println!("{limit}: forge reads wait");
+        println!("{limit}");
     }
 }
 

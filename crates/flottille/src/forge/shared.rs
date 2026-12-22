@@ -6,12 +6,14 @@
 //! such request: it is asked once a REST answer changed.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Instant;
 
 use flottille_core::store::now_ms;
 use serde_json::{Value, json};
 
-use super::{Forge, Gh, Pull, budget, gh, number_of, shown_as};
+use super::{Forge, Gh, Pull, ask, budget, number_of, shown_as};
 use crate::locks::Lock;
 
 /// How long an answer serves the other readers with nothing asked: the readers of one minute.
@@ -40,6 +42,9 @@ struct Viewed {
     value: Arc<Value>,
     /// When it last changed, as that answer says it.
     updated_at: Option<String>,
+    /// The change it was read for, and when it changed as the answer said it.
+    asked: Option<String>,
+    said: Option<String>,
     /// When it was read whole, and when it was last known not to have moved.
     read_at: u64,
     at: u64,
@@ -62,8 +67,12 @@ struct Kept {
     pulls: HashMap<String, Viewed>,
     branches: HashMap<String, Branch>,
     signed_in_at: u64,
+    /// The login `gh` was last signed in with: what is kept is what it may read.
+    account: Option<String>,
     /// One read of a thing at a time: those that come meanwhile are given what it read.
     turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// The last failure of each read, and when it ended.
+    failures: HashMap<String, (Instant, String)>,
 }
 
 static KEPT: std::sync::LazyLock<Lock<Kept>> =
@@ -74,20 +83,70 @@ fn turn(key: &str) -> Arc<tokio::sync::Mutex<()>> {
     // One nobody holds is only its name.
     if kept.turns.len() > 1000 {
         kept.turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        kept.failures.clear();
     }
     kept.turns.entry(key.to_owned()).or_default().clone()
 }
 
-/// A call of `gh` failed: the sign-in is checked again before the next one, unless the answer was
-/// GitHub's about one thing.
+/// `read` of `key`, one at a time: `read` looks first at what is kept, so that those that waited
+/// are given what the one before them read. They are given its failure too, when it ended while
+/// they waited: a thing that fails is asked once for them all.
+async fn in_turn<T>(key: &str, read: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    let came = Instant::now();
+    let turn = turn(key);
+    let _turn = turn.lock().await;
+    let failed = KEPT.lock().unwrap().failures.get(key).cloned();
+    if let Some((_, why)) = failed.filter(|(at, _)| *at >= came) {
+        return Err(why);
+    }
+    let read = read.await;
+    let mut kept = KEPT.lock().unwrap();
+    match &read {
+        Ok(_) => kept.failures.remove(key),
+        Err(why) => kept
+            .failures
+            .insert(key.to_owned(), (Instant::now(), why.clone())),
+    };
+    read
+}
+
+/// A call of `gh` failed: the sign-in is checked again before the next one, unless what it named
+/// is not there.
 pub(super) fn failed(stderr: &str) {
-    if !stderr.contains("HTTP 304") && !super::not_found(stderr) {
+    if !super::not_found(stderr) {
         KEPT.lock().unwrap().signed_in_at = 0;
     }
 }
 
-/// Something was written on the forge, or the user wants it read now: what is kept is no longer fresh, and is asked again,
-/// conditionally, by the next reader.
+/// `gh auth status` said, signed in, `said`: of another account than the last, nothing kept
+/// holds, neither what it may read nor its limit.
+pub(super) fn signed_in_as(said: &str) {
+    let login = said
+        .split_once(" account ")
+        .and_then(|(_, rest)| rest.split_whitespace().next());
+    let Some(login) = login else {
+        return;
+    };
+    let before = KEPT.lock().unwrap().account.replace(login.to_owned());
+    if before.is_some_and(|before| before != login) {
+        another_account();
+    }
+}
+
+/// The sign-in of `gh` changed: a new one starts clean.
+pub(crate) fn another_account() {
+    let mut kept = KEPT.lock().unwrap();
+    *kept = Kept {
+        account: kept.account.take(),
+        turns: std::mem::take(&mut kept.turns),
+        ..Kept::default()
+    };
+    drop(kept);
+    budget::another_account();
+}
+
+/// Something was written on the forge, or the user wants it read now: what is kept is no longer
+/// fresh, and is asked again, conditionally, by the next reader.
 pub(crate) fn wrote() {
     let stale = now_ms().saturating_sub(FRESH_MS);
     let mut kept = KEPT.lock().unwrap();
@@ -100,41 +159,61 @@ pub(crate) fn wrote() {
 }
 
 /// `forge::signed_in`, for the daemon's own reads: checked again only after a while or a failure,
-/// each check being a request.
+/// each check being a request. Near the limit it is taken as it was.
 pub(crate) async fn signed_in() -> Result<(), String> {
-    let turn = turn("auth");
-    let _turn = turn.lock().await;
-    let at = KEPT.lock().unwrap().signed_in_at;
-    if at > 0 && now_ms().saturating_sub(at) < SIGNED_IN_MS {
-        return Ok(());
-    }
-    super::signed_in().await?;
-    KEPT.lock().unwrap().signed_in_at = now_ms();
-    Ok(())
+    in_turn("auth", async {
+        let at = KEPT.lock().unwrap().signed_in_at;
+        if at > 0 && (now_ms().saturating_sub(at) < SIGNED_IN_MS || budget::low()) {
+            return Ok(());
+        }
+        super::signed_in().await?;
+        KEPT.lock().unwrap().signed_in_at = now_ms();
+        Ok(())
+    })
+    .await
 }
 
 /// What `path` of GitHub's REST API answers, kept to what `jq` takes of it, with its `ETag`:
 /// asked at most once in [`FRESH_MS`], and conditionally. None when it could not be read, which
-/// the reader makes up for by the read it would have saved; the limit reached is an error.
+/// the reader makes up for by the read it would have saved; what waits for the limit is an error.
 async fn conditional(path: &str, jq: &str) -> Result<Option<Answer>, String> {
-    let turn = turn(path);
-    let _turn = turn.lock().await;
-    let now = now_ms();
-    let before = {
-        let mut kept = KEPT.lock().unwrap();
-        kept.refused.retain(|_, until| *until > now);
-        kept.answers
-            .retain(|_, answer| now.saturating_sub(answer.at) < FORGOTTEN_MS);
-        if kept.refused.contains_key(path) {
-            return Ok(None);
+    let read = in_turn(path, async {
+        let now = now_ms();
+        let before = {
+            let mut kept = KEPT.lock().unwrap();
+            kept.refused.retain(|_, until| *until > now);
+            kept.answers
+                .retain(|_, answer| now.saturating_sub(answer.at) < FORGOTTEN_MS);
+            if kept.refused.contains_key(path) {
+                return Err(UNREAD.to_owned());
+            }
+            kept.answers.get(path).cloned()
+        };
+        if let Some(answer) = &before
+            && now.saturating_sub(answer.at) < FRESH_MS
+        {
+            return Ok(answer.clone());
         }
-        kept.answers.get(path).cloned()
-    };
-    if let Some(answer) = &before
-        && now.saturating_sub(answer.at) < FRESH_MS
-    {
-        return Ok(before);
+        let answer = asked(path, jq, before, now).await?;
+        let mut kept = KEPT.lock().unwrap();
+        kept.answers.insert(path.to_owned(), answer.clone());
+        Ok(answer)
+    })
+    .await;
+    match read {
+        Ok(answer) => Ok(Some(answer)),
+        Err(why) if budget::waits(&why) => Err(why),
+        Err(_) => Ok(None),
     }
+}
+
+/// Why a conditional request gave nothing: its reader never says it.
+const UNREAD: &str = "not read";
+
+/// The conditional request itself. GitHub's answer is told by its status line, never by what `gh`
+/// says of it: given a `--jq`, `gh` runs it on the empty body of a `304` and fails with
+/// `unexpected end of JSON input`.
+async fn asked(path: &str, jq: &str, before: Option<Answer>, now: u64) -> Result<Answer, String> {
     let condition = before
         .as_ref()
         .map(|answer| format!("If-None-Match: {}", answer.etag));
@@ -143,10 +222,11 @@ async fn conditional(path: &str, jq: &str) -> Result<Option<Answer>, String> {
     if let Some(condition) = &condition {
         args.extend(["-H", condition]);
     }
-    let (worked, stdout, stderr) = match gh(&args).await {
+    // Free while nothing changed, one asked again never waits near the limit.
+    let (_, stdout, stderr) = match ask(&args, before.is_some()).await {
         Ok(ran) => ran,
-        Err(Gh::Failed(why)) if budget::is_reached(&why) => return Err(why),
-        Err(_) => return Ok(None),
+        Err(Gh::Failed(why)) if budget::waits(&why) => return Err(why),
+        Err(_) => return Err(UNREAD.into()),
     };
     let (head, body) = parted(&stdout);
     let status = head
@@ -154,40 +234,58 @@ async fn conditional(path: &str, jq: &str) -> Result<Option<Answer>, String> {
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or_default();
-    let answer = match (status, before) {
+    budget::heard(head);
+    match (status, before) {
         ("304", Some(before)) => {
             budget::unchanged();
-            Answer { at: now, ..before }
+            budget::answered();
+            Ok(Answer { at: now, ..before })
         }
-        _ if worked => {
-            let etag = head.lines().find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("etag")
-                    .then(|| value.trim().to_owned())
-            });
-            let (Some(etag), Ok(body)) = (etag, serde_json::from_str(body)) else {
-                return Ok(None);
-            };
-            Answer {
-                etag,
-                body: Arc::new(body),
-                at: now,
+        ("200", _) => {
+            budget::answered();
+            match (budget::header(head, "etag"), serde_json::from_str(body)) {
+                (Some(etag), Ok(body)) => Ok(Answer {
+                    etag: etag.to_owned(),
+                    body: Arc::new(body),
+                    at: now,
+                }),
+                _ => Err(UNREAD.into()),
             }
+        }
+        ("403" | "429", _) if status == "429" || limits(head, &stderr) => {
+            Err(budget::refused(ends(head, now), &stderr).await)
+        }
+        ("403" | "404" | "422", _) => {
+            let mut kept = KEPT.lock().unwrap();
+            kept.refused.insert(path.to_owned(), now + REFUSED_MS);
+            Err(UNREAD.into())
         }
         _ => {
-            if ["HTTP 403", "HTTP 404", "HTTP 422"]
-                .iter()
-                .any(|refusal| stderr.contains(refusal))
-            {
-                let mut kept = KEPT.lock().unwrap();
-                kept.refused.insert(path.to_owned(), now + REFUSED_MS);
-            }
-            return Ok(None);
+            failed(&stderr);
+            Err(UNREAD.into())
         }
-    };
-    let mut kept = KEPT.lock().unwrap();
-    kept.answers.insert(path.to_owned(), answer.clone());
-    Ok(Some(answer))
+    }
+}
+
+/// Whether a refusal is GitHub's limit's: it says when to come back, that nothing is left, or so
+/// in words.
+fn limits(head: &str, stderr: &str) -> bool {
+    budget::header(head, "retry-after").is_some()
+        || budget::header(head, "x-ratelimit-remaining") == Some("0")
+        || budget::says_limit(stderr)
+}
+
+/// When the limit a refusal is for ends, as its head says it: `Retry-After` first, as GitHub asks.
+fn ends(head: &str, now: u64) -> Option<u64> {
+    let number = |name: &str| budget::header(head, name)?.parse::<u64>().ok();
+    if let Some(seconds) = number("retry-after") {
+        return Some(now + seconds.max(1) * 1000);
+    }
+    let out = budget::header(head, "x-ratelimit-remaining") == Some("0");
+    number("x-ratelimit-reset")
+        .filter(|_| out)
+        .map(|at| at * 1000)
+        .filter(|at| *at > now)
 }
 
 /// The head and the body of what `gh api -i` prints.
@@ -210,20 +308,55 @@ async fn newest_pulls(forge: &Forge) -> Result<Option<Answer>, String> {
     conditional(&path, "[.[] | {number, updated_at, head: .head.ref}]").await
 }
 
-/// What says whether anything of the repository's pull requests (`pull`) or issues (`ticket`)
-/// changed: the same while nothing did.
-pub(crate) async fn mark(forge: &Forge, kind: &str) -> Result<Option<String>, String> {
+/// What changed last in a repository's pull requests or issues, the newest change first.
+pub(crate) struct Page {
+    /// The same while nothing changed.
+    pub etag: String,
+    /// Each one's number and when it changed.
+    pub rows: Vec<(u64, Option<String>)>,
+    pub newest: String,
+    /// When the oldest one said changed; none when every one is said.
+    oldest: Option<String>,
+}
+
+impl Page {
+    /// Whether it says everything that changed after `newest`, the newest change known.
+    pub fn covers(&self, newest: &str) -> bool {
+        self.oldest.as_deref().is_none_or(|oldest| oldest < newest)
+    }
+}
+
+/// The repository's pull requests (`pull`) or issues (`ticket`) that changed last.
+pub(crate) async fn page(forge: &Forge, kind: &str) -> Result<Option<Page>, String> {
     let answer = match kind {
         "pull" => newest_pulls(forge).await?,
         _ => {
+            // GitHub lists the pull requests among the issues.
             let path = format!(
                 "repos/{}/issues?state=all&sort=updated&direction=desc&per_page={PAGE}",
                 forge.slug()
             );
-            conditional(&path, "[.[] | {number, updated_at}]").await?
+            let jq = "[.[] | {number, updated_at, pull: (.pull_request != null)}]";
+            conditional(&path, jq).await?
         }
     };
-    Ok(answer.map(|answer| answer.etag))
+    Ok(answer.map(|answer| {
+        let all: Vec<&Value> = answer.body.as_array().into_iter().flatten().collect();
+        let at = |row: &&Value| row["updated_at"].as_str().map(str::to_owned);
+        Page {
+            newest: all.first().and_then(at).unwrap_or_default(),
+            oldest: all
+                .last()
+                .filter(|_| all.len() >= PAGE)
+                .map(|row| at(row).unwrap_or_default()),
+            rows: all
+                .iter()
+                .filter(|row| row["pull"] != true)
+                .filter_map(|row| Some((row["number"].as_u64()?, at(row))))
+                .collect(),
+            etag: answer.etag,
+        }
+    }))
 }
 
 /// What a reader knows of a pull request's last change.
@@ -245,15 +378,17 @@ impl Moved<'_> {
 /// moved or its checks did.
 pub(crate) async fn view(forge: &Forge, number: u64, moved: Moved<'_>) -> Result<Value, String> {
     let key = format!("{}#{number}", forge.slug());
-    let turn = turn(&key);
-    let _turn = turn.lock().await;
+    in_turn(&key, viewed(forge, number, moved, &key)).await
+}
+
+async fn viewed(forge: &Forge, number: u64, moved: Moved<'_>, key: &str) -> Result<Value, String> {
     let now = now_ms();
     // What is kept, when it did not move: with whether it is fresh, and its checks' last state.
     let known = {
         let mut kept = KEPT.lock().unwrap();
         kept.pulls
             .retain(|_, pull| now.saturating_sub(pull.at) < FORGOTTEN_MS);
-        kept.pulls.get(&key).and_then(|pull| {
+        kept.pulls.get(key).and_then(|pull| {
             let fresh = now.saturating_sub(pull.at) < FRESH_MS;
             let same = match moved {
                 Moved::At(at) => pull.updated_at.as_deref().is_some_and(|known| at <= known),
@@ -281,26 +416,45 @@ pub(crate) async fn view(forge: &Forge, number: u64, moved: Moved<'_>) -> Result
             Some(_) => checks == before,
             None => !running,
         };
-        if still && (!open || (whole && pull.mergeable.is_some())) {
-            if let Some(pull) = KEPT.lock().unwrap().pulls.get_mut(&key) {
+        // Near the limit, what did not move is not read again.
+        if still && (!open || budget::low() || (whole && pull.mergeable.is_some())) {
+            if let Some(pull) = KEPT.lock().unwrap().pulls.get_mut(key) {
                 pull.at = now;
             }
             return Ok((*value).clone());
         }
     }
-    let value = super::view(forge, number).await?;
+    let before = KEPT
+        .lock()
+        .unwrap()
+        .pulls
+        .get(key)
+        .map(|pull| (pull.read_at, pull.asked.clone(), pull.said.clone()));
+    if let Some(why) = before.as_ref().and_then(|(at, ..)| budget::slows(*at)) {
+        return Err(why);
+    }
+    let mut value = super::view(forge, number).await?;
+    let said = value["updatedAt"].as_str().map(str::to_owned);
     let asked = match moved {
-        Moved::At(at) => Some(at),
+        Moved::At(at) => Some(at.to_owned()),
         _ => None,
     };
+    // Read just after it moved, it may be said as it was before: it is read once more, and what is
+    // said twice of the same change is what it is.
+    let twice = before.is_some_and(|(_, before, was)| before == asked && was == said);
+    if asked > said && (said.is_none() || twice) {
+        value["updatedAt"] = json!(asked);
+    }
     let pull = Viewed {
-        updated_at: value["updatedAt"].as_str().or(asked).map(str::to_owned),
+        updated_at: value["updatedAt"].as_str().map(str::to_owned),
+        asked,
+        said,
         value: Arc::new(value.clone()),
         read_at: now,
         at: now,
         checks,
     };
-    KEPT.lock().unwrap().pulls.insert(key, pull);
+    KEPT.lock().unwrap().pulls.insert(key.to_owned(), pull);
     Ok(value)
 }
 
@@ -331,13 +485,17 @@ async fn checks_mark(forge: &Forge, commit: &str) -> Result<Option<String>, Stri
 
 /// The pull request of `branch`, the newest when there are several, as every reader shares it.
 pub(super) async fn pull_of(forge: &Forge, branch: &str) -> Result<Option<Pull>, String> {
+    let key = format!("{} {branch}", forge.slug());
+    in_turn(&key, branch_pull(forge, branch, &key)).await
+}
+
+async fn branch_pull(forge: &Forge, branch: &str, key: &str) -> Result<Option<Pull>, String> {
     let Some(page) = newest_pulls(forge).await? else {
         return super::pull_of(forge, branch).await;
     };
     let rows: Vec<&Value> = page.body.as_array().into_iter().flatten().collect();
     let updated = |row: &Value| row["updated_at"].as_str().unwrap_or_default().to_owned();
     let newest = rows.first().map(|row| updated(row)).unwrap_or_default();
-    let key = format!("{} {branch}", forge.slug());
     // Whether the page says everything that changed since the branch was last looked at: else its
     // pull request may have been made or changed, and pushed off the page since.
     let known = {
@@ -345,7 +503,7 @@ pub(super) async fn pull_of(forge: &Forge, branch: &str) -> Result<Option<Pull>,
         kept.branches
             .retain(|_, branch| now_ms().saturating_sub(branch.at) < FORGOTTEN_MS);
         kept.branches
-            .get(&key)
+            .get(key)
             .filter(|known| {
                 rows.len() < PAGE || rows.last().is_some_and(|row| updated(row) < known.newest)
             })
@@ -378,7 +536,7 @@ pub(super) async fn pull_of(forge: &Forge, branch: &str) -> Result<Option<Pull>,
         newest,
         at: now_ms(),
     };
-    KEPT.lock().unwrap().branches.insert(key, looked);
+    KEPT.lock().unwrap().branches.insert(key.to_owned(), looked);
     Ok(pull)
 }
 
@@ -413,6 +571,37 @@ pub(crate) async fn runs_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn those_that_wait_on_a_read_that_fails_are_given_its_failure() {
+        let first = in_turn("acme/api#12", async {
+            tokio::task::yield_now().await;
+            Err::<u8, _>("timed out".to_owned())
+        });
+        let second = in_turn("acme/api#12", async { panic!("asked a second time") });
+
+        let (first, second): (_, Result<u8, String>) = futures::join!(first, second);
+
+        assert_eq!(first, Err("timed out".to_owned()));
+        assert_eq!(second, first);
+        // One that comes after it asks again.
+        assert_eq!(in_turn("acme/api#12", async { Ok(3) }).await, Ok(3));
+    }
+
+    #[test]
+    fn a_refusal_ends_when_retry_after_says_it_does_else_at_the_reset() {
+        let now = 1_000_000;
+        let out = "HTTP/2.0 403 Forbidden\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: 5000";
+        assert_eq!(ends(out, now), Some(5_000_000));
+        assert_eq!(
+            ends(&format!("{out}\nRetry-After: 90"), now),
+            Some(now + 90_000)
+        );
+        // A refusal of one thing is not the limit's.
+        let other = "HTTP/2.0 403 Forbidden\nX-Ratelimit-Remaining: 12\nX-Ratelimit-Reset: 5000";
+        assert_eq!(ends(other, now), None);
+        assert!(!limits(other, "gh: Resource not accessible (HTTP 403)"));
+    }
 
     #[test]
     fn what_gh_prints_with_its_head_is_parted_whatever_ends_its_lines() {

@@ -174,15 +174,19 @@
 //!
 //! The conditional requests and the limit (#2144, `docs/forges.md`, "GitHub's limit"): `api <path>
 //! -i` prints the head of the answer, its `Etag` made of what the script holds, before the body;
-//! with `-H "If-None-Match: <etag>"` of an answer that did not change, the head alone, `HTTP 304`,
-//! and ends with 1, as `gh` does, noting the call in `free.jsonl` (GitHub does not count it). Read
+//! with `-H "If-None-Match: <etag>"` of an answer that did not change, the head alone, and ends
+//! with 1, noting the call in `free.jsonl` (GitHub does not count it): as `gh` 2.106 was seen to do,
+//! it says `gh: HTTP 304`, but with a `--jq`, which it runs on the empty body, `unexpected end of
+//! JSON input`. The head says what is left of REST (`rest_left`, else `rate_left`) and until when. Read
 //! so: `pulls?…` and `issues?…` of a repository (30 at most, the last changed first),
 //! `commits/<sha>/check-runs` and `…/status` (the `statusCheckRollup` of the pull requests whose
 //! `headRefOid` is that commit; as on GitHub, a check that moves changes nothing of `pulls`),
 //! `actions/runs/<id>` (`run_views`) and `actions/runs?…` (`runs`). `limited: true` makes every
 //! call fail as GitHub refuses past its limit, `limited: "secondary"` as it refuses what comes
 //! too fast, but `api rate_limit`, which says `rate_left` (5000 without) of 5000 left, none when
-//! limited so, until `rate_reset` (seconds since the epoch).
+//! limited so, until `rate_reset` (seconds since the epoch); a refusal of a call with `-i` has a
+//! head too, with `Retry-After: <retry_after>` when the script says one (as GitHub documents
+//! them: no refusal of its was seen).
 //!
 //! The sign-in (#1185): `auth status` (signed in as the script's `user`, its token line
 //! `status_token`), `auth login` and `auth logout` play the scripted sign-in of `sign_in.rs`,
@@ -259,14 +263,39 @@ fn limited(script: &Value, args: &[String]) -> Option<i32> {
     if args == ["--version"] {
         return None;
     }
-    if script["limited"] == true {
-        eprintln!("gh: API rate limit exceeded for user ID 1. (HTTP 403)");
-    } else if script["limited"] == "secondary" {
-        eprintln!("gh: You have exceeded a secondary rate limit. (HTTP 403)");
-    } else {
+    if script["limited"].is_null() || script["limited"] == false {
         return None;
     }
+    if args.iter().any(|arg| arg == "-i") {
+        let retry = script["retry_after"].as_u64();
+        println!(
+            "HTTP/2.0 403 Forbidden\n{}{}\r\n{{\"message\":\"refused\"}}",
+            rest_head(script),
+            retry.map_or(String::new(), |after| format!("Retry-After: {after}\r\n"))
+        );
+    }
+    if script["limited"] == true {
+        eprintln!("gh: API rate limit exceeded for user ID 1. (HTTP 403)");
+    } else {
+        eprintln!("gh: You have exceeded a secondary rate limit. (HTTP 403)");
+    }
     Some(1)
+}
+
+/// What the head of an answer says of what is left of REST.
+fn rest_head(script: &Value) -> String {
+    let left = match script["limited"] == true {
+        true => 0,
+        false => script["rest_left"]
+            .as_u64()
+            .or(script["rate_left"].as_u64())
+            .unwrap_or(5000),
+    };
+    let reset = script["rate_reset"].as_u64().unwrap_or(4_000_000_000);
+    format!(
+        "X-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: {left}\r\nX-Ratelimit-Reset: \
+         {reset}\r\nX-Ratelimit-Resource: core\r\n"
+    )
 }
 
 /// `api <path> -i [-H "If-None-Match: <etag>"]` (see the top of this file); none for any other
@@ -288,6 +317,10 @@ fn conditional(dir: &Path, script: &Value, args: &[String]) -> Option<i32> {
         return Some(1);
     }
     let not_found = || {
+        println!(
+            "HTTP/2.0 404 Not Found\n{}\r\n{{\"message\":\"Not Found\"}}",
+            rest_head(script)
+        );
         eprintln!("gh: Not Found (HTTP 404)");
         Some(1)
     };
@@ -313,7 +346,7 @@ fn conditional(dir: &Path, script: &Value, args: &[String]) -> Option<i32> {
             .take(30)
             .map(|one| {
                 json!({"number": one["number"], "updated_at": one["updatedAt"],
-                    "head": one["headRefName"]})
+                    "head": one["headRefName"], "pull": one.get("headRefName").is_some()})
             })
             .collect();
         (json!(all), json!(rows))
@@ -375,11 +408,20 @@ fn conditional(dir: &Path, script: &Value, args: &[String]) -> Option<i32> {
             .expect("the free calls");
         free.write_all(format!("{}\n", json!({"args": args})).as_bytes())
             .expect("the free calls");
-        print!("HTTP/2.0 304 Not Modified\nEtag: {etag}\n\r\n");
-        eprintln!("gh: HTTP 304");
+        print!(
+            "HTTP/2.0 304 Not Modified\nEtag: {etag}\r\n{}\r\n",
+            rest_head(script)
+        );
+        match args.iter().any(|arg| arg == "--jq") {
+            true => eprintln!("unexpected end of JSON input"),
+            false => eprintln!("gh: HTTP 304"),
+        }
         return Some(1);
     }
-    println!("HTTP/2.0 200 OK\nEtag: {etag}\n\r\n{body}");
+    println!(
+        "HTTP/2.0 200 OK\nEtag: {etag}\r\n{}\r\n{body}",
+        rest_head(script)
+    );
     Some(0)
 }
 

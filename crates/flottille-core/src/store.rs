@@ -7008,6 +7008,20 @@ impl Store {
         Ok(changed)
     }
 
+    /// The notification of `source` says `title` now, waiting and unread again: its number,
+    /// `None` when there is no such row or it says so already.
+    pub fn renew_notification(&self, source: &str, title: &str) -> Result<Option<u64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "UPDATE notifications SET title = ?2, resolved = 0, read_at = NULL \
+                 WHERE source = ?1 AND (title <> ?2 OR resolved = 1) RETURNING id",
+                params![source, title],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// What answered the notification of `source` resolves it, and reads it: its number, `None`
     /// when there is no such row or it was resolved already.
     pub fn resolve_notification(&self, source: &str, now: u64) -> Result<Option<u64>> {

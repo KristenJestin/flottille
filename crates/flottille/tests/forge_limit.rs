@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 const OLD: &str = "2020-01-01T00:00:00Z";
 /// Changed after `OLD`, and still before any round.
 const LATER: &str = "2020-01-02T00:00:00Z";
+/// Changed after any cursor: what GitHub's search lists as changed since the last round.
+const FUTURE: &str = "2999-01-01T00:00:00Z";
 /// GitHub's limit, an hour.
 const LIMIT: usize = 5000;
 
@@ -126,6 +128,28 @@ fn advance(user: &User, ms: u64) -> u64 {
     user.call("test.advance", json!({"ms": ms})).unwrap()["now"]
         .as_u64()
         .unwrap()
+}
+
+/// Lets that many minutes pass, one by one, each with its reads.
+fn minutes(user: &User, count: usize) {
+    for _ in 0..count {
+        advance(user, 61_000);
+        quiet(user);
+    }
+}
+
+/// The notices of GitHub's limit in the centre, the first first.
+fn notices(user: &User) -> Vec<Value> {
+    let rows = user.call("notifications.list", json!({})).unwrap();
+    let rows = rows["notifications"].as_array().unwrap();
+    rows.iter()
+        .filter(|row| row["kind"] == "limit")
+        .cloned()
+        .collect()
+}
+
+fn github(user: &User) -> Value {
+    user.call("daemon.status", json!({})).unwrap()["github"].clone()
 }
 
 /// Waits until no call of `gh` came for a moment.
@@ -242,7 +266,7 @@ fn a_day_of_polling_a_dozen_pull_requests_stays_far_under_the_hourly_limit() {
     let asked = calls(&user).len() - asked;
     let an_hour = (spent(&user) - before) * 3;
     assert!(
-        an_hour < LIMIT / 10,
+        an_hour < LIMIT / 40,
         "{an_hour} an hour counted, {} asked: {:#?}",
         asked * 3,
         calls(&user)
@@ -263,11 +287,13 @@ fn unchanged_answers_do_not_count_and_the_status_says_what_was_asked_by_whom() {
         quiet(&user);
     }
 
+    // `gh` fails on each answer that did not change: no sign-in is checked again for it.
     let before = spent(&user);
     let asked = calls(&user).len();
-    advance(&user, 61_000);
-    quiet(&user);
+    let checks = count(&user, "auth status");
+    minutes(&user, 5);
     assert!(calls(&user).len() > asked, "it still asks");
+    assert_eq!(count(&user, "auth status"), checks, "{:#?}", calls(&user));
     assert_eq!(spent(&user), before, "{:#?}", calls(&user));
 
     let github = user.call("daemon.status", json!({})).unwrap()["github"].clone();
@@ -333,38 +359,64 @@ fn checks_that_start_again_without_the_pull_request_moving_are_seen() {
     assert_eq!(state(&user, "w1")["pull_request"]["mark"], "pending");
 }
 
+/// The keys of the pull requests stored of `app`.
+fn keys(user: &User) -> Vec<String> {
+    let items = user.call("items.list", json!({"project": "app"})).unwrap();
+    let items = items["items"].as_array().unwrap();
+    items
+        .iter()
+        .map(|item| item["key"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 #[test]
-fn a_change_the_search_lists_late_is_not_missed() {
+fn a_change_the_search_lists_three_minutes_late_is_not_missed() {
     let user = user();
     fixture(&user, &[]);
     user.gh_script(script(&[pull(1, OLD, "COMPLETED", "SUCCESS")]));
     let _window = Window::open(&user, &[]);
-    for _ in 0..3 {
-        advance(&user, 61_000);
-        quiet(&user);
-    }
-    // A new one, which the list says a minute after the answer that something changed.
+    minutes(&user, 3);
+    // A new one, which the search does not list for three minutes.
     let both = [
         pull(1, OLD, "COMPLETED", "SUCCESS"),
-        pull(2, "2999-01-01T00:00:00Z", "COMPLETED", "SUCCESS"),
+        pull(2, FUTURE, "COMPLETED", "SUCCESS"),
     ];
     let mut late = script(&both);
     late["unlisted"] = json!({"acme/api": [2]});
     user.gh_script(late);
-    advance(&user, 61_000);
-    quiet(&user);
+    minutes(&user, 3);
     user.gh_script(script(&both));
-    advance(&user, 61_000);
-    quiet(&user);
+    minutes(&user, 1);
 
-    let items = user.call("items.list", json!({"project": "app"})).unwrap();
-    let keys: Vec<&Value> = items["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| &item["key"])
+    assert!(keys(&user).contains(&"2".to_owned()), "{:?}", keys(&user));
+}
+
+#[test]
+fn more_changes_than_one_page_says_listed_three_minutes_late_are_not_missed() {
+    let user = user();
+    fixture(&user, &[]);
+    user.gh_script(script(&[pull(100, OLD, "COMPLETED", "SUCCESS")]));
+    let _window = Window::open(&user, &[]);
+    minutes(&user, 3);
+    // Forty at once: the page says thirty, and not the last.
+    let mut many: Vec<Value> = (1..=40)
+        .map(|n| pull(n, FUTURE, "COMPLETED", "SUCCESS"))
         .collect();
-    assert!(keys.contains(&&json!("2")), "{items}");
+    many.push(pull(100, OLD, "COMPLETED", "SUCCESS"));
+    let mut late = script(&many);
+    late["unlisted"] = json!({"acme/api": [40]});
+    user.gh_script(late);
+    minutes(&user, 3);
+    assert!(!keys(&user).contains(&"40".to_owned()), "it is not listed");
+    user.gh_script(script(&many));
+    minutes(&user, 1);
+
+    assert_eq!(keys(&user).len(), 41, "{:?}", keys(&user));
+    // Once surely listed, nothing is listed again.
+    minutes(&user, 4);
+    let before = spent(&user);
+    minutes(&user, 1);
+    assert_eq!(spent(&user), before, "{:#?}", calls(&user));
 }
 
 #[test]
@@ -393,15 +445,7 @@ fn at_the_limit_the_reads_wait_for_the_reset_and_one_notice_is_shown() {
 
     // What was read before the limit is still what is said, not a wall of failures.
     assert_eq!(state(&user, "w2")["pull_request"]["number"], 2);
-    let notices = || -> Vec<Value> {
-        user.call("notifications.list", json!({})).unwrap()["notifications"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["kind"] == "limit")
-            .cloned()
-            .collect()
-    };
+    let notices = || notices(&user);
     eventually("the notice", || !notices().is_empty());
     let shown = notices();
     assert_eq!(shown.len(), 1, "{shown:?}");
@@ -486,29 +530,208 @@ fn a_limit_with_no_reset_said_is_waited_a_minute() {
 }
 
 #[test]
-fn little_left_keeps_the_rest_for_the_agents_and_the_user() {
+fn a_secondary_limit_then_the_hourly_one_is_one_notice_that_says_the_longer() {
     let user = user();
     fixture(&user, &names(1));
-    let mut low = script(&[pull(1, OLD, "IN_PROGRESS", "")]);
-    low["rate_left"] = json!(100);
-    user.gh_script(low.clone());
+    let pulls = [pull(1, OLD, "COMPLETED", "SUCCESS")];
+    user.gh_script(script(&pulls));
     let _window = Window::open(&user, &[("app", "w1")]);
-    let now = advance(&user, 0);
-    low["rate_reset"] = json!(now / 1000 + 50 * 60);
-    user.gh_script(low);
-    quiet(&user);
-    // What is left is read after a few minutes of asking.
-    advance(&user, 6 * 60_000);
-    quiet(&user);
-    assert_eq!(count(&user, "api rate_limit"), 1);
+    minutes(&user, 1);
+    let mut fast = script(&pulls);
+    fast["limited"] = json!("secondary");
+    user.gh_script(fast);
+    minutes(&user, 1);
+    advance(&user, 0);
+    eventually("the notice", || notices(&user).len() == 1);
+    let first = notices(&user)[0]["title"].clone();
 
-    let asked = calls(&user).len();
-    advance(&user, 61_000);
-    advance(&user, 61_000);
+    // It ends, and the first read after it meets the hour's limit.
+    let now = advance(&user, 0);
+    let reset = now / 1000 + 40 * 60;
+    let mut hourly = script(&pulls);
+    hourly["limited"] = json!(true);
+    hourly["rate_reset"] = json!(reset);
+    user.gh_script(hourly);
+    minutes(&user, 2);
+    advance(&user, 0);
+
+    eventually("the longer one is said", || {
+        notices(&user)[0]["title"] != first && notices(&user)[0]["resolved"] == false
+    });
+    assert_eq!(notices(&user).len(), 1, "{:?}", notices(&user));
+    assert_eq!(github(&user)["limited_until"], json!(reset * 1000));
+    // Never said over while the reads wait.
+    minutes(&user, 5);
+    assert_eq!(notices(&user)[0]["resolved"], false, "{:?}", notices(&user));
+    user.gh_script(script(&pulls));
+    advance(&user, 40 * 60_000);
+    eventually("it is over", || notices(&user)[0]["resolved"] == true);
+}
+
+#[test]
+fn a_secondary_limit_that_comes_back_shows_its_notice_again() {
+    let user = user();
+    fixture(&user, &names(1));
+    let pulls = [pull(1, OLD, "COMPLETED", "SUCCESS")];
+    let mut fast = script(&pulls);
+    fast["limited"] = json!("secondary");
+    user.gh_script(script(&pulls));
+    let _window = Window::open(&user, &[("app", "w1")]);
+    minutes(&user, 1);
+    user.gh_script(fast.clone());
+    minutes(&user, 1);
+    advance(&user, 0);
+    eventually("the notice", || notices(&user).len() == 1);
+    user.gh_script(script(&pulls));
+    minutes(&user, 2);
+    eventually("it is over", || notices(&user)[0]["resolved"] == true);
+
+    user.gh_script(fast);
+    minutes(&user, 1);
+    advance(&user, 0);
+
+    eventually("it is shown again", || {
+        notices(&user)[0]["resolved"] == false && notices(&user)[0]["read_at"].is_null()
+    });
+    assert_eq!(notices(&user).len(), 1, "{:?}", notices(&user));
+}
+
+#[test]
+fn retry_after_is_how_long_the_reads_wait() {
+    let user = user();
+    fixture(&user, &names(1));
+    let pulls = [pull(1, OLD, "COMPLETED", "SUCCESS")];
+    user.gh_script(script(&pulls));
+    let _window = Window::open(&user, &[("app", "w1")]);
+    minutes(&user, 1);
+    let mut fast = script(&pulls);
+    fast["limited"] = json!("secondary");
+    fast["retry_after"] = json!(600);
+    user.gh_script(fast);
+    let now = advance(&user, 61_000);
     quiet(&user);
-    assert_eq!(calls(&user).len(), asked, "{:#?}", calls(&user));
-    // The user's own ask is answered.
+
+    let until = github(&user)["limited_until"].as_u64().unwrap();
+    let wait = until.saturating_sub(now);
+    assert!((595_000..=610_000).contains(&wait), "{wait}");
+}
+
+#[test]
+fn another_account_starts_clean_of_the_limit_of_the_one_before() {
+    let user = user();
+    fixture(&user, &names(1));
+    let pulls = [pull(1, OLD, "COMPLETED", "SUCCESS")];
+    user.gh_script(script(&pulls));
+    let _window = Window::open(&user, &[("app", "w1")]);
+    let now = advance(&user, 61_000);
+    quiet(&user);
+    let mut limited = script(&pulls);
+    limited["limited"] = json!(true);
+    limited["rate_reset"] = json!(now / 1000 + 40 * 60);
+    user.gh_script(limited);
+    minutes(&user, 1);
+    assert!(github(&user)["limited_until"].is_u64());
+
+    // Signed in as another by hand: the settings' check sees it.
+    let mut other = script(&pulls);
+    other["user"] = json!({"login": "jdoe"});
+    user.gh_script(other);
+    user.call("project.programs", json!({"name": "app"}))
+        .unwrap();
+
+    assert_eq!(github(&user)["limited_until"], Value::Null);
+    let asked = calls(&user).len();
+    minutes(&user, 1);
+    assert!(calls(&user).len() > asked, "the reads go on");
+}
+
+/// A window on the pull request of `w1`, with that much left of GitHub's limit for 50 minutes.
+fn with_left(user: &User, left: u64) -> (Window, Value) {
+    fixture(user, &names(1));
+    let now = advance(user, 0);
+    let mut held = script(&[pull(1, OLD, "COMPLETED", "SUCCESS")]);
+    user.gh_script(held.clone());
+    let window = Window::open(user, &[("app", "w1")]);
+    minutes(user, 3);
+    held["rest_left"] = json!(left);
+    held["rate_reset"] = json!(now / 1000 + 50 * 60);
+    user.gh_script(held.clone());
+    minutes(user, 1);
+    (window, held)
+}
+
+/// What `held` says with its pull request moved to `at`, its checks failing.
+fn moved(held: &Value, at: &str) -> Value {
+    let mut moved = held.clone();
+    moved["pulls"]["acme/api"]["app/w1"] = pull(1, at, "COMPLETED", "FAILURE");
+    moved
+}
+
+#[test]
+fn under_a_quarter_left_the_free_requests_keep_their_rhythm_and_what_moves_is_read_less_often() {
+    let user = user();
+    let (_window, held) = with_left(&user, 1000);
+    // A minute asks as many times as with everything left.
+    let asked = |user: &User| {
+        let before = count(user, "api repos/acme/api/pulls?");
+        minutes(user, 3);
+        count(user, "api repos/acme/api/pulls?") - before
+    };
+    assert_eq!(asked(&user), 3);
+
+    // It moves: read once, then not again before four minutes, whatever moves meanwhile.
+    minutes(&user, 1);
+    let before = count(&user, "pr view 1 ");
+    user.gh_script(moved(&held, LATER));
+    minutes(&user, 1);
+    assert_eq!(count(&user, "pr view 1 "), before + 1);
+    user.gh_script(moved(&held, "2020-01-03T00:00:00Z"));
+    minutes(&user, 2);
+    assert_eq!(count(&user, "pr view 1 "), before + 1, "too soon");
+    minutes(&user, 3);
+    assert_eq!(count(&user, "pr view 1 "), before + 2, "it is not lost");
+    assert!(notices(&user).is_empty(), "nothing waits for the reset");
+}
+
+#[test]
+fn under_a_twentieth_left_only_what_counts_waits_and_it_is_said_once_something_does() {
+    let user = user();
+    let (_window, held) = with_left(&user, 100);
+    // Nothing moves: the free requests go on, nothing waits, nothing is said.
+    let (free, before) = (calls(&user).len(), spent(&user));
+    minutes(&user, 3);
+    assert!(calls(&user).len() > free, "the free requests go on");
+    assert_eq!(spent(&user), before, "{:#?}", calls(&user));
+    assert!(notices(&user).is_empty(), "{:?}", notices(&user));
+    assert_eq!(github(&user)["limit"], Value::Null);
+
+    // It moves: its read waits, and that is said everywhere, once.
+    let views = count(&user, "pr view 1 ");
+    user.gh_script(moved(&held, FUTURE));
+    minutes(&user, 2);
+    advance(&user, 0);
+    assert_eq!(count(&user, "pr view 1 "), views, "it waits");
+    eventually("the notice", || notices(&user).len() == 1);
+    let said = "GitHub's limit is nearly reached: some reads wait until ";
+    let title = notices(&user)[0]["title"].as_str().unwrap().to_owned();
+    assert!(title.starts_with(said), "{title}");
+    assert_eq!(github(&user)["limit"], json!(title));
+    let sources = user.call("items.list", json!({"project": "app"})).unwrap()["sources"].clone();
+    assert_eq!(sources[0]["problem"], json!(title), "{sources}");
+    // What was read last is still shown, and the user's own ask is answered.
+    assert_eq!(state(&user, "w1")["pull_request"]["number"], 1);
     user.call("items.refresh", json!({"project": "app"}))
         .unwrap();
-    assert!(calls(&user).len() > asked);
+    assert!(count(&user, "pr view 1 ") > views);
+
+    // The reset comes: what waited is read, and the notice is over.
+    let mut whole = moved(&held, FUTURE);
+    whole.as_object_mut().unwrap().remove("rest_left");
+    whole.as_object_mut().unwrap().remove("rate_reset");
+    user.gh_script(whole);
+    advance(&user, 50 * 60_000);
+    quiet(&user);
+    minutes(&user, 1);
+    assert_eq!(state(&user, "w1")["pull_request"]["mark"], "failing");
+    eventually("it is over", || notices(&user)[0]["resolved"] == true);
 }

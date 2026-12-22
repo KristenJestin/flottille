@@ -791,10 +791,11 @@ it with the second. A page that does not answer changes nothing.
 
 ### `forge.limited`, `forge.limit_over`
 
-GitHub's limit is reached, and its reset came (`docs/forges.md`, "GitHub's limit"): `forge`
-(`github`), `until` (the reset, ms) and, for the first, `title` (`GitHub's limit is reached until
-22:40`). Said once a limit. The notification centre makes a row of kind `limit` of the first and
-resolves it with the second.
+Reads wait for GitHub's limit, and nothing waits for it any more (`docs/forges.md`, "GitHub's
+limit"): `forge` (`github`), `since` (when its notice was first shown, ms: the same for a limit that
+grows or comes back within the hour), `until` (the reset, ms) and `title` (`GitHub's limit is reached
+until 22:40`). The first is said again when what it says changes. The notification centre makes one
+row of kind `limit` of a `since`, which says the last `title`, and resolves it with the second.
 
 ### `tunnel.opened`, `tunnel.closed`
 

@@ -3685,7 +3685,7 @@ bot's conversation.
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
-| `limit` | `GitHub's limit is reached until 22:40` | that the forge reads wait | the reset (`forge.limit_over`) |
+| `limit` | `GitHub's limit is reached until 22:40` | that what was read last is shown | nothing waits any more (`forge.limit_over`); one that comes back within the hour is waiting and unread again |
 | `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
 

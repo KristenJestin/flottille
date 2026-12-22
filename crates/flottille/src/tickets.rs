@@ -4282,6 +4282,21 @@ impl Tickets {
         })
     }
 
+    /// The issue `number` of GitHub as a list says it, read alone; none when it is no longer the
+    /// tracker's.
+    pub async fn one(&self, number: u64) -> Result<Option<crate::items::Fetched>, String> {
+        let Tickets::GitHub { forge, repository } = self else {
+            return Ok(None);
+        };
+        let (repo, number) = (forge.gh_repository(), number.to_string());
+        let args = ["issue", "view", &number, "-R", &repo, "--json", LIST_FIELDS];
+        match forge::gh_json(&args).await {
+            Ok(issue) => Ok(listed_issue(&repo, repository, &issue)),
+            Err(error) if forge::not_found(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The stored open issues that GitHub no longer lists open, each read alone (`forge::swept`):
     /// a deleted one is not found, a transferred one answers with another repository's url.
     /// Jira has none to find this way.

@@ -69,7 +69,7 @@ const COMMENT_CHARS: usize = 2000;
 /// What `gh pr view` is asked for.
 const FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,\
     mergeCommit,isCrossRepository,url,mergeable,reviewDecision,statusCheckRollup,comments,reviews,body,mergedBy,mergedAt,\
-    reviewRequests,updatedAt";
+    reviewRequests,updatedAt,author,assignees,labels,createdAt";
 /// The ways `forge` `merge` merges a pull request, the first by default.
 pub const MERGE_METHODS: [&str; 3] = ["squash", "merge", "rebase"];
 pub(crate) use pipelines::{HIDDEN_EVERYWHERE, bitbucket_key, with_branch};
@@ -907,7 +907,7 @@ pub(crate) async fn signed_in_for(write: bool) -> Result<(), String> {
             Auth::NotSignedIn => Err("gh is not signed in to github.com: run `gh auth login` \
                  to see the pull requests; the rest of Flottille works without it"
                 .into()),
-            Auth::Unchecked(why) if budget::is_reached(&why) => Err(why),
+            Auth::Unchecked(why) if budget::waits(&why) => Err(why),
             Auth::Unchecked(why) => Err(unchecked("gh", &why, write)),
         },
     }
@@ -951,20 +951,50 @@ pub(crate) enum Gh {
 /// `gh <args>`: whether it succeeded, its output and its errors. Nothing is asked while GitHub's
 /// limit is reached: the failure says until when (`budget`).
 pub(crate) async fn gh(args: &[&str]) -> Result<(bool, String, String), Gh> {
+    heard(args, ask(args, false).await).await
+}
+
+/// `gh auth status`, asked by the user: made at the limit too, since it says whether another
+/// account, with a limit of its own, is signed in now.
+pub(crate) async fn gh_status(host: &str) -> Result<(bool, String, String), Gh> {
+    let args = ["auth", "status", "--hostname", host];
+    budget::asked();
+    heard(&args, run_gh(&args).await).await
+}
+
+/// `ran`, `gh <args>`'s, with what it says of GitHub's limit and of the sign-in heard.
+async fn heard(
+    args: &[&str],
+    ran: Result<(bool, String, String), Gh>,
+) -> Result<(bool, String, String), Gh> {
+    match &ran {
+        Ok((false, _, stderr)) if budget::says_limit(stderr) => {
+            return Err(Gh::Failed(budget::refused(None, stderr).await));
+        }
+        Ok((false, _, stderr)) => shared::failed(stderr),
+        Ok((true, stdout, stderr)) => {
+            budget::answered();
+            if args.starts_with(&["auth", "status"]) && args.contains(&declared::GITHUB) {
+                shared::signed_in_as(&format!("{stderr}\n{stdout}"));
+            }
+        }
+        _ => {}
+    }
+    ran
+}
+
+/// Runs `gh <args>` unless GitHub's limit holds it back. `free`, GitHub does not count it while
+/// nothing changed: it never waits near the limit.
+async fn ask(args: &[&str], free: bool) -> Result<(bool, String, String), Gh> {
     if let Some(said) = budget::reached() {
         return Err(Gh::Failed(said));
     }
     budget::look().await;
-    budget::asked();
-    let ran = run_gh(args).await;
-    match &ran {
-        Ok((false, _, stderr)) if budget::says_limit(stderr) => {
-            return Err(Gh::Failed(budget::refused().await));
-        }
-        Ok((false, _, stderr)) => shared::failed(stderr),
-        _ => {}
+    if !free && let Some(said) = budget::holds() {
+        return Err(Gh::Failed(said));
     }
-    ran
+    budget::asked();
+    run_gh(args).await
 }
 
 /// `gh`, as [`gh`] runs it, neither counted nor held back.
@@ -1080,7 +1110,7 @@ pub(crate) async fn gh_json(args: &[&str]) -> Result<Value, String> {
             Err(format!("gh {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find gh".into()),
-        Err(Gh::Failed(why)) if budget::is_reached(&why) => Err(why),
+        Err(Gh::Failed(why)) if budget::waits(&why) => Err(why),
         Err(Gh::Failed(why)) => Err(format!("gh {shown}: {why}")),
     }
 }
@@ -1230,12 +1260,13 @@ pub async fn state(daemon: &Arc<Daemon>, workspace: &Workspace) -> Value {
             return state;
         }
     }
-    refresh(daemon, workspace).await
+    refresh(daemon, workspace, false).await
 }
 
 /// Reads the workspace's forges now and keeps what was read; an event says when it changed.
-async fn refresh(daemon: &Arc<Daemon>, workspace: &Workspace) -> Value {
-    budget::counted("workspaces", refresh_read(daemon, workspace, true))
+/// `own`, the daemon reads it for those that watch it; else someone asked for it now.
+async fn refresh(daemon: &Arc<Daemon>, workspace: &Workspace, own: bool) -> Value {
+    budget::counted("workspaces", own, refresh_read(daemon, workspace, true))
         .await
         .0
 }
@@ -1267,24 +1298,21 @@ async fn refresh_read(daemon: &Arc<Daemon>, workspace: &Workspace, shared: bool)
         entry.name = workspace.name.clone();
         entry.reading = false;
         let github = repositories.iter().any(on_github);
-        let waits = budget::waits().filter(|_| github);
+        // What waits for GitHub's limit did not fail.
+        let waits = (read.repositories.iter())
+            .filter_map(|repository| repository.error.as_deref())
+            .chain(read.problem.as_deref())
+            .any(budget::waits);
         entry.failures = match read.failed() {
             // GitHub's limit is no failure of the workspace's: its reads go on at the reset.
-            true if waits.is_some() => entry.failures,
+            true if waits => entry.failures,
             true => entry.failures.saturating_add(1),
             false => 0,
         };
-        let every = match github {
-            true => EVERY_MS * budget::slower(),
-            false => EVERY_MS,
-        };
-        entry.next_at = waits.unwrap_or(now + (every << entry.failures.min(8)).min(LONGEST_MS));
-        // Cut by GitHub's limit, a read says nothing: what was read last stands until the reset.
-        if github
-            && read.failed()
-            && budget::until().is_some()
-            && let Some(kept) = &entry.state
-        {
+        entry.next_at = (budget::until().filter(|_| github))
+            .unwrap_or(now + (EVERY_MS << entry.failures.min(8)).min(LONGEST_MS));
+        // Cut by GitHub's limit, a read says nothing: what was read last stands meanwhile.
+        if waits && let Some(kept) = &entry.state {
             return (kept.clone(), read);
         }
         entry.state.replace(state.clone())
@@ -1373,7 +1401,7 @@ pub fn poll(daemon: &Arc<Daemon>) {
                         .iter()
                         .any(on_github);
                     // What was read last stands until the reset.
-                    if let Some(until) = budget::waits().filter(|_| github) {
+                    if let Some(until) = budget::until().filter(|_| github) {
                         let mut entries = daemon.forges.entries.lock().unwrap();
                         if let Some(entry) = entries.get_mut(&workspace.id) {
                             entry.reading = false;
@@ -1381,7 +1409,7 @@ pub fn poll(daemon: &Arc<Daemon>) {
                         }
                         return;
                     }
-                    refresh(&daemon, &workspace).await;
+                    refresh(&daemon, &workspace, true).await;
                 }
                 // Removed: nothing to read any more.
                 _ => {
@@ -4233,7 +4261,7 @@ pub(crate) async fn gh_text(args: &[&str]) -> Result<String, String> {
             Err(format!("gh {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find gh".into()),
-        Err(Gh::Failed(why)) if budget::is_reached(&why) => Err(why),
+        Err(Gh::Failed(why)) if budget::waits(&why) => Err(why),
         Err(Gh::Failed(why)) => Err(format!("gh {shown}: {why}")),
     }
 }
@@ -4596,6 +4624,21 @@ impl Pulls {
             details: true,
             log: Vec::new(),
         })
+    }
+
+    /// The pull request `number`, which GitHub says changed at `updated_at`, as a list says it:
+    /// what `detail` says of it is read with it.
+    pub(crate) async fn one(
+        &self,
+        number: u64,
+        updated_at: Option<&str>,
+    ) -> Result<Option<crate::items::Fetched>, String> {
+        let moved = shared::Moved::at(updated_at);
+        match shared::view(&self.forge, number, moved).await {
+            Ok(value) => Ok(listed_pull(&self.path, &value)),
+            Err(error) if not_found(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// The stored open pull requests that GitHub no longer lists open, each read alone

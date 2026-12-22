@@ -337,8 +337,8 @@ pub(crate) async fn round(daemon: &Arc<Daemon>, project: &str, checkout: &Checko
             Err(why) => Err(why.clone()),
         };
         // GitHub's limit says nothing of the run: it is read at the reset, and the user is told.
-        if matches!(&seen, Err(why) if budget::is_reached(why)) {
-            return;
+        if matches!(&seen, Err(why) if budget::waits(why)) {
+            continue;
         }
         said(daemon, &subscription, seen);
     }

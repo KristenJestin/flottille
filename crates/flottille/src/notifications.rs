@@ -783,18 +783,26 @@ fn note(
             notification::excerpt(data["incident"]["excerpt"].as_str().unwrap_or_default()),
         )?,
         // A forge's limit: told once, resolved at its reset.
-        "forge.limited" => add(
-            daemon,
-            event,
-            "limit",
-            format!("{}{}", crate::forge::budget::SOURCE, data["until"]),
-            None,
-            data["title"].as_str().unwrap_or_default(),
-            "Forge reads wait until then",
-        )?,
+        "forge.limited" => {
+            let source = format!("{}{}", crate::forge::budget::SOURCE, data["since"]);
+            let title = data["title"].as_str().unwrap_or_default();
+            // The same notice says another time, or comes back: its row, not a second one.
+            match daemon.read(|store| store.renew_notification(&source, title))? {
+                Some(id) => vec![id],
+                None => add(
+                    daemon,
+                    event,
+                    "limit",
+                    source,
+                    None,
+                    title,
+                    "What was read last is shown meanwhile",
+                )?,
+            }
+        }
         "forge.limit_over" => resolve(
             daemon,
-            &format!("{}{}", crate::forge::budget::SOURCE, data["until"]),
+            &format!("{}{}", crate::forge::budget::SOURCE, data["since"]),
             event.at,
         )?,
         "incident.resolved" => resolve(
