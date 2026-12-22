@@ -1075,7 +1075,7 @@ fn a_long_question_and_an_unbroken_answer_stay_inside_the_folded_card(cx: &mut T
     // Both ends of the first question's rows are drawn and inside the card.
     let card = bounds(format!("ask-{ask}-answered-0"), cx);
     for part in ["answered-0-question", "answered-0-headline"] {
-        let part = bounds(format!("row-{at}-{part}"), cx);
+        let part = bounds(format!("ask-{ask}-{part}"), cx);
         assert!(part.right() <= card.right(), "{part:?} in {card:?}");
     }
     let headline = bounds(format!("ask-{ask}-answered-0-headline"), cx);
@@ -1150,7 +1150,7 @@ fn a_long_question_stays_inside_its_open_card(cx: &mut TestAppContext) {
         guard::assert_stays_inside(&shell, cx, format!("ask-{ask}-question-text"));
         guard::assert_stays_inside(&shell, cx, "ask-dock");
     }
-    guard::assert_stays_inside(&shell, cx, format!("ask-{ask}-answered-0"));
+    guard::assert_stays_inside(&shell, cx, format!("row-{at}-question"));
 }
 
 #[gpui_kit::test]
@@ -2208,12 +2208,13 @@ fn once_answered_the_dock_folds_and_the_conversation_shows_the_answers(cx: &mut 
         label(format!("row-{at}-question-line"), cx).as_deref(),
         Some("Asked you a question · answer below")
     );
-    answer(&shell, &page, at, "Drop it.", cx);
+    let ask = seq_of(&page, at, cx);
     settle(cx);
     let open = bounds("ask-dock".into(), cx).size.height;
+    answer(&shell, &page, at, "Drop it.", cx);
     release(&user);
-    // The clock holds still meanwhile: the fold starts at the frame the agent took the answer.
-    until(&shell, cx, "the agent took the answer", |cx| {
+    // The clock holds still meanwhile: the fold starts at the frame the answer is known.
+    until(&shell, cx, "the answer is known", |cx| {
         docked(&page, cx).is_none()
     });
     cx.update(|window, cx| window.simulate_next_frame(cx));
@@ -2242,7 +2243,7 @@ fn once_answered_the_dock_folds_and_the_conversation_shows_the_answers(cx: &mut 
     );
     assert!(
         conversation.contains(&answered.origin),
-        "where it was asked"
+        "in the conversation"
     );
     at_rest(cx);
 }
@@ -3234,6 +3235,8 @@ fn two_answered<'a>(
     settle(cx);
     let at = questions(&page, cx)[0].0;
     let ask = seq_of(&page, at, cx);
+    click(format!("ask-{ask}-note-0-add"), cx);
+    settle(cx);
     note(&shell, &page, at, 0, "The big one.", cx);
     click(format!("ask-{ask}-question-0-option-0"), cx);
     settle(cx);
