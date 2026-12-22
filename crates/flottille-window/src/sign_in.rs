@@ -732,7 +732,7 @@ impl SignInSection {
         let code = presence_of(
             "sign-in-code-block",
             flow.code.clone().map(SharedString::from),
-            move |code| crate::programs::command_row("sign-in-code".into(), code, p),
+            move |code| crate::programs::code_row("sign-in-code".into(), code, p),
         )
         .space(space::MD);
         let no_code = presence(

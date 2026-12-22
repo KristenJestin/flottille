@@ -363,6 +363,15 @@ fn line_of<B: FnOnce(SharedString) -> AnyElement + 'static>(
 
 /// A command with the button that copies it.
 pub(crate) fn command_row(id: String, command: SharedString, p: Palette) -> AnyElement {
+    copied_row(id, command, true, p)
+}
+
+/// A one-time code with the button that copies it: an accessibility client is not told it.
+pub(crate) fn code_row(id: String, code: SharedString, p: Palette) -> AnyElement {
+    copied_row(id, code, false, p)
+}
+
+fn copied_row(id: String, command: SharedString, told: bool, p: Palette) -> AnyElement {
     let copied = command.clone();
     div()
         .flex()
@@ -371,7 +380,10 @@ pub(crate) fn command_row(id: String, command: SharedString, p: Palette) -> AnyE
         .child(
             div()
                 .id(ElementId::Name(id.clone().into()))
-                .noted(command.clone())
+                .map(|d| match told {
+                    true => d.reads(command.clone()),
+                    false => d.noted(command.clone()),
+                })
                 .flex_1()
                 .min_w_0()
                 .mono(12.)
