@@ -304,7 +304,7 @@ fn answering_the_bots_card_gives_it_one_message_and_folds_the_card(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn a_message_in_the_bots_composer_answers_every_open_ask(cx: &mut TestAppContext) {
+fn a_message_in_the_bots_composer_leaves_its_asks_open(cx: &mut TestAppContext) {
     let user = user();
     let (id, shell, cx) = asked(&user, "ask twice", 2, cx);
     until(&shell, cx, "both in the bell", |cx| {
@@ -313,9 +313,13 @@ fn a_message_in_the_bots_composer_answers_every_open_ask(cx: &mut TestAppContext
 
     send(&shell, &id, "Bars, blue", cx);
 
-    until(&shell, cx, "none waits", |cx| {
-        bell_unresolved(&shell, &id, cx) == 0
+    until(&shell, cx, "the message read", |_| {
+        user.received_requests("session/prompt")
+            .iter()
+            .any(|r| r["params"]["prompt"].to_string().contains("Bars, blue"))
     });
+    settle(&shell, cx);
+    assert_eq!(bell_unresolved(&shell, &id, cx), 2);
 }
 
 #[gpui_kit::test]

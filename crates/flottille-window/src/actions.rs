@@ -770,6 +770,9 @@ pub enum Command {
         /// The id its delivery takes: the record is known by it, and one sent twice is stored
         /// once.
         delivery: String,
+        /// The ask whose card was in front of the user as they sent it, which it answers; `None`
+        /// when it is not said: a bot's, or to a machine that may not take it.
+        seen: Option<Vec<u64>>,
     },
     /// The user's answers from the card of the ask of `seq` the session's root asked, one per
     /// question (`agent.answer`): it answers that ask alone.
@@ -4717,6 +4720,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             to_bot,
             quotes,
             delivery,
+            seen,
         } => {
             let (method, named) = match to_bot {
                 true => ("bot.send", "bot"),
@@ -4735,13 +4739,24 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 }
                 (false, false) => params["quotes"] = json!(quotes),
             }
-            let answer = match ask_with_files(
-                connect,
-                method,
-                params,
-                (&images, &texts, &files),
-                bounds.quick,
-            ) {
+            let send = |params: Value| {
+                let files = (&images[..], &texts[..], &files[..]);
+                ask_with_files(connect, method, params, files, bounds.quick)
+            };
+            let mut sent = match &seen {
+                None => send(params.clone()),
+                Some(seen) => {
+                    let mut params = params.clone();
+                    params["seen"] = json!(seen);
+                    send(params)
+                }
+            };
+            // A machine of before #2219 refused the message for that alone: any message answers
+            // what was asked there.
+            if matches!(&sent, Ok(Err(why)) if why.contains("unknown field `seen`")) {
+                sent = send(params);
+            }
+            let answer = match sent {
                 Ok(Ok(taken)) => Ok(crate::session::Accepted {
                     delivery: taken["delivery"].as_str().unwrap_or(&delivery).to_owned(),
                     after: taken["after"].as_u64().unwrap_or_default(),
@@ -5795,6 +5810,7 @@ mod tests {
             to_bot: false,
             quotes: Vec::new(),
             delivery: "user-0a".into(),
+            seen: None,
         }
     }
 
@@ -5839,6 +5855,40 @@ mod tests {
                 "that machine runs an older Flottille: update it to send files to its sessions"
             );
         }
+    }
+
+    /// #2219: a machine of before the card in front was said takes the message all the same.
+    #[test]
+    fn a_message_an_older_machine_refuses_for_its_card_is_sent_without_it() {
+        let connect: Connect = Arc::new(|| {
+            let (window, daemon) = UnixStream::pair()?;
+            std::thread::spawn(move || {
+                let mut writer = daemon.try_clone().unwrap();
+                for line in BufReader::new(daemon).lines() {
+                    let Ok(line) = line else { return };
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    let answer = match request["params"]["seen"].is_null() {
+                        true => json!({"id": request["id"],
+                            "result": {"delivery": "user-0a", "after": 3}}),
+                        false => json!({"id": request["id"], "error": {"code": "invalid-params",
+                            "message": "unknown field `seen`, expected one of `agent`"}}),
+                    };
+                    writeln!(writer, "{answer}").unwrap();
+                }
+            });
+            Ok(window)
+        });
+        let mut command = reply_with(Vec::new());
+        if let Command::Reply { seen, .. } = &mut command {
+            *seen = Some(vec![7]);
+        }
+        let (sender, mut updates) = unbounded();
+        Actions::spawn(connect, sender).send(command);
+        let Some(Outcome::Replied { answer, .. }) = next(&mut updates, Duration::from_secs(10))
+        else {
+            panic!("no answer");
+        };
+        assert_eq!(answer.unwrap().after, 3);
     }
 
     fn photo(size: usize) -> Picture {

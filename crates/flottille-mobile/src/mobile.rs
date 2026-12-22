@@ -583,6 +583,8 @@ impl Core {
     /// it quotes, in the order they were added. The window's limits on pictures hold here before
     /// anything is sent: 20 pictures, 5 MiB each, png, jpeg, gif or webp; and those on `files`,
     /// 20, 20 MiB each and 50 MiB together. The machine judges the quotes, as it does the window's.
+    /// `seen` is the asks whose card was in sight as it was sent: it answers those (#2219).
+    #[allow(clippy::too_many_arguments)]
     pub async fn send(
         &self,
         machine: String,
@@ -591,8 +593,9 @@ impl Core {
         pictures: Vec<Picture>,
         files: Vec<AttachedFile>,
         quotes: Vec<Quote>,
+        seen: Vec<u64>,
     ) -> Result<(), MobileError> {
-        let words = json!({"agent": agent, "message": text});
+        let words = json!({"agent": agent, "message": text, "seen": seen});
         self.message(machine, "agent.send", words, (pictures, files), quotes)
             .await
     }
@@ -1255,9 +1258,17 @@ impl Inner {
         pictures: &[Picture],
         files: &[AttachedFile],
     ) -> Result<(), MobileError> {
-        let sent = self
-            .send_with(machine, method, words, pictures, files)
+        let mut sent = self
+            .send_with(machine, method, words.clone(), pictures, files)
             .await;
+        // A machine of before #2219 refused the message for what was in sight alone.
+        if matches!(&sent, Err(why) if why.to_string().contains("unknown field `seen`")) {
+            let mut words = words;
+            words.as_object_mut().map(|words| words.remove("seen"));
+            sent = self
+                .send_with(machine, method, words, pictures, files)
+                .await;
+        }
         // Refused by a machine from before files could be attached, it says so, not what its
         // parser said.
         match sent {

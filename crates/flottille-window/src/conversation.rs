@@ -1869,8 +1869,9 @@ impl Conversation {
                 }));
                 changes
             }
-            // The answers the user gave from a question's card: the card shows them.
-            "agent.answered" if data["asked"].is_u64() => {
+            // The answers the user gave from a question's card: the card shows them. One a message
+            // answered names none, and folds away.
+            "agent.answered" if data["asked"].is_u64() && data["answers"].is_array() => {
                 let asked = data["asked"].as_u64();
                 let at = asked.and_then(|asked| self.found.questions.get(&asked).copied());
                 #[cfg(test)]

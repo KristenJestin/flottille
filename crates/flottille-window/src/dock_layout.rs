@@ -563,8 +563,11 @@ impl Element for Kept {
                 .field
                 .as_ref()
                 .and_then(|field| field.read(cx).prepaint_caret_geometry())
-                .map(|caret| caret.cursor_bounds())
-                .map_or(whole, |caret| (caret.top(), caret.bottom()));
+                .map_or(whole, |caret| {
+                    // A field past its own most lines scrolls inside itself.
+                    let (at, scrolled) = (caret.cursor_bounds(), caret.scroll_offset().y);
+                    (at.top() + scrolled, at.bottom() + scrolled)
+                });
             self.focused.set(Some(Focused { whole, caret }));
         }
     }

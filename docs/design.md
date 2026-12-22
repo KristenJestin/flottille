@@ -273,7 +273,7 @@ Flottille's own tools:
   of the project (§7.2).
 - `report {text}`: the caller is done; its report goes to its parent at once and the session ends
   (see 5.3). A root agent's report goes to the user.
-- `ask {question}` or `ask {questions}`: one question or up to 4, each with 2 to 4 options when
+- `ask {question, options?, multiple?}` or `ask {questions}`: one question or up to 4, each with 2 to 4 options when
   the answers are known, answered later as a delivery (never blocks), to whom the daemon
   decides for the caller: a child's to its parent, delivered as `child-question` and answered with
   `agent_send`; a led session's to its pilot, which is woken at the turn's end and answers with
@@ -289,7 +289,8 @@ Flottille's own tools:
   takes the answer from that card (`agent.answer`: one message quoting each question with its
   answer, which answers that ask alone, the card then folded to the answers in the conversation,
   where it was asked) or a message of the
-  user written after it (which answers every question open then), or its session is replaced or
+  user written with that card in front of them (any other leaves it open, and a bot's message
+  always does: `docs/tools.md`, "Answering an ask"), or its session is replaced or
   resumed (but for a bot's compaction, whose new session waits on them: `docs/bots.md`). A parent or a pilot reads a several-question ask numbered, and answers it in words.
   `ask_user` and `ask_parent`, the names it replaced, are answered for one release, routed as
   `ask` is.
@@ -386,7 +387,9 @@ every idle session at once. It is checked by the sweep, on the store's clock: no
 Machines are one: the machine that holds the request reminds whoever asked, a stand-in of another
 machine's agent as its own agent, the delivery going to that agent as every delivery to a
 stand-in does (`docs/remote.md`), in the same words; the delay is a value of all machines a
-machine may override (`crates/flottille/src/unanswered.rs`).
+machine may override (`crates/flottille/src/unanswered.rs`). A message of the user's that leaves a
+question open says so beside it, with a delivery of the same kind (`docs/tools.md`, "Answering an
+ask").
 
 The same path wakes an agent about its own command: a command that outlived its call (it keeps
 running, or ran past the call's wait) delivers `command-ended` to the agent that started it when it
@@ -2097,7 +2100,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   the card to that header, and so does a click on the header's empty space, so that a long card leaves the message above it in sight: the title,
   the `asks you` tag and the count stay, the steps, the questions and the footer fold away, and
   what was chosen or written is kept, the card going down into the composer as one sheet; once every question has an answer the footer stays, so
-  Answer is one click away. The fold is the card's own, and a new card comes unfolded. Once the agent took the answers, the dock
+  Answer is one click away. The fold is the card's own, and a new card comes unfolded. Before it, a cross ("Close without an
+  answer") closes the ask with no answer (`docs/tools.md`, "Answering an ask"), off once an answer
+  went; on a narrow window the header leaves the time out for them. Once the agent took the answers, the dock
   folds away and the line becomes the card folded to the answers (each question and what was
   chosen). Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")

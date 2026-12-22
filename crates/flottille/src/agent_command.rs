@@ -288,6 +288,7 @@ pub fn run(paths: &Paths, action: AgentAction) -> Result<ExitCode> {
                     compact: (compact || no_compact).then_some(compact),
                     quotes: Vec::new(),
                     delivery: None,
+                    seen: None,
                 })?,
             )?;
             // Its machine is off: the message waits here, sent once that machine is back, and
