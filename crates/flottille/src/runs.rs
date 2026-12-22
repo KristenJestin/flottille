@@ -632,18 +632,17 @@ pub async fn run(
         Some(lock) => Some(lock.lock().await),
         None => None,
     };
-    // Read before it is described, which takes the same lock: held across it, the daemon waits
-    // on itself for ever.
-    let joined = daemon
-        .mcp
-        .runs
-        .runs
-        .lock()
-        .unwrap()
-        .values()
-        .find(|g| g.run.agent.as_deref() == Some(agent) && g.run.name == name)
-        .cloned();
-    if serve && let Some(going) = joined {
+    if serve
+        && let Some(going) = daemon
+            .mcp
+            .runs
+            .runs
+            .lock()
+            .unwrap()
+            .values()
+            .find(|g| g.run.agent.as_deref() == Some(agent) && g.run.name == name)
+            .cloned()
+    {
         if notify {
             notify_when_ready(daemon, &going);
         }
