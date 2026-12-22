@@ -913,7 +913,10 @@ async fn requests_are_signed_with_the_device_key() {
     );
 
     // Answer and stop go the same way.
-    phone.answer("server".to_owned(), 3, true).await.unwrap();
+    phone
+        .answer("server".to_owned(), 3, true, None)
+        .await
+        .unwrap();
     phone
         .stop("server".to_owned(), "a1".to_owned())
         .await
@@ -1123,7 +1126,7 @@ async fn a_runner_removed_from_the_list_is_unlinked_at_once() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(taken.texts(), ["before"]);
     let refused = phone
-        .answer("server".to_owned(), 1, true)
+        .answer("server".to_owned(), 1, true, None)
         .await
         .unwrap_err();
     assert!(refused.to_string().contains("server"), "{refused}");
@@ -2405,6 +2408,52 @@ async fn a_question_that_waits_when_the_page_opens_is_on_its_card() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_card_reworded_is_read_again_and_an_answer_names_the_words_it_showed() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let card = |says: &str, words: &str| {
+        json!({"number": 4, "agent": "a1", "tool": "workspace", "call": {"action": "remove"},
+            "reasons": [], "class": "base", "kind": "action", "judgement": null,
+            "held_by": "user", "created_at": 1, "words": words,
+            "says": ["Remove the workspace login", flottille_protocol::words::LOSES, says]})
+    };
+    place
+        .runner
+        .emit("approval.requested", card("a.txt", "0ld0"));
+    let shown = until(&phone, "the card", |view| view.requests.len() == 1).await;
+    assert_eq!(shown.requests[0].losses[0].lines, ["a.txt"]);
+
+    place.runner.answer(
+        "approval.list",
+        json!({"requests": [card("notes/: 3 files", "4e44")]}),
+    );
+    place
+        .runner
+        .emit("approval.reworded", json!({"number": 4, "agent": "a1"}));
+    let now = until(&phone, "its new words", |view| {
+        view.requests.iter().any(|r| r.words == "4e44")
+    })
+    .await;
+    assert_eq!(now.requests[0].losses[0].lines, ["notes/: 3 files"]);
+
+    // A tap on the card as it was drawn before names what it said: the machine refuses it.
+    place
+        .runner
+        .refuse("approval.approve", "request #4 says something else");
+    let old = shown.requests[0].words.clone();
+    phone
+        .allow_discarding("server".to_owned(), 4, old)
+        .await
+        .unwrap_err();
+    let taken = place.runner.taken("approval.approve");
+    assert_eq!(
+        params_of(taken.last().unwrap()),
+        json!({"number": 4, "discard": true, "words": "0ld0"})
+    );
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_request_is_allowed_or_denied() {
     let place = Place::new().await;
     let (phone, _taken) = place.linked().await;
@@ -2435,8 +2484,14 @@ async fn a_request_is_allowed_or_denied() {
         "The judge (claude haiku) asks you: it reads secrets"
     );
 
-    phone.answer("server".to_owned(), 4, true).await.unwrap();
-    phone.answer("server".to_owned(), 5, false).await.unwrap();
+    phone
+        .answer("server".to_owned(), 4, true, None)
+        .await
+        .unwrap();
+    phone
+        .answer("server".to_owned(), 5, false, None)
+        .await
+        .unwrap();
     assert_eq!(
         params_of(&place.runner.taken("approval.approve")[0]),
         json!({"number": 4})
@@ -2545,7 +2600,7 @@ async fn a_connection_proposal_is_an_action_the_phone_cannot_allow() {
 async fn an_answer_for_a_request_that_is_decided_or_gone_says_so() {
     let place = Place::new().await;
     let (phone, _taken) = place.linked().await;
-    let answer = || phone.answer("server".to_owned(), 4, true);
+    let answer = || phone.answer("server".to_owned(), 4, true, None);
     // The daemon's own words for a request already decided, and for one it has not.
     place.runner.refuse(
         "approval.approve",
@@ -2763,11 +2818,11 @@ async fn a_viewer_s_writes_are_refused_by_the_machine() {
         ),
         (
             "answer a request",
-            phone.answer(server.clone(), 4, true).await,
+            phone.answer(server.clone(), 4, true, None).await,
         ),
         (
             "answer a request",
-            phone.answer(server.clone(), 4, false).await,
+            phone.answer(server.clone(), 4, false, None).await,
         ),
         (
             "switch the mode",

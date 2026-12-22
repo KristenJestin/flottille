@@ -7,129 +7,20 @@
 //! per session, as it keeps the composer): what the user chose and wrote stays while a
 //! sub-agent's conversation is shown, and when the page is left and opened again.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use flottille_core::question::Question;
-use gpui_design_system::{growing, palette, presence, presence_of, sliding, space};
+use gpui_design_system::motion::{Motion, PANEL};
+use gpui_design_system::{Button, changing, fade, palette, presence_of, sliding, space};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, Focusable as _,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    Styled as _, TestSupportExt as _, WeakEntity, Window, canvas, div, px,
+    Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use crate::a11y::Told as _;
+use crate::dock_layout::{Dock, Fitted, Room, Stage};
+use crate::loading::SessionStarting;
 use crate::question_card::QuestionCard;
-use crate::session::SessionPage;
-
-/// What the conversation keeps while an ask waits: past it, the questions of the card scroll.
-pub const CONVERSATION: f32 = 160.;
-
-/// The room the dock may still take on the page, measured as the page is drawn: its column, its
-/// conversation and its composer, each by a canvas, read by the next frame. Negative when what
-/// the page holds is taller than the page; the card's questions then give up that height.
-#[derive(Clone, Default)]
-pub struct Room {
-    column: Rc<Cell<Bounds<Pixels>>>,
-    conversation: Rc<Cell<Bounds<Pixels>>>,
-    composer: Rc<Cell<Bounds<Pixels>>>,
-    /// The dock's height as it is drawn, easing, and as it will be once it has eased: the page
-    /// has room for the second, whatever the first lags by.
-    shown: Rc<Cell<f32>>,
-    eased: Rc<Cell<f32>>,
-    /// What the last frame handed to the dock, to ask for another when this one measures more.
-    used: Rc<Cell<f32>>,
-}
-
-impl Room {
-    fn spare(&self) -> Option<f32> {
-        let (column, conversation, composer) = (
-            self.column.get(),
-            self.conversation.get(),
-            self.composer.get(),
-        );
-        // Not measured yet: the first frame is drawn whole.
-        if column.size.height <= px(0.) || composer.size.height <= px(0.) {
-            return None;
-        }
-        // The room of the dock at its eased height: what the card asks of it, once it eased,
-        // never depends on how far it has got.
-        let lag = self.eased.get() - self.shown.get();
-        Some(
-            f32::from(column.bottom() - composer.bottom()) + f32::from(conversation.size.height)
-                - CONVERSATION
-                - lag,
-        )
-    }
-
-    /// An element that fills its parent and says where it is, as `part` of the page.
-    pub fn watch(&self, part: Part) -> AnyElement {
-        let room = self.clone();
-        let cell = match part {
-            Part::Column => self.column.clone(),
-            Part::Conversation => self.conversation.clone(),
-            Part::Composer => self.composer.clone(),
-            Part::Shown | Part::Eased => Rc::default(),
-        };
-        let height = match part {
-            Part::Shown => Some(self.shown.clone()),
-            Part::Eased => Some(self.eased.clone()),
-            _ => None,
-        };
-        canvas(
-            move |bounds: Bounds<Pixels>, window, _| {
-                cell.set(bounds);
-                if let Some(height) = &height {
-                    height.set(f32::from(bounds.size.height));
-                }
-                if moved(room.spare().unwrap_or(0.), room.used.get()) {
-                    window.request_animation_frame();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full()
-        .into_any_element()
-    }
-
-    /// The dock is shut: what it will be eased to is nothing, whatever it was.
-    fn shut(&self) {
-        self.eased.set(0.);
-    }
-
-    /// What the dock may take, as the last frame measured it; the frame draws with it.
-    pub fn take(&self) -> Option<f32> {
-        let spare = self.spare();
-        // Within a rounding of the room handed, it is that room: the card keeps its height.
-        if let Some(spare) = spare
-            && !moved(spare, self.used.get())
-        {
-            return Some(self.used.get());
-        }
-        self.used.set(spare.unwrap_or(0.));
-        spare
-    }
-}
-
-/// Whether a height measured is not the one the last frame handed out. The page's parts are
-/// drawn on whole device pixels, so a card as tall as the page makes the dock and the
-/// conversation trade a pixel from one frame to the next: within two pixels it is the same
-/// height, or the card and the page would never come to rest.
-pub(crate) fn moved(measured: f32, handed: f32) -> bool {
-    (measured - handed).abs() > 2.
-}
-
-/// A part of the page the room is measured from.
-#[derive(Clone, Copy)]
-pub enum Part {
-    Column,
-    Conversation,
-    Composer,
-    /// The dock as it is drawn (easing), then as it will be.
-    Shown,
-    Eased,
-}
+use crate::session::{ConversationView, SessionPage};
 
 /// An ask that waits, as the conversation holds it.
 pub struct Waiting {
@@ -165,10 +56,14 @@ pub struct AskDock {
     /// A page was just opened on the dock: an ask that waited takes the focus once, as the
     /// sidebar's "needs you" leads here. One asked later never takes it from the composer.
     opening: bool,
-    /// What the page can still give the dock.
-    room: Option<f32>,
-    /// What the page is measured by: the page draws with it, the dock too.
-    cells: Room,
+    /// How far it is up from the composer.
+    open: Motion,
+    /// The room the page has for it, and the space it leaves on each side.
+    room: Room,
+    beside: Pixels,
+    /// What waits changed since the page last said it.
+    stale: bool,
+    renders: usize,
 }
 
 impl Default for AskDock {
@@ -184,21 +79,11 @@ impl AskDock {
             cards: Vec::new(),
             last: None,
             opening: true,
-            room: None,
-            cells: Room::default(),
-        }
-    }
-
-    /// What the page measures its room by.
-    pub fn cells(&self) -> Room {
-        self.cells.clone()
-    }
-
-    /// The room the page left, set before it is drawn: the cards size their questions to it.
-    pub fn set_room(&mut self, room: Option<f32>, cx: &mut Context<Self>) {
-        self.room = room;
-        for card in &self.cards {
-            card.update(cx, |card, cx| card.set_room(room, cx));
+            open: Motion::settled(0.),
+            room: Room::default(),
+            beside: px(0.),
+            stale: false,
+            renders: 0,
         }
     }
 
@@ -235,8 +120,17 @@ impl AskDock {
         }
     }
 
-    /// Brings the cards up to what the page says waits, before the page is drawn.
-    pub fn sync(&mut self, asks: Asks, window: &mut Window, cx: &mut Context<Self>) {
+    /// Brings the cards up to what the page says waits, before the page is drawn: `beside` is the
+    /// space the dock leaves on each side.
+    pub fn sync(
+        &mut self,
+        asks: Asks,
+        beside: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.beside = beside;
+        self.stale = false;
         let before = self.cards.first().cloned();
         // The card shown held the focus as it left: the next one takes it, the user answers on.
         let held = before
@@ -251,14 +145,15 @@ impl AskDock {
                         None => {
                             let (seq, questions) = (waiting.seq, waiting.questions.clone());
                             let (session, page) = (asks.session.clone(), self.page.clone());
-                            cx.new(|cx| {
+                            let card = cx.new(|cx| {
                                 QuestionCard::new(seq, session, questions, page, window, cx)
-                            })
+                            });
+                            // The page draws the cards: what changes in one is drawn by it.
+                            cx.observe(&card, |_, _, cx| cx.notify()).detach();
+                            card
                         }
                     };
-                    let room = self.room;
                     card.update(cx, |card, cx| {
-                        card.set_room(room, cx);
                         card.set_answered(waiting.answered);
                         card.set_header(&asks.title, waiting.when.clone(), cx);
                     });
@@ -299,35 +194,31 @@ impl AskDock {
                         });
                     });
                 }
+                // The card of the next ask takes the place of the one answered, from its height.
+                if let Some(before) = before.filter(|before| *before != first)
+                    && let Some(from) = before.read(cx).body()
+                {
+                    first.update(cx, |card, cx| card.take_place(from, cx));
+                }
                 self.last = Some(first);
             }
             None if asks.read => self.opening = false,
             None => {}
         }
+        let to = if self.cards.is_empty() { 0. } else { 1. };
+        if self.open.target() != to {
+            let now = cx.background_executor().now();
+            self.open.animate(to, PANEL, now, cx.reduce_motion());
+        }
     }
 
-    /// Above the part that scrolls, so that it stays in sight: `1 of 2 asks`, then the steps of
-    /// the card shown (Previous, `2 of 4` and its dots, Next).
-    pub fn header(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// `1 of 2 asks`, above the steps.
+    fn count(&self, cx: &App) -> AnyElement {
         let p = palette(cx);
         let count = (self.cards.len() > 1)
             .then(|| SharedString::from(format!("1 of {} asks", self.cards.len())));
-        let several = !self.cards.is_empty()
-            && self
-                .last
-                .as_ref()
-                .is_some_and(|card| card.read(cx).several() && !card.read(cx).is_folded());
-        // The steps move with their card's page: the next card's come in as it does.
-        let steps = match &self.last {
-            Some(card) => {
-                let seq = card.read(cx).seq();
-                let steps = card.update(cx, |card, cx| card.steps(cx));
-                sliding("ask-dock-steps-page", seq as usize, steps).into_any_element()
-            }
-            None => div().into_any_element(),
-        };
         div()
-            .flex_none()
+            .w_full()
             .flex()
             .flex_col()
             .child(presence_of("ask-dock-count-line", count, move |said| {
@@ -341,88 +232,271 @@ impl AskDock {
                     .test_support()
                     .into_any_element()
             }))
-            .child(presence("ask-dock-steps", several, steps))
             .into_any_element()
     }
 }
 
-impl Render for AskDock {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.cards.is_empty() {
-            self.cells.shut();
-        }
-        let (shown_height, eased_height) =
-            (self.cells.watch(Part::Shown), self.cells.watch(Part::Eased));
-        let shown = self.last.clone().map(|card| {
-            let seq = card.read(cx).seq();
-            growing(
-                "ask-dock-height",
-                sliding("ask-dock-page", seq as usize, card),
-            )
-        });
-        let content = div()
-            .id("ask-dock")
-            .pb(space::SM)
-            .flex()
-            .flex_col()
-            .relative()
-            .children(shown)
-            .child(eased_height)
-            .test_support();
-        div()
-            .relative()
-            .child(presence("ask-dock-open", !self.cards.is_empty(), content))
-            .child(shown_height)
+impl AskDock {
+    /// The steps of the card shown (Previous, `2 of 4` and its dots, Next), above the part that
+    /// scrolls, so that they stay in sight, how far they are unfolded, and how much of their
+    /// height is theirs whether the card is folded or not.
+    fn steps(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<(AnyElement, f32, f32)> {
+        let card = self.last.clone()?;
+        let (seq, several, folded) = {
+            let card = card.read(cx);
+            (card.seq(), card.several(), card.is_folded())
+        };
+        let shown = several && !folded && !self.cards.is_empty();
+        let open = fade("ask-dock-steps", shown, PANEL, window, cx);
+        let left = fade("ask-dock-steps-left", several, PANEL, window, cx);
+        // The steps move with their card's page: the next card's come in as it does.
+        (shown || open > 0.).then(|| {
+            let steps = card.update(cx, |card, cx| card.steps(cx));
+            let steps = div().w_full().opacity(open).child(sliding(
+                "ask-dock-steps-page",
+                seq as usize,
+                steps,
+            ));
+            (steps.into_any_element(), open, left)
+        })
+    }
+
+    /// Whether a card shows, one on its way in or out included.
+    fn is_open(&self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        !self.cards.is_empty() || (self.last.is_some() && self.open.is_running(now))
+    }
+
+    /// The room the page has for it, as it was last laid out.
+    pub fn room(&self) -> Room {
+        self.room
+    }
+
+    pub fn set_room(&mut self, room: Room) {
+        self.room = room;
+    }
+
+    /// What waits changed: the page says it again.
+    pub fn ask_again(&mut self, cx: &mut Context<Self>) {
+        self.stale = true;
+        cx.notify();
+    }
+
+    /// Whether [`ask_again`](Self::ask_again) was called since the page said what waits.
+    pub fn is_stale(&self) -> bool {
+        self.stale
+    }
+
+    pub fn renders(&self) -> usize {
+        self.renders
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Room, moved};
-    use gpui_kit::{Bounds, point, px, size};
+impl Render for AskDock {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let now = cx.background_executor().now();
+        if self.open.is_running(now) {
+            window.request_animation_frame();
+        }
+        let open = self.open.value(now);
+        let beside = self.beside;
+        let frame = div()
+            .id("ask-dock-frame")
+            .w_full()
+            .flex()
+            .flex_col()
+            .px(beside);
+        let dock = self.last.clone().map(|shown| {
+            let above = self.count(cx);
+            let steps = self.steps(window, cx);
+            let seq = shown.read(cx).seq();
+            let sheet = shown.update(cx, |card, cx| card.sheet(window, cx));
+            let card: Fitted = Box::new(move |room| {
+                div()
+                    .w_full()
+                    .opacity(open)
+                    .child(sliding("ask-dock-page", seq as usize, sheet(room)))
+                    .into_any_element()
+            });
+            div()
+                .id("ask-dock")
+                .child(Dock {
+                    above,
+                    steps,
+                    card: Some(card),
+                    room: Room {
+                        width: self.room.width - beside * 2.,
+                        ..self.room
+                    },
+                    open,
+                    apart: space::SM,
+                })
+                .test_support()
+        });
+        frame.children(dock).test_support()
+    }
+}
 
-    /// A page 600 high whose composer ends at its bottom and whose conversation is `high`: the
-    /// dock may take `high` less what the conversation keeps.
-    fn measured(room: &Room, high: f32) {
-        let bounds = |y: f32, h: f32| Bounds {
-            origin: point(px(0.), px(y)),
-            size: size(px(800.), px(h)),
-        };
-        room.column.set(bounds(0., 600.));
-        room.composer.set(bounds(460., 140.));
-        room.conversation.set(bounds(0., high));
+/// What stands between the page's header and its composer: the conversation, the lines under it
+/// and the dock. It is a view of its own because the card is laid out before the conversation:
+/// what draws the conversation again (a label that pulses, a reply that streams) has the view that
+/// lays it out drawn again too, which is this one and not the whole page.
+pub struct Talk {
+    page: WeakEntity<SessionPage>,
+    dock: Entity<AskDock>,
+    says: Says,
+}
+
+/// What the page says of it.
+#[derive(Clone, PartialEq)]
+pub struct Says {
+    pub conversation: Entity<ConversationView>,
+    /// A session that starts shows over the conversation.
+    pub starting: Option<Entity<SessionStarting>>,
+    /// Where Quote is offered.
+    pub quote_at: Option<gpui_kit::Point<Pixels>>,
+    /// Why what is shown is behind, when it is.
+    pub behind: Option<SharedString>,
+    /// What of it could not be read.
+    pub unread: Option<SharedString>,
+    /// What a review waits for.
+    pub checks: Option<SharedString>,
+    pub narrow: bool,
+}
+
+impl Talk {
+    pub fn new(page: WeakEntity<SessionPage>, dock: Entity<AskDock>, says: Says) -> Self {
+        Self { page, dock, says }
     }
 
-    /// The card as tall as the page: what is measured trades a pixel with what the card takes,
-    /// and the card is handed the same room each time, or it never stops moving (#1991).
-    #[test]
-    fn a_room_measured_a_pixel_off_hands_the_card_the_same_room() {
-        let room = Room::default();
-        measured(&room, 300.);
-        assert_eq!(room.take(), Some(140.));
-        measured(&room, 301.);
-        assert_eq!(room.take(), Some(140.));
-        measured(&room, 299.);
-        assert_eq!(room.take(), Some(140.));
-        measured(&room, 320.);
-        assert_eq!(room.take(), Some(160.));
+    pub fn says(&self) -> &Says {
+        &self.says
     }
 
-    /// The page's parts are drawn on whole device pixels: with the card at the height of the
-    /// page, the dock and the conversation traded a pixel and the window never came to rest
-    /// (#1991).
-    #[test]
-    fn a_room_a_pixel_off_the_one_handed_is_the_same_room() {
-        assert!(!moved(0., -1.));
-        assert!(!moved(-1., 0.));
-        assert!(!moved(0.5, -0.5));
-        assert!(!moved(1., -1.));
+    pub fn set(&mut self, says: Says, cx: &mut Context<Self>) {
+        self.says = says;
+        cx.notify();
     }
 
-    #[test]
-    fn a_room_that_grew_or_shrank_is_measured_again() {
-        assert!(moved(10., 0.));
-        assert!(moved(-40., 0.));
-        assert!(moved(3., 0.));
+    /// A line under the conversation, which folds away once there is nothing to say.
+    fn line(
+        &self,
+        id: &'static str,
+        said: Option<SharedString>,
+        ink: Hsla,
+    ) -> impl IntoElement + use<> {
+        let beside = self.beside();
+        presence_of(format!("{id}-line"), said, move |said| {
+            div()
+                .id(id)
+                .flex_none()
+                .w_full()
+                .max_w(WIDEST)
+                .mx_auto()
+                .px(beside)
+                .pb(space::SM)
+                .text_size(px(12.5))
+                .text_color(ink)
+                .reads(said.clone())
+                // It changes while it stays: the new words fade in.
+                .child(changing(format!("{id}-said"), said, |said| {
+                    div().child(said).into_any_element()
+                }))
+                .test_support()
+                .into_any_element()
+        })
+    }
+}
+
+impl Talk {
+    /// What could not be read is said once, the rest of the page there, and is asked again from
+    /// here (#2217).
+    fn unread(&self, ink: Hsla) -> impl IntoElement + use<> {
+        let page = self.page.clone();
+        let beside = self.beside();
+        presence_of(
+            "session-unread-line",
+            self.says.unread.clone(),
+            move |said| {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .max_w(WIDEST)
+                    .mx_auto()
+                    .px(beside)
+                    .pb(space::SM)
+                    .flex()
+                    .items_center()
+                    .gap(space::MD)
+                    .text_size(px(12.5))
+                    .text_color(ink)
+                    .child(
+                        div()
+                            .id("session-unread")
+                            .flex_1()
+                            .min_w_0()
+                            .reads(said.clone())
+                            .child(changing("session-unread-said", said, |said| {
+                                div().child(said).into_any_element()
+                            }))
+                            .test_support(),
+                    )
+                    .child(Button::quiet("session-unread-again", "Try again").on_click(
+                        move |_, _, cx| {
+                            page.update(cx, |page, _| page.read_parts_again()).ok();
+                        },
+                    ))
+                    .into_any_element()
+            },
+        )
+    }
+
+    /// The space on each side of a line, as the composer's.
+    fn beside(&self) -> Pixels {
+        if self.says.narrow {
+            space::LG
+        } else {
+            space::XXL
+        }
+    }
+}
+
+/// The widest the dock and the lines get, as the composer.
+const WIDEST: Pixels = px(780.);
+
+impl Render for Talk {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let page = self.page.clone();
+        let conversation = SessionPage::over_conversation(
+            page,
+            div()
+                .size_full()
+                .relative()
+                .child(self.says.conversation.clone()),
+            self.says.starting.clone(),
+            self.says.quote_at,
+        );
+        let lines = div()
+            .w_full()
+            // A follow that cannot start again says so once, and the line folds away when it
+            // follows again (#2143).
+            .child(self.line("session-behind", self.says.behind.clone(), p.fail))
+            .child(self.unread(p.fail))
+            // A review says what it waits for under its steps, and the line folds away with it.
+            .child(self.line("session-waiting-checks", self.says.checks.clone(), p.faint));
+        // The conversation gives up its room to the dock first, down to what it keeps: past that
+        // the questions of the card scroll.
+        match self.dock.read(cx).is_open(cx) {
+            true => Stage::new(conversation, lines, self.dock.clone(), WIDEST).into_any_element(),
+            false => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h_0().child(conversation))
+                .child(lines)
+                .into_any_element(),
+        }
     }
 }

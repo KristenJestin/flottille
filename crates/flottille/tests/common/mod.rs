@@ -1093,6 +1093,27 @@ impl User {
     }
 
     /// The user's `git` in `dir`, with a throwaway identity and none of the machine's settings.
+    /// The user allows the removal `number` with what it would lose, the words of its card read.
+    pub fn discard(&self, number: u64) -> std::process::Output {
+        let listed = self.call("approval.list", serde_json::json!({})).unwrap();
+        let words = listed["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|request| request["number"] == number)
+            .unwrap()["words"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        self.run(&[
+            "approve",
+            &number.to_string(),
+            "--discard",
+            "--read",
+            &words,
+        ])
+    }
+
     pub fn git(&self, dir: &Path, args: &[&str]) {
         self.git_output(dir, args);
     }

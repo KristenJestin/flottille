@@ -759,7 +759,7 @@ fn a_workspace_of_a_repository_with_no_remote_is_removed_unless_it_holds_commits
     assert_eq!(code, "refused");
     assert!(
         message.contains(&format!(
-            "lib has commits on no other branch, on its branch app/work: {commit} add the \
+            "lib has commits on no other branch, kept on its branch app/work (1 commit): {commit} add the \
              feature"
         )),
         "{message}"
@@ -1427,7 +1427,7 @@ fn removal_refuses_an_unpushed_commit_and_names_it() {
     assert_eq!(code, "refused");
     assert!(
         message.contains(&format!(
-            "lib has commits on no remote, on its branch app/login: {commit} add the feature"
+            "lib has commits on no remote, kept on its branch app/login (1 commit): {commit} add the feature"
         )),
         "{message}"
     );
@@ -1532,7 +1532,7 @@ fn refused_and_kept(fixture: &Fixture, commit: &str) {
     let (code, message) = fixture.remove("login").unwrap_err();
     assert_eq!(code, "refused");
     assert!(
-        message.contains("lib has commits on no remote, on its branch app/login"),
+        message.contains("lib has commits on no remote, kept on its branch app/login"),
         "{message}"
     );
     let main = fixture.folder.join("lib");
@@ -1950,7 +1950,7 @@ fn a_branch_with_unpushed_commits_makes_the_removal_ask_with_its_reason() {
     assert_eq!(code, "refused");
     assert!(
         message.contains(&format!(
-            "lib has commits on no remote, on its branch app/login: {commit} add the feature"
+            "lib has commits on no remote, kept on its branch app/login (1 commit): {commit} add the feature"
         )),
         "{message}"
     );
@@ -2050,7 +2050,7 @@ fn a_pruned_branch_whose_pull_request_is_not_merged_still_makes_the_removal_ask(
 
     assert_eq!(code, "refused");
     assert!(
-        message.contains("lib has commits on no remote, on its branch app/login: "),
+        message.contains("lib has commits on no remote, kept on its branch app/login (1 commit): "),
         "{message}"
     );
     assert!(fixture.has_branch(&fixture.folder.join("lib")));
@@ -2094,7 +2094,7 @@ fn a_commit_made_after_the_merge_of_a_pruned_branch_still_makes_the_removal_ask(
     assert_eq!(code, "refused");
     assert!(
         message.contains(&format!(
-            "lib has commits on no remote, on its branch app/login: {later} after the merge"
+            "lib has commits on no remote, kept on its branch app/login (2 commits): {later} after the merge"
         )),
         "{message}"
     );
@@ -2289,7 +2289,9 @@ fn a_pruned_bitbucket_branch_whose_pull_request_is_not_merged_still_makes_the_re
 
         assert_eq!(code, "refused", "{}", host.name());
         assert!(
-            message.contains("lib has commits on no remote, on its branch app/login: "),
+            message.contains(
+                "lib has commits on no remote, kept on its branch app/login (1 commit): "
+            ),
             "{}: {message}",
             host.name()
         );
@@ -2359,7 +2361,7 @@ fn a_commit_made_after_the_merge_of_a_pruned_bitbucket_branch_still_makes_the_re
         assert_eq!(code, "refused", "{}", host.name());
         assert!(
             message.contains(&format!(
-                "lib has commits on no remote, on its branch app/login: {later} after the merge"
+                "lib has commits on no remote, kept on its branch app/login (2 commits): {later} after the merge"
             )),
             "{}: {message}",
             host.name()
@@ -2966,7 +2968,7 @@ fn removal_checks_the_branch_the_worktree_is_on() {
     assert_eq!(code, "refused");
     assert!(
         message.contains(&format!(
-            "lib has commits on no remote, on its branch feature/w: {commit} add the feature"
+            "lib has commits on no remote, kept on its branch feature/w (1 commit): {commit} add the feature"
         )),
         "{message}"
     );

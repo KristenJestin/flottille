@@ -46,6 +46,7 @@ import org.flottille.core.AskQuestion
 import org.flottille.core.Child
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.Loss
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
@@ -564,6 +565,62 @@ class SessionPageTest {
     }
 
     @Test
+    fun a_request_that_is_cut_says_so_and_show_all_gives_it_whole() {
+        val phone = phone(requests = listOf(request(4).copy(missing = "Show 14,185 more")))
+        phone.whole = "Remove the workspace login\nthe last line"
+        start(phone)
+        open()
+        assertHas("request:4", "Show 14,185 more")
+
+        rule.onNodeWithTag("request-all:4").performClick()
+        rule.waitForIdle()
+
+        assertHas("request:4", "the last line")
+        rule.onNodeWithTag("request-all:4").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_removal_that_would_lose_something_is_confirmed_on_the_words_shown() {
+        val card = request(4, tool = "workspace", kind = "action").copy(
+            says = listOf("Remove the workspace login", "Teardown step, checked: “Drop”: run `drop`"),
+            losses = listOf(Loss("Lost for good", "Not committed", listOf("folder-1/ · 2 files"))),
+            allLosses = listOf(
+                Loss("Lost for good", "Not committed", (1..10).map { "folder-$it/ · 2 files" }),
+                Loss("Kept on this machine", "", listOf("api · 1 commit on its branch login")),
+            ),
+            missing = "Show 10 more",
+            words = "0ld0",
+        )
+        val phone = phone(requests = listOf(card))
+        start(phone)
+        open()
+        assertHas("request:4", "Lost for good")
+        rule.onNodeWithTag("allow:4").assertDoesNotExist()
+
+        rule.onNodeWithTag("remove:4").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Remove the workspace login?").assertIsDisplayed()
+        assertHas("request:4", "“Drop”")
+        assertInDialog("removal-says", "“Drop”")
+        assertInDialog("removal-losses", "folder-10/")
+        assertInDialog("removal-losses", "Kept on this machine")
+
+        // Reworded while it is open: it answers nothing until the new words are shown.
+        phone.state.value = phone.state.value.copy(requests = listOf(card.copy(allLosses = listOf(Loss("Lost for good", "Not committed", listOf("late.txt"))), words = "4e44")))
+        rule.waitForIdle()
+        rule.onNodeWithTag("confirm").assertIsNotEnabled()
+        assertEquals(emptyList<Triple<String, Long, String>>(), phone.discarded)
+        rule.onNodeWithTag("removal-again").performClick()
+        rule.waitForIdle()
+        assertInDialog("removal-losses", "late.txt")
+        rule.onNodeWithTag("confirm").performClick()
+        rule.waitForIdle()
+
+        assertEquals(listOf(Triple("server", 4L, "4e44")), phone.discarded)
+        assertEquals(emptyList<Triple<String, Long, Boolean>>(), phone.allowed)
+    }
+
+    @Test
     fun a_request_is_allowed_and_another_denied() {
         val phone = phone(requests = listOf(request(4), request(5)))
         start(phone)
@@ -978,6 +1035,12 @@ class SessionPageTest {
     /** The node tagged [tag] holds [text], itself or somewhere inside it: a card is a few texts, a control merges its own. */
     private fun assertHas(tag: String, text: String) {
         rule.onNode(hasTestTag(tag) and (hasText(text, substring = true) or hasAnyDescendant(hasText(text, substring = true)))).assertExists()
+    }
+
+    /** [assertHas] in an open confirmation, whose panel takes the taps and so merges what it holds. */
+    private fun assertInDialog(tag: String, text: String) {
+        rule.onNode(hasTestTag(tag) and (hasText(text, substring = true) or hasAnyDescendant(hasText(text, substring = true))), useUnmergedTree = true)
+            .assertExists()
     }
 
     private fun fill(tag: String) = rule.onNodeWithTag(tag).fetchSemanticsNode().config.getOrNull(FillColour)

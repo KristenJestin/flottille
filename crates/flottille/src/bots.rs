@@ -220,7 +220,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             let _ = std::fs::remove_dir_all(daemon.paths.bot(&bot.id));
             let _ = daemon.emit("bot.removed", json!({"bot": bot.id}));
             // This machine no longer hides what is gone (#2101).
-            crate::drafts::forget_hidden_bot(daemon, &bot.id);
+            crate::drafts::forget_bot(daemon, &bot.id);
             Ok(json!({"bot": bot.id}))
         }
         method => Err(Failure::new(

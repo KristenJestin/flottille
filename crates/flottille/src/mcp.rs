@@ -5182,9 +5182,19 @@ async fn performed_once(
 /// The arguments as a call is recorded: every text masked, then cut. A cut inside a secret
 /// would leave a part too short to be known as one.
 pub fn record_of(args: &Value, place: &Place) -> Value {
+    recorded_within(args, place, ARGUMENT_CHARS)
+}
+
+/// The arguments whole, every text masked: what a request keeps, for the user to read before
+/// they decide (`approval.show`).
+pub fn masked_whole(args: &Value, place: &Place) -> Value {
+    recorded_within(args, place, usize::MAX)
+}
+
+fn recorded_within(args: &Value, place: &Place, chars: usize) -> Value {
     fn walk(value: &Value, mask: &dyn Fn(&str) -> String) -> Value {
         match value {
-            Value::String(text) => Value::String(cut(&mask(text), ARGUMENT_CHARS)),
+            Value::String(text) => Value::String(mask(text)),
             Value::Array(items) => Value::Array(items.iter().map(|v| walk(v, mask)).collect()),
             Value::Object(map) => Value::Object(
                 map.iter()
@@ -5208,7 +5218,9 @@ pub fn record_of(args: &Value, place: &Place) -> Value {
             .filter(|value| value.chars().count() >= crate::forge::HIDDEN_EVERYWHERE)
             .map(str::to_owned),
     );
-    let mut recorded = walk(args, &|text| secrets::mask_also(text, &env, &values));
+    let mut recorded = walk(args, &|text| {
+        cut(&secrets::mask_also(text, &env, &values), chars)
+    });
     // However short it is.
     let variables = recorded.get_mut("variables").and_then(Value::as_array_mut);
     for variable in variables.into_iter().flatten() {

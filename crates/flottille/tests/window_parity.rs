@@ -265,7 +265,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("service start", Window(&["service.start"])),
     ("service stop", Window(&["service.stop"])),
     ("service output", Window(&["run.output"])),
-    ("approvals", Window(&["approval.list"])),
+    ("approvals", Window(&["approval.list", "approval.show"])),
     ("approve", Window(&["approval.approve"])),
     ("deny", Window(&["approval.deny"])),
     // The session's rail, under Exceptions: each with its Withdraw.

@@ -82,8 +82,16 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
         core.request(machine, method, params)
 
     /** Allow or Deny for the request `number` of `machine`. */
-    suspend fun answer(machine: String, number: Long, allow: Boolean) =
-        core.answer(machine, number.toULong(), allow)
+    suspend fun answer(machine: String, number: Long, allow: Boolean, words: String? = null) =
+        core.answer(machine, number.toULong(), allow, words)
+
+    /** Allows a removal with what its card says would be lost. */
+    suspend fun allowDiscarding(machine: String, number: Long, words: String) =
+        core.allowDiscarding(machine, number.toULong(), words)
+
+    /** A request whole, as text. */
+    suspend fun wholeRequest(machine: String, number: Long, words: String): String =
+        core.wholeRequest(machine, number.toULong(), words)
 
     /** What a new session in `project` of `machine` can start on, with the window's defaults. */
     suspend fun startChoices(machine: String, project: String) = core.startChoices(machine, project)
