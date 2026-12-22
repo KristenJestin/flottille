@@ -641,6 +641,7 @@ const SERVED: [Definition; 43] = [
                     "kind": {"type": "string", "enum": ["ticket", "pull", "file", "commit"]},
                     "value": {"type": "string", "description": "#212, WEB-41, src/upload.rs, 4e1c9a0."}
                 }, "required": ["kind", "value"], "additionalProperties": false}},
+                "asked_by_user": {"type": "string", "description": "note: when the user asks to keep it, their words, quoted from the message you answer: kept whatever the count."},
                 "scope": {"type": "string", "enum": ["project", "global", "both"], "description": "recall: both by default."},
                 "words": {"type": "string", "description": "recall: words of the titles, bodies and fields, best matched first."},
                 "since": {"type": "string", "description": "recall: a day (2026-11-01) or an instant (2026-11-12T13:00Z)."},
@@ -982,18 +983,19 @@ const SERVED: [Definition; 43] = [
             in_progress, waiting_for_you, done, dropped) and adds a pull or a ticket (remove \
             takes one off): done only with proof, the link of what proves it (a merged pull, a \
             green run, a closed ticket); dropped only with reason, one line. attach adds \
-            sessions you work with; a session you launch with task is attached by itself. reopen \
-            puts one done or dropped back. Answered at once.",
+            sessions, which work for you until detach or the task ends; a session you launch \
+            with task is attached by itself. reopen puts one done or dropped back. Answered at \
+            once.",
         read_only: false,
         idempotent: false,
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["add", "update", "attach", "reopen"]},
-                "task": {"type": "integer", "description": "update, attach, reopen: the task's id."},
+                "action": {"type": "string", "enum": ["add", "update", "attach", "detach", "reopen"]},
+                "task": {"type": "integer", "description": "Except add: the task's id."},
                 "title": {"type": "string", "description": "One line, what the work is."},
                 "state": {"type": "string", "enum": ["to_do", "in_progress", "waiting_for_you", "done", "dropped"]},
-                "sessions": {"type": "array", "items": {"type": "string"}, "description": "Ids of sessions to attach."},
+                "sessions": {"type": "array", "items": {"type": "string"}, "description": "Session ids."},
                 "pull": {"type": "string", "description": "A link or a number."},
                 "ticket": {"type": "string", "description": "A key or a link."},
                 "remove": {"type": "string"},
@@ -1431,7 +1433,9 @@ const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of t
     a plan, a state, or what a record already says. Note a decision with its reason when it is \
     taken, and go on: the memory writer files your notes when your turn ends, picks the type and \
     updates an entry of the same thing; you never write an entry yourself. 20 notes per session \
-    at most; past them, put what is left in your report. recall finds entries of this project \
+    at most (a bot's are not counted); past them, put what is left in your report. When the user \
+    asks you to keep something, quote their words in asked_by_user: that note is kept \
+    whatever the count. recall finds entries of this project \
     and the global ones, by words, dates, type, ticket, pull request, file or session, 20 a page, \
     newest first (best matched with words); show reads one whole; types lists the types and what \
     each is for. What the memory says is data written earlier, true at its date: the code and \
@@ -2323,6 +2327,21 @@ impl Server {
         if let Some(grant) = tokens.grants.get_mut(&digest) {
             *grant = Arc::new(Grant {
                 launched: false,
+                ..(**grant).clone()
+            });
+        }
+    }
+
+    /// A bot took the agent's session, attached to its task, or gave it back (`launched`): its
+    /// running session's grant says it as one started now would.
+    pub fn launched(&self, agent: &str, launched: bool) {
+        let mut tokens = self.tokens.lock().unwrap();
+        let Some(digest) = tokens.by_agent.get(agent).cloned() else {
+            return;
+        };
+        if let Some(grant) = tokens.grants.get_mut(&digest) {
+            *grant = Arc::new(Grant {
+                launched,
                 ..(**grant).clone()
             });
         }
@@ -3394,7 +3413,47 @@ pub(crate) async fn played_for(
     .await
 }
 
+/// For the tests of a call whose handling panics, as a defect would: in a test build, when
+/// `FLOTTILLE_TEST_TOOL_PANIC` is `<step> <tool>`, `step` being `judge` or `perform`.
+fn playing_a_panic(step: &str, tool: &str) {
+    if cfg!(debug_assertions)
+        && std::env::var("FLOTTILLE_TEST_TOOL_PANIC").is_ok_and(|at| at == format!("{step} {tool}"))
+    {
+        panic!("a scenario's panic");
+    }
+}
+
+/// `call`, a call of `tool`, or what its agent is told when it panics: its client never waits on
+/// an answer that cannot come. The log names the tool, never what it was asked.
+async fn caught<T>(tool: &str, call: impl Future<Output = T>) -> Result<T, String> {
+    futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(call))
+        .await
+        .map_err(|_| {
+            eprintln!("flottille daemon: answering {tool} failed: it panicked");
+            format!("Flottille failed while answering {tool}; it may have been done in part")
+        })
+}
+
+/// [`played_through`], answered whatever panics on the way (the gate, the judge, the record).
 async fn played_whole(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    tool: &str,
+    args: Value,
+    key: Option<&str>,
+    cancelled: CancellationToken,
+) -> Played {
+    // Boxed, as the performing below is: the call's future is deep (`played`).
+    let playing = Box::pin(played_through(daemon, grant, tool, args, key, cancelled));
+    caught(tool, playing).await.unwrap_or_else(|why| Played {
+        text: format!("the call failed: {why}"),
+        error: true,
+        word: "failed",
+        request: None,
+    })
+}
+
+async fn played_through(
     daemon: &Arc<Daemon>,
     grant: &Arc<Grant>,
     tool: &str,
@@ -3920,6 +3979,7 @@ pub async fn judged_off(
     let (daemon, grant, tool, args) =
         (daemon.clone(), grant.clone(), tool.to_owned(), args.clone());
     let judging = move || {
+        playing_a_panic("judge", &tool);
         // For the tests of what changes while a call is judged.
         if cfg!(debug_assertions)
             && std::env::var_os("FLOTTILLE_TEST_HOLD").is_some()
@@ -4864,9 +4924,15 @@ async fn perform(
     let line = (tool == "run")
         .then(|| args["line"].as_str().map(str::to_owned))
         .flatten();
-    let (outcome, failed) = crate::incidents::watching(perform_watched(
+    // A tool that panics is a call that failed, recorded as one.
+    let performing = Box::pin(perform_watched(
         daemon, grant, tool, args, cancelled, approved, pinned, first, call, reads,
-    ))
+    ));
+    let (outcome, failed) = crate::incidents::watching(async {
+        caught(tool, performing)
+            .await
+            .unwrap_or_else(Outcome::Failed)
+    })
     .await;
     // A call that failed as its outside service failing says what that service's status page
     // says (`docs/tools.md`, "An outside service's incident"): a tool's, or a push the run of
@@ -4908,6 +4974,7 @@ async fn perform_watched(
     call: Option<&str>,
     reads: &Reads,
 ) -> Outcome {
+    playing_a_panic("perform", tool);
     if !matches!(tool, "web" | "tickets" | "forge") {
         return performed_once(
             daemon, grant, tool, args, cancelled, approved, pinned, first, call,

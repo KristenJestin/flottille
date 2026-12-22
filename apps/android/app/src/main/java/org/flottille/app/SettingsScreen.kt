@@ -10,6 +10,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import org.flottille.app.ui.ButtonKind
+import org.flottille.app.ui.Choice
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.FButton
@@ -50,7 +53,13 @@ import org.flottille.core.PhoneView
  * device is paired on the hub only (`docs/remote.md`, "Pairing"). Removing asks once.
  */
 @Composable
-fun SettingsScreen(view: PhoneView, onBack: () -> Unit, onRemove: () -> Unit, background: Background = Background.None) {
+fun SettingsScreen(
+    view: PhoneView,
+    onBack: () -> Unit,
+    onRemove: () -> Unit,
+    background: Background = Background.None,
+    sounds: NotifySounds = NotifySounds.Silent,
+) {
     val palette = LocalPalette.current
     var asking by remember { mutableStateOf(false) }
     // Read again each time the user comes back from the system's settings.
@@ -82,7 +91,8 @@ fun SettingsScreen(view: PhoneView, onBack: () -> Unit, onRemove: () -> Unit, ba
                 }
             }
             Entrance(1) { Notifications(kept, background) }
-            Entrance(2) {
+            Entrance(2) { NotificationSound(sounds) }
+            Entrance(3) {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
                     Label("Devices of your hub", style = Type.Heading, color = palette.mute)
                     view.members.forEach { member ->
@@ -113,7 +123,7 @@ fun SettingsScreen(view: PhoneView, onBack: () -> Unit, onRemove: () -> Unit, ba
                     }
                 }
             }
-            Entrance(3) {
+            Entrance(4) {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
                     Label(
                         "A device is added on your hub's host, with flottille-hub pair. Removing this phone makes your hub forget it.",
@@ -166,6 +176,29 @@ private fun Notifications(kept: BackgroundState, background: Background) {
         )
         Shown(!kept.exempted) {
             FButton("Keep it awake", background::exempt, kind = ButtonKind.Secondary, modifier = Modifier.testTag("background-exempt"))
+        }
+    }
+}
+
+/** The sound of what the agents tell, on this phone alone: the one tapped is kept and heard once. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NotificationSound(sounds: NotifySounds) {
+    var chosen by remember { mutableStateOf(sounds.chosen) }
+    Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
+        Label("Notification sound", style = Type.Heading, color = LocalPalette.current.mute)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
+            NotifySound.entries.forEach { sound ->
+                Choice(
+                    sound.label,
+                    chosen = sound == chosen,
+                    onChoose = {
+                        sounds.choose(sound)
+                        chosen = sound
+                    },
+                    modifier = Modifier.testTag("sound:${sound.id}"),
+                )
+            }
         }
     }
 }
