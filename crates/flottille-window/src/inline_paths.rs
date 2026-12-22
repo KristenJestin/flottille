@@ -285,7 +285,8 @@ pub fn open(paths: &Paths, path: &ShownPath, window: &mut Window, cx: &mut App) 
     paths.0.lock().unwrap().fetching.insert(seq);
     cx.refresh_windows();
     let paths = paths.clone();
-    crate::tunnels::open_link_then(&path.link, window, cx, move |cx| {
+    let machine = crate::machines::shown_machine(cx);
+    crate::tunnels::open_link_then(&path.link, machine, window, cx, move |cx| {
         paths.0.lock().unwrap().fetching.remove(&seq);
         cx.refresh_windows();
     });

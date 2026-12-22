@@ -3344,12 +3344,19 @@ impl Shell {
     /// Opens what an agent showed (`show_link`) after the checks Open makes: of this machine, as
     /// it is; of another, through [`Shell::open_address`].
     pub fn open_shown(&mut self, target: &str, cx: &mut Context<Self>) {
-        self.open_shown_at(target, None, cx)
+        self.open_shown_at(target, None, self.front.clone(), cx)
     }
 
-    /// [`Shell::open_shown`], an HTML file of this machine at the anchor a link of a message named.
-    pub fn open_shown_at(&mut self, target: &str, fragment: Option<&str>, cx: &mut Context<Self>) {
-        match self.front.clone() {
+    /// [`Shell::open_shown`] for what a session of `machine` (`None`: this one) showed, an HTML
+    /// file of this machine at the anchor a link of a message named.
+    pub fn open_shown_at(
+        &mut self,
+        target: &str,
+        fragment: Option<&str>,
+        machine: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match machine {
             None => crate::open::shown(
                 &self.follow.opener,
                 &self.follow.reveal,
@@ -3357,7 +3364,7 @@ impl Shell {
                 fragment,
                 cx,
             ),
-            Some(_) => self.open_address(None, target, cx),
+            Some(machine) => self.open_address_on(Some(machine), None, target, cx),
         }
     }
 
@@ -4502,6 +4509,8 @@ impl Shell {
                 }
             }
             Update::Session { .. } => self.take(update, window, cx),
+            // A link one of its sessions showed is offered as one of this machine's is.
+            Update::Link(link) => self.linked(link, Some(machine), cx),
             // What fills its pages (its answers, its events) goes to them, wherever they wait.
             update if of_this_machine_s_pages(&update) => {
                 self.on_pages(Some(machine), cx, |shell, cx| {
@@ -4688,7 +4697,7 @@ impl Shell {
             }
             Update::Forged(forged) => self.forged(forged, cx),
             Update::News(news) => self.news(news, cx),
-            Update::Link(link) => self.linked(link, cx),
+            Update::Link(link) => self.linked(link, None, cx),
             Update::Rang(rang) => self.rang(rang, window, cx),
             Update::Prompted(agent) => self.spoke(&agent),
             Update::Routines { project } => {
@@ -7606,12 +7615,14 @@ impl Shell {
 
     /// An agent handed the user a link: a toast offers it with an Open button, unless the session's
     /// conversation is on screen, where its card is. Links shared in a row are one toast, which
-    /// counts them while it is on screen. Nothing opens until the click.
-    fn linked(&mut self, link: LinkShown, cx: &mut Context<Self>) {
+    /// counts them while it is on screen. Nothing opens until the click. `machine` is the one whose
+    /// session showed it (`None`: this one): its toast opens it there, by the route its card takes.
+    fn linked(&mut self, link: LinkShown, machine: Option<String>, cx: &mut Context<Self>) {
         let session = self.snapshot.root_of(&link.agent);
         // On screen is the conversation of the agent itself: a sub-agent's link, while the
         // root's conversation is shown, is not in sight.
-        let on_screen = self.selected == Some(Selection::Session(session.clone()))
+        let on_screen = matches!(self.selected, Some(Selection::Session(_)))
+            && self.pages_machine() == machine
             && self
                 .session_page
                 .as_ref()
@@ -7643,7 +7654,11 @@ impl Shell {
                     program: only.program,
                     fragment: None,
                 };
-                match self.front.clone().filter(|_| !is_address(&target)) {
+                let there = machine.clone();
+                let opens = move |window: &mut Window, cx: &mut App| {
+                    crate::tunnels::open_link_then(&link, there.clone(), window, cx, |_| {})
+                };
+                match machine.clone().filter(|_| !is_address(&target)) {
                     // A picture or a video of another machine: that machine sends a copy.
                     Some(machine) if sent => {
                         let kind = if video { "video" } else { "picture" };
@@ -7651,29 +7666,18 @@ impl Shell {
                             "The agent shares a {kind} of {machine}: {}",
                             only.name()
                         ))
-                        .action(
-                            if video { "Play" } else { "Open" },
-                            move |window, cx| {
-                                crate::tunnels::open_link_then(&link, window, cx, |_| {})
-                            },
-                        )
+                        .action(if video { "Play" } else { "Open" }, opens)
                     }
                     // Any other file of another machine opens as its line of the card does.
                     Some(machine) => gpui_design_system::Toast::success(format!(
                         "The agent shares a file of {machine}: {target}"
                     ))
-                    .action("Open", move |window, cx| {
-                        crate::tunnels::open_link_then(&link, window, cx, |_| {})
-                    }),
+                    .action("Open", opens),
                     None => gpui_design_system::Toast::success(format!(
                         "The agent shares a link: {}",
                         only.name()
                     ))
-                    .action("Open", move |_, cx| {
-                        shell
-                            .update(cx, |shell, cx| shell.open_shown(&target, cx))
-                            .ok();
-                    }),
+                    .action("Open", opens),
                 }
             }
             shared => gpui_design_system::Toast::success(format!(

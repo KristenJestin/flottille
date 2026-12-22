@@ -247,14 +247,73 @@ fn not_opened(url: &str) -> String {
 }
 
 /// [`open_shown`], an HTML file at the anchor a link of a message named.
-fn open_shown_at(target: &str, fragment: Option<&str>, cx: &mut App) {
+fn open_shown_at(target: &str, fragment: Option<&str>, machine: Option<String>, cx: &mut App) {
     let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
         return;
     };
     let (target, fragment) = (target.to_owned(), fragment.map(str::to_owned));
     shell
         .update(cx, |shell, cx| {
-            shell.open_shown_at(&target, fragment.as_deref(), cx)
+            shell.open_shown_at(&target, fragment.as_deref(), machine, cx)
+        })
+        .ok();
+}
+
+/// Opens what an agent showed, after the checks Open makes (`Shell::open_shown`).
+pub fn open_shown(target: &str, cx: &mut App) {
+    let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
+        return;
+    };
+    let target = target.to_owned();
+    shell
+        .update(cx, |shell, cx| shell.open_shown(&target, cx))
+        .ok();
+}
+
+/// Opens what an agent showed (a line of a card of links, its toast, a path of its message),
+/// whichever machine it is of, by one route (`docs/remote.md`, "Machines are one"): of this
+/// machine after the checks Open makes (a folder in the file manager, a program shown in its
+/// folder); of another, an address through [`Shell::open_shown`], a folder in that machine's
+/// folder picker, a program's folder there, and any other file through the copy that machine
+/// sends. `opened` runs once the handler was given it, or it failed.
+pub fn open_link_then(
+    link: &crate::conversation::ShownLink,
+    machine: Option<String>,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+    opened: impl FnOnce(&mut App) + 'static,
+) {
+    let address = link.target.starts_with("http://") || link.target.starts_with("https://");
+    match machine {
+        Some(machine) if !address && link.folder => {
+            browse_folder(&machine, &link.target, window, cx);
+            opened(cx);
+        }
+        Some(machine) if !address && link.program => {
+            let folder = std::path::Path::new(&link.target)
+                .parent()
+                .map(|parent| parent.display().to_string())
+                .unwrap_or_default();
+            browse_folder(&machine, &folder, window, cx);
+            opened(cx);
+        }
+        Some(_) if !address => crate::shown_files::open_then(link, cx, opened),
+        machine => {
+            open_shown_at(&link.target, link.fragment.as_deref(), machine, cx);
+            opened(cx);
+        }
+    }
+}
+
+/// [`open_shown`], an HTML file at the anchor a link of a message named.
+fn open_shown_at(target: &str, fragment: Option<&str>, machine: Option<String>, cx: &mut App) {
+    let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
+        return;
+    };
+    let (target, fragment) = (target.to_owned(), fragment.map(str::to_owned));
+    shell
+        .update(cx, |shell, cx| {
+            shell.open_shown_at(&target, fragment.as_deref(), machine, cx)
         })
         .ok();
 }

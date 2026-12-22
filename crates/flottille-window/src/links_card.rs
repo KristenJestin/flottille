@@ -235,7 +235,8 @@ impl LinksCard {
                         let link = link.clone();
                         Rc::new(
                             move |_: &str, window: &mut gpui_kit::Window, cx: &mut App| {
-                                crate::tunnels::open_link_then(&link, window, cx, |_| {})
+                                let machine = crate::machines::shown_machine(cx);
+                                crate::tunnels::open_link_then(&link, machine, window, cx, |_| {})
                             },
                         )
                     }
