@@ -10,7 +10,6 @@ use flottille_core::project::Project;
 use jiff::Timestamp;
 use serde_json::Value;
 
-use super::worklog::no_entry_to;
 use super::worklogs::{
     Site, comment_line, item_worklogs, own_account_named, signed_in, started_of,
 };
@@ -141,10 +140,9 @@ async fn jira<'a>(
     site: &'a str,
     read: &mut Read,
 ) -> Result<Site<'a>, String> {
-    let none = no_entry_to(
-        "read what its tickets became and the time logged",
-        "reads them",
-    );
+    let none = "this project has no tracker key to read them with: it is set in the project's \
+                Settings, Tracker, Key"
+        .to_owned();
     let bare = |why: String| match why.strip_prefix("refused: ") {
         Some(why) => why.to_owned(),
         None => why,

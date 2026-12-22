@@ -1373,10 +1373,9 @@ pub const BOT_LAUNCH: Definition = Definition {
 const BOT_PROJECT: Definition = Definition {
     name: "project",
     title: "The user's machines, what was done",
-    description: "machines: the user's machines: each one's name, role (only a runner runs \
-        agents), whether it is online and its agent providers. done: what was merged, closed, \
-        logged and decided in your scope, or in project, from a day to another (2026-12-14; the \
-        last 7 without), by everyone or one person (me: the user).",
+    description: "machines: the user's: name, role (only a runner runs agents), online or not, \
+        agent providers. done: what was merged, closed, logged and decided in your scope, or in \
+        project, from a day to another (2026-12-14; else the last 7), by all or one (me: the user).",
     read_only: true,
     idempotent: true,
     destructive: false,
@@ -1602,7 +1601,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 8] = [
+const BOT_ON_DEMAND: [(&str, &str); 9] = [
     (
         "run",
         "Runs one line, without a shell: shell syntax is refused. {\"line\": \"git -C <folder> \
@@ -1638,6 +1637,11 @@ const BOT_ON_DEMAND: [(&str, &str); 8] = [
     (
         "agent_send",
         "Writes to an agent of yours (kind child), to answer its question.",
+    ),
+    (
+        "agent_stop",
+        "Ends an agent of yours, or a session of your scope, which is your leave, once its \
+         report is acted on.",
     ),
     (
         "bot_create",

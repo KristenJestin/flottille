@@ -575,8 +575,8 @@ session resumed after its cache expired**).
   a 200,000 window, so that it compacts first on every window. A session's threshold is not
   changed by it.
 - **What it carries into every call is kept small**: the tools it uses only at the margin (`run`,
-  `run_status`, `fs_write`, `fs_edit`) or now and then (`history`, `agent_send`, `bot_create`) are
-  listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
+  `run_status`, `fs_write`, `fs_edit`) or now and then (`history`, `agent_send`, `agent_stop`,
+  `bot_create`) are listed short and read on demand (`docs/tools.md`, "Guides read on demand"), and what the gate
   always holds or refuses on a command or a write is in their guides rather than in its
   instructions. A test bounds the whole: its instructions, its tools, its notebook full and its
   digest at its most.

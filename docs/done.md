@@ -52,7 +52,7 @@ A forge's limit is the account's, shared by every machine and every agent.
 ## What could not be read is said
 
 A source that fails (a forge signed out, no tracker key, a machine that is off) is a line of `Not
-read`, with why; the others are read all the same. A source that is read in part says which part.
+read`, with why (one reason for two sources is one line); the others are read all the same. A source that is read in part says which part.
 
 - Without the forge, the pull requests Flottille stored with their merge date are listed; the
   commits are not, since which came with a pull request is not known.

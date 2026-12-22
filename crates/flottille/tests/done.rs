@@ -488,8 +488,8 @@ fn a_source_that_cannot_be_read_is_said() {
     };
     assert!(why("Pull requests").contains("502"), "{answer:#}");
     assert!(!why("Commits").is_empty());
-    assert!(why("Tickets").contains("no tracker key"));
-    assert!(why("Time logged").contains("no tracker key"));
+    // One reason for two sources is said once.
+    assert!(why("Tickets, time logged").contains("no tracker key"));
     let text = answer["markdown"].as_str().unwrap();
     assert_eq!(
         answer["nothing"],
@@ -501,7 +501,7 @@ fn a_source_that_cannot_be_read_is_said() {
     );
     assert!(text.contains("**Not read:**"), "{text}");
     assert!(
-        text.contains("- Tickets: this project has no tracker key"),
+        text.contains("- Tickets, time logged: this project has no tracker key"),
         "{text}"
     );
 }

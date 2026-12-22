@@ -159,6 +159,26 @@ pub struct NotRead {
     pub key: Option<String>,
 }
 
+/// The same reason for several sources of one project is one line that names them all.
+fn said_once(all: Vec<NotRead>) -> Vec<NotRead> {
+    let mut said: Vec<NotRead> = Vec::new();
+    for gone in all {
+        match said.iter_mut().find(|other| {
+            (&other.project, &other.machine, &other.why)
+                == (&gone.project, &gone.machine, &gone.why)
+        }) {
+            Some(other) => {
+                let mut letters = gone.source.chars();
+                let first = letters.next().map(|letter| letter.to_ascii_lowercase());
+                other.source.push_str(", ");
+                other.source.extend(first.into_iter().chain(letters));
+            }
+            None => said.push(gone),
+        }
+    }
+    said
+}
+
 /// What one machine gives of a period.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -1016,7 +1036,7 @@ fn answered(
                 _ => None,
             }),
     );
-    let mut not_read = std::mem::take(&mut all.not_read);
+    let mut not_read = said_once(std::mem::take(&mut all.not_read));
     let one = match &asked.by {
         Some(By::Named(name)) if name.trim().is_empty() => None,
         None => None,

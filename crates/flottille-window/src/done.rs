@@ -742,7 +742,7 @@ impl DoneTab {
                 div()
                     .flex()
                     .flex_wrap()
-                    .items_end()
+                    .items_center()
                     .gap(space::LG)
                     .child(period)
                     .child(labelled)
