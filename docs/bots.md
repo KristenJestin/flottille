@@ -34,7 +34,9 @@ checkout (`docs/research/bot.md`, "Decided": no home project). Any work in a pro
 the sessions it launches. Its tools are a root's, but those it has no use
 of: it has no child (`agent_send`, `agent_status`; `agent_launch` starts sessions only, "The
 sessions it launches"), answers none of the gate's requests (they stay the user's), titles no
-session and reports to nobody. It has `sessions`, and `agent_stop` for the sessions of its scope
+session and reports to nobody. It has no project of its own, so what acts on the agent's own project
+is not listed to it either (`tasks`, `setup`, `skills`, `commands`, `skill_read`), and its `project` lists the
+user's machines alone. It has `sessions`, and `agent_stop` for the sessions of its scope
 (below); `bot_create`, the bots it creates ("The bots it creates"); `forge` and `tickets` when
 a project of its scope declares a forge or a tracker.
 
