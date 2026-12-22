@@ -893,7 +893,7 @@ impl Drop for Slot<'_> {
     }
 }
 
-/// Launches an agent an extension asked for, as a child of `parent`, in its place and its tree's
+/// Launches an agent an extension asked for in `project`, as a child of `parent`, in its place and its tree's
 /// mode (`docs/extensions.md`, "Agents an extension launches"): only a root or an agent the same
 /// extension launched has one, 2 deep at most, and it counts in the project's children cap,
 /// refused above it, never queued. `before` runs once the agent is made and before it is written,
@@ -903,6 +903,7 @@ impl Drop for Slot<'_> {
 pub fn launch_for_extension(
     daemon: &Arc<Daemon>,
     extension: &'static str,
+    project: &str,
     parent: &Agent,
     kind: &'static str,
     title: &str,
@@ -931,7 +932,7 @@ pub fn launch_for_extension(
             named(parent)
         )));
     }
-    let project = projects::load_project(daemon, &parent.project)?;
+    let project = projects::load_project(daemon, project)?;
     // The cap is a refusal of now, `unavailable`: once a child ends, the launch can be asked again.
     let _slot = Slot::take(daemon, &project.name, project.max_children).map_err(|refusal| {
         Failure::new(
@@ -4375,6 +4376,7 @@ pub(crate) mod tests {
         let piloted = launch_for_extension(
             &daemon,
             "review",
+            &child.project,
             &child,
             "pilot",
             "Review",

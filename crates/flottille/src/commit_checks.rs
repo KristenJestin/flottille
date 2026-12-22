@@ -14,7 +14,9 @@ use flottille_core::secrets;
 use serde::Serialize;
 
 use crate::gate;
-use crate::message_checks::{Check, Env, MessageFile, Where, commit_of, run_check, unaliased};
+use crate::message_checks::{
+    Check, Env, MessageFile, Where, commit_of, committing, run_check, unaliased,
+};
 use crate::place::Place;
 
 const NOTHING: &str = "nothing was committed";
@@ -26,8 +28,9 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(300);
 /// (the user's alias of one too): the refusal of the first that fails, of a commit that skips
 /// them (`--no-verify`), or of one whose message its `commit-msg` checks cannot know. Nothing
 /// when the commit's repository declares none.
-pub async fn commits(at: &Where<'_>, words: &[String]) -> Result<(), String> {
-    let gits = gate::gits(at.place, at.folder, words);
+/// `from` is where the line runs (`message_checks::commits`).
+pub async fn commits(at: &Where<'_>, from: &Path, words: &[String]) -> Result<(), String> {
+    let gits = committing(at.place, from, words);
     if gits.is_empty() {
         return Ok(());
     }
@@ -166,7 +169,7 @@ pub async fn commits(at: &Where<'_>, words: &[String]) -> Result<(), String> {
 /// Why the gate cannot tell which repository a git command commits in, as the refusal of a
 /// commit: a `GIT_*` variable the line sets, `--git-dir` or `--work-tree`, or a folder it cannot
 /// follow (`gate::Git::astray`).
-fn doubt(git: &gate::Git) -> Option<String> {
+pub(crate) fn doubt(git: &gate::Git) -> Option<String> {
     let pointer = gate::git_globals(&git.words[1..])
         .1
         .into_iter()
@@ -209,7 +212,7 @@ fn doubt(git: &gate::Git) -> Option<String> {
 
 /// What git reads in `folder`, in the run's environment `env`: its repository's common folder
 /// (that of every worktree of the repository) and the top of its worktree, where the checks run.
-async fn repository_at(folder: &Path, env: &Env) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) async fn repository_at(folder: &Path, env: &Env) -> Result<(PathBuf, PathBuf), String> {
     let asked = [
         "git",
         "rev-parse",

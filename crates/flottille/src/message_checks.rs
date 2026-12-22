@@ -69,8 +69,11 @@ pub struct Where<'a> {
 /// `git merge`, `git commit-tree`, the user's alias of one): the refusal of the first that
 /// fails, or of a commit whose message cannot be known before it is made. Nothing when the
 /// project declares none.
-pub async fn commits(at: &Where<'_>, words: &[String]) -> Result<(), String> {
-    let gits = gate::gits(at.place, at.folder, words);
+///
+/// A bot's line runs from its own folder (`from`), its checks where it commits (`at`); any other's
+/// runs where its checks do.
+pub async fn commits(at: &Where<'_>, from: &Path, words: &[String]) -> Result<(), String> {
+    let gits = committing(at.place, from, words);
     if gits.is_empty() {
         return Ok(());
     }
@@ -95,6 +98,65 @@ pub async fn commits(at: &Where<'_>, words: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Git's own commands that make no commit: a command of git's is never an alias of another.
+const COMMITS_NOTHING: [&str; 34] = [
+    "status",
+    "log",
+    "diff",
+    "show",
+    "blame",
+    "shortlog",
+    "describe",
+    "rev-parse",
+    "rev-list",
+    "ls-files",
+    "ls-tree",
+    "ls-remote",
+    "cat-file",
+    "grep",
+    "merge-base",
+    "name-rev",
+    "for-each-ref",
+    "show-ref",
+    "add",
+    "branch",
+    "checkout",
+    "switch",
+    "restore",
+    "reset",
+    "clean",
+    "rm",
+    "mv",
+    "stash",
+    "tag",
+    "fetch",
+    "push",
+    "remote",
+    "config",
+    "worktree",
+];
+
+fn command_of(git: &gate::Git) -> Option<&str> {
+    let args = &git.words[1..];
+    args.get(gate::git_globals(args).0).map(String::as_str)
+}
+
+/// Whether a git command is known to make no commit: no check is read for it.
+pub(crate) fn makes_no_commit(git: &gate::Git) -> bool {
+    !git.hidden && command_of(git).is_some_and(|command| COMMITS_NOTHING.contains(&command))
+}
+
+pub(crate) fn pushes(git: &gate::Git) -> bool {
+    command_of(git) == Some("push")
+}
+
+/// Each git command the line `words`, run in `from`, runs that may make a commit.
+pub(crate) fn committing(place: &Place, from: &Path, words: &[String]) -> Vec<gate::Git> {
+    let mut gits = gate::gits(place, from, words);
+    gits.retain(|git| !makes_no_commit(git));
+    gits
 }
 
 /// Aliases followed at most, as git stops a loop of them.
@@ -183,9 +245,10 @@ pub(crate) type Env = BTreeMap<OsString, OsString>;
 /// remote must match (`docs/projects.md`). Git's dry run is read once for both. The refusal of the
 /// first that fails, naming it, or of a push that cannot be read; nothing when the project
 /// declares neither. `env` is the push's own (`runs::lifted`): its dry run runs where the push
-/// does, outside the sandbox where `outside`, and signs in the same way.
+/// does (`from`), outside the sandbox where `outside`, and signs in the same way.
 pub async fn push(
     at: &Where<'_>,
+    from: &Path,
     words: &[String],
     env: &Env,
     outside: bool,
@@ -230,7 +293,7 @@ pub async fn push(
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     if !checks.is_empty() {
-        recursion(git, said.submodules, at.folder, &read_env)
+        recursion(git, said.submodules, from, &read_env)
             .await
             .map_err(unknown)?;
     }
@@ -244,11 +307,11 @@ pub async fn push(
     sends_env.insert("GIT_NO_REPLACE_OBJECTS".into(), "1".into());
     sends_env.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
     let sends = Reads {
-        folder: at.folder,
+        folder: from,
         env: &sends_env,
         outside,
     };
-    let tried = dry_run(git, rest, end, at.folder, env, outside)
+    let tried = dry_run(git, rest, end, from, env, outside)
         .await
         .map_err(unknown)?;
     if outside {

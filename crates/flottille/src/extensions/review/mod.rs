@@ -314,6 +314,7 @@ fn tool_schema() -> Value {
         "agent": {"type": "string"},
         "pull_request": {"type": "integer", "minimum": 1},
         "repository": {"type": "string"},
+        "project": {"type": "string", "description": "With pull_request, a bot's: the project of its scope it is of."},
         "from": {"type": "string"},
         "pass": {"type": "string", "enum": ["spec", "bugs", "standards", "security", "verifier"]},
         "brief": {"type": "string"},
@@ -904,6 +905,7 @@ fn launch_pilot(
     let pilot = super::launch(
         daemon,
         &EXTENSION,
+        &project.name,
         session,
         "pilot",
         &title,
@@ -973,16 +975,24 @@ fn launch_pilot(
 }
 
 /// The review of a pull request the caller asked for, or why not: said before any agent starts.
-/// The pull request is read on its forge and fetched into a place of its own; the findings go to
-/// the caller, and nothing is posted.
+/// `project` is the caller's, or the one a bot named. The pull request is read on its forge and
+/// fetched into a place of its own; the findings go to the caller, and nothing is posted.
 async fn start_pull(
     daemon: &Arc<Daemon>,
+    project: &str,
     caller: &Agent,
     number: u64,
     repository: Option<&str>,
     from: Option<&str>,
 ) -> std::result::Result<Value, Failure> {
-    let project = super::active(daemon, &EXTENSION, &caller.project)?;
+    let project = super::active(daemon, &EXTENSION, project)?;
+    // A session's tools say it already: a bot has the tool for every project of its scope.
+    if caller.project != project.name && !offered(daemon, &project, To::Roots) {
+        return Err(Failure::refused(format!(
+            "agents start no review in project {}: the user turned it off there",
+            project.name
+        )));
+    }
     if caller.is_child() {
         return Err(Failure::refused(
             "a review of a pull request is asked by a session: this agent is a child",
@@ -1150,13 +1160,25 @@ fn slot(
             });
         }
     }
-    let provider = providers::get(&session.provider);
+    // A bot of another machine says no provider: this one's for the project is taken.
+    let own = match crate::across::is_stand_in(&session.id) {
+        true => {
+            let any = providers::Asked {
+                provider: None,
+                model: None,
+                effort: None,
+            };
+            providers::choose(daemon, project, any)?.0.name.to_owned()
+        }
+        false => session.provider.clone(),
+    };
+    let provider = providers::get(&own);
     let model = provider.and_then(|provider| match pass {
         VERIFIER => smaller(daemon, provider),
         _ => strongest(daemon, provider),
     });
     Ok(providers::Asked {
-        provider: Some(session.provider.clone()),
+        provider: Some(own),
         model,
         effort: None,
     })
@@ -1727,6 +1749,7 @@ fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> super::Called 
                 let number = asked.pull_request.unwrap_or_default();
                 start_pull(
                     &daemon,
+                    &grant.place.project,
                     &caller,
                     number,
                     asked.repository.as_deref(),
@@ -1746,6 +1769,12 @@ fn tool_call(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> super::Called 
                 })
                 .map_err(|failure| failure.message)
             }
+            // A bot, which has no project.
+            "start" if asked.agent.is_none() && caller.project.is_empty() => Err(
+                "you have no change of your own: start takes pull_request, with its project, or \
+                 agent, a session you lead"
+                    .to_owned(),
+            ),
             "start" => match asked.agent {
                 None => start(&daemon, &caller)
                     .await
@@ -1888,6 +1917,7 @@ async fn run_pass(
     let child = super::launch(
         daemon,
         &EXTENSION,
+        &project.name,
         pilot,
         "pass",
         &format!(

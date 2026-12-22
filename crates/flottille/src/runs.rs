@@ -652,15 +652,37 @@ pub async fn run(
     }
     // The project's checks of a commit's message, then the commit checks of its repository,
     // before git makes it.
-    let at = crate::message_checks::Where {
-        daemon,
-        place,
-        repository: &repository,
-        folder: &folder.path,
+    // A bot's own place is no project's: they are those of the project its line works in.
+    let bots = match place.project.is_empty() {
+        true => match crate::bots::checked_in(daemon, agent, place, &folder.path, &words).await {
+            Ok(places) => places,
+            Err(refusal) => return Outcome::Refused(refusal),
+        },
+        false => Vec::new(),
     };
+    let mut checked_at: Vec<crate::message_checks::Where> = bots
+        .iter()
+        .map(|checked| crate::message_checks::Where {
+            daemon,
+            place: &checked.place,
+            repository: &checked.repository,
+            folder: &checked.folder,
+        })
+        .collect();
+    if !place.project.is_empty() {
+        checked_at.push(crate::message_checks::Where {
+            daemon,
+            place,
+            repository: &repository,
+            folder: &folder.path,
+        });
+    }
     let checks = async {
-        crate::message_checks::commits(&at, &words).await?;
-        crate::commit_checks::commits(&at, &words).await
+        for at in &checked_at {
+            crate::message_checks::commits(at, &folder.path, &words).await?;
+            crate::commit_checks::commits(at, &folder.path, &words).await?;
+        }
+        Ok::<_, String>(())
     };
     tokio::select! {
         checked = checks => {
@@ -805,8 +827,15 @@ pub async fn run(
         (None, None) => None,
     };
     if let Some((pushed_env, outside)) = checked_with {
+        let checks = async {
+            for at in &checked_at {
+                crate::message_checks::push(at, &folder.path, &pushed_words, pushed_env, outside)
+                    .await?;
+            }
+            Ok::<_, String>(())
+        };
         tokio::select! {
-            checked = crate::message_checks::push(&at, &pushed_words, pushed_env, outside) => {
+            checked = checks => {
                 if let Err(refusal) = checked {
                     return Outcome::Refused(refusal);
                 }

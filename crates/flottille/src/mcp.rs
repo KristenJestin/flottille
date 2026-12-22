@@ -286,6 +286,7 @@ const SERVED: [Definition; 42] = [
                 "params": {"type": "object", "description": "By name, within the bounds tasks lists."},
                 "line": {"type": "string", "description": "One command line, split on spaces, quotes kept whole."},
                 "repository": {"type": "string", "description": "As fs_read's: a program takes a folder inside one as an argument."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope, run in as in its main checkout; its own folder when left out."},
                 "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
                 "notify": {"type": "string", "enum": ["ready"]},
                 "why": {"type": "string", "description": "One sentence."},
@@ -312,6 +313,7 @@ const SERVED: [Definition; 42] = [
         schema: || {
             json!({"type": "object", "properties": {
                 "run": {"type": "string"},
+                "project": {"type": "string", "description": "A bot's: the project it ran in, for a run of another machine."},
                 "action": {"type": "string", "enum": ["output", "stop", "notify"]},
                 "when": {"type": "string", "enum": ["ready"]},
                 "tail": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -756,6 +758,7 @@ const SERVED: [Definition; 42] = [
                 "description": {"type": "string", "description": "propose: what the entry is for, as agents read it."},
                 "for": {"type": "string", "description": "ask, propose: its one use: connection:<name> (a login)."},
                 "project": {"type": "string", "enum": ["this", "every"], "description": "ask: whose it is, this project's when left out; an entry a connection's server is given is every project's. propose: whose it becomes."},
+                "in_project": {"type": "string", "description": "A bot's: the project of its scope that this project, and the entries it sees, are."},
                 "connection": {"type": "string", "description": "ask: the connection it is for, declared or that your request asks to add: the entry is every project's, at the connection's address."},
                 "group": {"type": "string", "description": "list: only this group's entries; ask: the group to list the new entry under; propose: its group (empty: none)."}
             }, "required": ["action"], "additionalProperties": false})

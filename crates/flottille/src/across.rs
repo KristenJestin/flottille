@@ -5462,7 +5462,34 @@ pub(crate) async fn forward_in_project(
     if let Some(args) = args.as_object_mut() {
         args.remove("machine");
     }
-    older_project(forward_to(daemon, grant, tool, &args, aim).await, name)
+    let outcome = older_project(forward_to(daemon, grant, tool, &args, aim).await, name);
+    match outcome {
+        // The run is that machine's: its id is read there.
+        Outcome::Done(text) if matches!(tool, "run" | "run_status") => {
+            Outcome::Done(run_there(&text, project, name))
+        }
+        other => other,
+    }
+}
+
+/// The answer `text` of a run on the machine `name`, in its project `project`, each `run_status` it
+/// says how to call naming both; a cut result, kept here, is read here.
+fn run_there(text: &str, project: &str, name: &str) -> String {
+    const CALL: &str = "run_status {\"run\": \"";
+    let mut said = String::new();
+    for (at, part) in text.split(CALL).enumerate() {
+        match (at, part.starts_with("res_")) {
+            (0, _) => {}
+            (_, true) => said.push_str(CALL),
+            (_, false) => said.push_str(&format!(
+                "run_status {{\"project\": {}, \"machine\": {}, \"run\": \"",
+                json!(project),
+                json!(name)
+            )),
+        }
+        said.push_str(part);
+    }
+    said
 }
 
 /// What `outcome`, the answer of `name` to a call in a project of its own, says to the bot: a
