@@ -515,20 +515,20 @@ pending requests.
   show whole is a `run` as below, and a `run` the workspace's removal refuses is refused as such.
 - **No shell, ever.** A line is split as `flottille_core::command` does (the setup's `run` steps
   too): words on whitespace, a quoted part kept whole, a backslash literal. What a shell expands
-  inside double quotes too (a newline, a backtick, `$(`, `${`, `$VAR`, `%VAR%`) is refused outside
+  inside double quotes too (a newline, a backtick, `$(`, `${`, `$VAR`) is refused outside
   single quotes; `|`, `&`, `;`, a redirection, `*`, `?`, a leading `~` or `[…]` only outside any
   quotes, inside them they are the argument's text (`git commit -m "fix: a -> b"`). A backslash
   before a quote (`\"`, `\'`) is refused anywhere: a shell reads it as an escaped quote, so the
   line a shell runs with `-c` would not split as the gate reads it. Each is refused with
   `Flottille runs a command without a shell, and “T” is shell syntax: ` and how to write it
-  instead. A glob, `~` or `[…]` meant for the program, `%VAR%` and `\"` (a `"` needs no backslash
+  instead. A `%` is text anywhere (`git log --format=%H%n%B`): no shell here expands `%VAR%`.
+  A glob, `~` or `[…]` meant for the program and `\"` (a `"` needs no backslash
   there) are written in single quotes, where nothing is expanded; a `\'`, in double quotes.
   A pipe, a list (`&&`, `;`…), a redirection, a substitution or a variable is never quoted
   around: the refusal says what to use instead (one call to `run` per program, `run_status` for
   the output, `fs_read`, `fs_write`, `search`), or a script of the repository. When the words a
   shell would give the program are certain, the refusal ends with the same line written so that
-  it passes, `This line passes: <line>` (`git log --format="%h%x20%s"` gives
-  `git log '--format=%h%x20%s'`, `grep --include=*.ts x` gives `grep '--include=*.ts' x`); a word
+  it passes, `This line passes: <line>` (`grep --include=*.ts x` gives `grep '--include=*.ts' x`); a word
   that would need single quotes but holds one cannot be one word, and the refusal says to split
   it. A line naming a shell as its program is split like any other; the gate judges the line a
   shell runs with `-c` (below).
