@@ -152,6 +152,13 @@ impl Paths {
         self.config.join("notifications.toml")
     }
 
+    /// Which sounds the notifications have (`docs/design.md` §11), apart from
+    /// `notifications.toml`, which a version that knows no choice of sound refuses whole for a key
+    /// it does not know; absent until the user chooses one.
+    pub fn notification_sounds(&self) -> PathBuf {
+        self.config.join("notification-sounds.toml")
+    }
+
     /// The images the user sent to an agent, one folder per agent: never the project's.
     pub fn images(&self, agent: &str) -> PathBuf {
         self.data.join("images").join(agent)

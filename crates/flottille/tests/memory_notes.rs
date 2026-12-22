@@ -1139,6 +1139,51 @@ fn the_notes_of_an_agent_and_of_its_session_are_capped_together() {
 }
 
 #[test]
+fn a_session_past_its_cap_keeps_only_what_the_user_asked_for() {
+    let asked = |text: &str, said: &str| {
+        json!({"mcp": {"tool": "memory", "arguments": {"action": "note", "text": text,
+            "asked_by_user": said}}})
+    };
+    let mut steps: Vec<Value> = (1..=20).map(|n| note(&format!("own {n}"))).collect();
+    steps.extend([
+        note("own 21"),
+        asked("invented", "remember that I like tabs"),
+        asked(
+            "Releases go out on Tuesdays",
+            "releases go out   on Tuesdays",
+        ),
+        json!({"say": "noted"}),
+    ]);
+    let user = user(json!({"turns": [
+        {"when": BATCH, "do": [{"say": "later"}]},
+        {"when": "SECOND", "do": [
+            asked("an old message", "releases go out on Tuesdays"), {"say": "refused"}]},
+        {"when": "FIRST", "do": steps}
+    ]}));
+    project(&user, "app");
+    let id = root(
+        &user,
+        "app",
+        "FIRST: remember that releases go out on Tuesdays",
+    );
+
+    let refused = |user: &User| {
+        answers(user)
+            .iter()
+            .filter(|answer| answer.contains("you have noted 20 things in this session"))
+            .count()
+    };
+    let noted: Vec<Value> = events_named(&user, "memory.noted");
+    assert_eq!(noted.len(), 21, "{:?}", answers(&user));
+    assert_eq!(noted[20]["data"]["text"], "Releases go out on Tuesdays");
+    assert_eq!(refused(&user), 2, "{:?}", answers(&user));
+
+    // The words of an earlier turn's message ask nothing of this one.
+    send(&user, &id, "SECOND");
+    eventually("the second turn's refusal", || refused(&user) == 3);
+}
+
+#[test]
 fn a_run_past_its_time_fails_and_still_records_its_usage() {
     let user = user_with(
         json!({"turns": [

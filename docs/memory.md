@@ -121,7 +121,7 @@ Each is said again, with its reasons, in the section named.
 | D1 | A project's entries are numbered `M-<n>` on their machine; a global entry, made on any machine, is `G-` and 8 random characters | "Entries" |
 | D2 | Flottille records five kinds: `session`, `pull`, `ticket`, `request` (what the user denied, or allowed against the strong warning) and `answer` (the user's answer to an `ask`); nothing else | "Types" |
 | D3 | The built-in types are those of "Types"; the user adds, edits and retires types in Settings; the memory writer may define a type when none fits, 20 such types at most, each saying when to use it | "Types" |
-| D4 | A note holds a text (2,000 characters), a why (1,000) and sources; **20 notes per agent and per session**, roots and children alike; the writer files **10 entries** (new or updated) per batch at most, the rest at the next | "Who writes", "The memory writer" |
+| D4 | A note holds a text (2,000 characters), a why (1,000) and sources; **20 notes per agent and per session**, roots and children alike, but what the user asks to be kept (#2123); a bot's are not counted; the writer files **10 entries** (new or updated) per batch at most, the rest at the next | "Who writes", "The memory writer" |
 | D5 | A decision or a preference is the user's only when the writer quotes the user's own words, found by the daemon in a message of the noting agent's session | "Who writes" |
 | D6 | The candidates of "the same thing" are found by the daemon at each `write` of the writer: the same type and scope, and the words of the title (FTS5) or the same sources; the writer judges them | "The memory writer" |
 | D7 | The writer updates an entry it filed; one the user wrote or corrected it never updates, it links a new one to it | "The memory writer" |
@@ -328,8 +328,12 @@ the agent names (a ticket, a pull request, files, a commit); the daemon adds the
 its place and branch, the time, and the outside mark of its turn ("Text from outside"). **20 notes
 per agent and per session** at most, refused above with a sentence ("you have noted 20 things in
 this session: put what is left in your report"), so that a session that goes in circles does not
-fill the memory. An agent never writes, updates, removes or moves an entry itself, never writes a
-recorded type nor a `memo` (the user's), and never sets `by` or `at`.
+fill the memory. **What the user asks to be kept is never refused for the count** (#2123): the agent
+quotes the user's words in `asked_by_user`, the daemon checks that they are, whitespace folded,
+three words at least of a message of the user's that the running turn answers, and the note is kept
+and not counted. Words it does not find lift nothing: the note counts as the agent's own. An agent
+never writes, updates, removes or moves an entry itself, never writes a recorded type nor a
+`memo` (the user's), and never sets `by` or `at`.
 
 **The user's own words (D5, to confirm).** The writer files a `preference`, or a decision as the
 user's, only by quoting the user: `user_said` holds the words, and the daemon checks that they are,
@@ -694,8 +698,9 @@ notebook").
   days of a project's go, as a project's do, and above 1,000 entries its oldest go first, never a
   pinned one, one another entry links to, nor one that replaces another; `memory.cut` says how many
   went, with the bot. It is cut while the memory is on on its machine.
-- **Its note cap counts per day** (UTC), not per session: 20 notes a day, refused past them (`you
-  have noted 20 things today: …`), taken again the next day.
+- **Its notes are not counted** (#2123): a bot is one conversation that lasts, and a cap of a
+  session's size refused what should last. What bounds its memory is the writer, which updates the
+  entry of the same thing and drops a duplicate, and the cut above.
 - **Its digest is built when it is made and again at each new session**, as of then, never once
   for good, and holds durable facts, never the activity of the work (#2065). In order, each part
   newest first and cut as a session's is, within the same size ("The digest"):
