@@ -78,21 +78,22 @@ impl From<serde_json::Error> for Failure {
 
 /// The projects' files, and the projects the daemon last saw in them: the difference is what it
 /// announces, since the files are the user's to edit.
+#[derive(Clone)]
 pub struct Projects {
-    registry: Registry,
+    registry: Arc<Registry>,
     data: PathBuf,
     known: BTreeMap<String, Project>,
 }
 
 impl Projects {
     /// The registry the projects are read from.
-    pub fn registry(&self) -> &Registry {
+    pub fn registry(&self) -> &Arc<Registry> {
         &self.registry
     }
 
     /// Takes the projects there are as the starting point: they are not news.
     pub fn open(paths: &Paths) -> Result<Projects> {
-        let registry = Registry::new(paths);
+        let registry = Arc::new(Registry::new(paths));
         let known = registry
             .load_all()?
             .projects
@@ -109,9 +110,13 @@ impl Projects {
 
 /// Answers a `project.*` request.
 pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result<Value, Failure> {
-    let mut projects = daemon.projects.lock().unwrap();
-    let projects = &mut *projects;
-    let loaded = announce_edits(daemon, projects)?;
+    // The user's folders are read with the lock let go: one that does not answer (a network
+    // folder) holds this request alone.
+    let (loaded, projects) = {
+        let mut held = daemon.projects.lock().unwrap();
+        (announce_edits(daemon, &mut held)?, held.clone())
+    };
+    let projects = &projects;
     match method {
         "project.list" => Ok(json!({
             "projects": loaded.projects,
@@ -153,7 +158,8 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             projects.registry.create(&project)?;
             // The file names no folder for the workspaces: the project is what reads back.
             let project = load(projects, &project.name)?;
-            projects.known.insert(project.name.clone(), project.clone());
+            let mut held = daemon.projects.lock().unwrap();
+            held.known.insert(project.name.clone(), project.clone());
             emit(
                 daemon,
                 "project.added",
@@ -589,7 +595,7 @@ pub async fn show(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Val
     let mut project = call(&daemon, "project.show", params)?;
     // A project that follows a default which cannot be followed gets the data folder: it says so.
     if project.get("workspaces_root_own").is_none()
-        && let Err(why) = daemon.projects.lock().unwrap().registry().place_read()
+        && let Err(why) = registry(&daemon).place_read()
     {
         project["workspaces_default_error"] = why.into();
     }
@@ -2054,8 +2060,7 @@ pub fn all(daemon: &Daemon) -> Vec<Project> {
 /// Every project whose file can be used, as the files say now; `None` when the folder of the
 /// files cannot be read, which says nothing of any project.
 pub fn usable(daemon: &Daemon) -> Option<Vec<Project>> {
-    let projects = daemon.projects.lock().unwrap();
-    match projects.registry.load_all() {
+    match registry(daemon).load_all() {
         Ok(loaded) => Some(loaded.projects),
         Err(error) => {
             eprintln!("flottille daemon: the projects: {error}");
@@ -2080,8 +2085,7 @@ pub fn tools_changed(daemon: &Daemon) {
 
 /// Whether the project's file is still there.
 pub fn exists(daemon: &Daemon, name: &str) -> bool {
-    let projects = daemon.projects.lock().unwrap();
-    matches!(projects.registry.load(name), Ok(Some(_)))
+    matches!(registry(daemon).load(name), Ok(Some(_)))
 }
 
 /// The names of the projects whose file can be used, as the files say now; `None` when the
@@ -2092,7 +2096,13 @@ pub fn usable_names(daemon: &Daemon) -> Option<HashSet<String>> {
 
 /// The project as its file says now.
 pub fn load_project(daemon: &Daemon, name: &str) -> std::result::Result<Project, Failure> {
-    load(&daemon.projects.lock().unwrap(), name)
+    let projects = daemon.projects.lock().unwrap().clone();
+    load(&projects, name)
+}
+
+/// The projects' files, read with no lock held.
+pub fn registry(daemon: &Daemon) -> Arc<Registry> {
+    daemon.projects.lock().unwrap().registry().clone()
 }
 
 /// Reads the files and announces what changed in them since the last request: a project that

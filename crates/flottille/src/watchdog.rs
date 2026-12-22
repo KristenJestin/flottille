@@ -14,6 +14,9 @@ use crate::locks;
 
 /// How long the daemon may answer nothing, or its runtime not run, before it is said stuck.
 const LIMIT: Duration = Duration::from_secs(30);
+/// How long the runtime may not run before the daemon is ended, to be started again: what holds
+/// it does not end by itself.
+const FROZEN: Duration = Duration::from_secs(120);
 /// The shortest `FLOTTILLE_WATCHDOG_MS` taken: the watchdog looks four times in it.
 const SHORTEST: Duration = Duration::from_millis(100);
 
@@ -28,6 +31,55 @@ pub struct Watch {
     /// plain mutex, not one of the daemon's named locks: the watchdog reports those.
     waiting: Mutex<BTreeMap<u64, Waiting>>,
     next: AtomicU64,
+    /// What the runtime's thread is doing for someone now, and since when, in ms after `started`.
+    served: Mutex<Option<(Arc<Served>, u64)>>,
+}
+
+/// A request or a tool call the runtime's thread serves, as the log names it: never what it
+/// holds.
+pub struct Served {
+    what: String,
+    client: Option<Arc<Client>>,
+}
+
+impl Served {
+    pub fn request(method: &str, client: &Arc<Client>) -> Arc<Served> {
+        Arc::new(Served {
+            what: method.to_owned(),
+            client: Some(client.clone()),
+        })
+    }
+
+    /// The tool of that name, one of Flottille's: another name is an agent's words.
+    pub fn tool(name: Option<&str>) -> Arc<Served> {
+        Arc::new(Served {
+            what: format!("the tool {}", name.unwrap_or("an agent named")),
+            client: None,
+        })
+    }
+}
+
+impl std::fmt::Display for Served {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.what)?;
+        match &self.client {
+            Some(client) => write!(f, " of {client}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The runtime's thread serves something until this goes: what it served before is then again
+/// what it serves.
+pub struct Serves<'a> {
+    watch: &'a Watch,
+    before: Option<(Arc<Served>, u64)>,
+}
+
+impl Drop for Serves<'_> {
+    fn drop(&mut self) {
+        *self.watch.served() = self.before.take();
+    }
 }
 
 /// A request read and not answered yet.
@@ -66,6 +118,7 @@ impl Default for Watch {
             probe: AtomicU64::new(0),
             waiting: Mutex::default(),
             next: AtomicU64::new(0),
+            served: Mutex::default(),
         }
     }
 }
@@ -82,6 +135,30 @@ impl Drop for Asked {
 impl Watch {
     fn now(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn served(&self) -> MutexGuard<'_, Option<(Arc<Served>, u64)>> {
+        self.served.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The runtime's thread serves `served` until the guard goes: never held across an await.
+    pub fn serves(&self, served: &Arc<Served>) -> Serves<'_> {
+        let now = self.now();
+        let before = self.served().replace((served.clone(), now));
+        Serves {
+            watch: self,
+            before,
+        }
+    }
+
+    /// `future`, `served` named each time the runtime's thread runs it.
+    pub async fn serving<F: Future>(self: Arc<Watch>, served: Arc<Served>, future: F) -> F::Output {
+        let mut future = Box::pin(future);
+        std::future::poll_fn(|context| {
+            let _serves = self.serves(&served);
+            future.as_mut().poll(context)
+        })
+        .await
     }
 
     /// The requests that wait now, copied: the runtime takes that lock at each request, and never
@@ -145,8 +222,16 @@ impl Watch {
             return None;
         }
         let waiting = self.asking();
+        let served = self.served().clone();
+        let serving = match served {
+            Some((served, since)) => format!(
+                "it serves {served} since {}",
+                locks::seconds(Duration::from_millis(now.saturating_sub(since)))
+            ),
+            None => "it serves no request nor tool: a task of the daemon's own holds it".into(),
+        };
         let mut why = format!(
-            "the runtime's thread has not run for {}, {} request(s) wait",
+            "the runtime's thread has not run for {}: {serving}; {} request(s) wait",
             locks::seconds(Duration::from_millis(quiet)),
             waiting.len()
         );
@@ -156,6 +241,84 @@ impl Watch {
         }
         Some(why)
     }
+}
+
+/// How long the runtime has not run, counted by the watchdog's looks: a sleep of the machine
+/// between two of them counts as one look, whatever the clocks say.
+#[derive(Default)]
+struct Frozen(Duration);
+
+impl Frozen {
+    /// One look, `every` after the one before; whether the runtime ran in between.
+    fn look(&mut self, ran: bool, every: Duration) -> Duration {
+        self.0 = if ran { Duration::ZERO } else { self.0 + every };
+        self.0
+    }
+}
+
+/// Where the thread `tid` of this process stands, as the kernel says it: names of its functions
+/// and a system call's number, nothing it was given.
+#[cfg(target_os = "linux")]
+fn stands(tid: libc::pid_t) -> Vec<String> {
+    let read = |name: &str| {
+        std::fs::read_to_string(format!("/proc/self/task/{tid}/{name}"))
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    };
+    let mut lines = Vec::new();
+    if let Some(wchan) = read("wchan") {
+        lines.push(match wchan.as_str() {
+            "0" => "the runtime's thread waits nowhere in the kernel".to_owned(),
+            wchan => format!("the runtime's thread waits in the kernel at {wchan}"),
+        });
+    }
+    // Its number alone: the rest of the line is its arguments.
+    if let Some(call) = read("syscall") {
+        let call = call.split_whitespace().next().unwrap_or_default();
+        lines.push(match call {
+            "running" => "the runtime's thread is running".to_owned(),
+            call => format!(
+                "the runtime's thread is in the system call {call} ({})",
+                std::env::consts::ARCH
+            ),
+        });
+    }
+    // Root's to read on most systems.
+    if let Some(stack) = read("stack") {
+        let frames: Vec<&str> = stack.lines().filter_map(kernel_function).collect();
+        if !frames.is_empty() {
+            lines.push(format!(
+                "the runtime's thread in the kernel, the innermost first: {}",
+                frames.join(" < ")
+            ));
+        }
+    }
+    lines
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stands(_: libc::pid_t) -> Vec<String> {
+    Vec::new()
+}
+
+/// The function of a line of `/proc/<pid>/stack` (`[<0>] futex_wait+0x5b/0x100`).
+#[cfg(target_os = "linux")]
+fn kernel_function(line: &str) -> Option<&str> {
+    let function = line.split_once("] ")?.1.split('+').next()?.trim();
+    (!function.is_empty()).then_some(function)
+}
+
+/// The kernel's number of this thread, 0 where it has none.
+#[cfg(target_os = "linux")]
+fn this_thread() -> libc::pid_t {
+    // SAFETY: gettid cannot fail.
+    unsafe { libc::gettid() }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn this_thread() -> libc::pid_t {
+    0
 }
 
 fn limit() -> Duration {
@@ -196,20 +359,25 @@ impl Watch {
     }
 }
 
-/// Starts the watchdog's thread, for the daemon's whole life. `sessions` is `Paths::sessions`, to
+/// Starts the watchdog's thread, for the daemon's whole life, from the runtime's. `sessions` is `Paths::sessions`, to
 /// end the daemon with the processes it ran once it waits for itself.
 pub fn start(watch: &Arc<Watch>, sessions: PathBuf) -> std::io::Result<()> {
     let limit = limit();
     let runtime = tokio::runtime::Handle::current();
     let watch = watch.clone();
+    let thread = this_thread();
+    let frozen_limit = crate::test_time::tuned("FLOTTILLE_TEST_FROZEN_MS", FROZEN);
     std::thread::Builder::new()
         .name("flottille-watchdog".into())
         .spawn(move || {
             let mut said = false;
             let mut unread_said = HashSet::new();
+            let mut frozen = Frozen::default();
             loop {
                 std::thread::sleep(limit / 4);
-                if let Some(unread) = watch.look(&runtime, limit) {
+                let unread = watch.look(&runtime, limit);
+                let frozen = frozen.look(unread.is_some(), limit / 4);
+                if let Some(unread) = unread {
                     for (number, why) in &unread {
                         if !unread_said.contains(number) {
                             eprintln!("flottille daemon: watchdog: {why}");
@@ -220,7 +388,7 @@ pub fn start(watch: &Arc<Watch>, sessions: PathBuf) -> std::io::Result<()> {
                 match watch.stuck(limit) {
                     Some(why) if !said => {
                         said = true;
-                        eprint!("{}", report(&why, &runtime));
+                        eprint!("{}", report(&why, &runtime, thread));
                     }
                     Some(_) => {}
                     None if said => {
@@ -240,19 +408,31 @@ pub fn start(watch: &Arc<Watch>, sessions: PathBuf) -> std::io::Result<()> {
                     crate::client::end_itself(sessions.clone());
                     std::process::exit(1);
                 }
+                // What the runtime waits for did not end: frozen, the daemon serves no one.
+                if frozen >= frozen_limit {
+                    let why = watch.stuck(Duration::ZERO).unwrap_or_default();
+                    eprintln!(
+                        "flottille daemon: watchdog: the runtime's thread did not run for {}: the \
+                         daemon is ended, with the processes it ran, so that it can be started \
+                         again ({why})",
+                        locks::seconds(frozen_limit)
+                    );
+                    crate::client::end_itself(sessions.clone());
+                    std::process::exit(1);
+                }
             }
         })
         .map(drop)
 }
 
-fn report(why: &str, runtime: &tokio::runtime::Handle) -> String {
+fn report(why: &str, runtime: &tokio::runtime::Handle, thread: libc::pid_t) -> String {
     let pid = std::process::id();
     let mut text = format!("flottille daemon: watchdog: the daemon is stuck: {why}\n");
     text.push_str(&format!(
         "flottille daemon: watchdog: the runtime has {} task(s) alive\n",
         runtime.metrics().num_alive_tasks()
     ));
-    for line in locks::report() {
+    for line in stands(thread).into_iter().chain(locks::report()) {
         text.push_str(&format!("flottille daemon: watchdog: {line}\n"));
     }
     text.push_str(&format!(
@@ -302,6 +482,15 @@ mod tests {
             why.ends_with("1 request(s) wait: agent.list of a client of laptop"),
             "{why}"
         );
+        assert!(why.contains("serves no request nor tool"), "{why}");
+        let served = Served::request("agent.show", &laptop);
+        let serves = watch.serves(&served);
+        let why = watch.stuck(limit).unwrap();
+        assert!(
+            why.contains("it serves agent.show of a client of laptop since"),
+            "{why}"
+        );
+        drop(serves);
         // It runs it.
         runtime.block_on(tokio::task::yield_now());
         assert_eq!(watch.stuck(limit), None);
@@ -347,6 +536,32 @@ mod tests {
         release.send(()).unwrap();
         serving.join().unwrap();
         assert_eq!(watch.look(&runtime, limit), Some(Vec::new()));
+    }
+
+    /// The machine asleep runs no look: the time it slept is none of the runtime's.
+    #[test]
+    fn the_sleep_of_the_machine_does_not_count_as_a_frozen_runtime() {
+        let every = LIMIT / 4;
+        let mut frozen = Frozen::default();
+        // The look before the sleep, then the first after eight hours of it.
+        assert_eq!(frozen.look(false, every), every);
+        assert_eq!(frozen.look(false, every), every * 2);
+        assert_eq!(frozen.look(true, every), Duration::ZERO);
+        // Two minutes awake do.
+        let looks = (0..16).map(|_| frozen.look(false, every)).last();
+        assert_eq!(looks, Some(FROZEN));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn where_a_thread_stands_says_no_address_nor_argument() {
+        assert_eq!(
+            kernel_function("[<0>] futex_wait_queue+0x5b/0x90"),
+            Some("futex_wait_queue")
+        );
+        assert_eq!(kernel_function("nothing"), None);
+        let said = stands(this_thread()).join("\n");
+        assert!(!said.contains("0x"), "{said}");
     }
 
     #[test]

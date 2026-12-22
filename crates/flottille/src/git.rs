@@ -56,8 +56,25 @@ pub async fn run_with<S: AsRef<OsStr>>(
 ) -> Result<Output, String> {
     let mut command = command(dir, args);
     command.envs(env.iter().copied());
-    crate::landlock::confined(&mut command);
+    let command = confined_aside(command, false).await?;
     bounded(command, dir, args, class.limit(), OUTPUT_LIMIT, None).await
+}
+
+/// `command` confined, the user's SSH agent `lent` to it or not, off the runtime's thread: what
+/// confines it reads the user's `ssh` configuration.
+async fn confined_aside(
+    mut command: tokio::process::Command,
+    lent: bool,
+) -> Result<tokio::process::Command, String> {
+    crate::timings::spawn_blocking(move || {
+        match lent {
+            true => crate::landlock::confined_lent(&mut command),
+            false => crate::landlock::confined(&mut command),
+        };
+        command
+    })
+    .await
+    .map_err(|error| format!("git was not confined, so it did not run: {error}"))
 }
 
 /// [`output`] of `git <subcommand> <args>` that reaches `remote` (`ls-remote`, `fetch`): only the
@@ -101,8 +118,12 @@ pub async fn output_remote(
     .collect();
     // Not lent while what its `ssh` reads could have been written by a confined command, and
     // only to the `git` found at the start, never one a run put first in the `PATH`.
+    let lendable = protocol == "ssh"
+        && crate::timings::spawn_blocking(|| crate::pushed::ssh_unlent().is_none())
+            .await
+            .unwrap_or(false);
     let lent = crate::ssh_agent::socket()
-        .filter(|_| protocol == "ssh" && crate::pushed::ssh_unlent().is_none())
+        .filter(|_| lendable)
         .zip(program());
     let mut git = match lent {
         Some((_, program)) => command_of(program.as_os_str(), dir, &args),
@@ -110,10 +131,10 @@ pub async fn output_remote(
     };
     git.env("GIT_ALLOW_PROTOCOL", protocol);
     let lent = lent.map(|(socket, _)| socket);
-    match lent {
-        Some(socket) => crate::landlock::confined_lent(git.env(crate::ssh_agent::VARIABLE, socket)),
-        None => crate::landlock::confined(&mut git),
-    };
+    if let Some(socket) = lent {
+        git.env(crate::ssh_agent::VARIABLE, socket);
+    }
+    let git = confined_aside(git, lent.is_some()).await?;
     said(bounded(git, dir, &args, class.limit(), OUTPUT_LIMIT, None).await?)
 }
 

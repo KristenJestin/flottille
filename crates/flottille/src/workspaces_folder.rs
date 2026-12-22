@@ -63,7 +63,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
 /// the folder its workspaces are made in, the one the default would give it, and why the default
 /// is not followed (`null` when it is, or when the project has a folder of its own).
 fn show(daemon: &Daemon, project: Option<&str>) -> Result<Value, Failure> {
-    let read = daemon.projects.lock().unwrap().registry().place_read();
+    let read = crate::projects::registry(daemon).place_read();
     let Some(name) = project else {
         let (place, error) = match read {
             Ok(place) => (place, None),
@@ -120,7 +120,7 @@ fn set_default(daemon: &Daemon, word: Option<String>, path: Option<String>) -> R
             place::checked_default(&path, &avoid, "path").map_err(invalid)?;
             // The folder each project would get must keep out of that project's repositories.
             let place = Place::Own(path);
-            let loaded = daemon.projects.lock().unwrap().registry().load_all()?;
+            let loaded = crate::projects::registry(daemon).load_all()?;
             for project in &loaded.projects {
                 let folder = place.resolve(
                     &project.name,

@@ -3240,6 +3240,21 @@ async fn call(
         .find_map(|provider| provider.tool_of(name))
         .unwrap_or(name);
     let (tool, args) = current(tool, args);
+    let watch = daemon.watch.clone();
+    let served = crate::watchdog::Served::tool(definition(&tool).map(|known| known.name));
+    watch
+        .serving(served, called(daemon, grant, tool, args, key, cancelled))
+        .await
+}
+
+async fn called(
+    daemon: &Arc<Daemon>,
+    grant: Arc<Grant>,
+    tool: String,
+    args: Value,
+    key: Option<String>,
+    cancelled: CancellationToken,
+) -> Answer {
     let Some(key) = key else {
         if daemon
             .mcp
