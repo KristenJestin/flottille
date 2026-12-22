@@ -156,11 +156,12 @@ impl Decision {
     }
 }
 
-/// What a request gives of each of its texts, of each of its lists, and of all of them. A text as
+/// What a request gives of each of its texts, of each of its lists, and of its call or what it
+/// says in all (a quarter of it for each of the rest). A text as
 /// long as About you may be (8,000 characters) is given whole: the window signs it from the card.
 const REQUEST_CHARS: usize = 8_000;
 const REQUEST_ITEMS: usize = 100;
-const REQUEST_BYTES: usize = 128 * 1024;
+const REQUEST_BYTES: usize = 64 * 1024;
 
 impl Request {
     /// As a result and an event show it: the frozen arguments are left out, they may hold what
@@ -168,26 +169,33 @@ impl Request {
     /// included, and `cut` says how much is left out: one request is always far under what a link
     /// carries (#2217).
     pub fn to_json(&self) -> Value {
-        let (held, cut) = crate::bounded::within(
-            &json!({"call": self.shown, "reasons": self.reasons, "says": self.says,
-                "judgement": self.judgement, "forwards": self.forwards}),
-            REQUEST_CHARS,
-            REQUEST_ITEMS,
-            REQUEST_BYTES,
-        );
+        // Each field alone: one that is large leaves the others as they are.
+        let mut cut = crate::bounded::Cut::default();
+        let mut held = |value: Value, bytes: usize| {
+            let (bounded, left) =
+                crate::bounded::within(&value, REQUEST_CHARS, REQUEST_ITEMS, bytes);
+            cut.chars += left.chars;
+            cut.items += left.items;
+            bounded
+        };
+        let call = held(self.shown.clone(), REQUEST_BYTES);
+        let says = held(json!(self.says), REQUEST_BYTES);
+        let reasons = held(json!(self.reasons), REQUEST_BYTES / 4);
+        let judgement = held(json!(self.judgement), REQUEST_BYTES / 4);
+        let forwards = held(json!(self.forwards), REQUEST_BYTES / 4);
         json!({
             "number": self.number,
             "agent": self.agent,
             "call_key": self.call_key,
             "tool": self.tool,
-            "call": held["call"],
-            "reasons": held["reasons"],
+            "call": call,
+            "reasons": reasons,
             "class": if self.base { "base" } else { "judge" },
             "kind": self.kind,
-            "says": held["says"],
-            "judgement": held["judgement"],
+            "says": says,
+            "judgement": judgement,
             "held_by": self.held_by,
-            "forwards": held["forwards"],
+            "forwards": forwards,
             "cut": cut.to_json(),
             "state": self.state,
             "decision": self.decision,
@@ -301,6 +309,37 @@ pub const REDIRECT: &str = "redirect";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_with_one_huge_key_keeps_the_rest_and_says_what_is_cut() {
+        let request = Request {
+            number: 1,
+            agent: "a".into(),
+            call_key: None,
+            tool: "conn_files".into(),
+            arguments: Value::Null,
+            shown: json!({"action": "write", "z".repeat(130_000): 1}),
+            reasons: vec!["it writes outside".into()],
+            base: true,
+            kind: Kind::Call,
+            says: Vec::new(),
+            judgement: None,
+            held_by: USER.into(),
+            forwards: Vec::new(),
+            state: RequestState::Pending,
+            decision: None,
+            created_at: 0,
+            decided_at: None,
+            place: None,
+            digest: None,
+        };
+        let shown = request.to_json();
+        assert_eq!(shown["call"]["action"], "write");
+        assert_eq!(shown["call"].as_object().unwrap().len(), 2);
+        assert_eq!(shown["reasons"], json!(["it writes outside"]));
+        assert_eq!(shown["cut"], json!({"chars": 122_000, "items": 0}));
+        assert!(shown.to_string().len() < 64 * 1024);
+    }
 
     #[test]
     fn a_state_and_a_decision_read_back_from_their_names() {

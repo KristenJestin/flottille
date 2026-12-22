@@ -661,6 +661,8 @@ pub struct SessionLink {
     shown: String,
     /// The page is a bot's: the link reads its tasks too.
     bot: Arc<AtomicBool>,
+    /// What could not be read is to be asked again ([`SessionLink::again`]).
+    again: Arc<AtomicBool>,
 }
 
 impl SessionLink {
@@ -671,6 +673,12 @@ impl SessionLink {
     /// The page is a bot's: the link reads its tasks from now on, and again as they change.
     pub fn for_bot(&self) {
         self.bot.store(true, Ordering::SeqCst);
+    }
+
+    /// Asks again what the machine could not answer, that alone, at the link's next turn, within
+    /// a second.
+    pub fn again(&self) {
+        self.again.store(true, Ordering::SeqCst);
     }
 
     /// Reads this command's output from now on (none to stop): the link sends what the daemon
@@ -936,8 +944,10 @@ pub fn spawn(
         conversation_only: false,
         requests_only: false,
         bot: Arc::new(AtomicBool::new(false)),
+        again: Arc::default(),
         unread: Mutex::default(),
         asking: Mutex::default(),
+        given: Mutex::default(),
     };
     start(link, connect, updates, shown)
 }
@@ -977,8 +987,10 @@ pub fn spawn_conversation(
         conversation_only: true,
         requests_only: false,
         bot: Arc::new(AtomicBool::new(false)),
+        again: Arc::default(),
         unread: Mutex::default(),
         asking: Mutex::default(),
+        given: Mutex::default(),
     };
     start(link, connect, updates, agent)
 }
@@ -1020,19 +1032,22 @@ pub fn spawn_requests(
         conversation_only: true,
         requests_only: true,
         bot: Arc::new(AtomicBool::new(false)),
+        again: Arc::default(),
         unread: Mutex::default(),
         asking: Mutex::default(),
+        given: Mutex::default(),
     };
     start(link, connect, updates, agent)
 }
 
 fn start(link: Link, connect: Connect, updates: Updates, shown: String) -> SessionLink {
-    let (token, stop, stream, watched, bot) = (
+    let (token, stop, stream, watched, bot, again) = (
         link.token,
         link.stop.clone(),
         link.stream.clone(),
         link.watched.clone(),
         link.bot.clone(),
+        link.again.clone(),
     );
     std::thread::Builder::new()
         .name("flottille-session".into())
@@ -1047,6 +1062,7 @@ fn start(link: Link, connect: Connect, updates: Updates, shown: String) -> Sessi
         updates,
         shown,
         bot,
+        again,
     }
 }
 
@@ -1080,10 +1096,14 @@ struct Link {
     requests_only: bool,
     /// The page is a bot's: its tasks are read too ([`SessionLink::for_bot`]).
     bot: Arc<AtomicBool>,
+    /// What it could not read is to be asked again ([`SessionLink::again`]).
+    again: Arc<AtomicBool>,
     /// What its machine could not answer when it was last read ([`SessionUpdate::Unread`]).
     unread: Mutex<Unread>,
     /// The agents its tree says a request of theirs waits for the user, as last read.
     asking: Mutex<HashSet<String>>,
+    /// The agents whose waiting requests the page was given, when the list was last read.
+    given: Mutex<HashSet<String>>,
 }
 
 /// What outlives a connection: the last event seen, to resume after it, whether the
@@ -1135,6 +1155,16 @@ impl Stale {
         }
     }
 }
+
+/// The parts of a page asked alone, as the page names those it could not read.
+const AGENTS: &str = "agents";
+const REQUESTS: &str = "requests";
+const VAULT_REQUESTS: &str = "vault requests";
+const COMMANDS: &str = "commands";
+const SUBSCRIPTIONS: &str = "subscriptions";
+const LEAVES: &str = "leaves";
+const EXCEPTIONS: &str = "exceptions";
+const EARLIER: &str = "earlier messages";
 
 /// What a machine says of an answer a link cannot carry (`docs/remote.md`).
 const PAST_A_LINK: &str = "more than a link to another machine carries";
@@ -1316,15 +1346,7 @@ impl Link {
             self.read_browsers(&mut conn)?;
         }
         if !resume.read && !self.requests_only {
-            // A machine of before gives no page that holds an event larger than the link: the
-            // conversation opens without it, and goes on from here (#2217).
-            let (events, earlier) = match self.read_history(&mut conn, after) {
-                Err(why) if why.contains(PAST_A_LINK) => {
-                    self.said_of("earlier messages", Some(why));
-                    (Vec::new(), false)
-                }
-                read => read?,
-            };
+            let (events, earlier) = self.history(&mut conn, after)?;
             self.log.info(format!(
                 "{}: caught up: {} events of {} up to event {after}",
                 self.said(),
@@ -1365,6 +1387,18 @@ impl Link {
                 return Ok(());
             }
             self.not_behind(&conn, resume, &mut behind)?;
+            for part in self.asked_again(&mut conn, resume.last)? {
+                match part {
+                    AGENTS => stale.tree = true,
+                    REQUESTS | VAULT_REQUESTS => stale.requests = true,
+                    COMMANDS => stale.commands = true,
+                    SUBSCRIPTIONS => stale.subscriptions = true,
+                    LEAVES => stale.leaves = true,
+                    EXCEPTIONS => stale.exceptions = true,
+                    _ => continue,
+                }
+                stale.since.get_or_insert_with(Instant::now);
+            }
             // While a command runs the link wakes each second, events or not: what a program
             // writes is no event. Otherwise it wakes as often to see a panel opened.
             let running = rows.iter().any(CommandRow::running);
@@ -1614,6 +1648,20 @@ impl Link {
                 return Ok(());
             }
             self.not_behind(conn, resume, &mut behind)?;
+            for part in self.asked_again(conn, resume.last)? {
+                match part {
+                    AGENTS => {}
+                    REQUESTS | VAULT_REQUESTS => requests = true,
+                    COMMANDS => {
+                        if let Some(runs) = &mut runs {
+                            runs.stale.get_or_insert_with(Instant::now);
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                }
+                stale.get_or_insert_with(Instant::now);
+            }
             let since = match (stale, runs.as_ref().and_then(|runs| runs.stale)) {
                 (Some(tree), Some(runs)) => Some(tree.min(runs)),
                 (tree, runs) => tree.or(runs),
@@ -1769,6 +1817,50 @@ impl Link {
         }
     }
 
+    /// [`Link::read_history`], what a machine of before cannot give over the link (a page that
+    /// holds an event larger than it) said as not read: the conversation opens without it, and
+    /// goes on from here (#2217).
+    fn history(&self, conn: &mut Conn, after: u64) -> Result<(Vec<Event>, bool), String> {
+        match self.read_history(conn, after) {
+            Err(why) if why.contains(PAST_A_LINK) => {
+                self.said_of(EARLIER, Some(why));
+                Ok((Vec::new(), false))
+            }
+            Ok(read) => {
+                self.said_of(EARLIER, None);
+                Ok(read)
+            }
+            Err(why) => Err(why),
+        }
+    }
+
+    /// What could not be read, when it is asked again: the parts' names, none otherwise. The
+    /// conversation's missing messages are read here, up to the last event followed.
+    fn asked_again(&self, conn: &mut Conn, last: Option<u64>) -> Result<Vec<&'static str>, String> {
+        if !self.again.swap(false, Ordering::SeqCst) {
+            return Ok(Vec::new());
+        }
+        let parts: Vec<&'static str> = {
+            let unread = self.unread.lock().unwrap();
+            let waits = (unread.waiting > 0).then_some(REQUESTS);
+            unread
+                .parts
+                .iter()
+                .map(|(part, _)| *part)
+                .chain(waits)
+                .collect()
+        };
+        if parts.contains(&EARLIER)
+            && let Some(last) = last
+        {
+            let (events, earlier) = self.history(conn, last)?;
+            if !events.is_empty() {
+                self.send(SessionUpdate::History { events, earlier });
+            }
+        }
+        Ok(parts)
+    }
+
     /// The last pages of the shown agent's events up to `after`, oldest first, as the daemon
     /// pages them; whether older ones remain.
     fn read_history(&self, conn: &mut Conn, after: u64) -> Result<(Vec<Event>, bool), String> {
@@ -1776,7 +1868,14 @@ impl Link {
         let mut before = after.saturating_add(1);
         let mut earlier = false;
         for _ in 0..self.pages {
-            let (page, more) = read_page(conn, &self.shown, before)?;
+            let (page, more) = match read_page(conn, &self.shown, before) {
+                // The pages read stay, though one before them cannot be.
+                Err(why) if !events.is_empty() && why.contains(PAST_A_LINK) => {
+                    earlier = true;
+                    break;
+                }
+                read => read?,
+            };
             earlier = more;
             before = page.first().map_or(before, |e| e.seq);
             events.splice(0..0, page);
@@ -1790,7 +1889,7 @@ impl Link {
     /// The tree, sent; the ids of its agents, none when its machine could not answer it.
     fn read_tree(&self, conn: &mut Conn) -> Result<Option<HashSet<String>>, String> {
         let asked = json!({"agent": self.root});
-        let Some(answer) = self.part(conn, "agents", "agent.tree", asked)? else {
+        let Some(answer) = self.part(conn, AGENTS, "agent.tree", asked)? else {
             return Ok(None);
         };
         // An agent carries the most urgent mark under it, with the agent it is of.
@@ -1810,7 +1909,7 @@ impl Link {
 
     fn read_requests(&self, conn: &mut Conn, tree: &HashSet<String>) -> Result<(), String> {
         let asked = json!({"tree": self.root});
-        let answer = self.part(conn, "requests", "approval.list", asked)?;
+        let answer = self.part(conn, REQUESTS, "approval.list", asked)?;
         let unshown = self.unshown(answer.as_ref());
         self.tell_unread(|unread| unread.waiting = unshown);
         if let Some(answer) = answer {
@@ -1823,7 +1922,7 @@ impl Link {
             self.send(SessionUpdate::Requests(requests));
         }
         // The requests for a vault entry wait for the user too; the daemon lists every open one.
-        if let Some(answer) = self.part(conn, "vault requests", "vault.asks", json!({}))? {
+        if let Some(answer) = self.part(conn, VAULT_REQUESTS, "vault.asks", json!({}))? {
             let asks = answer["asks"]
                 .as_array()
                 .into_iter()
@@ -1845,27 +1944,30 @@ impl Link {
     /// before it, or refuse the list: its tree still says which agents ask (#2217).
     fn unshown(&self, answer: Option<&Value>) -> usize {
         let mut asking = self.asking.lock().unwrap().clone();
-        let mut held = 0;
+        let mut given = self.given.lock().unwrap();
         if let Some(answer) = answer {
+            let listed = answer["requests"].as_array().into_iter().flatten();
+            let listed: Vec<&str> = listed
+                .filter(|request| request["state"] == "pending")
+                .filter_map(|request| request["agent"].as_str())
+                .collect();
+            *given = listed.iter().map(|agent| (*agent).to_owned()).collect();
             if answer["more"] != true {
                 return 0;
             }
-            let listed = answer["requests"].as_array().into_iter().flatten();
-            for request in listed.filter(|request| request["state"] == "pending") {
-                held += 1;
-                asking.remove(request["agent"].as_str().unwrap_or_default());
-            }
             if let Some(waiting) = answer["waiting"].as_u64() {
-                return (waiting as usize).saturating_sub(held);
+                return (waiting as usize).saturating_sub(listed.len());
             }
         }
+        // The cards the page was given before stay on it.
+        asking.retain(|agent| !given.contains(agent));
         asking.len()
     }
 
     /// The commands of the session's tree, sent.
     fn read_commands(&self, conn: &mut Conn) -> Result<Vec<CommandRow>, String> {
         let asked = json!({"tree": self.root, "ended": true});
-        let Some(answer) = self.part(conn, "commands", "run.list", asked)? else {
+        let Some(answer) = self.part(conn, COMMANDS, "run.list", asked)? else {
             return Ok(Vec::new());
         };
         let rows: Vec<CommandRow> = answer["commands"]
@@ -1899,7 +2001,7 @@ impl Link {
     /// every agent below them, whose requests the followings say too.
     fn read_subscriptions(&self, conn: &mut Conn) -> Result<HashSet<String>, String> {
         let asked = json!({"tree": self.root});
-        let Some(answer) = self.part(conn, "subscriptions", "subscription.list", asked)? else {
+        let Some(answer) = self.part(conn, SUBSCRIPTIONS, "subscription.list", asked)? else {
             return Ok(HashSet::new());
         };
         let listed = answer["subscriptions"]
@@ -1927,7 +2029,7 @@ impl Link {
     /// The leaves that name the session's root, sent.
     fn read_leaves(&self, conn: &mut Conn) -> Result<(), String> {
         let asked = json!({"session": self.root});
-        let Some(answer) = self.part(conn, "leaves", "leave.list", asked)? else {
+        let Some(answer) = self.part(conn, LEAVES, "leave.list", asked)? else {
             return Ok(());
         };
         let rows = answer["leaves"]
@@ -1943,7 +2045,7 @@ impl Link {
     /// The exceptions of the session's tree, its root's and its sub-agents', sent.
     fn read_exceptions(&self, conn: &mut Conn) -> Result<(), String> {
         let asked = json!({"session": self.root, "tree": true});
-        let Some(answer) = self.part(conn, "exceptions", "exception.list", asked)? else {
+        let Some(answer) = self.part(conn, EXCEPTIONS, "exception.list", asked)? else {
             return Ok(());
         };
         let rows = answer["exceptions"]

@@ -4,7 +4,6 @@
 //! machine, whose answer comes in one frame of the link (`flottille_link::FRAME_LIMIT`).
 
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
 
 /// The bytes one answer holds at most, the items and what is around them counted whole.
 pub const PAGE_BYTES: usize = 1_000_000;
@@ -62,17 +61,22 @@ pub fn fit_within<T: Serialize + DeserializeOwned>(
     more
 }
 
-/// Cuts the long texts and lists of `item` until it fits in `budget` bytes: left as it is when
-/// that leaves no such item.
-pub fn cut<T: Serialize + DeserializeOwned>(item: &mut T, budget: usize) {
+/// Cuts the long texts and lists of `item` until it fits in `budget` bytes: whether it does; it is
+/// left as it is when no cut leaves such an item.
+pub fn cut<T: Serialize + DeserializeOwned>(item: &mut T, budget: usize) -> bool {
     let Ok(whole) = serde_json::to_value(&*item) else {
-        return;
+        return false;
     };
     let (bounded, _) = flottille_core::bounded::within(&whole, budget, 10_000, budget);
-    if bounded != Value::Null
-        && let Ok(bounded) = serde_json::from_value(bounded)
-    {
-        *item = bounded;
+    if whole.is_object() && !bounded.is_object() {
+        return false;
+    }
+    match serde_json::from_value(bounded) {
+        Ok(bounded) => {
+            *item = bounded;
+            true
+        }
+        Err(_) => false,
     }
 }
 

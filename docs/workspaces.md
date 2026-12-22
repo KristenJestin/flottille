@@ -366,13 +366,16 @@ are.
 ### What a removal says it would lose
 
 The losses are said in the order that matters, and short, wherever they are said (a refusal, a
-card, the removal of a project; #2217): the tracked files changed, one by one up to 20 and past them
-by folder at the top (`src/: 42 files hold work that is not committed`); the commits that are
-nowhere else, the first 20 and how many more; then what git does not track, a folder it tracks
-nothing of being one line, as `git status` says it (`target-x/: 14,264 files hold work that is not
-committed`); then what is in no repository. A repository has 50 lines of each at most, then how many
-more files there are. The workspace's digest still covers every file: one written into since the
-card refuses the discard, whatever the lines say.
+card, the removal of a project; #2217), for all the repositories together: the commits that are
+nowhere else, the first 20 of a branch and how many more; the tracked files changed, one by one up
+to 20 of a repository and past them by folder at the top (`src/: 42 files hold work that is not
+committed`); then what git does not track, a folder it tracks nothing of being one line, as `git
+status` says it (`target-x/: 14,264 files hold work that is not committed`); then what is in no
+repository. The files have 50 lines in all, then how many more there are. The workspace's digest
+still covers every file, those in no repository by their size, time and, when small, content: one
+written into or replaced since the card refuses the discard, whatever the lines say. A removal that
+waits while Flottille is updated has its card said again in the new words before it can be allowed
+(`approval.reworded`), as long as its workspace is as it was.
 
 ### Its own workspace
 

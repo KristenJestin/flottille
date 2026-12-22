@@ -1373,6 +1373,16 @@ The agent that held the request passed it up, with one sentence of why.
 | `why` | Its sentence. |
 | `held_by` | Who holds it now: `user`, or the agent's parent. |
 
+#### `approval.reworded`
+
+A request that waits says what it does in other words: a workspace's removal whose card an older
+Flottille made (`docs/workspaces.md`, "What a removal says it would lose"). A client reads it again.
+
+| Field | Meaning |
+|---|---|
+| `number` | The request's number. |
+| `agent` | The agent that asked. |
+
 #### `approval.cancelled`
 
 The request was never answered: the agent that asked, or the one that held it, ended, or the

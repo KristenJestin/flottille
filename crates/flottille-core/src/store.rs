@@ -3914,6 +3914,31 @@ impl Store {
         Ok(Some((request, event)))
     }
 
+    /// What a pending request says is said again, in other words: its `approval.reworded` event;
+    /// `None` when it waits no more.
+    pub fn reword_request(&mut self, number: u64, says: &[String]) -> Result<Option<Event>> {
+        let transaction = self.connection.transaction()?;
+        let agent: Option<String> = transaction
+            .query_row(
+                "UPDATE approval_requests SET says = ?2 WHERE number = ?1 AND state = 'pending' \
+                 RETURNING agent",
+                params![number, serde_json::to_string(says)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(agent) = agent else {
+            return Ok(None);
+        };
+        let event = append_agent_event(
+            &transaction,
+            &agent,
+            "approval.reworded",
+            json!({"number": number, "agent": agent}),
+        )?;
+        transaction.commit()?;
+        Ok(Some(event))
+    }
+
     /// The pending requests the agent made or holds are cancelled: it ended, and nobody is left
     /// to answer them or to be answered. Their `approval.cancelled` events, one per request.
     pub fn cancel_requests(&mut self, agent: &str, why: &str) -> Result<Vec<Event>> {

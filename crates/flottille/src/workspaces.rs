@@ -2874,6 +2874,20 @@ pub async fn digest(workspace: &Workspace) -> Result<String, Failure> {
             contents.join("\0")
         ));
     }
+    // What is in no repository is said by folder: another file in the place of one is no longer
+    // what was shown (#2217).
+    let made: Vec<PathBuf> = workspace
+        .repositories
+        .iter()
+        .map(|worktree| workspace.folder_of(&worktree.path))
+        .filter(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+        .collect();
+    let of = workspace.clone();
+    let outside = crate::timings::spawn_blocking(move || outside_state(&of, &made))
+        .await
+        .map_err(|error| Failure::new("unavailable", error.to_string()))?
+        .map_err(Failure::refused)?;
+    read.push_str(&outside);
     Ok(crate::files::sha256(read.as_bytes()))
 }
 
@@ -2883,9 +2897,9 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         .iter()
         .filter(|r| std::fs::symlink_metadata(workspace.folder_of(&r.path).join(".git")).is_ok())
         .collect();
-    // What matters is said first: the tracked files changed, the commits that are nowhere else,
-    // then what git does not track (#2217).
-    let (mut problems, mut commits_alone, mut untracked) = (Vec::new(), Vec::new(), Vec::new());
+    // What matters is said first, for all the repositories: the commits that are nowhere else, the
+    // tracked files changed, then what git does not track (#2217).
+    let (mut commits_alone, mut tracked, mut untracked) = (Vec::new(), Vec::new(), Vec::new());
     let outside = {
         let made: Vec<PathBuf> = made.iter().map(|r| workspace.folder_of(&r.path)).collect();
         let workspace = workspace.clone();
@@ -2949,15 +2963,15 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             "." => String::new(),
             repository => format!("{repository}/"),
         };
-        problems.extend(not_committed(&within, by_folder(&changed)));
+        tracked.extend(not_committed(&within, by_folder(&changed)));
         if !new.is_empty() {
-            let tracked = match new.iter().any(|path| path.contains('/')) {
+            let known = match new.iter().any(|path| path.contains('/')) {
                 true => git::output(&dir, &["ls-files", "-z"], Class::Read)
                     .await
                     .map_err(|error| cannot_check(&worktree.path, &error))?,
                 false => String::new(),
             };
-            untracked.extend(not_committed(&within, by_untracked_folder(&new, &tracked)));
+            untracked.extend(not_committed(&within, by_untracked_folder(&new, &known)));
         }
         // A repository with no remote keeps its work on its own branches: a commit is safe once
         // another branch holds it.
@@ -3044,9 +3058,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             }
         }
     }
-    problems.extend(commits_alone);
-    problems.extend(untracked);
-    problems.extend(outside);
+    let problems = losses_said(commits_alone, [tracked, untracked, outside].concat());
     Ok(Checked {
         made,
         problems,
@@ -3056,8 +3068,8 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
     })
 }
 
-/// The most lines a removal says of the files of one repository, and the most files or commits it
-/// names one by one.
+/// The most lines a removal says of the files it would lose, in all its repositories, and the most
+/// files or commits of one it names one by one.
 const LOSS_LINES: usize = 50;
 const LOSS_NAMES: usize = 20;
 
@@ -3065,28 +3077,30 @@ const LOSS_NAMES: usize = 20;
 /// (its path ending in `/`) with how many it holds.
 type Lost = Vec<(String, usize)>;
 
-/// The sentences of `lost`, below `within`: the first [`LOSS_LINES`], then how many more there are.
-fn not_committed(within: &str, lost: Lost) -> Vec<String> {
-    let left: usize = lost.iter().skip(LOSS_LINES).map(|(_, count)| count).sum();
-    lost.iter()
-        .take(LOSS_LINES)
-        .map(|(path, count)| match path.ends_with('/') && *count > 1 {
-            true => format!(
-                "{within}{path}: {} files hold work that is not committed",
-                thousands(*count)
-            ),
-            false => format!("{within}{path} holds work that is not committed"),
-        })
-        .chain((left > 0).then(|| {
-            let of = match within {
-                "" => String::new(),
-                within => format!(" of {within}"),
+/// What a removal would lose, a sentence each: every line of `commits`, then the first
+/// [`LOSS_LINES`] of `files` (each with how many it is of), then how many more files there are.
+fn losses_said(commits: Vec<String>, files: Lost) -> Vec<String> {
+    let left: usize = files.iter().skip(LOSS_LINES).map(|(_, count)| count).sum();
+    commits
+        .into_iter()
+        .chain(files.into_iter().take(LOSS_LINES).map(|(said, _)| said))
+        .chain((left > 0).then(|| format!("{} more files would be lost", thousands(left))))
+        .collect()
+}
+
+/// The sentences of `lost`, below `within`, each with how many files it is of.
+fn not_committed(within: &str, lost: Lost) -> Lost {
+    lost.into_iter()
+        .map(|(path, count)| {
+            let said = match count {
+                1 => format!("{within}{path} holds work that is not committed"),
+                _ => format!(
+                    "{within}{path}: {} files hold work that is not committed",
+                    thousands(count)
+                ),
             };
-            format!(
-                "{} more files{of} hold work that is not committed",
-                thousands(left)
-            )
-        }))
+            (said, count)
+        })
         .collect()
 }
 
@@ -4205,8 +4219,8 @@ fn cannot_check(repository: &str, error: &str) -> Failure {
 
 /// What the workspace folder holds outside the worktrees made, which no `git status` sees and the
 /// removal of the folder would take: everything but the links Flottille made and the folders
-/// holding nothing else (a parent of a worktree, an empty one), one problem each.
-fn outside_worktrees(workspace: &Workspace, made: &[PathBuf]) -> Result<Vec<String>, String> {
+/// holding nothing else (a parent of a worktree, an empty one), in order.
+fn outside_files(workspace: &Workspace, made: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     fn walk(
         dir: &Path,
         workspace: &Workspace,
@@ -4237,7 +4251,13 @@ fn outside_worktrees(workspace: &Workspace, made: &[PathBuf]) -> Result<Vec<Stri
         walk(&workspace.folder, workspace, made, &mut found)?;
     }
     found.sort();
-    let found: Vec<String> = found
+    Ok(found)
+}
+
+/// What removing the workspace would lose outside every repository, each sentence with how many
+/// files it is of.
+fn outside_worktrees(workspace: &Workspace, made: &[PathBuf]) -> Result<Lost, String> {
+    let found: Vec<String> = outside_files(workspace, made)?
         .iter()
         .map(|path| {
             let shown = path.strip_prefix(&workspace.folder).unwrap_or(path);
@@ -4245,17 +4265,46 @@ fn outside_worktrees(workspace: &Workspace, made: &[PathBuf]) -> Result<Vec<Stri
         })
         .collect();
     let found: Vec<&str> = found.iter().map(String::as_str).collect();
-    let lost = by_folder(&found);
-    let left: usize = lost.iter().skip(LOSS_LINES).map(|(_, count)| count).sum();
-    Ok(lost
-        .iter()
-        .take(LOSS_LINES)
-        .map(|(path, count)| match path.ends_with('/') && *count > 1 {
-            true => format!("{path}: {} files are in no repository", thousands(*count)),
-            false => format!("{path} is in no repository"),
+    Ok(by_folder(&found)
+        .into_iter()
+        .map(|(path, count)| {
+            let said = match count {
+                1 => format!("{path} is in no repository"),
+                _ => format!("{path}: {} files are in no repository", thousands(count)),
+            };
+            (said, count)
         })
-        .chain((left > 0).then(|| format!("{} more files are in no repository", thousands(left))))
         .collect())
+}
+
+/// The files outside every repository as `digest` reads them: each one's path, size and time, and
+/// the content of a small one. Empty when there is none.
+fn outside_state(workspace: &Workspace, made: &[PathBuf]) -> Result<String, String> {
+    use std::os::unix::fs::MetadataExt as _;
+    const SMALL: u64 = 1 << 20;
+    let mut read = String::new();
+    for path in outside_files(workspace, made)? {
+        let cannot = |error: std::io::Error| format!("cannot read {}: {error}", path.display());
+        let meta = std::fs::symlink_metadata(&path).map_err(cannot)?;
+        let content = match () {
+            _ if meta.is_symlink() => std::fs::read_link(&path)
+                .map_err(cannot)?
+                .display()
+                .to_string(),
+            _ if meta.is_file() && meta.len() <= SMALL => std::fs::File::open(&path)
+                .and_then(|mut file| crate::files::sha256_of(&mut file))
+                .map_err(cannot)?,
+            _ => String::new(),
+        };
+        read.push_str(&format!(
+            "{}\0{}\0{}.{}\0{content}\0",
+            path.display(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec()
+        ));
+    }
+    Ok(read)
 }
 
 /// A link into the project folder, made by a `link` or `root_entries` step.
@@ -4274,6 +4323,20 @@ fn depth(path: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lone_commit_is_said_before_the_files_of_every_repository() {
+        let names: Vec<String> = (0..20).map(|n| format!("file-{n}.rs")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let files: Lost = (0..5)
+            .flat_map(|n| not_committed(&format!("repo-{n}/"), by_folder(&names)))
+            .collect();
+        let commit = "repo-4 has commits on no remote, on its branch login: 1a2b3c work";
+        let said = losses_said(vec![commit.to_owned()], files);
+        assert_eq!(said[0], commit);
+        assert_eq!(said.len(), 1 + LOSS_LINES + 1);
+        assert_eq!(said.last().unwrap(), "50 more files would be lost");
+    }
 
     /// A project whose setup and teardown give the task `own` a value its bounds no longer take,
     /// as no checked file would: written by hand, past the check.

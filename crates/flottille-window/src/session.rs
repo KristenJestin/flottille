@@ -487,6 +487,15 @@ struct Aside {
     decisions: HashMap<u64, String>,
 }
 
+/// The links a page reads through: its own, that of the launch of another machine shown in its
+/// place, and that of each launch of its tree on another machine, by its key.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Reader {
+    Page,
+    Aside,
+    Launch(String),
+}
+
 /// A launch of another machine than the page's, of an agent of its tree, whose requests to the
 /// user the page holds as it holds its own tree's, while it is open (#1696): read on its machine,
 /// answered there.
@@ -688,9 +697,8 @@ pub struct SessionPage {
     /// The page's follow broke and cannot start again while Flottille answers: its conversation
     /// may be behind, and why (#2143).
     behind: Option<SharedString>,
-    /// What of the page could not be read, by the link that read it: the page's own (`None`), or
-    /// that of a launch of its tree on another machine (#2217).
-    unread: BTreeMap<Option<String>, session_link::Unread>,
+    /// What of the page could not be read, by the link that read it (#2217).
+    unread: BTreeMap<Reader, session_link::Unread>,
     /// A reload of the root's tools was asked and not answered yet.
     reloading: bool,
     /// It was opened by a switch to its machine: its sections enter, one after the other.
@@ -2123,7 +2131,7 @@ impl SessionPage {
         self.read = false;
         // What the link before said of its follow goes with it (#2143).
         self.behind = None;
-        self.unread.remove(&None);
+        self.unread.remove(&Reader::Page);
         self.link = Some(session_link::spawn(
             self.follow.connect.clone(),
             self.follow.updates.clone(),
@@ -2825,6 +2833,7 @@ impl SessionPage {
         );
         // What the link before said of its own follow is no longer what is shown.
         self.behind = None;
+        self.unread.remove(&Reader::Aside);
         let key = launch.key.clone();
         self.aside = Some(Aside {
             launch,
@@ -2909,26 +2918,27 @@ impl SessionPage {
             aside.follow.heard.clone(),
         );
         self.behind = None;
-        self.unread.remove(&None);
+        self.unread.remove(&Reader::Aside);
     }
 
     /// The line that says what of the page could not be read, and why; first, that a request
     /// waits for the user which the page could not show, and where it is answered.
     pub fn unread_line(&self) -> Option<SharedString> {
-        let unread: Vec<_> = self
+        // A link that is gone says nothing any more.
+        let unread: Vec<(Option<&str>, &session_link::Unread)> = self
             .unread
             .iter()
-            .filter(|(key, _)| {
-                key.as_ref()
-                    .is_none_or(|key| self.watches.contains_key(key))
+            .filter_map(|(reader, unread)| {
+                let machine = match reader {
+                    Reader::Page => self.machine.as_deref(),
+                    Reader::Aside => self.aside.as_ref()?.machine.as_deref(),
+                    Reader::Launch(key) => self.watches.get(key)?.machine.as_deref(),
+                };
+                Some((machine, unread))
             })
             .collect();
         let mut said = Vec::new();
-        for (key, unread) in unread.iter().filter(|(_, unread)| unread.waiting > 0) {
-            let machine = match key {
-                Some(key) => self.watches[key].machine.as_deref(),
-                None => self.machine.as_deref(),
-            };
+        for (machine, unread) in unread.iter().filter(|(_, unread)| unread.waiting > 0) {
             let waits = match unread.waiting {
                 1 => "1 request waits for you and could not be shown".to_owned(),
                 n => format!("{n} requests wait for you and could not be shown"),
@@ -2945,16 +2955,19 @@ impl SessionPage {
         (!said.is_empty()).then(|| said.join(" ").into())
     }
 
-    /// What could not be read is asked again, the conversation shown staying as it is.
-    pub fn read_parts_again(&mut self, cx: &mut Context<Self>) {
-        let unread = std::mem::take(&mut self.unread);
-        // A launch's link is made again as the page is drawn.
-        self.watches
-            .retain(|key, _| !unread.contains_key(&Some(key.clone())));
-        if unread.contains_key(&None) {
-            self.relink_shown();
+    /// What could not be read is asked again, that alone, by the link that asked it: the
+    /// conversation stays as it is, and the line until it is read.
+    pub fn read_parts_again(&self) {
+        for reader in self.unread.keys() {
+            let link = match reader {
+                Reader::Page => self.link.as_ref(),
+                Reader::Aside => self.aside.as_ref().map(|aside| &aside.link),
+                Reader::Launch(key) => self.watches.get(key).map(|watch| &watch.link),
+            };
+            if let Some(link) = link {
+                link.again();
+            }
         }
-        cx.notify();
     }
 
     /// Opens the place in the user's editor, with the system's default handler.
@@ -3058,6 +3071,12 @@ impl SessionPage {
         if !aside && self.token() != Some(token) {
             return;
         }
+        if let SessionUpdate::Unread(unread) = update {
+            let reader = if aside { Reader::Aside } else { Reader::Page };
+            self.unread.insert(reader, unread);
+            cx.notify();
+            return;
+        }
         let conversation = matches!(
             update,
             SessionUpdate::History { .. }
@@ -3065,7 +3084,6 @@ impl SessionPage {
                 | SessionUpdate::EarlierFailed(_)
                 | SessionUpdate::HistoryFailed(_)
                 | SessionUpdate::Behind(_)
-                | SessionUpdate::Unread(_)
                 | SessionUpdate::Live(_)
         );
         // While a launch of another machine is shown, its link fills the conversation; it says
@@ -3150,10 +3168,8 @@ impl SessionPage {
                     cx.notify();
                 }
             }
-            SessionUpdate::Unread(unread) => {
-                self.unread.insert(None, unread);
-                cx.notify();
-            }
+            // Taken above.
+            SessionUpdate::Unread(_) => {}
             SessionUpdate::HistoryFailed(why) => {
                 self.shown_started(true, cx);
                 // A page asked for says why at its line; the first read, in place of the rows.
@@ -3268,7 +3284,7 @@ impl SessionPage {
                 return;
             }
             SessionUpdate::Unread(unread) => {
-                self.unread.insert(Some(key.to_owned()), unread);
+                self.unread.insert(Reader::Launch(key.to_owned()), unread);
                 cx.notify();
                 return;
             }
@@ -4851,7 +4867,6 @@ impl Render for SessionPage {
                 let page = cx.entity().downgrade();
                 move |said| {
                     div()
-                        .id("session-unread")
                         .flex_none()
                         .w_full()
                         .max_w(px(780.))
@@ -4863,18 +4878,22 @@ impl Render for SessionPage {
                         .gap(space::MD)
                         .text_size(px(12.5))
                         .text_color(p.fail)
-                        .aria_label(said.clone())
-                        .child(div().flex_1().min_w_0().child(changing(
-                            "session-unread-said",
-                            said,
-                            |said| div().child(said).into_any_element(),
-                        )))
+                        .child(
+                            div()
+                                .id("session-unread")
+                                .flex_1()
+                                .min_w_0()
+                                .reads(said.clone())
+                                .child(changing("session-unread-said", said, |said| {
+                                    div().child(said).into_any_element()
+                                }))
+                                .test_support(),
+                        )
                         .child(Button::quiet("session-unread-again", "Try again").on_click(
                             move |_, _, cx| {
-                                page.update(cx, |page, cx| page.read_parts_again(cx)).ok();
+                                page.update(cx, |page, _| page.read_parts_again()).ok();
                             },
                         ))
-                        .test_support()
                         .into_any_element()
                 }
             }))

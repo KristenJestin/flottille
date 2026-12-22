@@ -1654,6 +1654,44 @@ fn removal_refuses_a_file_outside_every_repository() {
 }
 
 #[test]
+fn a_loose_file_replaced_by_another_of_the_same_count_is_not_discarded() {
+    let fixture = Fixture::new(false);
+    fixture.configure("");
+    fixture.create(json!({})).unwrap();
+    assert_eq!(fixture.settled("login")["state"], "ready");
+    let notes = fixture.workspace("login").join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    for n in 0..30 {
+        std::fs::write(notes.join(format!("{n}.txt")), "kept\n").unwrap();
+    }
+    let read = || {
+        fixture
+            .user
+            .call("project.removal", json!({"name": "app"}))
+            .unwrap()["workspaces"][0]
+            .clone()
+    };
+    let shown = read();
+    assert!(
+        shown["losses"]
+            .to_string()
+            .contains("notes/: 30 files are in no repository"),
+        "{shown}"
+    );
+    assert_eq!(read()["digest"], shown["digest"], "the same, read twice");
+
+    std::fs::remove_file(notes.join("7.txt")).unwrap();
+    std::fs::write(notes.join("other.txt"), "never shown\n").unwrap();
+    assert_eq!(read()["losses"], shown["losses"], "said the same");
+    let answer = fixture.user.call(
+        "project.remove",
+        json!({"name": "app", "discard": [{"name": "login", "losses": shown["losses"],
+                "digest": shown["digest"]}]}),
+    );
+    assert!(notes.join("other.txt").exists(), "{answer:?}");
+}
+
+#[test]
 fn removal_refuses_a_repository_folder_whose_git_is_gone() {
     let fixture = Fixture::new(false);
     fixture.configure("");

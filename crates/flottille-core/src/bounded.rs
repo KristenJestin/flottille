@@ -25,7 +25,8 @@ impl Cut {
 }
 
 /// `value` with its texts cut at `chars` characters and its lists at `items` items, both halved
-/// until it weighs at most `bytes` as JSON. A value whole under these is given back as it is.
+/// until it weighs at most `bytes` as JSON; its keys are cut as its texts, and an object's entries
+/// as a list's items. What no such cut brings under `bytes` is the start of it, as text. A value whole under these is given back as it is.
 pub fn within(value: &Value, chars: usize, items: usize, bytes: usize) -> (Value, Cut) {
     let (mut chars, mut items) = (chars.max(FLOOR.0), items.max(FLOOR.1));
     loop {
@@ -35,23 +36,35 @@ pub fn within(value: &Value, chars: usize, items: usize, bytes: usize) -> (Value
             return (bounded, cut);
         }
         if (chars, items) == FLOOR {
-            // Nothing but keys and nesting is left to cut: no answer of ours is made so.
-            return (Value::Null, cut);
+            // Its nesting alone is past the room: the start of it as text, never nothing.
+            let text = value.to_string();
+            let mut cut = Cut::default();
+            // Six bytes a character at most once escaped, the mark beside.
+            let kept = cut_text(&text, (bytes / 6).saturating_sub(40), &mut cut);
+            return (kept.into(), cut);
         }
         (chars, items) = ((chars / 2).max(FLOOR.0), (items / 2).max(FLOOR.1));
     }
 }
 
+/// The fields an object keeps at least: those of what Flottille writes itself are all kept.
+const FIELDS: usize = 20;
+
+/// `text` up to `chars` characters, then how many more there are, which `cut` counts.
+fn cut_text(text: &str, chars: usize, cut: &mut Cut) -> String {
+    match text.char_indices().nth(chars) {
+        None => text.to_owned(),
+        Some((at, _)) => {
+            let left = text[at..].chars().count();
+            cut.chars += left;
+            format!("{}‹+{left} chars›", &text[..at])
+        }
+    }
+}
+
 fn walk(value: &Value, chars: usize, items: usize, cut: &mut Cut) -> Value {
     match value {
-        Value::String(text) => match text.char_indices().nth(chars) {
-            None => value.clone(),
-            Some((at, _)) => {
-                let left = text[at..].chars().count();
-                cut.chars += left;
-                format!("{}‹+{left} chars›", &text[..at]).into()
-            }
-        },
+        Value::String(text) => cut_text(text, chars, cut).into(),
         Value::Array(list) => {
             let mut kept: Vec<Value> = list
                 .iter()
@@ -66,11 +79,19 @@ fn walk(value: &Value, chars: usize, items: usize, cut: &mut Cut) -> Value {
             }
             Value::Array(kept)
         }
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, value)| (key.clone(), walk(value, chars, items, cut)))
-                .collect::<Map<_, _>>(),
-        ),
+        Value::Object(map) => {
+            let fields = items.max(FIELDS);
+            cut.items += map.len().saturating_sub(fields);
+            Value::Object(
+                map.iter()
+                    .take(fields)
+                    .map(|(key, value)| {
+                        let key = cut_text(key, chars, cut);
+                        (key, walk(value, chars, items, cut))
+                    })
+                    .collect::<Map<_, _>>(),
+            )
+        }
         other => other.clone(),
     }
 }
@@ -107,6 +128,15 @@ mod tests {
             json!({"text": "\u{1}".repeat(3_000_000)}),
             json!({"list": vec!["x".repeat(400); 20_000]}),
             json!({"lists": vec![vec![vec!["y"; 100]; 100]; 100]}),
+            json!({"k".repeat(130_000): "v"}),
+            (0..5_000)
+                .map(|n| (format!("key-{n}"), json!(n)))
+                .collect::<Map<_, _>>()
+                .into(),
+            (0..60).fold(
+                json!("x".repeat(500)),
+                |deep, _| json!({"a": deep, "b": "x".repeat(500)}),
+            ),
         ] {
             let (bounded, cut) = within(&value, 8_000, 100, 20_000);
             assert!(bounded.to_string().len() <= 20_000);
