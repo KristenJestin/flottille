@@ -4977,7 +4977,7 @@ fn workspace_remove_on_a_workspace_with_an_unpushed_commit_names_it_and_is_refus
     assert!(workspace_exists(&user, "login"));
     assert!(folder.join("login.ts").exists());
 
-    let approved = user.run(&["approve", &number.to_string(), "--discard"]);
+    let approved = user.discard(number);
     assert!(
         approved.status.success(),
         "{}",
@@ -5038,7 +5038,7 @@ fn work_appearing_after_the_user_s_answer_is_checked_is_not_discarded_by_the_rem
     let (_, mcp) = root_in(&user, None);
     let number = held(&mcp.call("workspace", json!({"action": "remove", "name": "login"})));
 
-    let approved = user.run(&["approve", &number.to_string(), "--discard"]);
+    let approved = user.discard(number);
     assert!(
         approved.status.success(),
         "{}",

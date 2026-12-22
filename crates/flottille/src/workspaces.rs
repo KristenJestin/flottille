@@ -2962,7 +2962,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             .map_or(&Head::Unknown, |at| &heads[at]);
         let on = match head {
             Head::Detached(hash) => format!("on no branch (detached at {hash})"),
-            head => format!("on its branch {}", head.branch_or(&workspace.branch)),
+            head => format!("kept on its branch {}", head.branch_or(&workspace.branch)),
         };
         let (changes, links) = own_changes(workspace, &made, &dir)
             .await
@@ -2976,7 +2976,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             Some(snapshot) => as_laid(&dir, snapshot, &changes).await,
             None => vec![false; changes.len()],
         };
-        let (mut changed, mut new) = (Vec::new(), Vec::new());
+        let (mut changed, mut new, mut nested) = (Vec::new(), Vec::new(), Vec::new());
         for ((code, path), as_laid) in changes.iter().zip(as_laid) {
             if as_laid {
                 if !laid.contains(&worktree.path) {
@@ -2985,6 +2985,8 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
                 continue;
             }
             match code.as_str() {
+                // Another repository, which `git status` gives as one folder.
+                "?? " if path.ends_with('/') => nested.push(path.as_str()),
                 "?? " => new.push(path.as_str()),
                 _ => changed.push(path.as_str()),
             }
@@ -2993,6 +2995,9 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             "." => String::new(),
             repository => format!("{repository}/"),
         };
+        for path in nested {
+            commits_alone.push(nested_repository(&dir, &within, path).await);
+        }
         tracked.extend(not_committed(&within, by_folder(&changed)));
         if !new.is_empty() {
             let known = match new.iter().any(|path| path.contains('/')) {
@@ -3080,7 +3085,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             if !left.is_empty() {
                 unpushed += 1;
                 commits_alone.push(format!(
-                    "{} has commits on {nowhere}, on its branch {}: {}",
+                    "{} has commits on {nowhere}, kept on its branch {}: {}",
                     worktree.path,
                     workspace.branch,
                     first_of(&left)
@@ -3099,9 +3104,38 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
 }
 
 /// The most lines a removal says of the files it would lose, in all its repositories, and the most
-/// files or commits of one it names one by one.
-const LOSS_LINES: usize = 50;
+/// commits it names of one branch: high bounds, which a card shows the start of (`Show all` gives
+/// the rest).
+const LOSS_LINES: usize = 2_000;
+const LOSS_COMMITS: usize = 1_000;
+/// Past this many files of a repository, those of a folder are said together.
 const LOSS_NAMES: usize = 20;
+
+/// What a removal says of the repository `path`, untracked in the copy at `dir`: it goes whole,
+/// with the commits it alone has.
+async fn nested_repository(dir: &Path, within: &str, path: &str) -> String {
+    let log = [
+        "log",
+        "--format=%h %s",
+        "HEAD",
+        "--branches",
+        "--not",
+        "--remotes",
+    ];
+    // One with no commit yet, or that git cannot read, still goes whole.
+    let commits = git::output(&dir.join(path), &log, Class::Read)
+        .await
+        .unwrap_or_default();
+    let commits: Vec<&str> = commits.lines().filter(|line| !line.is_empty()).collect();
+    let said = format!("{within}{path} is a repository of its own, which goes whole");
+    match commits.is_empty() {
+        true => said,
+        false => format!(
+            "{said}, with its commits on no remote: {}",
+            first_of(&commits)
+        ),
+    }
+}
 
 /// The files of a repository a removal would lose, as its lines name them: a file, or a folder
 /// (its path ending in `/`) with how many it holds.
@@ -3123,9 +3157,6 @@ fn not_committed(within: &str, lost: Lost) -> Lost {
     lost.into_iter()
         .map(|(path, count)| {
             let said = match count {
-                1 if path.ends_with('/') => {
-                    format!("{within}{path} is a repository of its own, which would go whole")
-                }
                 1 => format!("{within}{path} holds work that is not committed"),
                 _ => format!(
                     "{within}{path}: {} files hold work that is not committed",
@@ -3165,10 +3196,6 @@ fn by_untracked_folder(paths: &[&str], tracked: &str) -> Lost {
         }
     }
     grouped(paths, |path| {
-        // Another repository, which `git status` gives as one folder: no file among others.
-        if path.ends_with('/') {
-            return None;
-        }
         path.match_indices('/')
             .map(|(at, _)| &path[..=at])
             .find(|folder| !known.contains(folder))
@@ -3232,10 +3259,10 @@ fn repository_state(dir: &Path) -> std::io::Result<String> {
     Ok(crate::files::sha256(read.as_bytes()))
 }
 
-/// The first [`LOSS_NAMES`] of the commits `lines`, then how many more there are.
+/// The first [`LOSS_COMMITS`] of the commits `lines`, then how many more there are.
 fn first_of(lines: &[&str]) -> String {
-    let named = lines[..lines.len().min(LOSS_NAMES)].join(", ");
-    match lines.len().saturating_sub(LOSS_NAMES) {
+    let named = lines[..lines.len().min(LOSS_COMMITS)].join(", ");
+    match lines.len().saturating_sub(LOSS_COMMITS) {
         0 => named,
         left => format!("{named}, and {} more", thousands(left)),
     }
@@ -4386,16 +4413,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_repository_standing_in_another_is_said_apart_and_read_by_its_digest() {
-        let lost = by_untracked_folder(&["tools/a.txt", "tools/b.txt", "tools/kit/"], "");
-        let said: Vec<String> = not_committed("", lost).into_iter().map(|l| l.0).collect();
-        assert_eq!(
-            said,
-            [
-                "tools/: 2 files hold work that is not committed",
-                "tools/kit/ is a repository of its own, which would go whole"
-            ]
-        );
+    fn a_repository_standing_in_another_is_read_by_its_digest() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();
         let before = repository_state(dir.path()).unwrap();
@@ -4408,14 +4426,20 @@ mod tests {
     fn a_lone_commit_is_said_before_the_files_of_every_repository() {
         let names: Vec<String> = (0..20).map(|n| format!("file-{n}.rs")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let files: Lost = (0..5)
-            .flat_map(|n| not_committed(&format!("repo-{n}/"), by_folder(&names)))
-            .collect();
-        let commit = "repo-4 has commits on no remote, on its branch login: 1a2b3c work";
-        let said = losses_said(vec![commit.to_owned()], files);
+        let files = |repositories: usize| -> Lost {
+            (0..repositories)
+                .flat_map(|n| not_committed(&format!("repo-{n}/"), by_folder(&names)))
+                .collect()
+        };
+        let commit = "repo-4 has commits on no remote, kept on its branch login: 1a2b3c work";
+        let said = losses_said(vec![commit.to_owned()], files(5));
+        assert_eq!(said[0], commit);
+        assert_eq!(said.len(), 1 + 100, "whole: the card shows its start");
+        // Past the high bound, how many more there are.
+        let said = losses_said(vec![commit.to_owned()], files(101));
         assert_eq!(said[0], commit);
         assert_eq!(said.len(), 1 + LOSS_LINES + 1);
-        assert_eq!(said.last().unwrap(), "50 more files would be lost");
+        assert_eq!(said.last().unwrap(), "20 more files would be lost");
     }
 
     /// A project whose setup and teardown give the task `own` a value its bounds no longer take,

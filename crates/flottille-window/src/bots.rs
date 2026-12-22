@@ -939,7 +939,7 @@ impl Render for BotsSection {
                             .update(cx, |shell, cx| {
                                 shell.open_bot(&id, window, cx);
                                 if waits {
-                                    shell.seek_waiting(cx);
+                                    shell.seek_waiting(&id, cx);
                                 }
                             })
                             .ok();

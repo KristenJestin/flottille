@@ -372,7 +372,17 @@ fn notifications_older_than_thirty_days_are_dropped() {
     user.call("test.advance", json!({"ms": 29 * DAY})).unwrap();
     assert_eq!(rows(&user, json!({})).len(), 1, "29 days old is kept");
 
+    // One that still waits is kept, whatever its age (#2217); answered, it goes.
     user.call("test.advance", json!({"ms": 2 * DAY})).unwrap();
+    assert_eq!(rows(&user, json!({})).len(), 1, "it still waits");
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+    eventually("it is answered", || {
+        rows(&user, json!({}))
+            .iter()
+            .all(|row| row["resolved"] == true)
+    });
+    user.call("test.advance", json!({"ms": DAY})).unwrap();
     assert!(rows(&user, json!({})).is_empty());
 }
 

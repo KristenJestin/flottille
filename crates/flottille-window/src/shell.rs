@@ -483,6 +483,8 @@ pub struct Shell {
     bot_roles: HashMap<String, String>,
     /// The bot just made, opened once the list has it.
     bot_to_open: Option<String>,
+    /// The bot whose page is to bring its first card that waits in sight, once it is there.
+    seeking: Option<String>,
     /// The user's order and groups of projects.
     arrangement: Arrangement,
     /// The quick switcher (Ctrl K): sessions, projects and actions found by what is typed.
@@ -1363,6 +1365,7 @@ impl Shell {
             bots_asked: HashSet::new(),
             bot_roles: HashMap::new(),
             bot_to_open: None,
+            seeking: None,
             arrangement: Arrangement::default(),
             switcher,
             extensions,
@@ -11644,6 +11647,7 @@ impl Shell {
         });
         self.chose_on(&page, &bot.id, cx);
         self.session_page = Some(page.clone());
+        self.sight_waiting(cx);
         page
     }
 
@@ -11651,9 +11655,20 @@ impl Shell {
         self.open(Selection::Bot(id.to_owned()), window, cx);
     }
 
-    /// Brings the first card that waits on the page shown in sight.
-    pub fn seek_waiting(&mut self, cx: &mut Context<Self>) {
-        if let Some(page) = self.session_page.clone() {
+    /// Brings the first card that waits on the page of the bot `id` in sight: once that page is
+    /// there, when it is only being opened.
+    pub fn seek_waiting(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.seeking = Some(id.to_owned());
+        self.sight_waiting(cx);
+    }
+
+    fn sight_waiting(&mut self, cx: &mut Context<Self>) {
+        let page = self
+            .session_page
+            .clone()
+            .filter(|page| Some(page.read(cx).id()) == self.seeking.as_deref());
+        if let Some(page) = page {
+            self.seeking = None;
             page.update(cx, |page, cx| page.seek_waiting(cx));
         }
     }

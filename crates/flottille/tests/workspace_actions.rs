@@ -675,7 +675,20 @@ fn nothing_is_removed_when_work_would_be_lost_unless_discarded() {
     let listed = done(mcp.call("fs_list", json!({"path": "."})));
     assert!(listed.contains("notes.txt"), "{listed}");
 
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    // Without the words read, the losses and the command that answers them, and nothing else.
+    let unread = user.run(&["approve", &number.to_string(), "--discard"]);
+    assert!(!unread.status.success());
+    let said = String::from_utf8_lossy(&unread.stdout);
+    assert!(
+        said.contains("Lost for good:\n      notes.txt holds work"),
+        "{said}"
+    );
+    let said = String::from_utf8_lossy(&unread.stderr);
+    assert!(said.contains("--discard --read "), "{said}");
+    assert_eq!(request(&user, number)["state"], "pending");
+    assert!(folder.join("notes.txt").exists());
+
+    let output = user.discard(number);
     assert!(
         output.status.success(),
         "{}",
@@ -735,11 +748,34 @@ fn what_a_removal_loses_is_grouped_by_folder() {
     assert_eq!(asked["cut"], Value::Null);
 
     // Discarded as its card said it.
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    let output = user.discard(number);
     assert!(output.status.success());
     let body = answer_of(&user, number).body;
     assert!(body.contains("it was discarded"), "{body}");
     assert!(!folder.exists());
+}
+
+#[test]
+fn a_repository_standing_in_the_workspace_is_said_first_with_its_commits() {
+    let user = user();
+    project(&user);
+    let folder = login(&user);
+    std::fs::write(folder.join("notes.txt"), "notes\n").unwrap();
+    let kit = folder.join("tools/kit");
+    user.git_init(&kit);
+    std::fs::write(kit.join("a.txt"), "a\n").unwrap();
+    user.git(&kit, &["add", "."]);
+    user.git(&kit, &["commit", "--quiet", "-m", "the kit alone has this"]);
+    let (_, mcp) = root_in_login(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let says: Vec<String> = serde_json::from_value(request(&user, number)["says"].clone()).unwrap();
+    let lost = flottille_protocol::words::losses(&says);
+    assert!(
+        lost[0].starts_with("tools/kit/ is a repository of its own, which goes whole, with")
+            && lost[0].ends_with(" the kit alone has this"),
+        "{lost:#?}"
+    );
+    assert_eq!(lost[1], "notes.txt holds work that is not committed");
 }
 
 #[test]
@@ -844,7 +880,7 @@ fn a_removal_that_waits_across_an_update_is_said_in_the_new_words_and_discarded(
     }
     assert_eq!(request(&user, number)["state"], "pending");
     assert!(folder.join("target-x/object-0").exists());
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    let output = user.discard(number);
     assert!(
         output.status.success(),
         "{}",
@@ -916,7 +952,7 @@ fn a_card_of_before_that_names_its_loose_files_is_kept() {
     // Any command starts the daemon again.
     assert!(!no_request(&user));
     eventually("its state as it is named now", || stored() == now);
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    let output = user.discard(number);
     assert!(output.status.success());
     let body = answer_of(&user, number).body;
     assert!(body.contains("it was discarded"), "{body}");
@@ -977,7 +1013,7 @@ fn an_approved_removal_keeps_a_workspace_whose_dirty_file_changed_after_the_card
     );
     // Written after the card: the same sentence, work the user never saw.
     std::fs::write(folder.join("notes.txt"), "notes\nmore notes\n").unwrap();
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    let output = user.discard(number);
     assert!(
         output.status.success(),
         "{}",
@@ -1255,7 +1291,7 @@ fn in_full_a_workspace_with_commits_on_no_remote_is_held_until_the_discard() {
     assert!(says.contains("has commits on no remote"), "{says}");
     assert!(says.contains("add the login"), "{says}");
     assert!(folder.exists(), "removed without the user's discard");
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    let output = user.discard(number);
     assert!(
         output.status.success(),
         "{}",

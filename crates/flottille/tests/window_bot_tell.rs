@@ -826,16 +826,19 @@ fn show_all_gives_a_request_whole_and_the_allow_of_a_removal_says_what_it_does(
         &json!({"path": ".env", "content": content}),
         &json!([]),
     );
+    let mut says = vec![
+        "Remove the workspace spare: its folder".to_owned(),
+        flottille_protocol::words::LOSES.to_owned(),
+        ". has commits on no remote, kept on its branch spare: 1a2b3c4 the work".to_owned(),
+        "target-x/: 14,264 files hold work that is not committed".to_owned(),
+    ];
+    says.extend((1..=12).map(|n| format!("folder-{n}/: 2 files hold work that is not committed")));
     holds(
         &server,
         &id,
         "workspace",
         &json!({"action": "remove", "name": "spare"}),
-        &json!([
-            "Remove the workspace spare",
-            flottille_protocol::words::LOSES,
-            "target-x/: 14,264 files hold work that is not committed"
-        ]),
+        &json!(says),
     );
     let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
 
@@ -857,15 +860,66 @@ fn show_all_gives_a_request_whole_and_the_allow_of_a_removal_says_what_it_does(
     });
     settle(&shell, cx);
 
-    // What the removal would lose is on its card, and its Allow says it takes it.
+    // What the removal would lose is on its card, its first lines, and no Allow is.
     let lost = page_label(cx, "approval-losses-2").unwrap();
-    assert!(lost.contains("target-x/: 14,264 files"), "{lost}");
-    assert_eq!(page_label(cx, "allow-1").as_deref(), Some("Allow"));
-    assert_eq!(
-        page_label(cx, "allow-2").as_deref(),
-        Some("Remove and discard")
+    assert!(
+        lost.starts_with("Lost for good:\ntarget-x/: 14,264 files"),
+        "{lost}"
     );
-    click(&shell, cx, "allow-2");
+    assert!(
+        !lost.contains("folder-11/"),
+        "the first lines alone: {lost}"
+    );
+    assert_eq!(
+        page_label(cx, "approval-cut-2").as_deref(),
+        Some("6 more lines, not shown here")
+    );
+    assert!(present(cx, "allow-1") && !present(cx, "allow-2"));
+
+    // Its confirmation says them all, the commits kept apart from what is lost.
+    click(&shell, cx, "remove-2");
+    let lines = page_label(cx, "request-removal-lines").unwrap();
+    assert!(
+        lines.contains("folder-11/: 2 files")
+            && lines.contains("Saved here alone:\n. has commits on no remote"),
+        "{lines}"
+    );
+
+    // Reworded meanwhile, it stays open and answers nothing until the new words are shown.
+    let store = store_of(&server);
+    let says = json!([
+        "Remove the workspace spare: its folder",
+        flottille_protocol::words::LOSES,
+        "late.txt holds work that is not committed"
+    ]);
+    store
+        .execute(
+            "UPDATE approval_requests SET says = ?1 WHERE number = 2",
+            [says.to_string()],
+        )
+        .unwrap();
+    // The page reads the list again as another request comes.
+    page.update(cx, |page, cx| page.read_again(cx));
+    until(&shell, cx, "the confirmation says it changed", |cx| {
+        page_label(cx, "request-removal-refused").is_some()
+    });
+    settle(&shell, cx);
+    let waits = |server: &crate::remote::Machine| {
+        let listed = server.user.call("approval.list", json!({})).unwrap();
+        listed["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| request["number"] == 2)
+    };
+    click(&shell, cx, "request-removal-action");
+    assert!(waits(&server), "nothing was answered");
+    click(&shell, cx, "request-removal-again");
+    until(&shell, cx, "the new words", |cx| {
+        page_label(cx, "request-removal-lines").is_some_and(|said| said.contains("late.txt"))
+    });
+    settle(&shell, cx);
+    click(&shell, cx, "request-removal-action");
     eventually("allowed there", || {
         let requests = server
             .user
@@ -899,12 +953,33 @@ fn a_click_on_a_bot_that_waits_brings_its_card_in_sight(cx: &mut TestAppContext)
             [&id],
         )
         .unwrap();
-    let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
-    let row = flottille_window::bots::bot_row_id(&id);
+    // Another page is shown, and the row says that something waits.
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the request in the bell", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .bell_list()
+                .read(cx)
+                .said()
+                .iter()
+                .any(|(label, _, _)| label == "Request #1 waits for you")
+        })
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(
+            flottille_window::shell::Selection::Project("app".into()),
+            window,
+            cx,
+        )
+    });
+    settle(&shell, cx);
+
+    click(&shell, cx, flottille_window::bots::bot_row_id(&id));
     until(&shell, cx, "its card, lit", |cx| {
-        cx.update(|window, cx| window.click(row.clone(), cx));
-        cx.run_until_parked();
-        let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
-        waiting.read_with(cx, |waiting, _| waiting.pointed() == Some(1))
+        let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
+        page.is_some_and(|page| {
+            let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
+            waiting.read_with(cx, |waiting, _| waiting.pointed() == Some(1))
+        })
     });
 }

@@ -241,6 +241,48 @@ pub struct Waiting {
     renders: usize,
 }
 
+/// What a removal would lose, `lines` of it: what goes for good, then the commits that stay on
+/// their branch, which only this machine has.
+pub(crate) fn losses_block(id: ElementId, lines: &[String], p: Palette) -> AnyElement {
+    let (kept, lost): (Vec<&String>, Vec<&String>) = lines
+        .iter()
+        .partition(|line| flottille_protocol::words::is_kept(line));
+    let groups: Vec<(&str, gpui_kit::Hsla, Vec<&String>)> = [
+        ("Lost for good:", p.fail, lost),
+        ("Saved here alone:", p.mute, kept),
+    ]
+    .into_iter()
+    .filter(|(_, _, lines)| !lines.is_empty())
+    .collect();
+    let said: Vec<String> = groups
+        .iter()
+        .flat_map(|(heading, _, lines)| {
+            std::iter::once((*heading).to_owned()).chain(lines.iter().map(|line| (*line).clone()))
+        })
+        .collect();
+    div()
+        .id(id)
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .text_size(px(12.))
+        .reads(said.join("\n"))
+        .children(groups.into_iter().map(|(heading, ink, lines)| {
+            div()
+                .flex()
+                .flex_col()
+                .text_color(ink)
+                .child(heading)
+                .children(
+                    lines
+                        .into_iter()
+                        .map(|line| div().child(SharedString::from(line.clone()))),
+                )
+        }))
+        .test_support()
+        .into_any_element()
+}
+
 impl Waiting {
     pub fn new(page: WeakEntity<SessionPage>, cx: &mut Context<Self>) -> Self {
         let status = cx.new(|_| Status::new(AgentState::NeedsYou));
@@ -517,6 +559,28 @@ impl Waiting {
     }
 
     fn answer(&mut self, key: RequestKey, answer: Answer, cx: &mut Context<Self>) {
+        // Its answer is to the words this card shows.
+        let words = self
+            .cards
+            .iter()
+            .find(|card| card.key == key)
+            .and_then(|card| card.words.clone());
+        self.answer_to(key, answer, words, cx);
+    }
+
+    /// The removal `key` allowed with what it would lose, from its confirmation, which showed
+    /// `words`.
+    pub fn discard(&mut self, key: RequestKey, words: Option<String>, cx: &mut Context<Self>) {
+        self.answer_to(key, Answer::Discard, words, cx);
+    }
+
+    fn answer_to(
+        &mut self,
+        key: RequestKey,
+        answer: Answer,
+        words: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.busy.insert(key.clone()) {
             return;
         }
@@ -525,12 +589,6 @@ impl Waiting {
             Answer::Deny => None,
         };
         self.errors.remove(&key);
-        // Its answer is to the words this card shows.
-        let words = self
-            .cards
-            .iter()
-            .find(|card| card.key == key)
-            .and_then(|card| card.words.clone());
         let shares = self
             .cards
             .iter()
@@ -792,21 +850,12 @@ impl Waiting {
                             .child(SharedString::from(line))
                             .test_support()
                     }))
-                    // What a removal would lose is read before it is allowed, never in the details.
+                    // What a removal would lose is read before it is allowed, never in the details:
+                    // its first lines here, all of them in its confirmation.
                     .children((!card.losses().is_empty()).then(|| {
-                        let lost = card.losses().join("\n");
-                        let lines = card.losses().to_vec();
-                        div()
-                            .id(id("approval-losses"))
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .text_size(px(12.))
-                            .text_color(p.fail)
-                            .reads(format!("Lost for good:\n{lost}"))
-                            .child("Lost for good:")
-                            .children(lines.into_iter().map(SharedString::from))
-                            .test_support()
+                        let lines = card.losses();
+                        let shown = lines.len().min(flottille_protocol::words::LINES_SHOWN);
+                        losses_block(id("approval-losses"), &lines[..shown], p)
                     }))
                     .children(card.missing.clone().map(|missing| {
                         let said = SharedString::from(format!("{missing}, not shown here"));
@@ -927,6 +976,18 @@ impl Waiting {
                     .items_center()
                     .gap(space::SM)
                     .child(div().flex_1().child(toggle))
+                    // Where no Allow ever is: a removal that would lose something is confirmed.
+                    .children((!card.losses().is_empty()).then(|| {
+                        let key = key.clone();
+                        Button::secondary(id("remove"), "Remove…")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let key = key.clone();
+                                this.page
+                                    .update(cx, |page, cx| page.ask_removal(key, cx))
+                                    .ok();
+                            }))
+                    }))
                     .child(button("deny", "Deny", Answer::Deny, false))
                     .child(match card.proposes_a_connection() {
                         // What it would write is read in its dialog before it is accepted, on
@@ -947,16 +1008,7 @@ impl Waiting {
                             .into_any_element(),
                         false => match card.needs.clone() {
                             Some(needs) => self.allow_button(&key, needs, busy, window, cx),
-                            // A removal that loses something says so on its Allow, which takes it.
-                            None if !card.losses().is_empty() => {
-                                let key = key.clone();
-                                Button::danger(id("allow"), flottille_protocol::words::DISCARD)
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.answer(key.clone(), Answer::Discard, cx)
-                                    }))
-                                    .into_any_element()
-                            }
+                            None if !card.losses().is_empty() => div().into_any_element(),
                             None => button("allow", "Allow", Answer::Once, true).into_any_element(),
                         },
                     }),

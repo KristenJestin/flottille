@@ -1932,7 +1932,8 @@ pub enum Outcome {
     RequestShown {
         session: String,
         number: u64,
-        text: Result<String, String>,
+        /// Its text, and the words it says, by the name its machine gives them.
+        text: Result<(String, Option<String>), String>,
     },
     /// A step of an Allow that shares files ([`Command::AllowSharing`]): the file `at` (`None`:
     /// the approval) is now `step`; `why`, the sentence a failed one says, names the file.
@@ -5162,11 +5163,13 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             let mut whole = String::new();
             let mut from = Some(0);
             let mut refused = None;
+            let mut words = None;
             while let Some(at) = from {
                 let asked = json!({"number": number, "from": at});
                 match ask_alone(connect, "approval.show", asked, bounds.quick) {
                     Ok(Ok(part)) => {
                         whole.push_str(part["text"].as_str().unwrap_or_default());
+                        words = part["words"].as_str().map(str::to_owned);
                         from = part["next"].as_u64();
                     }
                     Ok(Err(why)) | Err(why) => {
@@ -5180,7 +5183,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 number,
                 text: match refused {
                     Some(why) => Err(why),
-                    None => Ok(whole),
+                    None => Ok((whole, words)),
                 },
             }
         }

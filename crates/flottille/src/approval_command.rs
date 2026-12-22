@@ -51,23 +51,27 @@ pub fn approve(
 ) -> Result<()> {
     let mut client = Client::connect_or_start(paths)?;
     let mut asked = json!({"number": number, "discard": discard});
-    // Without the words read before (`--read`), the answer is to those of now, said here first.
-    let words = match words {
-        Some(words) => Some(words),
-        None => {
-            let listed = client.request("approval.list", Value::Null)?;
-            let request = listed["requests"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|request| request["number"] == number)
-                .cloned()
-                .unwrap_or_default();
-            for lost in lost_by(&request).iter().filter(|_| discard) {
-                println!("Discarded: {lost}");
+    let words = match (words, discard) {
+        (Some(words), _) => Some(words),
+        // What goes for good is read first: said here, with the command that answers it.
+        (None, true) => {
+            let request = request_of(&mut client, number)?;
+            let losses = lost_by(&request);
+            if losses.is_empty() {
+                None
+            } else {
+                print!("{}", losses_text(&losses));
+                let words = request["words"].as_str().unwrap_or_default();
+                return Err(format!(
+                    "nothing was discarded: read what is above (`flottille approvals {number}` \
+                     says it whole), then run `flottille approve {number} --discard --read {words}`"
+                )
+                .into());
             }
-            request["words"].as_str().map(str::to_owned)
         }
+        (None, false) => request_of(&mut client, number)?["words"]
+            .as_str()
+            .map(str::to_owned),
     };
     if let Some(words) = words {
         asked["words"] = words.into();
@@ -96,7 +100,34 @@ pub fn deny(paths: &Paths, number: u64) -> Result<()> {
     Ok(())
 }
 
-/// What the removal `request` asks would lose, a line each; empty for any other.
+/// The request `number`, as the list of those that wait gives it; `null` for one that is not there.
+fn request_of(client: &mut Client, number: u64) -> Result<Value> {
+    let listed = client.request("approval.list", Value::Null)?;
+    let mut requests = listed["requests"].as_array().into_iter().flatten();
+    Ok(requests
+        .find(|request| request["number"] == number)
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// What goes for good, then the commits that stay on their branch.
+fn losses_text(losses: &[String]) -> String {
+    let (kept, lost): (Vec<&String>, Vec<&String>) = losses
+        .iter()
+        .partition(|line| flottille_protocol::words::is_kept(line));
+    let mut text = String::new();
+    for (heading, lines) in [("Lost for good", lost), ("Saved here alone", kept)] {
+        if !lines.is_empty() {
+            text.push_str(&format!("    {heading}:\n"));
+        }
+        for line in lines {
+            text.push_str(&format!("      {line}\n"));
+        }
+    }
+    text
+}
+
+/// What the removal `request` asks holds that is saved nowhere else, a line each; empty for any other.
 fn lost_by(request: &Value) -> Vec<String> {
     let says: Vec<String> = request["says"]
         .as_array()
@@ -155,10 +186,7 @@ pub fn request_lines(requests: &[Value]) -> String {
         // What a removal would lose, and the answer that takes it: a plain approve removes nothing.
         let losses = lost_by(request);
         if !losses.is_empty() {
-            text.push_str("    This would be lost:\n");
-            for lost in &losses {
-                text.push_str(&format!("      {lost}\n"));
-            }
+            text.push_str(&losses_text(&losses));
             text.push_str(&format!(
                 "    `flottille approve {0} --discard --read {1}` removes it all the same, \
                  `flottille deny {0}` keeps it\n",
@@ -166,7 +194,7 @@ pub fn request_lines(requests: &[Value]) -> String {
                 request["words"].as_str().unwrap_or_default()
             ));
         }
-        if let Some(missing) = flottille_protocol::words::missing(&request["cut"]) {
+        if let Some(missing) = flottille_protocol::words::missing(&request["cut"], 0) {
             text.push_str(&format!(
                 "    {missing}: `flottille approvals {}` shows it whole\n",
                 request["number"]

@@ -20,20 +20,31 @@ pub const EXCEPTION_SAYS: &str = "Flottille always asks you this, in every mode:
                                   lifts this rule for this session until it ends or you withdraw \
                                   it. Other sessions and its sub-agents still ask.";
 
-/// What the card of a workspace's removal says before each thing it would lose.
-pub const LOSES: &str = "This would be lost, and the workspace is removed only if your answer \
-                         says to discard it:";
+/// What the card of a workspace's removal says before each thing it holds that is saved nowhere
+/// else: what would be lost, and the commits that stay on their branch alone.
+pub const LOSES: &str = "This is saved nowhere else, and the workspace is removed only if your \
+                         answer says to discard it:";
+
+/// What a Flottille of before said in its place.
+const LOSES_BEFORE: &str = "This would be lost, and the workspace is removed only if your answer \
+                            says to discard it:";
 
 /// What it says after them when the session works in that workspace.
 pub const THEN_IN_MAIN: &str = "This session then goes on in the project's folder (main)";
 
-/// The word of an Allow that removes a workspace with what its card says would be lost.
+/// The word of the action that removes a workspace with what its card says, once it was read.
 pub const DISCARD: &str = "Remove and discard";
 
-/// What the removal a request `says` would lose, a line each; none for any other request and for
-/// a removal that loses nothing: its Allow is then a plain one.
+/// The lines of these a card shows before Show all.
+pub const LINES_SHOWN: usize = 8;
+
+/// What the removal a request `says` holds that is saved nowhere else, a line each; none for any
+/// other request and for a removal that loses nothing: its Allow is then a plain one.
 pub fn losses(says: &[String]) -> &[String] {
-    let Some(at) = says.iter().position(|said| said == LOSES) else {
+    let Some(at) = says
+        .iter()
+        .position(|said| said == LOSES || said == LOSES_BEFORE)
+    else {
         return &[];
     };
     let lost = &says[at + 1..];
@@ -41,17 +52,24 @@ pub fn losses(says: &[String]) -> &[String] {
     &lost[..end.unwrap_or(lost.len())]
 }
 
-/// What a request's `cut` says is missing from its card: `14,185 more lines`; none when it is
-/// whole.
-pub fn missing(cut: &serde_json::Value) -> Option<String> {
-    let said = |key: &str, one: &str, many: &str| {
-        let count = cut[key].as_u64().filter(|count| *count > 0)?;
+/// Whether a line of [`losses`] is of commits that stay, on their local branch: nothing of them is
+/// lost with the workspace.
+pub fn is_kept(line: &str) -> bool {
+    let named = line.split_once(": ").map_or(line, |(named, _)| named);
+    named.contains(" has commits on ") && named.contains(", kept on its branch ")
+}
+
+/// What a card does not show of a request: what its `cut` says, and the `hidden` lines the card
+/// leaves out itself: `14,185 more lines`; none when it shows it whole.
+pub fn missing(cut: &serde_json::Value, hidden: usize) -> Option<String> {
+    let said = |count: u64, one: &str, many: &str| {
         let of = if count == 1 { one } else { many };
-        Some(format!("{} more {of}", thousands(count)))
+        (count > 0).then(|| format!("{} more {of}", thousands(count)))
     };
+    let count = |key: &str| cut[key].as_u64().unwrap_or(0);
     let parts: Vec<String> = [
-        said("items", "line", "lines"),
-        said("chars", "character", "characters"),
+        said(count("items") + hidden as u64, "line", "lines"),
+        said(count("chars"), "character", "characters"),
     ]
     .into_iter()
     .flatten()

@@ -284,8 +284,8 @@ pub struct Request {
     /// The words it says, by the name its machine gives them: an answer is to these. None from a
     /// machine of before.
     pub words: Option<String>,
-    /// What its machine left out of it, in words (`14,185 more lines`); none when it is whole.
-    pub missing: Option<String>,
+    /// What its machine left out of it (`{"chars", "items"}`); null when it is whole.
+    pub cut: Value,
     /// When it was asked.
     pub created_at: u64,
     /// `deny`, `once` once decided, `cancelled` when nobody answered it.
@@ -347,7 +347,7 @@ impl Request {
                 .map(text)
                 .collect(),
             words: request["words"].as_str().map(str::to_owned),
-            missing: flottille_protocol::words::missing(&request["cut"]),
+            cut: request["cut"].clone(),
             created_at: request["created_at"].as_u64().unwrap_or(0),
             decision: match request["state"].as_str() {
                 Some("cancelled") => Some("cancelled".into()),

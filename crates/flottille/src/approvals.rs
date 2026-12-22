@@ -378,7 +378,10 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                     format!("request #{number} has no part {from}"),
                 )
             })?;
-            Ok(json!({"number": number, "text": part, "next": next, "bytes": text.len()}))
+            Ok(
+                json!({"number": number, "text": part, "next": next, "bytes": text.len(),
+                "words": request.words()}),
+            )
         }
         "approval.approve" => {
             let asked: Approve = serde_json::from_value(params)?;

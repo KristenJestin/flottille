@@ -301,10 +301,10 @@ preparation. Then nothing is touched unless:
   is not committed`); the links Flottille made and the worktrees standing inside the root one are
   not work;
 - in each worktree made, `git log HEAD --not --remotes` shows no commit (`<repository> has commits
-  on no remote, on its branch <branch>: <hash> <subject>, …`, the branch it is on now, or `on no
+  on no remote, kept on its branch <branch>: <hash> <subject>, …`, the branch it is on now, or `on no
   branch (detached at <hash>)`); in a repository with no remote at
   all, no commit is on no other branch (`git log HEAD --not --exclude=<branch> --branches`:
-  `<repository> has commits on no other branch, on its branch <branch>: …`), since its work stays
+  `<repository> has commits on no other branch, kept on its branch <branch>: …`), since its work stays
   on its own branches. When the worktree is on another branch than the recorded one and the
   recorded one is still a local branch, it is checked the same way; Commits on no remote are no loss when the repository's forge says the
   branch's pull request is merged and every one of them is in the commit it merged (its head, as
@@ -365,15 +365,18 @@ are.
 
 ### What a removal says it would lose
 
-The losses are said in the order that matters, and short, wherever they are said (a refusal, a
-card, the removal of a project; #2217), for all the repositories together: the commits that are
-nowhere else, the first 20 of a branch and how many more; the tracked files changed, one by one up
-to 20 of a repository and past them by folder at the top (`src/: 42 files hold work that is not
-committed`); then what git does not track, a folder it tracks nothing of being one line, as `git
-status` says it (`target-x/: 14,264 files hold work that is not committed`); then what is in no
-repository. The files have 50 lines in all, then how many more there are. The workspace's digest
+The losses are said in the order that matters, wherever they are said (a refusal, a card, the removal
+of a project; #2217), for all the repositories together: the commits that are nowhere else, of each
+branch (`kept on its branch <branch>`: the removal leaves that branch, so they are saved there alone,
+and only those on no branch are lost), and each repository that stands untracked in another, which
+goes whole, with the commits it alone has; the tracked files changed, one by one up to 20 of a
+repository and past them by folder at the top (`src/: 42 files hold work that is not committed`); then
+what git does not track, a folder it tracks nothing of being one line, as `git status` says it
+(`target-x/: 14,264 files hold work that is not committed`); then what is in no repository. The list
+is kept whole, up to 2,000 lines of files and 1,000 commits of a branch, then how many more there are;
+a card shows its first lines and how many it leaves out, **Show all** giving the rest. The workspace's digest
 still covers every file, those in no repository by their size, time and, when small, content, and the
-files and the last commit of a repository standing untracked in another, which has a line of its own: one
+files and the last commit of a repository standing untracked in another: one
 written into or replaced since the card refuses the discard, whatever the lines say. A removal that
 waits while Flottille is updated has its card said again in the new words before it can be allowed
 (`approval.reworded`), as long as its workspace is as it was (for a card made
