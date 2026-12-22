@@ -1123,9 +1123,7 @@ impl Attachments {
                                 viewer
                                     .update(cx, |viewer, cx| viewer.show(attached.clone(), at, cx));
                             }),
-                        move |d, t| {
-                            d.border_color(mix(mix(p.line2, p.mute, t), p.focus_ring, ring))
-                        },
+                        move |d, t| d.border_color(mix(mix(p.line2, p.mute, t), p.text, ring)),
                     )
                     .into_any_element()
                 } else {
