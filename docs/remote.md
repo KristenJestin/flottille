@@ -890,8 +890,8 @@ to update rather than refuse each other's frames without saying why.
 - **Paths are picked, not typed**, from the lists the machine gives, except where the user types one
   on purpose (`flottille --machine server project add ~/code/app`, which is that machine's path).
 - **Pictures** travel as bytes (`agent.send {images}`), in chunks when the message would not fit
-  a frame ("Pictures sent to another machine"); files other than pictures and pasted texts are left
-  for later.
+  a frame ("Pictures sent to another machine"), and so does any other file attached to a message
+  (`agent.send {files}`, #2132).
 - **A link or a file an agent shows** (`web` `show_link`) belongs to its machine: a `localhost`
   address of another machine opens through a tunnel ("Tunnels"); any file of another machine is
   sent by that machine and opened here as a copy ("A file an agent showed"), as a path of its
@@ -926,6 +926,18 @@ too.
   its own: the path is judged again, the inode no longer decides; a link, a program or a folder
   put in its place is refused. A file with more than one hard link is refused, since another name
   of it may be outside the place.
+- **A file of a project of another machine than the session's** (a bot's, #2180): the machine that
+  has it keeps what was shown (`agent.shown_elsewhere`, under the bot's stand-in), and the bot's
+  machine says it in the bot's conversation with that machine's name and the number it kept it as
+  (`machine`, `there`). A client asks the session's machine with `agent.file`, as for any file it
+  showed, and that machine asks the other for the chunk (`shown-file`, a daemon's own call), which
+  serves it by the rules below as a file of its own: a client of before opens it too. A folder
+  opens in the folder picker of the machine that has it. What was shown is kept as long as the
+  stand-in is (30 days after its last call). While that machine is off the file is
+  refused, saying so.
+- **A file the user attached to a message** (#2132) is served the same way, named by its agent and
+  the name its marker says (`agent.file {agent, name}`): a click on its chip opens a copy on the
+  machine of the window, as on the session's own.
 - `agent.file` is a `read` method: a `viewer` sees what a session showed as it sees the
   conversation.
 - **Bounds**: a chunk is at most 512 KiB (in base64 it fits a link's 1 MiB frame), a file at
@@ -964,10 +976,11 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   (`agent.upload`, `protocol.md`), at most 512 KiB of a file, in order, then the message
   (`agent.send` or `agent.start`) that names their upload (`upload`) instead of carrying them. The
   window and the phone do so when the message, signed, would not fit a frame; a smaller one still
-  carries its pictures. Pasted texts sent as files go the same way.
+  carries its pictures. Pasted texts sent as files go the same way, and so does any other file
+  attached (#2132), with its name.
 - **The receiving machine keeps them under the bounds of a local message**, judged at each chunk
   before any of it is kept: 20 pictures (png, jpeg, gif, webp) and 20 pasted texts, each 5 MiB at
-  most. An upload is its sender's: the device that signed its chunks (this machine's clients
+  most, and 20 other files, 20 MiB each and 50 MiB together. An upload is its sender's: the device that signed its chunks (this machine's clients
   together), and no other client can add to it or take it. A sender has 2 uploads waiting at most,
   the machine 8; the files are written in a folder of the daemon's data (`uploads/`, mode 0700),
   under names of its own (`picture-3`), never one the sender gave, and the upload's name is 1 to 64
@@ -1150,6 +1163,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `routines` | What a runner's routines hold for the user (#1893): the ids of the sessions of its `sessions` that are routines' runs the user did not write to, and each project whose routines have runs under way or results with something to say not opened, by its name with the two counts; 500 sessions and as many projects as `projects` at most, every id 1 to 64 letters, digits, dashes or underscores, every name one a client shows as it is. Sent after the sessions and again when they change, kept by the receiver beside them: its windows make no row of those runs, as the runner's own window does ("Machines are one"), and its phone says the counts. A machine of before refuses it as a kind it does not know: there the runs stay rows. |
 | `in_front` | The receiver's sessions and bots whose page is in front of the user on the sender (a focused window, and an input there in the last two minutes), by their ids there (#2128, "Machines are one"); 64 at most, every id 1 to 64 letters, digits, dashes or underscores. Sent when it changes (a page opened or left, the focus gained or lost, two minutes with no input and the first input after them, a window closed or silent for 75 seconds), only what is the receiver's, and nothing before one of its pages was in front. Kept by the receiver in memory while the link lasts, and counted there as a page in front in a window of its own: what such a session notifies rings nothing, what such a bot tells is read as it arrives, and what a page said before it came in front is read then (`design.md` §10 and §11). A viewer's is taken and changes nothing, that of a machine that became a viewer since included: a viewer marks nothing read. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link: what that page tells rings there, as before. |
 | `pilots` | The pilots of another machine of a runner's led sessions: for each session of its `sessions` led by an agent of another machine, that machine's name and the agent's id there; 500 at most, each session once, every id 1 to 64 letters, digits, dashes or underscores. Sent after the sessions and again when they change, kept by the receiver beside them ("One list of every machine"). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
+| `faces` | What the face of each of a runner's bots shows now, as its daemon says it (`bots.md`, "Its face"): each bot's id and its expression (`busy`, `thinking`, `awake`…); 64 at most, each bot once, every id 1 to 64 letters, digits, dashes or underscores, every expression 1 to 16 lowercase letters. Sent after the bots and again when one changes, alone when only a face changed (in a turn, a thought or an act); kept by the receiver beside the bots, which shows that face for the bot. A message of its own: a machine of before refuses it as a kind it does not know and still takes the bots, whose face it gives by their state; the sender stops sending it on that link. |
 | `words` | What is proper to each of a runner's projects that a global entry of the memory may not name (`memory.md`, "Global or project"): each project's name, its private words, its tracker's keys, its workspaces' branches, its repositories' base branches (never looked for) and its folder's name when it is not the project's; 1024 projects at most, 200 words of each kind of 256 characters at most each. Sent after the projects and again when they change (at once when the memory's settings change or a workspace is made or removed), kept by the receiver beside them for its clean check alone (and read only while that machine is among the user's), never shown to a client and never through the hub in plain text (the link is sealed end to end). A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `projects` | A runner's projects, each one's name and the normalised remotes of its repositories (`github.com/acme/app`), 1024 at most, 64 remotes of 256 characters at most each; sent after the sessions and again when they change, kept by the receiver beside them. A machine of before refuses it as a kind it does not know, and the sender stops sending it on that link ("One list of every machine"). |
 | `ghost` | Asks the receiver, a runner, for the ghosts of the sessions it lists, each from after the last event the sender holds of it, once a link (#1527, [Machines are one](#machines-are-one)): answered `{}`, then, on the same stream for as long as the link lasts, a frame per change of one session (`{"session", "events", "reset", "earlier", "view", "gone"}`): what each ghost missed (its last 2000 events in place of what it held, `reset`, when it missed more or held none), each new event of its conversation as `agent.show` gives it, its tree and its waits again when they move (`view`: the answers of `agent.tree`, `approval.list`, its tree's `vault.asks`, `subscription.list {tree}` and `run.list {tree, ended}` there, the runs' card lines left out when they would not fit a frame, then the requests past the oldest that fit, none when even one does not: a view that cannot be sent would end the ghost), and `gone` when it leaves the list. The live children the sender's agents launched on the receiver are served beside the listed sessions by their `view` alone, though no list names them (#1716): when it moves, and `gone` when they end, never an event of their conversation. The sender's root's line counts their browsers from their line there (`browsers`) as it counts those of a child of its own. Kept by the sender of the message, a ghost of 500 sessions a machine at most, a child's included. A machine of before refuses it as a kind it does not know: no ghost of its sessions, which are read there; one of before #1716 serves no ghost of a child, whose browsers its parent's row does not count. |
@@ -1477,6 +1491,57 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   stand-in has the one it calls. A machine stands in 64 callers of one other machine at most
   (one more is refused, saying so), forgets one idle for 30 days, and those of a machine that left
   the members, with their leaves.
+- **A project of another machine** (#2171): a bot's call that names a project of its scope this
+  machine has not is sent to the machine whose list holds it (one linked now before one that is
+  off) as a `call` whose `agent` is the caller, and played there in that project's main checkout
+  through the code that plays that machine's own bots' calls (`docs/bots.md`, "Its scope").
+  With no `machine` named, a project this machine has is this machine's, always. When it has none
+  and several others list different projects of that name ("The same project"), they are the bot's
+  to tell apart, with `machine`. A machine of before (0.7.1) does not know a project in
+  such a call: it refuses the call, and the bot is told that machine needs updating. A routine
+  such a call makes is owned by the bot's stand-in, whose wake goes to the bot; a watch it makes
+  for a task of the bot is told to the bot's machine as it opens and ends (`watch-told`), which
+  ends it with the task (`task-ended`, a kept call).
+- **A launch in a project of another machine** (#2185): a bot's `agent_launch` that names one goes
+  the same way, as a `call`, not as the `launch` of "Starting a session on another machine": no code
+  travels, the project is there. The bot's machine completes it with what it alone knows (the
+  provider, the models of the bot's settings, its task's handoff) and names it, `launch: {id,
+  bot}` in its arguments: the call's id, and the bot's scope. That machine plays it through the code
+  that plays its own bots' launches, the bot's stand-in the pilot of the session or the parent of
+  the agent, and records it as a launch it was sent; its answer names what it started
+  (`launched: {session, workspace}`), and so does what it says later of a call whose answer was
+  lost (`call-state`) or that was held (`call-kept`, with the request). The bot's machine records
+  the launch before it sends it (`asked`), so that a report that comes before the answer finds
+  it; named, it is `started`, its session attached to its task and followed as any the bot leads;
+  one that started nothing is forgotten. A machine stopped just after it started the session
+  says it did. A bot removed takes with it what it still asked of the user there, a held launch
+  included, once that machine is told its bots; a launch allowed before that is let go, its
+  session the user's alone. A machine of before refuses the unknown `launch`, nothing started, and the bot is
+  told that machine needs updating.
+- **A message kept for a session or a child, then refused** (`session_send`, `agent_send` to one
+  its agent started there): its sender, told it was sent, is told it may not have reached it and
+  why (`call-answered`), that machine having stopped while it delivered it among others. It is
+  never delivered twice.
+- **A call whose answer is lost** (the link cut once it was sent, either daemon restarted) is
+  never played again: what became of it is asked. The caller's machine keeps each call it sends
+  (its id, its tool, its agent, its machine; none of its arguments) in its store before it sends
+  it, until its answer is handed. Whenever it links to that machine it asks it, in one message for
+  all of them (`call-state`), beside the messages kept for it and every live call, which wait for
+  none of it. A machine keeps the id of each call that writes before it plays it, and what it
+  answered for a day, and answers at once:
+  - done, with that answer (a held call's says its request, whose own answer then comes as ever);
+  - still running: it tells the other when it ends (`call-ended`), which asks again;
+  - its daemon stopped in the middle of it: `check before you call again`;
+  - never come: `it was not done. Call again if it is still wanted`, which the agent does in its
+    mode and scope of now. A call that would come after that answer is not played.
+
+  The agent waits 20 s for it, then goes on and is handed it as a message (`call-answered`). A
+  machine that did not come back in 23 h, that left the user's machines, or of before, cannot say:
+  the agent is told once that it may have been done, to check before it calls again. A bot removed
+  leaves none.
+- **What an answer leaves there is brought here**, held or not: its pictures and the whole text of
+  a result that was cut, read back in parts (`call-kept`, only by the caller's own machine) and
+  kept with the agent, as if the call had been played here.
 - **The mode** is the caller's tree's, Full included, as a launch's ("Starting a session on
   another machine").
 - **Only two differences, said in one machine's terms.** A machine that cannot be reached: its
@@ -1792,7 +1857,8 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   as the window's `Pick::kept` keeps them: a model the list dropped is the newest of its family,
   one of no family offered goes with its effort, an effort the model does not offer goes; the
   naming of models is `flottille_protocol::models`, shared with the daemon and the window), its
-  sign-in warnings as the window says them under its pickers, the mode (the machine's default for
+  sign-in warnings as the window says them under its pickers, the usage limits of its account on that
+  machine (`limits` of `provider.list`) in the words of the window's Settings, the mode (the machine's default for
   new sessions; Full confirmed first), where (`main`, the project's folder, or a workspace, one
   still prepared not chosen) and the first message. **New workspace…**, beside the places as in
   the window's place menu, unfolds the window's New workspace form: its name, each repository's
@@ -1890,7 +1956,11 @@ recreated.
   file is deleted) and the share sheet (an intent filter for `image/*` only: the pictures wait in
   the composer of the session the user picks, and are never sent without a tap). The window's limits
   hold in the composer and again in the core, before anything is sent: 20 pictures a message, 5
-  MiB each, png, jpeg, gif or webp. A picture is sent as it is, never shrunk: a message that does
+  MiB each, png, jpeg, gif or webp. **Attach files** opens the phone's own file picker (no storage
+  permission: the app gets the files picked alone), and any file goes (#2132): a picture the window
+  takes as one, any other as the window sends a file, 20 at most, 20 MiB each, 50 MiB together; one
+  over is never held whole nor cut short. In the conversation a file is said by its number and its
+  name. A picture is sent as it is, never shrunk: a message that does
   not fit one frame of the link goes in chunks ("Pictures sent to another machine"), and only its
   words must fit a frame (the core refuses words that do not, saying so; the frame is measured on
   the signed request itself, escapes included). A camera shot over 5 MiB alone is scaled down to
@@ -1930,7 +2000,7 @@ recreated.
   grandchildren with what each does, the ended ones folded under one line. A **request is in
   the conversation**, where it was asked, with Allow and Deny; answered from the phone, it folds
   into one line (`Request #4 · <call>`, `Allowed` or `Denied`). The questions stay docked above
-  the composer. The composer is one row of icons, Gallery, Camera, the field, Send, each with its
+  the composer. The composer is one row of icons, Gallery, Camera, Attach files, the field, Send, each with its
   label for a screen reader; Stop takes Send's place while a turn runs and there is nothing to
   send (`agent.cancel`: the agent stays); a line above says the session works and what waits for
   the user. **A child's page has no composer**, no mode and no
@@ -2036,7 +2106,7 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   The phone hides no bot, as it hides no project: hiding is a window's view of its own machine.
 - **Its face** (#2027): a bot whose look is a face is drawn as the window draws it (`docs/bots.md`,
   "Its face"), still in its row and alive in its page's header, its expression following its
-  state (awake, thinking, asking, offline, loading). The phone's face and the window's are held
+  state as its machine says it (`expression`: awake, busy, thinking, asking, offline, loading). The phone's face and the window's are held
   to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
@@ -2187,10 +2257,13 @@ core reads what each notice is about and the app draws it.
   page of the app's notifications) and **Keep it awake** (the system's question to exempt it). The
   app asks for the notifications' permission once it joined.
 - **Settings, Notification sound** (#2139): this phone's own choice, whatever its computers': **The
-  phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same
-  files) or **None**; the one tapped is heard once. Android fixes a channel's sound when it is made,
+  phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same ones)
+  or **None**; the one tapped is heard once. The phone has one channel for them all, so a family is
+  one sound here, its *notification*. The sounds alone are in four groups (Zen, Minimal, Cinematic,
+  Kenney), each folded until a tap, but the one that holds the sound chosen. A sound this version
+  does not know is the phone's own. Android fixes a channel's sound when it is made,
   and gives a channel made again under an old name its old settings, so each change of sound makes a
-  channel of a new name (`needs-you`, then `needs-you-bell-1`, …), of which only the last is kept,
+  channel of a new name (`needs-you`, then `needs-you-zen-1`, …), of which only the last is kept,
   with the importance the user gave the one before; a channel that still shows a notification goes
   once it shows none.
 - **Tested** on the emulator against a played core (`NotificationsOnThePhoneTest`, one test per
@@ -2710,7 +2783,7 @@ on a real phone, by hand, and reported.
   the rest of "Shared, personal" only** ("Settings for all machines"): a project is registered by
   hand on each machine.
 - **No session moves** between machines; no conversation travels.
-- **Files other than pictures** do not travel yet; submodules and Git LFS objects are not sent by a
+- **Files other than those attached to a message** do not travel yet; submodules and Git LFS objects are not sent by a
   launch.
 - **One hub per user**; several users, or a hub shared between people, are not planned.
 - **iOS** and a desktop build of the app are not planned.

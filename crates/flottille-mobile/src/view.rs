@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flottille_link::{Members, PeerState, PublicKey, Role};
+use flottille_protocol::attached;
 use flottille_protocol::prompt::{is_replay, sections};
 use flottille_protocol::routines::{Waiting, is_run};
 use flottille_protocol::words::{self, THE_CONVERSATION, woken_by};
@@ -228,6 +229,9 @@ pub struct BotView {
     pub default: bool,
     /// Its questions that wait for the user.
     pub waiting: u32,
+    /// What its face shows, as its machine says it (`expression`, `docs/bots.md`, "Its face"):
+    /// `offline` while its machine is not linked.
+    pub expression: String,
     /// Its page shows its work beside what it tells the user (`docs/bots.md`, "What the user
     /// sees"): its ⋯'s switch, remembered per bot.
     pub show_work: bool,
@@ -363,6 +367,7 @@ fn shown_file(event: &Value, kind: &str) -> Vec<FileLink> {
         folder: data["kind"] == "folder",
         program: data["program"] == true,
         refused: String::new(),
+        machine: text(&data["machine"]),
     }]
 }
 
@@ -381,6 +386,9 @@ pub struct FileLink {
     pub program: bool,
     /// Why a Markdown link to it opens nothing, which a tap says; empty when it opens.
     pub refused: String,
+    /// The machine it is on, when it is another than its session's, which serves it all the same;
+    /// empty otherwise.
+    pub machine: String,
 }
 
 /// An agent of the session's tree, as `agent.tree` gives it.
@@ -563,11 +571,18 @@ struct Followed {
     tasks_read: bool,
 }
 
+/// What a bot's face shows, as its machine says it (`expression` of `bot.list` and `bot.state`,
+/// which every daemon with bots says); `loading` while none is said.
+fn expression_of(bot: &Value) -> String {
+    bot["expression"].as_str().unwrap_or("loading").to_owned()
+}
+
 /// A bot as a machine listed it (`bot.list`) or its events said it since.
 struct BotHeld {
     name: String,
     look: Value,
     state: String,
+    expression: String,
     default: bool,
     show_work: bool,
     created: u64,
@@ -581,6 +596,7 @@ impl BotHeld {
             name: text(&bot["name"]),
             look: bot["look"].clone(),
             state: bot["state"].as_str().unwrap_or("at_rest").to_owned(),
+            expression: expression_of(bot),
             default: bot["default"] == true,
             show_work: bot["show_work"] == true,
             created: bot["created_at"].as_u64().unwrap_or_default(),
@@ -1185,6 +1201,7 @@ impl View {
                     .and_then(|id| self.bots.get_mut(&(machine.to_owned(), id.to_owned())))
                 {
                     held.state = text(&data["state"]);
+                    held.expression = expression_of(data);
                 }
                 if let Some(followed) = &mut self.followed
                     && followed.machine == machine
@@ -1759,6 +1776,11 @@ impl View {
                         .iter()
                         .filter(|((of, _), ask)| of == machine && ask.agent == *id)
                         .count() as u32,
+                    expression: if linked {
+                        held.expression.clone()
+                    } else {
+                        "offline".to_owned()
+                    },
                 }
             })
             .collect()
@@ -2005,6 +2027,7 @@ fn entries<'a>(
                         folder: data["kind"] == "folder",
                         program: data["program"] == true,
                         refused: data["refused"].as_str().unwrap_or_default().to_owned(),
+                        machine: data["machine"].as_str().unwrap_or_default().to_owned(),
                     });
                 }
             }
@@ -2141,8 +2164,9 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
             work: false,
         };
         out.push(match kind.as_str() {
-            "" | "user" => entry("user", body, "", String::new()),
-            "brief" if !child => entry("user", body, "", String::new()),
+            // An attached file is said by its number and its name, not by where the machine has it.
+            "" | "user" => entry("user", attached::named(&body), "", String::new()),
+            "brief" if !child => entry("user", attached::named(&body), "", String::new()),
             "subscription" => {
                 let line = woken_by(&body);
                 entry("delivery", body, "woken by", line)
@@ -3919,6 +3943,40 @@ mod tests {
                 "data": {"bot": bot("b1", "Ada", "at_rest", 10)}}),
         );
         assert!(!view.state().bots[0].show_work);
+    }
+
+    #[test]
+    fn a_bot_s_face_is_the_one_its_machine_says() {
+        let mut view = linked_to(&["server"]);
+        let mut said = bot("b1", "Ada", "at_rest", 10);
+        said["expression"] = serde_json::json!("busy");
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [said, bot("b2", "Bea", "working", 20)]}),
+        );
+        let faces = |view: &View| {
+            view.state()
+                .bots
+                .iter()
+                .map(|bot| bot.expression.clone())
+                .collect::<Vec<_>>()
+        };
+        // At rest while a session it launched works: busy, as its machine says; none said yet:
+        // loading.
+        assert_eq!(faces(&view), ["busy", "loading"]);
+
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.state", "at": 30, "data": {"bot": "b1",
+                "state": "working", "expression": "thinking"}}),
+        );
+        assert_eq!(faces(&view)[0], "thinking");
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "bot.state", "at": 31, "data": {"bot": "b1",
+                "state": "at_rest", "expression": "awake"}}),
+        );
+        assert_eq!(faces(&view)[0], "awake");
     }
 
     /// A bot's page, followed, with `events` as its machine gives them.

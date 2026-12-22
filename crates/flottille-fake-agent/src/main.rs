@@ -42,6 +42,7 @@
 //! - `delete`: whether `initialize` offers `session/delete`, which removes the session's history
 //!   (false by default).
 //! - `images`: whether `initialize` says the agent takes images in a prompt (false by default).
+//! - `pdf`: whether it says, as Flottille's Claude bridge does, that it takes a PDF.
 //! - `init_wait`: milliseconds `initialize` waits before it answers, for an agent whose capabilities
 //!   the daemon does not know yet (none by default).
 //! - `linger`: keep running once standard input closes, as an orphan would (false by default).
@@ -120,7 +121,8 @@
 //! when it is the whole text), and
 //! `{prompt:agent}` by the first agent id of the turn's prompt. Together they let a scripted lead
 //! launch a worker and write to it, or a parent answer the request its child's ask names.
-//! `{prompt:pasted}` is the path the first pasted text's marker of the prompt says to read it at.
+//! `{prompt:pasted}` is the path the first pasted text's marker of the prompt says to read it at,
+//! and `{prompt:file}` the first attached file's.
 //! | `{"wait": 500}` | waits that many milliseconds; a cancel ends the turn `cancelled` |
 //! | `{"hold": "release"}` | waits until a file of that name exists in the agent's folder (the test creates it), so that a turn lasts exactly as long as the test needs; a cancel ends the turn `cancelled` |
 //! | `{"hang": true}` | goes silent until the turn is cancelled |
@@ -342,6 +344,9 @@ impl Agent {
                     "mcpCapabilities": {"http": true},
                     "sessionCapabilities": {},
                 });
+                if self.script["pdf"] == true {
+                    capabilities["_meta"] = json!({"flottille": {"pdf": true}});
+                }
                 if self.script["resume"] != false {
                     capabilities["sessionCapabilities"]["resume"] = json!({});
                 }
@@ -592,8 +597,11 @@ impl Agent {
                 if let Some(id) = agent_id(prompt) {
                     text = text.replace("{prompt:agent}", &id);
                 }
-                if let Some(path) = pasted_path(prompt) {
+                if let Some(path) = marked_path(prompt, "[Pasted text ") {
                     text = text.replace("{prompt:pasted}", path);
+                }
+                if let Some(path) = marked_path(prompt, "[File ") {
+                    text = text.replace("{prompt:file}", path);
                 }
                 Value::String(text)
             }
@@ -1037,9 +1045,10 @@ fn request_number(text: &str) -> Option<String> {
     })
 }
 
-/// The path the first `[Pasted text n: … · read it at PATH]` of the text names.
-fn pasted_path(text: &str) -> Option<&str> {
-    let marker = &text[text.find("[Pasted text ")?..];
+/// The path the first `[Pasted text n: … · read it at PATH]` of the text names, or the marker
+/// that begins as `open` does.
+fn marked_path<'a>(text: &'a str, open: &str) -> Option<&'a str> {
+    let marker = &text[text.find(open)?..];
     let path = &marker[marker.find("read it at ")? + "read it at ".len()..];
     path.find(']').map(|end| &path[..end])
 }

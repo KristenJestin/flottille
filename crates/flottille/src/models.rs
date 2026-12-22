@@ -83,7 +83,7 @@ pub fn check(daemon: &Arc<Daemon>) {
         return;
     };
     for provider in providers::PROVIDERS {
-        let check = Check::of(provider, &settings, Version::Skip);
+        let check = Check::of(provider, &daemon.paths, &settings, Version::Skip);
         if !check.enabled || (check.program.is_none() && check.overridden.is_none()) {
             continue;
         }
@@ -149,9 +149,14 @@ pub fn refused(check: &Check) -> Option<String> {
 
 fn report(daemon: &Daemon, provider: &'static Provider, outcome: Result<usize, String>) {
     // A refusal for no login is for the user to read; any other outcome takes the line away.
-    let state_read = Settings::load(&daemon.paths)
-        .ok()
-        .map(|settings| state(&Check::of(provider, &settings, Version::Skip)));
+    let state_read = Settings::load(&daemon.paths).ok().map(|settings| {
+        state(&Check::of(
+            provider,
+            &daemon.paths,
+            &settings,
+            Version::Skip,
+        ))
+    });
     {
         let mut refused = REFUSED.lock().unwrap();
         let refused = refused.get_or_insert_with(HashMap::new);
@@ -222,7 +227,12 @@ async fn read(daemon: &Arc<Daemon>, provider: &'static Provider) -> Result<usize
 /// What the stored models are read against: the provider's program and the names of its keys.
 fn state_of(daemon: &Daemon, provider: &'static Provider) -> Option<String> {
     let settings = Settings::load(&daemon.paths).ok()?;
-    providers::models_version(&Check::of(provider, &settings, Version::Skip))
+    providers::models_version(&Check::of(
+        provider,
+        &daemon.paths,
+        &settings,
+        Version::Skip,
+    ))
 }
 
 /// The options the provider's ACP agent offers to a session that is given nothing to do. What

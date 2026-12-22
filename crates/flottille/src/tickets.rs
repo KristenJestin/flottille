@@ -4172,11 +4172,14 @@ pub enum Tickets {
 impl Tickets {
     /// Ready to read: GitHub's repository declared and agreeing with its remote, `gh` signed in;
     /// `acli` signed in to the tracker's site.
-    pub async fn open(project: &Project) -> Result<Tickets, String> {
+    pub async fn open(project: &Project, now: bool) -> Result<Tickets, String> {
         match project.tracker.as_ref().ok_or(NO_TRACKER)? {
             ProjectTracker::Github { repository } => {
                 let forge = github_of(project, repository).await?;
-                forge::signed_in().await?;
+                match now {
+                    true => forge::signed_in().await?,
+                    false => forge::shared::signed_in().await?,
+                }
                 Ok(Tickets::GitHub {
                     forge,
                     repository: repository.clone(),
@@ -4279,6 +4282,21 @@ impl Tickets {
             details: true,
             log: Vec::new(),
         })
+    }
+
+    /// The issue `number` of GitHub as a list says it, read alone; none when it is no longer the
+    /// tracker's.
+    pub async fn one(&self, number: u64) -> Result<Option<crate::items::Fetched>, String> {
+        let Tickets::GitHub { forge, repository } = self else {
+            return Ok(None);
+        };
+        let (repo, number) = (forge.gh_repository(), number.to_string());
+        let args = ["issue", "view", &number, "-R", &repo, "--json", LIST_FIELDS];
+        match forge::gh_json(&args).await {
+            Ok(issue) => Ok(listed_issue(&repo, repository, &issue)),
+            Err(error) if forge::not_found(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// The stored open issues that GitHub no longer lists open, each read alone (`forge::swept`):

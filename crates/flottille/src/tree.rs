@@ -200,6 +200,9 @@ struct Launch {
     /// A bot's: the task the session serves, which it is attached to (`docs/bots.md`, "Its
     /// tasks").
     task: Option<u64>,
+    /// How the machine of the bot that launches names it, in a project only this machine has
+    /// (`across::Named`): written by that machine's daemon, never an agent's.
+    launch: Option<crate::across::Named>,
 }
 
 /// What `agent_launch` starts: a child in the caller's place, a session the caller leads, or a
@@ -298,7 +301,62 @@ pub fn mode_elsewhere(caller: GateMode) -> GateMode {
     }
 }
 
+/// The arguments of `agent_launch` of the bot `caller` as they are sent to the machine that has
+/// the project it names: what this machine alone knows of the bot made explicit, its provider, the
+/// models of its settings and what its task's last session left. Arguments that do not fit are
+/// sent as they are: that machine refuses them as this one would.
+pub(crate) fn launch_sent(daemon: &Daemon, caller: &Agent, args: &Value) -> Value {
+    let mut args = args.clone();
+    let Ok(mut asked) = Launch::of(args.clone()) else {
+        return args;
+    };
+    asked.completed(daemon, caller);
+    args["brief"] = asked.brief.into();
+    args["provider"] = asked
+        .provider
+        .unwrap_or_else(|| caller.provider.clone())
+        .into();
+    if let Some(model) = asked.model {
+        args["model"] = model.into();
+    }
+    if let Some(effort) = asked.effort {
+        args["effort"] = effort.into();
+    }
+    args
+}
+
 impl Launch {
+    /// What a launch of the bot `caller` of this machine leaves out, from its task and its
+    /// settings.
+    fn completed(&mut self, daemon: &Daemon, caller: &Agent) {
+        // A task taken up again: the new session is given what the one stopped left (#2077).
+        if let Some(task) = self.task {
+            self.brief = crate::bot_handoff::brief(daemon, task, &self.brief);
+        }
+        // A bot's sessions run on the model its settings give them, on its own provider, unless
+        // the launch names one. Its own agents on its helpers' model, else the smallest of its
+        // provider when this machine's offers it.
+        if self.model.is_some() || self.provider.is_some() {
+            return;
+        }
+        let Some(models) = crate::bots::of_record(daemon, &caller.id).map(|bot| bot.models) else {
+            return;
+        };
+        let (model, effort) = match self.session() {
+            false => (
+                models
+                    .helpers
+                    .or_else(|| crate::bots::smallest(daemon, &caller.provider)),
+                models.helpers_effort,
+            ),
+            true => (models.sessions, models.sessions_effort),
+        };
+        self.model = model;
+        if self.effort.is_none() {
+            self.effort = effort;
+        }
+    }
+
     /// The arguments of a launch, its kind named: `root` and `follow`, which it replaced, are
     /// refused before the arguments are read, so that the refusal names `kind`.
     fn of(args: Value) -> Result<Launch, Outcome> {
@@ -427,8 +485,12 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     if session && (caller.parent_here().is_some() || caller.depth > 0) {
         return Err(refused(crate::actions::CHILD_ROOTS));
     }
-    let led = asked.kind() == LaunchKind::Led;
-    let by_bot = crate::bots::is_bot(daemon, &caller.id);
+    let kind = asked.kind();
+    let led = kind == LaunchKind::Led;
+    let by_bot = crate::bots::acts_as_bot(daemon, &caller.id);
+    // A bot of another machine, stood in for here, launches in a project of this one: its machine
+    // completed the launch, and holds its task and its following.
+    let there = crate::across::is_stand_in(&caller.id);
     // A bot's child is one of its agents, a short read (`docs/bots.md`, "Its agents").
     let bot_child = by_bot && !session;
     if asked.task.is_some() && !by_bot {
@@ -447,32 +509,9 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         ));
     }
     let task = asked.task.filter(|_| by_bot);
-    // A bot's sessions run on the model its settings give them, on its own provider, unless the
-    // launch names one.
     let mut asked = asked;
-    // A task taken up again: the new session is given what the one stopped left (#2077).
-    if let Some(task) = task {
-        asked.brief = crate::bot_handoff::brief(daemon, task, &asked.brief);
-    }
-    // Its own agents on its helpers' model, else the smallest of its provider when this machine's
-    // offers it.
-    if asked.model.is_none() && asked.provider.is_none() {
-        let models = crate::bots::of_record(daemon, &caller.id).map(|bot| bot.models);
-        if let Some(models) = models {
-            let (model, effort) = match bot_child {
-                true => (
-                    models
-                        .helpers
-                        .or_else(|| crate::bots::smallest(daemon, &caller.provider)),
-                    models.helpers_effort,
-                ),
-                false => (models.sessions, models.sessions_effort),
-            };
-            asked.model = model;
-            if asked.effort.is_none() {
-                asked.effort = effort;
-            }
-        }
+    if by_bot && !there {
+        asked.completed(daemon, caller);
     }
     // A bot has no project of its own: its agent reads in the one of its scope it names, which
     // its scope checked.
@@ -637,13 +676,28 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
     .map_err(|f| refused(format!("refused: {}", f.message)))?;
     // The child is a live child now: held on, it would count twice while its session opens.
     drop(_slot);
-    if let Some(task) = task {
-        crate::bot_tasks::launched(daemon, &caller.id, task, &child.id, None);
+    // Before its first message, so that whatever it says goes to its bot's machine.
+    if let Some(named) = &asked.launch {
+        let made = workspace.as_deref().filter(|_| preparing);
+        if let Err(why) =
+            crate::across::launched_here(daemon, caller, named, (kind, task), &child, made)
+        {
+            stop_tree(daemon, &child.id, "its launch could not be recorded");
+            return Err(failed(why));
+        }
+    }
+    match task {
+        // What the bot held here for its task since its last session was stopped is this one's.
+        Some(task) if there => {
+            crate::subscriptions::hand_to_session(daemon, &caller.id, task, &child.id);
+        }
+        Some(task) => crate::bot_tasks::launched(daemon, &caller.id, task, &child.id, None),
+        None => {}
     }
     // Told by the answer if its session fails as it opens: `fail_tree` does not tell it again.
     let waiting = (!preparing).then(|| Opening::new(daemon, &child.id));
     // Before its first message, so that its first turn wakes its pilot too.
-    if led {
+    if led && !there {
         crate::subscriptions::lead(daemon, &caller.id, &child).map_err(failed)?;
     }
     if preparing {
@@ -669,6 +723,10 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
             ),
         ),
         None => (place, String::new()),
+    };
+    let place = match crate::across::own_name(daemon).filter(|_| there) {
+        Some(here) => format!("{place}, on {here}"),
+        None => place,
     };
     // What the answer says it runs on is what its session took: a model or an effort left out is
     // the agent's own to take, which only its session says.

@@ -370,6 +370,7 @@ mod tests {
                 folder: false,
                 program: false,
                 fragment: None,
+                machine: None,
             },
             size: 70,
             width,

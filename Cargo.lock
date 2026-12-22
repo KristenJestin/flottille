@@ -2373,6 +2373,7 @@ dependencies = [
  "bytes",
  "clap",
  "dom_smoothie",
+ "encoding_rs",
  "flate2",
  "flottille-client",
  "flottille-core",
@@ -2391,6 +2392,7 @@ dependencies = [
  "jiff",
  "libc",
  "markdown",
+ "office_oxide",
  "oo7",
  "pdf_oxide",
  "pulseaudio",
@@ -2401,6 +2403,7 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-native-certs",
+ "ruzstd",
  "seccompiler",
  "semver",
  "serde",
@@ -3183,7 +3186,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-beta.40#e6de0bf46d96175f56a854c14ed81fa4ce6929b4"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.3.0-beta.41#a7384dea991a5a5401575a4b93791c9f76fba32f"
 dependencies = [
  "gpui-kit",
  "qrcodegen",
@@ -8019,6 +8022,12 @@ dependencies = [
  "unicode-properties",
  "unicode-script",
 ]
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "ryu"

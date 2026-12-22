@@ -2935,14 +2935,23 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.left.update(cx, |drawer, cx| drawer.close(cx));
-        self.add_project.update(cx, |form, cx| {
-            form.open(false, Some(machine.clone()), window, cx)
-        });
-        self.perform_on(
-            Some(&machine),
-            Command::ProjectFolders {
-                machine: Some(machine.clone()),
-                path: Some(path),
+        // A bot's conversation of this machine names a folder of one never shown yet: reached first.
+        self.reach_then(
+            Some(machine.clone()),
+            window,
+            cx,
+            move |shell, window, cx| {
+                shell.ensure_pages(Some(&machine), window, cx);
+                shell.add_project.update(cx, |form, cx| {
+                    form.open(false, Some(machine.clone()), window, cx)
+                });
+                shell.perform_on(
+                    Some(&machine),
+                    Command::ProjectFolders {
+                        machine: Some(machine.clone()),
+                        path: Some(path),
+                    },
+                );
             },
         );
     }
@@ -4984,6 +4993,19 @@ impl Shell {
             Update::Link(link) => self.linked(link, None, cx),
             Update::Rang(rang) => self.rang(rang, window, cx),
             Update::Prompted(agent) => self.spoke(&agent),
+            // A bot's face alone: that bot's face changes, nothing is read again.
+            Update::BotFace(face) => {
+                if let Some(bot) = self
+                    .snapshot
+                    .bots
+                    .iter_mut()
+                    .find(|bot| bot.id == face.bot && bot.machine == face.machine)
+                    && bot.expression.as_deref() != Some(face.expression.as_str())
+                {
+                    bot.expression = Some(face.expression);
+                    self.sync_bots(window, cx);
+                }
+            }
             Update::Routines { project } => {
                 if let Some(routines) = self.project_routines_of(&project, cx) {
                     routines.update(cx, |routines, cx| routines.changed(cx));
@@ -5251,6 +5273,7 @@ impl Shell {
                     reply.update(cx, |reply, cx| reply.replied(key, answer, cx));
                 }
             }
+            Outcome::FileForgotten => {}
             Outcome::Unqueued {
                 session,
                 delivery,
@@ -5652,6 +5675,13 @@ impl Shell {
                 }
                 self.settings
                     .update(cx, |page, cx| page.new_session_mode_answered(refused, cx));
+            }
+            Outcome::ProviderChecked { name, refused } => {
+                if refused.is_none() {
+                    self.actions.send(Command::ReadProviders);
+                }
+                self.settings
+                    .update(cx, |page, cx| page.provider_checked(&name, refused, cx));
             }
             Outcome::ProviderSet { name, refused } => {
                 // The change shows once the providers are read again: now, rather than only when
@@ -8049,12 +8079,15 @@ impl Shell {
                     folder: only.folder,
                     program: only.program,
                     fragment: None,
+                    machine: only.machine.clone(),
                 };
                 let there = machine.clone();
                 let opens = move |window: &mut Window, cx: &mut App| {
                     crate::tunnels::open_link_then(&link, there.clone(), window, cx, |_| {})
                 };
-                match machine.clone().filter(|_| !is_address(&target)) {
+                // A file may be on another machine than the session that shows it.
+                let of = only.machine.clone().or_else(|| machine.clone());
+                match of.filter(|_| !is_address(&target)) {
                     // A picture or a video of another machine: that machine sends a copy.
                     Some(machine) if sent => {
                         let kind = if video { "video" } else { "picture" };
@@ -10631,6 +10664,7 @@ fn label_of(item: &BellItem) -> String {
             Some(service) => format!("{service}'s incident is resolved"),
             None => "Incident resolved".to_owned(),
         },
+        "limit" => "GitHub's limit is over".to_owned(),
         _ => item.label.clone(),
     }
 }
@@ -10642,7 +10676,7 @@ fn glyph_of(kind: &str) -> gpui_design_system::Icon {
         "ticket" => glyphs::TICKET,
         "pull_request" => glyphs::PULL_REQUEST,
         // A failure is told, never confused with a request that waits.
-        "failure" | "unchecked" | "put_back" | "dropped" | "incident" => Icon::Warning,
+        "failure" | "unchecked" | "put_back" | "dropped" | "incident" | "limit" => Icon::Warning,
         _ => Icon::Text,
     }
 }

@@ -93,6 +93,8 @@ pub(crate) fn runner_user() -> User {
     let dial_again = user.path("dial-again");
     let short_live_wait = user.path("short-live-wait");
     let unsettled = user.path("unsettled");
+    let cut_answer = user.path("cut-answer");
+    let held_play = user.path("held-play");
     let kept_full = user.path("kept-full");
     let user = user
         .with_env("CLAUDE_CONFIG_DIR", claude.to_str().unwrap())
@@ -119,6 +121,11 @@ pub(crate) fn runner_user() -> User {
             dial_again.to_str().unwrap(),
         )
         .with_env("FLOTTILLE_TEST_UNSETTLED_FILE", unsettled.to_str().unwrap())
+        .with_env(
+            "FLOTTILLE_TEST_CUT_ANSWER_FILE",
+            cut_answer.to_str().unwrap(),
+        )
+        .with_env("FLOTTILLE_TEST_HELD_PLAY_FILE", held_play.to_str().unwrap())
         .with_env("FLOTTILLE_TEST_KEPT_FULL_FILE", kept_full.to_str().unwrap())
         .with_fake_escalation();
     user.write_providers("[claude]\nenabled = true\n");

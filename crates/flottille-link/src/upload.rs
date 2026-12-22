@@ -1,4 +1,4 @@
-//! The pictures and pasted texts of a message sent to another machine in chunks (`agent.upload`,
+//! The pictures, pasted texts and files of a message sent to another machine in chunks (`agent.upload`,
 //! `docs/remote.md`, "Pictures sent to another machine"): a client whose message, signed, would not
 //! fit one frame of the link sends each file in chunks first, each one signed request, then the
 //! message naming the upload. The window and the phone share this, so that they chunk alike.
@@ -14,11 +14,12 @@ pub const UPLOAD_CHUNK: usize = 512 * 1024;
 /// device's key, the nonce, the time, the signature, with room to spare.
 const SIGNED_ROOM: usize = 4096;
 
-/// A file of a message: a picture, or a long pasted text.
+/// A file of a message: a picture, a long pasted text, or any other file with its name.
 #[derive(Clone, Copy, Debug)]
 pub enum Attached<'a> {
     Picture { mime: &'a str, bytes: &'a [u8] },
     Text(&'a str),
+    File { name: &'a str, bytes: &'a [u8] },
 }
 
 /// What a file adds to a message beside its bytes: its keys, its quotes escaped twice, its name.
@@ -64,6 +65,7 @@ pub fn fits_with(method: &str, words: &Value, files: &[Attached]) -> bool {
                     escaped_twice(mime) + bytes.len().div_ceil(3) * 4
                 }
                 Attached::Text(text) => escaped_twice(text),
+                Attached::File { name, bytes } => escaped_twice(name) + bytes.len().div_ceil(3) * 4,
             };
         if size > FRAME_LIMIT {
             return false;
@@ -81,22 +83,27 @@ pub fn upload_name() -> Result<String, String> {
 }
 
 /// The parameters of each `agent.upload` that sends `files` as the upload `upload`, in order:
-/// the pictures numbered from 1 among the pictures, the texts among the texts.
+/// the pictures numbered from 1 among the pictures, the texts among the texts, the files among
+/// the files.
 pub fn upload_chunks<'a>(
     upload: &'a str,
     files: &'a [Attached<'a>],
 ) -> impl Iterator<Item = Value> + 'a {
     use base64::Engine as _;
-    let (mut pictures, mut texts) = (0u32, 0u32);
+    let (mut pictures, mut texts, mut others) = (0u32, 0u32, 0u32);
     files.iter().flat_map(move |file| {
-        let (kind, mime, bytes, number) = match *file {
+        let (kind, said, bytes, number) = match *file {
             Attached::Picture { mime, bytes } => {
                 pictures += 1;
-                ("image", Some(mime), bytes, pictures)
+                ("image", Some(("mime", mime)), bytes, pictures)
             }
             Attached::Text(text) => {
                 texts += 1;
                 ("text", None, text.as_bytes(), texts)
+            }
+            Attached::File { name, bytes } => {
+                others += 1;
+                ("file", Some(("name", name)), bytes, others)
             }
         };
         bytes
@@ -111,8 +118,8 @@ pub fn upload_chunks<'a>(
                     "offset": at * UPLOAD_CHUNK,
                     "data": base64::engine::general_purpose::STANDARD.encode(part),
                 });
-                if let Some(mime) = mime {
-                    params["mime"] = json!(mime);
+                if let Some((field, value)) = said {
+                    params[field] = json!(value);
                 }
                 params
             })
@@ -146,6 +153,10 @@ mod tests {
                 mime: "image/jpeg",
                 bytes: &[2; 4],
             },
+            Attached::File {
+                name: "a.docx",
+                bytes: &[3; 4],
+            },
         ];
         let chunks: Vec<Value> = upload_chunks("u", &files).collect();
         let seen: Vec<_> = chunks
@@ -159,11 +170,14 @@ mod tests {
                 (json!("image"), json!(1), json!(UPLOAD_CHUNK)),
                 (json!("text"), json!(1), json!(0)),
                 (json!("image"), json!(2), json!(0)),
+                (json!("file"), json!(1), json!(0)),
             ]
         );
         assert_eq!(chunks[1]["size"], UPLOAD_CHUNK + 3);
         assert_eq!(chunks[3]["mime"], "image/jpeg");
         assert!(chunks[2].get("mime").is_none());
+        assert_eq!(chunks[4]["name"], "a.docx");
+        assert!(chunks[4].get("mime").is_none() && chunks[3].get("name").is_none());
     }
 
     #[test]

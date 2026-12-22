@@ -2982,7 +2982,7 @@ fn a_commit_on_no_line_nor_dev_is_refused() {
 
 #[test]
 fn a_line_s_commit_without_an_rc_is_refused() {
-    // Its push run published nothing (it failed, or the line moved on before): nothing says it
+    // Its push run published nothing (it failed, or a later rc was out before): nothing says it
     // passed `verify`, nor which version it is.
     let repo = a_line_ready_for_a_release();
     repo.git(&["checkout", "--quiet", "stable/0.3"]);
@@ -4897,6 +4897,8 @@ echo "$*" >> "$FAKE_GH_LOG"
 touch "$FAKE_GH_STATE"
 case "$1 $2" in
   "api repos/o/r/git/ref/heads/"* | "api repos/o/r/commits/"*) echo "$FAKE_TIP" ;;
+  # What the tip is to the commit built: ahead of it, or not on its history any more.
+  "api repos/o/r/compare/"*) echo "${FAKE_COMPARE:-ahead}" ;;
   # The tag of the release marked latest, none, or the API failing.
   "api repos/o/r/releases/latest")
     case "${FAKE_LATEST:-}" in
@@ -4911,7 +4913,12 @@ case "$1 $2" in
     else echo "release not found" >&2; exit 1; fi ;;
   "release create") echo "$3" >> "$FAKE_GH_STATE" ;;
   "release delete") sed -i "/^\(draft:\)\?$3\$/d" "$FAKE_GH_STATE" ;;
-  "release list") sed 's/^draft://' "$FAKE_GH_STATE" ;;
+  "release list")
+    if [ -n "${FAKE_LIST_FAILS:-}" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    case "$*" in
+      *--exclude-drafts*) sed '/^draft:/d' "$FAKE_GH_STATE" ;;
+      *) sed 's/^draft://' "$FAKE_GH_STATE" ;;
+    esac ;;
   *) echo "gh: unexpected $*" >&2; exit 2 ;;
 esac
 "#;
@@ -4983,18 +4990,32 @@ impl Fake {
 
     /// `publish` for a push of `branch` at its tip, building this version.
     fn publish(&self, channel: &str, branch: &str, version: &str) -> Output {
-        self.run(
-            &step_script(".github/workflows/ci.yml", "publish"),
-            &[
-                ("GH_TOKEN", "unused"),
-                ("CHANNEL", channel),
-                ("VERSION", version),
-                ("TAG", &format!("v{version}")),
-                ("GITHUB_REF_NAME", branch),
-                ("GITHUB_SHA", "abc123"),
-                ("FAKE_TIP", "abc123"),
-            ],
-        )
+        self.publish_with(channel, branch, version, &[("FAKE_TIP", "abc123")])
+    }
+
+    /// `publish` for a push of `branch` which moved on since, to `def456`.
+    fn publish_moved(&self, channel: &str, branch: &str, version: &str) -> Output {
+        self.publish_with(channel, branch, version, &[("FAKE_TIP", "def456")])
+    }
+
+    fn publish_with(
+        &self,
+        channel: &str,
+        branch: &str,
+        version: &str,
+        env: &[(&str, &str)],
+    ) -> Output {
+        let tag = format!("v{version}");
+        let mut all = vec![
+            ("GH_TOKEN", "unused"),
+            ("CHANNEL", channel),
+            ("VERSION", version),
+            ("TAG", &tag),
+            ("GITHUB_REF_NAME", branch),
+            ("GITHUB_SHA", "abc123"),
+        ];
+        all.extend_from_slice(env);
+        self.run(&step_script(".github/workflows/ci.yml", "publish"), &all)
     }
 }
 
@@ -5083,6 +5104,133 @@ fn a_branch_that_moved_on_publishes_nothing() {
         ],
     );
 
+    assert!(output.status.success(), "{output:?}");
+    assert!(!fake.log().contains("release create"), "{}", fake.log());
+}
+
+#[test]
+fn a_green_run_publishes_its_prerelease_though_the_branch_moved_on() {
+    for (channel, branch, before, version) in [
+        ("beta", "dev", "v0.7.2-beta.9", "0.7.2-beta.10"),
+        ("rc", "stable/0.6", "v0.6.3-rc.9", "0.6.3-rc.10"),
+        ("next", "next/0.8", "v0.8.0-next.9", "0.8.0-next.10"),
+    ] {
+        let fake = Fake::new();
+        fake.state(&[before]);
+
+        let output = fake.publish_moved(channel, branch, version);
+
+        assert!(output.status.success(), "{branch}: {output:?}");
+        assert_eq!(fake.tags(), [before.to_owned(), format!("v{version}")]);
+        // On the commit the run built, never on the tip.
+        assert!(created(&fake).contains("--target abc123"), "{branch}");
+        assert!(
+            created(&fake).ends_with("--prerelease --latest=false"),
+            "{branch}"
+        );
+    }
+}
+
+#[test]
+fn a_run_whose_later_prerelease_is_out_publishes_nothing_and_says_it() {
+    for (channel, branch, later, version) in [
+        // Compared as versions: 10 is after 9.
+        ("beta", "dev", "v0.7.2-beta.10", "0.7.2-beta.9"),
+        // A later commit raised the version.
+        ("beta", "dev", "v0.8.0-beta.10", "0.7.2-beta.9"),
+        ("rc", "stable/0.6", "v0.6.3-rc.10", "0.6.3-rc.9"),
+        ("next", "next/0.8", "v0.8.0-next.10", "0.8.0-next.9"),
+    ] {
+        let fake = Fake::new();
+        fake.state(&[later]);
+
+        let output = fake.publish_moved(channel, branch, version);
+
+        assert!(output.status.success(), "{branch}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(&format!(
+                "{later} is already out: v{version} is not published"
+            )),
+            "{output:?}"
+        );
+        assert_eq!(fake.tags(), [later]);
+    }
+}
+
+#[test]
+fn a_prerelease_is_higher_than_every_one_its_branch_published_before() {
+    // The runs of four commits of dev, in the order they end.
+    let fake = Fake::new();
+    for n in [2, 1, 4, 3] {
+        let output = fake.publish_moved("beta", "dev", &format!("0.7.2-beta.{n}"));
+        assert!(output.status.success(), "{n}: {output:?}");
+    }
+    assert_eq!(fake.tags(), ["v0.7.2-beta.2", "v0.7.2-beta.4"]);
+}
+
+#[test]
+fn only_the_published_prereleases_of_the_same_branch_hold_one_back() {
+    // Another line's, another channel's, and a draft a failed upload left.
+    let others = [
+        "v0.9.0-next.4",
+        "v0.8.1-rc.2",
+        "v0.8.2-alpha.feat-x.40",
+        "v0.8.1",
+        "draft:v0.7.2-beta.90",
+    ];
+    for (channel, branch, version) in [
+        ("beta", "dev", "0.7.2-beta.9"),
+        ("rc", "stable/0.6", "0.6.3-rc.9"),
+        ("next", "next/0.8", "0.8.0-next.9"),
+    ] {
+        let fake = Fake::new();
+        fake.state(&others);
+
+        let output = fake.publish_moved(channel, branch, version);
+
+        assert!(output.status.success(), "{branch}: {output:?}");
+        assert!(fake.tags().contains(&format!("v{version}")), "{output:?}");
+    }
+}
+
+#[test]
+fn a_commit_its_branch_no_longer_holds_publishes_nothing() {
+    // The branch was rewritten: what it replaced is never published over it.
+    for status in ["diverged", "behind"] {
+        let fake = Fake::new();
+        let output = fake.publish_with(
+            "beta",
+            "dev",
+            "0.7.2-beta.9",
+            &[("FAKE_TIP", "def456"), ("FAKE_COMPARE", status)],
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("dev no longer holds abc123"),
+            "{output:?}"
+        );
+        assert!(fake.log().contains("compare/abc123...def456"));
+        assert!(!fake.log().contains("release create"), "{}", fake.log());
+    }
+}
+
+#[test]
+fn a_prerelease_is_not_published_when_the_published_ones_cannot_be_read() {
+    let fake = Fake::new();
+    let output = fake.publish_with(
+        "beta",
+        "dev",
+        "0.7.2-beta.9",
+        &[("FAKE_TIP", "abc123"), ("FAKE_LIST_FAILS", "1")],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!fake.log().contains("release create"), "{}", fake.log());
+}
+
+#[test]
+fn main_that_moved_on_publishes_nothing() {
+    let fake = Fake::new();
+    let output = fake.publish_moved("stable", "main", "0.8.0");
     assert!(output.status.success(), "{output:?}");
     assert!(!fake.log().contains("release create"), "{}", fake.log());
 }
@@ -5540,6 +5688,68 @@ fn a_change_of_either_face_runs_the_tie_of_the_other() {
 }
 
 #[test]
+fn a_pull_request_runs_android_only_when_the_phone_changes() {
+    for path in [
+        "apps/android/README.md",
+        "crates/flottille-mobile/src/lib.rs",
+        "crates/flottille-window/src/face/model.rs",
+        ".github/workflows/ci.yml",
+    ] {
+        assert_eq!(
+            decision("android", "pull_request", &["docs/a.md", path]),
+            "android=true",
+            "{path}"
+        );
+    }
+    // What the phone's core is built from is judged by the push of dev, which always runs it.
+    for paths in [
+        &["crates/flottille-link/src/lib.rs"][..],
+        &["Cargo.lock"],
+        &["crates/flottille-link/src/lib.rs", "Cargo.lock"],
+        &["crates/flottille-window/src/shell.rs"],
+        &["docs/a.md"],
+    ] {
+        assert_eq!(
+            decision("android", "pull_request", paths),
+            "android=false",
+            "{paths:?}"
+        );
+    }
+}
+
+#[test]
+fn a_push_of_dev_always_runs_android() {
+    // Only a pull request decides: on a push the step does not run, its output is empty, and the
+    // job runs unless it was told `false`.
+    let changes = ci_job("changes");
+    let step = &changes[changes.find("id: android").expect("the step")..];
+    let step = &step[..step.find("run: |").unwrap()];
+    assert!(
+        step.contains("if: github.event_name == 'pull_request'"),
+        "{step}"
+    );
+    let android = ci_job("android");
+    assert!(
+        android.contains("if: ${{ !cancelled() && needs.changes.outputs.android != 'false' }}"),
+        "{android}"
+    );
+    // A red one keeps the beta from being published, and the documentation says so.
+    let publish = ci_job("publish");
+    assert!(
+        publish.contains(
+            "&& (needs.android.result == 'success' || needs.android.result == 'skipped')"
+        ),
+        "{publish}"
+    );
+    let doc = std::fs::read_to_string(tool("docs/releases.md")).unwrap();
+    let doc = doc.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        doc.contains("A push always runs it, and a red one keeps that push's build (dev's beta) from being published"),
+        "docs/releases.md"
+    );
+}
+
+#[test]
 fn the_rust_suite_always_runs_off_a_pull_request() {
     // A push publishes, main is released from it: whatever it changed, the suite ran.
     for event in ["push", "workflow_dispatch"] {
@@ -5748,6 +5958,8 @@ fn selection(
         .env("BASE", &base_commit)
         .env("HEAD", repo.head())
         .env("BODY", body)
+        // The summary of the run, read with the notices.
+        .env("GITHUB_STEP_SUMMARY", "/dev/stderr")
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -6024,6 +6236,53 @@ fn the_tests_line_names_a_grouped_file_or_a_group() {
         ),
         "--test group_window_session -E binary(=group_window_session)"
     );
+}
+
+#[test]
+fn a_tests_line_naming_a_group_is_warned_about() {
+    let mut base = grouped_crate();
+    base.push("crates/flottille-window/src/conversation.rs");
+    let warned = |changed: &[&str], body: &str| {
+        let output = selection(&base, changed, &[], body);
+        // The warning is no argument of nextest: the group still runs, whole.
+        let selected = String::from_utf8(output.stdout).unwrap();
+        assert!(!selected.contains("warning"), "{selected}");
+        if body.contains("group_") {
+            assert!(
+                selected.contains("--test group_window_session"),
+                "{selected}"
+            );
+        }
+        String::from_utf8(output.stderr).unwrap()
+    };
+
+    let said = warned(&["docs/a.md"], "Tests: group_window_session");
+    assert!(
+        said.contains("::warning::`Tests:` names the whole group `group_window_session`"),
+        "{said}"
+    );
+    assert!(said.contains("name the test files"), "{said}");
+    assert!(
+        said.contains("### Tests: a whole group"),
+        "the run's summary: {said}"
+    );
+    // The files to name instead, when the change tells: the group's file of the source changed.
+    let said = warned(
+        &["crates/flottille-window/src/conversation.rs"],
+        "Tests: group_window_session",
+    );
+    assert!(said.contains("`Tests: window_conversation`"), "{said}");
+    assert!(!said.contains("window_cards"), "{said}");
+    // Files are what the line is for.
+    let said = warned(&["docs/a.md"], "Tests: window_conversation");
+    assert!(!said.contains("::warning::"), "{said}");
+
+    // Whoever writes the line is told before.
+    for path in ["AGENTS.md", ".github/pull_request_template.md"] {
+        let text = std::fs::read_to_string(tool(path)).unwrap();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("never a whole group"), "{path}");
+    }
 }
 
 #[test]
@@ -6498,8 +6757,8 @@ fn ci_job(name: &str) -> String {
 
 #[test]
 fn a_push_to_a_feature_branch_runs_no_check_and_no_test() {
-    // Its pull request's run judges it (and publishes its alpha): a push run too would run the
-    // whole suite twice on the same commit.
+    // Its pull request's run judges it (and publishes its alpha when it holds the label): a push
+    // run too would run the whole suite twice on the same commit.
     let workflow = std::fs::read_to_string(tool(".github/workflows/ci.yml")).unwrap();
     let triggers = &workflow[..workflow.find("\nconcurrency:").expect("concurrency")];
     let branches = triggers
@@ -6515,16 +6774,36 @@ fn a_push_to_a_feature_branch_runs_no_check_and_no_test() {
     assert!(triggers.contains("\n  pull_request:\n"), "{triggers}");
 }
 
-/// The `changes` step that says whether a pull request publishes an alpha, as GitHub runs it.
-fn publishes_an_alpha(event: &str, head_ref: &str, head_repo: &str) -> String {
+/// The `gh` of the `changes` step: the labels a pull request holds now, one per line, or the API
+/// failing.
+const FAKE_LABELS_GH: &str = r#"#!/usr/bin/env bash
+if [ "$*" != "api repos/o/r/pulls/12 --jq .labels[].name" ]; then echo "gh: unexpected $*" >&2; exit 2; fi
+if [ "$FAKE_LABELS" = error ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+printf '%s\n' "$FAKE_LABELS"
+"#;
+
+/// The `changes` step that says whether a pull request publishes an alpha, as GitHub runs it, for
+/// a pull request that holds these labels when it runs.
+fn publishes_an_alpha(event: &str, head_ref: &str, head_repo: &str, labels: &str) -> String {
     let out = tempfile::tempdir().unwrap();
     let output_file = out.path().join("github-output");
+    let gh = out.path().join("gh");
+    std::fs::write(&gh, FAKE_LABELS_GH).unwrap();
+    std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        out.path().display(),
+        std::env::var("PATH").unwrap()
+    );
     let output = Command::new("bash")
         .args([
             "-e",
             "-c",
             &step_script(".github/workflows/ci.yml", "alpha"),
         ])
+        .env("PATH", path)
+        .env("FAKE_LABELS", labels)
+        .env("PR", "12")
         .env("EVENT_NAME", event)
         .env("HEAD_REF", head_ref)
         .env("HEAD_REPO", head_repo)
@@ -6532,6 +6811,7 @@ fn publishes_an_alpha(event: &str, head_ref: &str, head_repo: &str) -> String {
         .env("GITHUB_OUTPUT", &output_file)
         .output()
         .unwrap();
+    // Its failure would stop `changes`, and the whole suite would run.
     assert!(output.status.success(), "{output:?}");
     std::fs::read_to_string(&output_file)
         .unwrap()
@@ -6540,14 +6820,83 @@ fn publishes_an_alpha(event: &str, head_ref: &str, head_repo: &str) -> String {
 }
 
 #[test]
-fn a_pull_request_of_a_feature_branch_of_the_repository_publishes_its_alpha() {
+fn a_pull_request_builds_an_alpha_only_with_its_label() {
     for head_ref in ["feat/12-topic", "fix/7-bug", "feat/a/b"] {
-        assert_eq!(
-            publishes_an_alpha("pull_request", head_ref, "o/r"),
-            "alpha=true",
-            "{head_ref}"
+        for (labels, said) in [
+            ("alpha", "alpha=true"),
+            ("type:feature\nalpha\narea:gui", "alpha=true"),
+            ("", "alpha=false"),
+            ("type:feature\narea:gui", "alpha=false"),
+            // The label whole, not a name that holds it.
+            ("no-alpha\nalpha-later", "alpha=false"),
+            // Not known: nothing is published.
+            ("error", "alpha=false"),
+        ] {
+            assert_eq!(
+                publishes_an_alpha("pull_request", head_ref, "o/r", labels),
+                said,
+                "{head_ref} {labels:?}"
+            );
+        }
+    }
+
+    // Without it no `build` runs, so no `publish`, and `hub` only for a change of the hub.
+    for job in ["build", "publish"] {
+        let job = ci_job(job);
+        assert!(
+            !job.contains("github.event_name == 'pull_request'"),
+            "{job}"
+        );
+        assert!(
+            job.contains("|| needs.changes.outputs.alpha == 'true')"),
+            "{job}"
         );
     }
+    let gui = ["crates/flottille-window/src/lib.rs"];
+    assert_eq!(decision("hub", "pull_request", &gui), "hub=false");
+    let hub = ["crates/flottille-hub/src/main.rs"];
+    assert_eq!(decision("hub", "pull_request", &hub), "hub=true");
+
+    let doc = std::fs::read_to_string(tool("docs/releases.md")).unwrap();
+    let row = doc
+        .lines()
+        .find(|l| l.starts_with("| `feat/*`, `fix/*` | alpha |"))
+        .expect("the alpha's row of the table of channels");
+    assert!(row.contains("label `alpha`"), "{row}");
+}
+
+#[test]
+fn a_push_of_dev_still_publishes_its_beta() {
+    let workflow = std::fs::read_to_string(tool(".github/workflows/ci.yml")).unwrap();
+    assert!(
+        workflow.contains("branches: [main, dev, \"stable/*\", \"next/*\"]"),
+        "the branches pushed"
+    );
+    // No label is asked of a push: it builds, has the hub's archives, and publishes.
+    for job in ["build", "publish"] {
+        let job = ci_job(job);
+        assert!(job.contains("&& (github.event_name == 'push'"), "{job}");
+    }
+    assert_eq!(decision("hub", "push", &["docs/a.md"]), "hub=true");
+
+    let repo = ready_for_a_release();
+    let (output, outputs, _) = version_step(&repo, "dev", "branch", &repo.head());
+    assert!(output.status.success(), "{output:?}");
+    assert!(outputs.starts_with("channel=beta\nversion="), "{outputs}");
+}
+
+#[test]
+fn a_try_branch_starts_no_alpha_cleanup() {
+    let cleanup = std::fs::read_to_string(tool(".github/workflows/alpha-cleanup.yml")).unwrap();
+    let condition = cleanup
+        .lines()
+        .find_map(|l| l.strip_prefix("    if: "))
+        .expect("the condition of the job");
+    // The branches `changes` lets publish an alpha, and no other: not `try/*`.
+    assert_eq!(
+        condition,
+        "github.event.ref_type == 'branch' && (startsWith(github.event.ref, 'feat/') || startsWith(github.event.ref, 'fix/'))"
+    );
 }
 
 #[test]
@@ -6563,7 +6912,7 @@ fn no_other_run_publishes_an_alpha() {
         ("workflow_dispatch", "", ""),
     ] {
         assert_eq!(
-            publishes_an_alpha(event, head_ref, head_repo),
+            publishes_an_alpha(event, head_ref, head_repo, "alpha"),
             "alpha=false",
             "{event} {head_ref} {head_repo}"
         );

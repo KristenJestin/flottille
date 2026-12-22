@@ -8,6 +8,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import org.flottille.core.ffi.AttachedFile
 import org.flottille.core.ffi.Batch
 import org.flottille.core.ffi.Core
 import org.flottille.core.ffi.Listener
@@ -116,12 +117,12 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun older(machine: String, agent: String) = core.older(machine, agent)
 
     /** A message of the user with its pictures, which the core checks before it sends, and the passages it quotes. */
-    suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) =
-        core.send(machine, agent, text, pictures, quotes)
+    suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, files: List<AttachedFile>, quotes: List<Quote>) =
+        core.send(machine, agent, text, pictures, files, quotes)
 
     /** A message of the user to the bot `bot` (`bot.send`), checked as [send] checks one. */
-    suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) =
-        core.sendBot(machine, bot, text, pictures, quotes)
+    suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, files: List<AttachedFile>, quotes: List<Quote>) =
+        core.sendBot(machine, bot, text, pictures, files, quotes)
 
     /** The picture of a bot whose look is one. */
     suspend fun botPicture(machine: String, bot: String): ByteArray = core.botPicture(machine, bot)

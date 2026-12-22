@@ -1744,35 +1744,36 @@ mod tests {
         };
         assert_eq!(glints(FaceSize::Tiny), 0, "none at 16 px");
         assert_eq!(glints(FaceSize::Small), 2, "one in each eye at 22 px");
-        assert_eq!(glints(FaceSize::Row), 2, "and at 28 px");
+        assert_eq!(glints(FaceSize::Row), 2, "and at 36 px");
         assert_eq!(glints(FaceSize::Medium), 4, "two in each eye from 40 px");
         assert_eq!(glints(FaceSize::Large), 4);
     }
 
     #[test]
-    fn a_28_px_face_has_the_features_of_22_px_its_strokes_and_glint_fitted_to_28() {
+    fn a_36_px_face_is_tuned_between_22_and_40_px_as_near_40_as_its_size() {
         use super::super::model::detail;
         let (small, row, medium) = (
             detail(FaceSize::Small),
             detail(FaceSize::Row),
             detail(FaceSize::Medium),
         );
-        assert_eq!(
-            (row.eye, row.spread, row.gain, row.lid, row.glint2),
-            (small.eye, small.spread, small.gain, small.lid, small.glint2),
-            "the features of 22 px"
-        );
-        assert_eq!((row.mouth, row.mouth_wave), (small.mouth, small.mouth_wave));
+        // Where 36 px stands between the two sizes: seven ninths of the way.
+        let share = (36. - 22.) / (40. - 22.);
         for (name, at, from, to) in [
+            ("eyes", row.eye, small.eye, medium.eye),
+            ("spread", row.spread, small.spread, medium.spread),
             ("stroke", row.weight, small.weight, medium.weight),
+            ("moves", row.gain, small.gain, medium.gain),
+            ("lids", row.lid, small.lid, medium.lid),
             ("glint", row.glint, small.glint, medium.glint),
+            ("mouth", row.mouth, small.mouth, medium.mouth),
+            ("wave", row.mouth_wave, small.mouth_wave, medium.mouth_wave),
         ] {
-            assert!(
-                at < from && at > to,
-                "its {name} between 22 and 40 px: {at}"
-            );
+            let due = from + (to - from) * share;
+            assert!((at - due).abs() < 1e-3, "its {name}: {at}, not {due}");
         }
-        assert_eq!(FaceSize::Row.side(), 28.);
+        assert!(!row.glint2, "a second glint only from 40 px");
+        assert_eq!(FaceSize::Row.side(), 36.);
     }
 
     /// The scenarios of a glint on an eye the lids cut: the cut expressions, at 22 px and at

@@ -113,6 +113,26 @@ model whose efforts are not known while it lists, and reads the providers again.
 | `name` | The provider's name. |
 | `learning` | Whether the listing runs. |
 
+### `provider.limits_read`
+
+A session's agent said the usage limits of its provider's account, and they are not those said
+before, or the user signed the provider in or out, or removed the account, and those known are gone (`limits` of `provider.list`, `docs/protocol.md`). The window reads the providers again.
+
+| Field | |
+|---|---|
+| `name` | The provider's name. |
+
+### `provider.checking`
+
+The start check of a provider's bare mode started (`"checking": true`), Codex's only
+(`docs/agents.md`, "The start check"), or it ended, whatever it found (`"checking": false`). The window
+reads the providers again.
+
+| Field | |
+|---|---|
+| `name` | The provider's name. |
+| `checking` | Whether the check runs. |
+
 ### `provider.accounts_changed`
 
 The user added or removed an account of a provider's program, or chose the active one, through
@@ -663,9 +683,13 @@ one. `{"machine"}`: another machine's list of bots changed.
 
 ### `bot.state`
 
-`{"bot", "state", "expression"}`: `working`, `at_rest` or `offline`, and the expression its face
-shows (`docs/protocol.md`, "The bot methods"). Said when either changes: a question of the bot's
-that comes or is answered changes the expression alone. Its conversation's events are an agent's
+`{"bot", "state", "expression"}`, and `machine` for a bot of another machine: `working`,
+`at_rest` or `offline`, and the expression its face shows (`docs/protocol.md`, "The bot
+methods"). Said when either changes: something of the bot's that waits for the user (a question,
+a request held for them, a vault entry asked) that comes or is settled, a thought
+that starts or ends in its turn (held about a second, the last change winning), a session it
+launched that starts or stops working, changes the expression alone. A client that holds the bot
+in the same state changes its face alone. Its conversation's events are an agent's
 (`agent.message`, `agent.turn_ended`…), their `agent` the bot's id.
 
 ### `bot_task.changed`
@@ -800,6 +824,14 @@ lists one it did (`docs/tools.md`, "An outside service's incident"). `service` (
 `monitoring`), `started_at` (ms, or `null`), `excerpt` (`<name> · <status> since 09:57`) and
 `link`, its page. The notification centre makes a row of kind `incident` of the first and resolves
 it with the second. A page that does not answer changes nothing.
+
+### `forge.limited`, `forge.limit_over`
+
+Reads wait for GitHub's limit, and nothing waits for it any more (`docs/forges.md`, "GitHub's
+limit"): `forge` (`github`), `since` (when its notice was first shown, ms: the same for a limit that
+grows or comes back within the hour), `until` (the reset, ms) and `title` (`GitHub's limit is reached
+until 22:40`). The first is said again when what it says changes. The notification centre makes one
+row of kind `limit` of a `since`, which says the last `title`, and resolves it with the second.
 
 ### `tunnel.opened`, `tunnel.closed`
 
@@ -1204,6 +1236,8 @@ activity.
 | `link` | Only for a `forge` `run` that was done and whose answer gave the run's link: that link. |
 | `pictures` | Only when a result carried images the agent was given (a connection's, an image file `fs_read` opened, an image page `web` read): their names, in order, which `agent.image` gives back (`docs/extensions.md`, "Connections"). The bytes are in the agent's folder of images, never in the event. |
 | `cut` | Only when the result was cut at the source (`docs/tools.md`, "Long results"): `{"result", "chars", "left_out"}`, the id the whole text is read by, its length and how many characters the agent was not shown. |
+| `read_in` | Only on a bot's call that takes a path of a project (`fs_read`, `fs_list`, `search`, `web` `show_link`): `{"root", "home"}`, the folder its path is relative to and the home its `~` is, with `machine` and `key` when it was played on another machine. It says where a path of the bot's message is (`docs/tools.md`, "A path in the message"). |
+| `shown` | Only on a `show_link` of an agent of another machine: the number of its `agent.shown_elsewhere`. |
 | `setup` | Only on a `tickets` `log_time`, `worklog_edit`, `worklog_delete` or `worklogs` that was refused for want of the project's tracker key (none set, or one with no account): `time_logging` (the value keeps its name though the key serves more than worklogs: the window calls it Jira API access). The window says it in the conversation, with a button to the project's Settings, Tracker (`docs/tickets.md`, "Logging time"). |
 
 #### `agent.link_shown`
@@ -1224,6 +1258,16 @@ nothing to tell a row apart: the window makes the rows from the events in order.
 | `shown` | Only for a file or a folder: its path as the place shows it, relative to the place inside it, `~/…` or absolute outside. |
 | `dev`, `ino` | Only for a file or a folder: the device and inode of what the checks were made on, a file opened without following a link: one file written several ways in a message is one event. `agent.file` no longer compares them: a document edited since is sent as it is now. |
 | `program` | `true` for a file a desktop would run (an execute bit, an extension a desktop runs): Open shows it selected in its folder and never runs it. Absent otherwise. |
+| `machine` | Only for a file or a folder of another machine than the agent's (a bot's, in a project of that machine, `docs/tools.md`, "Showing a link"): its name. `target` is a path there. |
+| `there` | With `machine`: `{"key", "shown"}`, that machine's key and the number of its `agent.shown_elsewhere`, by which this machine asks it for the file. A client asks this machine, with `agent.file` and this event's number. |
+
+#### `agent.shown_elsewhere`
+
+A file or a folder of this machine that an agent of another machine showed, or wrote the path of
+in its message, kept for that machine to be served the file by (`docs/remote.md`, "A file an agent
+showed"). Its agent is the caller's stand-in here; nothing is shown to the user of it on this
+machine: the agent's own machine says it, in its conversation. Its fields are those of
+`agent.link_shown` or `agent.path_shown` that say the file.
 
 #### `agent.picture_shown`
 
@@ -1257,7 +1301,7 @@ file is read with `agent.file`, and nothing of it is in the event but where it i
 | `src` | The first source that leads to it, as the message wrote it (`file:///w/out/report.html`, `~/app/src/main.rs:12`). |
 | `sources` | Every source of the message that leads to it, `src` first. |
 | `kind` | `file` or `folder`; absent when it is refused. |
-| `target`, `shown`, `dev`, `ino`, `program` | As in `agent.link_shown`; `dev` and `ino` are read from the file opened for the checks. |
+| `target`, `shown`, `dev`, `ino`, `program`, `machine`, `there` | As in `agent.link_shown`; `dev` and `ino` are read from the file opened for the checks. |
 | `size` | A file's size in bytes. |
 | `line` | The line `src` names (`:12`, or a Markdown link's `#L12`), or `null`. |
 | `fragment` | Only for a Markdown link with an anchor after its path (`/w/mock.html#screen-2`): the anchor, no part of the file's name, at which an HTML file opens. |

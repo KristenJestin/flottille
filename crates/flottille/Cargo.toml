@@ -16,6 +16,8 @@ bytes = "1.12.1"
 brotli-decompressor = "6.2.0"
 clap = { version = "4.6.7", features = ["derive"] }
 dom_smoothie = "0.19.0"
+# Already in the tree (`office_oxide`, `pdf_oxide`): the texts attached to a message that are not UTF-8.
+encoding_rs = "0.8.42"
 flate2 = "1.1.10"
 flottille-client = { version = "0.1.0", path = "../flottille-client" }
 flottille-core = { version = "0.1.0", path = "../flottille-core" }
@@ -36,6 +38,8 @@ libc = "0.2.191"
 oo7 = { version = "0.6.0", default-features = false, features = ["async-std", "native_crypto"] }
 # Already in the tree (GPUI Fast uses it for the window): parses the Markdown an agent writes, to turn it into Jira's ADF.
 markdown = "1.0.0"
+# Already in the tree (`pdf_oxide` depends on it): the text of an office document attached to a message.
+office_oxide = { version = "0.1.16", default-features = false }
 pdf_oxide = { version = "0.3.78", default-features = false }
 # The sounds of a notification, played through the session's sound server (PulseAudio's protocol,
 # which PipeWire answers too): pure Rust over a socket, no ALSA or other C library linked into
@@ -60,6 +64,9 @@ serde_json = "1.0.154"
 # workflows): the maintained fork of serde_yaml.
 serde_norway = "0.9.42"
 sha2 = "0.11.1"
+# What Codex sends its model, compressed for a ChatGPT login, read by its start check: a decoder in
+# pure Rust, without its checksum's crate.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # Already built under rmcp: the event stream of an HTTP answer to a connection, read within its limit.
 sse-stream = "0.2.6"
 tempfile = "3.27.0"
@@ -92,7 +99,7 @@ brotli = "9.1.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # The window's scenarios run on GPUI's test platform, in front of a real daemon.
 flottille-window = { version = "0.1.0", path = "../flottille-window", features = ["test-support"] }
-gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.3.0-beta.40", features = ["chart"] }
+gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.3.0-beta.41", features = ["chart"] }
 gpui-kit = { version = "=0.8.0", default-features = false, features = ["assets", "test-support"] }
 # The handles a window of the accessibility scenarios' own platform must name.
 raw-window-handle = "0.6.2"

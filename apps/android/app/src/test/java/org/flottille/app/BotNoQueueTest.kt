@@ -105,7 +105,7 @@ class BotNoQueueTest {
         assertEquals("Awake", face())
 
         send("Status?")
-        assertEquals("Thinking", face())
+        assertEquals("Busy", face())
 
         // Read and answered, the bot at rest again: awake.
         phone.state.value = phone.state.value.copy(

@@ -17,6 +17,8 @@ mod doctor_forges;
 mod forge_ci;
 #[path = "../forge_follow.rs"]
 mod forge_follow;
+#[path = "../forge_limit.rs"]
+mod forge_limit;
 #[path = "../forge_pipelines.rs"]
 mod forge_pipelines;
 #[path = "../forge_review.rs"]

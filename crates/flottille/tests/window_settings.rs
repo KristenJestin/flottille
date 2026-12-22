@@ -1194,17 +1194,128 @@ fn a_provider_whose_models_asked_for_a_sign_in_says_it_on_its_row(cx: &mut TestA
 fn settings_still_say_the_version_drift_of_a_provider(cx: &mut TestAppContext) {
     let user = User::with_fake_codex();
     user.write_providers(
-        "[claude]\nenabled = false\n[codex]\nenabled = true\nallow_unqualified_version = true\n",
+        "[claude]\nenabled = false\n[opencode]\nenabled = true\nallow_unqualified_version = true\n",
     );
-    user.codex_of_version("0.163.0");
+    let opencode = user.path("bin/opencode");
+    std::fs::write(&opencode, "#!/bin/sh\necho 9.9.9\n").unwrap();
+    std::fs::set_permissions(
+        &opencode,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::create_dir_all(user.path("data/opencode")).unwrap();
+    std::fs::write(user.path("data/opencode/auth.json"), "{}").unwrap();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, cx);
+
+    until(&shell, cx, "the version drift is said", |cx| {
+        label(cx, "provider-warning-opencode")
+            .is_some_and(|said| said.contains("9.9.9") && said.contains("was checked against"))
+    });
+}
+
+#[gpui_kit::test]
+fn the_row_of_codex_shows_checking_then_refused_with_its_tool_then_ready_once_checked_again(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_codex();
+    user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    user.codex_script(json!({"check": {"tools": ["shell_of_tomorrow"]}}));
+    std::fs::create_dir_all(user.path("home/.codex")).unwrap();
+    std::fs::write(user.path("home/.codex/auth.json"), "{}").unwrap();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let hold = user.path("codex/hold-check");
+    std::fs::write(&hold, "").unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, cx);
+    let state = |cx: &mut VisualTestContext| label(cx, "provider-state-codex").unwrap_or_default();
+
+    // While it runs: said over the kit's skeleton, and nothing to click.
+    until(&shell, cx, "the row says it checks", |cx| {
+        state(cx) == "Checking…" && visible(cx, "provider-checking-codex-skeleton")
+    });
+    settle(cx);
+    assert!(!visible(cx, "provider-check-codex"));
+    assert!(!visible(cx, "sign-in-check-codex"));
+
+    // Refused: the tool is named, and one Check again unfolds.
+    std::fs::remove_file(&hold).unwrap();
+    until(&shell, cx, "the row names the tool", |cx| {
+        state(cx) == "Not ready: Codex offers `shell_of_tomorrow`, which Flottille does not control"
+    });
+    settle(cx);
+    assert!(visible(cx, "provider-check-codex"));
+    assert!(!visible(cx, "sign-in-check-codex"));
+    assert!(!visible(cx, "provider-checking-codex-skeleton"));
+    // How to accept it, to copy.
+    let line = "accept_tools = [\"shell_of_tomorrow\"]";
+    assert_eq!(label(cx, "provider-accept-codex-0").as_deref(), Some(line));
+    click(cx, "provider-accept-codex-0-copy");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(line));
+
+    // Checked again: the row says so, the button folds away, then it is ready.
+    std::fs::write(&hold, "").unwrap();
+    user.codex_script(json!({}));
+    click(cx, "provider-check-codex");
+    until(&shell, cx, "the row says it checks again", |cx| {
+        state(cx) == "Checking…"
+    });
+    std::fs::remove_file(&hold).unwrap();
+    until(&shell, cx, "the row says it is ready", |cx| {
+        state(cx) == "Ready · signed in"
+    });
+    settle(cx);
+    assert!(!visible(cx, "provider-accept-codex-0"));
+    // A ready one can be looked at again too.
+    assert!(visible(cx, "provider-check-codex"));
+    assert!(!visible(cx, "sign-in-check-codex"));
+}
+
+#[gpui_kit::test]
+fn the_row_of_codex_says_the_tools_the_user_accepted(cx: &mut TestAppContext) {
+    let user = User::with_fake_codex();
+    user.write_providers(
+        "[claude]\nenabled = false\n[codex]\nenabled = true\naccept_tools = [\"shell_of_tomorrow\"]\n",
+    );
+    user.codex_script(json!({"check": {"tools": ["shell_of_tomorrow"]}}));
     std::fs::create_dir_all(user.path("home/.codex")).unwrap();
     std::fs::write(user.path("home/.codex/auth.json"), "{}").unwrap();
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, cx);
 
-    until(&shell, cx, "the version drift is said", |cx| {
-        label(cx, "provider-warning-codex")
-            .is_some_and(|said| said.contains("0.163.0") && said.contains("was checked against"))
+    until(&shell, cx, "the accepted tool is said", |cx| {
+        label(cx, "provider-state-codex").as_deref() == Some("Ready · signed in")
+            && label(cx, "provider-warning-codex").is_some_and(|said| {
+                said.contains("Codex offers `shell_of_tomorrow`") && said.contains("you accepted")
+            })
     });
+}
+
+#[gpui_kit::test]
+fn the_state_of_a_provider_s_row_fades_when_it_changes(cx: &mut TestAppContext) {
+    let user = User::with_fake_codex();
+    user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let hold = user.path("codex/hold-check");
+    std::fs::write(&hold, "").unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, cx);
+    until(&shell, cx, "the row says it checks", |cx| {
+        label(cx, "provider-state-codex").as_deref() == Some("Checking…")
+    });
+    settle(cx);
+
+    std::fs::remove_file(&hold).unwrap();
+    let opacity = |cx: &mut VisualTestContext| {
+        cx.update(|_, _| gpui_design_system::seen::seen("provider-state-codex-text"))
+    };
+    until(&shell, cx, "the row says its result", |cx| {
+        label(cx, "provider-state-codex").is_some_and(|said| said != "Checking…")
+    });
+    assert!(opacity(cx).is_some_and(|shown| shown < 1.0), "it jumped");
+    settle(cx);
+    assert_eq!(opacity(cx), Some(1.0));
 }

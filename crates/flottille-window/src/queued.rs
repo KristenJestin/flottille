@@ -363,9 +363,7 @@ impl Render for QueuedMessages {
                     },
                 );
                 let sending = matches!(entry, Entry::Sending(_));
-                let pieces = crate::tokens::text_chips(pieces, |found| {
-                    crate::tokens::shown_chip(found, sending)
-                });
+                let pieces = crate::tokens::shown_chips(pieces, sending);
                 let pieces = crate::quotes::Quotes::shown(pieces, &quotes);
                 let shown = match crate::tokens::has_tokens(&pieces) {
                     false => text.clone().into_any_element(),

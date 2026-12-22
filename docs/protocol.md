@@ -346,6 +346,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `agent.answer` | drive |
 | `agent.image` | read |
 | `agent.file` | read |
+| `agent.forget_file` | drive |
 | `agent.cancel` | drive |
 | `agent.stop` | drive |
 | `agent.resume` | drive |
@@ -420,6 +421,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `provider.list` | read |
 | `provider.enable` | drive |
 | `provider.disable` | drive |
+| `provider.check` | drive |
 | `provider.set_judge` | drive |
 | `provider.set_new_session` | drive |
 | `provider.set_new_session_mode` | drive |
@@ -451,6 +453,13 @@ No parameters. The result:
     "browser_network": true,
     "ssh_lent": true,
     "warnings": []
+  },
+  "github": {
+    "hour": {"asked": 61, "unchanged": 54, "by": {"workspaces": {"asked": 61, "unchanged": 54}}},
+    "day": {"asked": 940, "unchanged": 802, "by": {"workspaces": {"asked": 700, "unchanged": 640}, "tools": {"asked": 240, "unchanged": 162}}},
+    "left": 0.93,
+    "limited_until": null,
+    "limit": null
   }
 }
 ```
@@ -461,6 +470,13 @@ that an older client would misread (`docs/remote.md`, "The version").
 `agents` counts the agents running (starting or in a turn), the root agents waiting for the user
 (with a request the user holds, `approval.list`, or a question not answered yet), and the agents
 that failed (`docs/agents.md`).
+`github` is what the daemon asked of GitHub since it started (`docs/forges.md`, "GitHub's limit"):
+its calls in this hour of the clock and in the last day, those answered "not modified", which
+GitHub does not count, and by whom; the smallest share left of its limits when it was read
+(`null` otherwise), and, while reads wait for the limit, reached or only near (under a twentieth left,
+once a read waits), the reset they wait for (`limited_until`, ms) and the sentence that says which
+(`limit`: `GitHub's limit is reached until 22:40`, `GitHub's limit is nearly reached: some reads wait
+until 22:40`); both `null` otherwise.
 `sandbox` is what confines the daemon's commands (`docs/vault.md`, "The runtime folder"):
 Landlock's ABI (0 without it), whether they start in their private mount namespace, whether the
 user's SSH agent is lent to a push the gate lets through (`ssh_lent`: false when what its `ssh`
@@ -2725,7 +2741,7 @@ Each method answers `not-found` when the agent does not exist.
 
 #### `agent.start`
 
-`{"project", "workspace"?, "provider"?, "model"?, "effort"?, "mode"?, "gate_mode"?, "role"?, "message", "images"?, "texts"?}`.
+`{"project", "workspace"?, "provider"?, "model"?, "effort"?, "mode"?, "gate_mode"?, "role"?, "message", "images"?, "texts"?, "files"?}`.
 Creates a root agent in the project folder or the workspace, and gives it its first message:
 `{"agent", "after"}`. `gate_mode` is the session's mode (`ask`, `auto` or `full`, `docs/design.md`
 §7.1), the default mode of new sessions when left out (Auto unless set, `provider.set_new_session_mode`):
@@ -2757,7 +2773,7 @@ A message `/name rest`, where name is one of the project's commands, is sent as 
 
 #### `agent.send`
 
-`{"agent", "message", "images"?, "texts"?, "compact"?, "quotes"?, "delivery"?}`. Gives the agent a message (a `user` delivery), played after the turn that
+`{"agent", "message", "images"?, "texts"?, "files"?, "compact"?, "quotes"?, "delivery"?}`. Gives the agent a message (a `user` delivery), played after the turn that
 runs if one does, starting its process again when it was released: `{"agent", "after",
 "delivery"}`. `delivery` is the id of the delivery stored for the message: its `delivery.queued`
 event (numbered after `after`), then `delivery.sent` when a prompt takes it (`docs/events.md`), name
@@ -2837,26 +2853,64 @@ A message carries 20 texts at most, 5 MiB each (`refused` for more, an empty tex
 big); a text with no marker is marked after the message; with texts, the message may be empty. The
 files go with the images of the agent. `agent.start` takes `texts` as it takes `images`.
 
-`upload` names the upload of `agent.upload` whose files are the message's pictures and pasted
-texts, in their numbers' order, as if it carried them inline (`docs/remote.md`, "Pictures sent to
+`files` is a list of `{"name", "data"}`: any other file the user attached (#2132), `data` its bytes
+in base64. The message marks each one by `[File N: <name>]`, `N` counted from 1 among its files. The
+daemon writes it as `<stamp>-file-<n>.<ext>` in the agent's folder beside its images, for the user
+alone and never executable, `<ext>` the name's extension when it is 1 to 10 letters or digits, and
+says in the marker's place what the agent reads of it with its own read tool, which the gate lets
+through:
+
+- a file that is text (plain text, Markdown, CSV, JSON, source), masked as every delivered text is:
+  `[File N: <name> · <bytes> bytes · read it at <path>]`. UTF-16 with a byte order mark, and
+  Windows-1252 for a file named as a text (`.csv`, `.txt`, `.log`...), are written as UTF-8;
+- an office document (Word, Excel, PowerPoint) or a PDF whose text could be extracted (at most 2 MiB
+  of it, masked, in 20 s for the whole message), which is written beside it as `<file>.txt`:
+  `[File N: <name> · <bytes> bytes · its text was extracted, read it at <path>.txt]`, a PDF with
+  its pages first (`· 12 pages ·`), or how many hold no text (`· 30 of 32 pages have no text ·`: a
+  letter with scanned annexes), each said at its place in the text (`[page 3 has no text]`). A text
+  cut at 2 MiB ends between two words. The text is all an agent gets of it, never the PDF;
+- any other: `[File N: <name> · <bytes> bytes · no text could be extracted from it, the file is at
+  <path>]`, with why when it is known (`from it (it is behind a password), the file`).
+
+An office document and a PDF are parsed by a process of its own, the page reader of `web`
+(`docs/tools.md`), which opens no file and no socket, has 512 MiB of memory, and is killed at the
+deadline: 64 MiB inflated, 2,000 parts at most. What it cannot read is a file with no text.
+
+A PDF with pages and no text, a scan, is shown to an agent whose `initialize` says it takes a PDF
+(`docs/agents.md`, "PDFs"): a document block right after its marker, once, in the prompt that brings
+the user's message for the first time (again when that turn fails, which gives the message back),
+never when a message is given again (a compaction, a session
+that replaces another). One session of the agent's program is shown 20 pages and 5 MiB of scans at
+most, since each stays in its conversation. The marker says what became of it: `(a scan, its pages
+follow)`, or why it is not shown (`(a scan, not shown: this agent takes no PDF)`). The markers with no file yet take the
+files in the order of their numbers; one that has its file already (a message taken back with
+`agent.unqueue` and sent again) keeps it; a file with no marker is marked after the message, and a
+copy of a marker is text. A message carries 20 files at most, 20 MiB each and 50 MiB together
+(`refused` for more, an empty file or bad base64); its name is said without the characters that hide
+or turn a text; with files, the message may be empty. The files go
+with the images of the agent. `agent.start` takes `files` as it takes `images`.
+
+`upload` names the upload of `agent.upload` whose files are the message's pictures, pasted
+texts and files, in their numbers' order, as if it carried them inline (`docs/remote.md`, "Pictures sent to
 another machine"): the upload is gone once the message took it. `not-found` when the sender has no
 such upload (dropped 2 minutes after its last chunk, or another device's); `refused` when a file
-of it arrived in part (the upload stays, for the rest), or when the message carries `images` or
-`texts` too. `agent.start` takes `upload` as it takes `images`.
+of it arrived in part (the upload stays, for the rest), or when the message carries `images`,
+`texts` or `files` too. `agent.start` takes `upload` as it takes `images`.
 
 #### `agent.upload`
 
-`{"upload", "file", "kind", "mime"?, "size", "offset", "data"}`. One chunk of a picture or a pasted
-text of a message to come, which names the upload in `agent.send` or `agent.start`: `{"upload",
+`{"upload", "file", "kind", "mime"?, "name"?, "size", "offset", "data"}`. One chunk of a picture, a
+pasted text or a file of a message to come, which names the upload in `agent.send` or `agent.start`: `{"upload",
 "file", "received"}`, `received` the bytes of that file kept so far. `upload` is the sender's name
 for it, 1 to 64 letters, digits, `_` or `-`; `file` the picture's number among the message's
 pictures (`kind` `image`, with its `mime`, as `agent.send` takes it) or the text's among its texts
-(`kind` `text`, UTF-8, no `mime`), from 1; `size` the whole file's bytes; `data` the chunk in base64,
+(`kind` `text`, UTF-8, no `mime`) or the file's among its files (`kind` `file`, with its `name`, no
+`mime`), from 1; `size` the whole file's bytes; `data` the chunk in base64,
 512 KiB at most, starting at `offset`, which is where the chunks before it ended. The bounds of a
 local message hold at each chunk, before any of it is kept: `refused` for a number past 20, a type
-not taken, a size of 0 or over 5 MiB, a chunk too big, empty or not base64, one out of order, a
-file whose size or type changed, one longer than its size, and a sender with 2 uploads waiting
-already (the machine holds 8, `busy:` past them); each refusal says which picture or text. An
+not taken, a size of 0 or over 5 MiB (20 MiB for a file, 50 MiB for a message's files together), a chunk too big, empty or not base64, one out of order, a
+file whose size, type or name changed, one longer than its size, and a sender with 2 uploads waiting
+already (the machine holds 8, `busy:` past them); each refusal says which picture, text or file. An
 upload is its sender's (the device that signed it, or this machine's clients), kept in the
 daemon's data folder under names of its own, and dropped 2 minutes after its last chunk unless a
 message took it.
@@ -2907,9 +2961,15 @@ waiting messages, which stay queued in their order. Refused and not found as `ag
 `not-found` when there is none. A pasted text of the agent's (`agent.send`, `texts`) is given the
 same way, by the file name its marker ends in: `{"mime": "text/plain", "data"}`.
 
+#### `agent.forget_file`
+
+`{"agent", "name"}` → `{"agent", "name"}`. Deletes a file attached to a message taken back
+(`agent.unqueue`) which the user then left out, with its extracted text, by the name its marker
+names. `refused` while a message of the agent's names it, `not-found` for a name of another shape.
+
 #### `agent.file`
 
-`{"agent", "shown", "offset"?, "length"?}`. A chunk of a file the agent showed (`web`
+`{"agent", "shown"?, "name"?, "offset"?, "length"?}`. A chunk of a file the agent showed (`web`
 `show_link`), of a picture written in its message, or of a file whose path it wrote in its message,
 named by `shown`, the number of the `agent.link_shown`, `agent.picture_shown` or `agent.path_shown`
 event that showed it, never by a path (`docs/remote.md`, "A file an agent showed"):
@@ -2924,7 +2984,13 @@ it is larger than 2 GiB, or when it is no longer a document at the path shown (a
 made a link, a folder, a program, a file with several hard links); a document edited since is
 sent as it is now. The machine serves 2 MiB a second, all askers together: a chunk
 waits its turn up to 3 seconds, and past that, or when 8 calls are in flight, the call is `refused`
-at once with a sentence starting `busy:`: ask again.
+at once with a sentence starting `busy:`: ask again. A file of another machine (`machine` of its
+event) is asked of it by this one, and refused while it is off.
+
+With `name` instead of `shown`, a chunk of a file the user attached to a message of the agent's
+(`agent.send`, `files`), by the file name its marker names (without the `.txt` of an extracted
+text): the same answer, `mime` `application/octet-stream`; `not-found` for any other name, `refused`
+for a file a desktop would run. `invalid-params` with both, or neither.
 
 #### `agent.cancel`
 
@@ -3387,6 +3453,8 @@ when they name none:
                   "version": "2.1.295", "checked": "2.1.295"},
       "login": {"present": true, "path": "/home/user/.claude/.credentials.json", "api_key": null},
       "override": null,
+      "check": null,
+      "checking": false,
       "models": [{"id": "sonnet", "name": "Sonnet", "efforts": ["low", "medium", "high"], "default": true},
                  {"id": "opus", "name": "Opus", "efforts": null}],
       "models_outdated": false,
@@ -3416,11 +3484,24 @@ sign-in line of the provider (`Codex's login expired: sign in again (run codex l
 agent refused to list its models for no login: it stays while its program, its API keys and its
 sign-in file are those the listing was refused in, and goes once a listing is read (`models`
 stays `null` until then). For Codex, also the switches of its bare mode it said it ignores at its
-last start.
+last start, the tools it offers and the addresses it asks for that the user accepted, and `allow_unqualified_version` when it is set,
+which no longer counts for it.
+`check` is what the start check of Codex found (`docs/agents.md`, "The start check"):
+`{"passed", "refused_tools", "accepted_tools", "refused_addresses", "accepted_addresses", "consent",
+"unknown_features"}`: the tools it offers that Flottille does not control, and those the user accepted by
+name in `providers.toml` (`accept_tools`); the same of the addresses it asks for (`accept_addresses`); the
+lines that would accept what is refused, empty when nothing can; and, for
+information, the features that are on and that Flottille does not know; `null` for another provider, and while it is not known. When it failed, `why` says
+what was found (`is not ready: Codex offers `x`, which Flottille does not control (…)`). `checking`
+is `true` while the check runs: the list never waits for it, starts it when it is not known, and an
+agent started meanwhile waits for it, so that `ready` is not `false` for that alone.
+`provider.checking` says when it starts and ends. `program.checked` is `null` for Codex: no version
+of it is known to be right or wrong.
 `warning_kinds` is an array as long as `warnings`, in the same order, that tells what each
 warning is about: `version` (a version other than the one Flottille was checked against),
-`sign_in` (no sign-in it can see, or the sign-in line of a refused listing) or `switches` (the
-switches of its bare mode that Codex ignores). The kind is told
+`sign_in` (no sign-in it can see, or the sign-in line of a refused listing), `switches` (the
+switches of its bare mode that Codex ignores) or `bare_mode` (a tool or an address of Codex's that the user
+accepted, or a consent that no longer counts). The kind is told
 by the daemon, never read from the text; `warnings` stays an array of strings, so a client that
 knows no kinds keeps working. The window says the `sign_in` warnings under the composer's
 pickers, and the others only where the providers are looked at (Settings, `flottille providers`).
@@ -3429,6 +3510,13 @@ first: its `name`, its `folder`, whether its sign-in file is there (`signed_in`,
 a link to nothing is none)
 and whether it is the `active` one, which new sessions start on; `null` for a provider without
 accounts.
+`limits` lists the windows of the usage limits of its account (the active one, for Claude), as the
+last session on it said them (`docs/agents.md`, "The Codex bridge", "The Claude bridge"): `minutes`, how long the window is (`300`, `10080`;
+`null` when not said), `used_percent`, the share used, and `resets_at`, when it resets in
+milliseconds since the epoch (`null` when not said). A window whose reset has passed is left out.
+`null` for a provider that gives none (only Codex's and Claude's are read), one that is not
+enabled, and until a session said them since the daemon started, or since the user signed that
+provider in or out from Flottille. `provider.limits_read` says they changed.
 `images` says whether its agents take images in a prompt, as the last of them that started said
 (`null` before one did): the window's composer says "takes no images" for a `false` before a start.
 `login.api_key` is the name of the API key found set, never its value. `override` is the test
@@ -3479,6 +3567,14 @@ on it go on, and each fails at the next start of its process, saying why (`agent
 `not-found` when there is no provider of that name (the sentence names the providers);
 `invalid-config` when `providers.toml` cannot be read (the sentence names the key at fault), and
 the file is then left as it is.
+
+### `provider.check`
+
+`{"name"}`. Makes the start check of Codex again (`docs/agents.md`, "The start check"), whatever the
+last one found: the window's **Check again**. It answers `{"name", "checking": true}` at once; the end
+is said by `provider.checking` (`docs/events.md`), and `provider.list` then says what was found.
+`not-found` for an unknown provider; `refused` for one that has no start check, or that cannot run
+for another reason (not enabled, not on `PATH`), with the sentence that says it.
 
 ### `provider.set_new_session`
 
@@ -3723,6 +3819,7 @@ bot's conversation.
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
 | `unchecked`, `put_back` | what the daemon says of a run's agent folders | where it ran | never |
 | `dropped` | `A message for another machine was dropped` | for whom and why | never |
+| `limit` | `GitHub's limit is reached until 22:40` | that what was read last is shown | nothing waits any more (`forge.limit_over`); one that comes back within the hour is waiting and unread again |
 | `incident` | `Atlassian reports an incident` | its name and since when | the status page no longer lists it (`incident.resolved`) |
 | an extension's (its name: `connections`) | `From connections` | what the extension says | never: it tells, and counts with the new ones, no event of the extension saying it is over |
 
@@ -3772,7 +3869,7 @@ the configuration folder says it, the defaults for what it does not:
 {"kinds": {"request": "ring", "question": "ring", "report": "ring", "failure": "ring",
            "pull_request": "centre", "ticket": "centre", "paused": "centre", "vault": "centre",
            "daemon": "centre", "routine": "centre", "incident": "centre"},
- "sound": {"on": true, "volume": 100, "choice": "soft-chime", "own": {"request": "bell"},
+ "sound": {"on": true, "volume": 100, "choice": "zen", "own": {"request": "kenney-drop-002"},
            "kinds": {"request": true, "report": false}, "desktop": true},
  "quiet": {"on": false, "from": "22:00", "to": "08:00",
            "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
@@ -3787,9 +3884,15 @@ all). The kinds are the notification centre's, `daemon` being what the daemon sa
 agent folders and of a dropped message. A kind that waits for the user (`request`, `question`,
 `vault`) is never `off`: only its ringing can be lowered to `centre`. `sound.kinds` says for every
 kind whether it rings with its sound; `sound.volume` is from 0 to 100. `sound.choice` is the sound
-of every kind: `soft-chime`, `glass`, `pop`, `bell`, `tick`, `desktop` (the desktop's own) or
-`none`; `sound.own` holds only the kinds that have another (never `none`: `sound.kinds` says it),
-`told`, a bot's message, being one there. `sound.desktop` says whether the desktop has a sound of
+of every kind: a family (`zen`, the default, `minimal`, `cinematic`), with which each kind has its
+own sound of it (`docs/design.md`, §11), one sound for all of them, `desktop` (the desktop's own) or
+`none`. One sound is `<family>-<what>` (`what` being `notification`, `mention`, `receive` but in
+`cinematic`, `info`, `success`, `complete`, `reaction`, `warning` or `error`) or one of
+`kenney-notification-pop`, `kenney-success-chime`, `kenney-confirmation-001` and `-002`,
+`kenney-drop-002`, `kenney-pep-sound-1` to `-5`, `kenney-question-001` to `-004` and
+`kenney-select-003` to `-005`. `sound.own` holds only the kinds that have another (one sound or
+`desktop`, never a family, nor `none`: `sound.kinds` says it), `told`, a bot's message, being one
+there. `sound.desktop` says whether the desktop has a sound of
 its own to play (its server says `sound`). These two are kept in `notification-sounds.toml`, where a
 sound this version does not know is the default. `quiet` is a daily range on
 the user's clock, `days` the days it starts on (Friday's `22:00`–`08:00` ends on Saturday
@@ -3813,7 +3916,8 @@ What changes, each key optional, at least one given: `{"kinds": {"<kind>": "ring
 "do_not_disturb": {"on", "until"}}`, and `"project": "<name>"` with `kinds` alone to set that
 project's own levels (`default` removes its own, so that it follows the defaults again).
 `sound.preview: true` plays once, at the volume set, what the request chose (a kind's own, else
-`choice`), even while nothing rings. `do_not_disturb` with `on: true` holds until turned off, or
+`choice`, a family by its `notification`, or by
+its sound for a kind set back to `default`), even while nothing rings. `do_not_disturb` with `on: true` holds until turned off, or
 until `until`; with `on: false` it ends. Everything is checked before anything is written: an
 unknown kind, a level, a sound, a volume past 100, a time that is not `HH:MM`, a range from and to
 the same time, a day that is not `mon` … `sun`, an unknown project, and `off` for a request, a
@@ -3879,11 +3983,15 @@ result:
   `{"kind": "icon", "icon", "colour"}` (`colour` `null` for an icon kept before it had one),
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
 - `expression`: what the window's face of the bot shows now, by the window's own mapping
-  (`flottille_core::bot::face_expression`): `awake` at rest, `thinking` in a turn, `asking` while a
-  question of its waits for the user (as the bell says it), `offline`; `loading` for a state not
-  read. Given whatever its look; `bot.state` says each change of it. The face's other
-  expressions (`asleep`, `busy`, `done`, `error`, `blocked`) are said by no state of a bot today
-  (`docs/reference/face.md`).
+  (`flottille_core::bot::face_expression`): `awake` at rest, `busy` in a turn or while a session
+  it launched works (its own agent or a sub-agent, on any machine), `thinking` while its turn
+  streams a thought, `asking` while something of its tree waits for the user (a question, a
+  request held for them, a vault entry asked, as the bell counts them), `offline`; `loading` for a
+  state not read. The one answer every client shows, and computes none. A bot of another machine
+  has the one its machine says; `null` for one of a machine of before, which says none: a client
+  gives it by its state and what its bell counts of it. Given
+  whatever its look; `bot.state` says each change of it. The face's other expressions (`asleep`, `done`,
+  `error`, `blocked`) are said by no state of a bot today (`docs/reference/face.md`).
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.
@@ -3950,7 +4058,7 @@ tasks with `bot_task`, and no method changes one for the user.
 
 #### `bot.send`
 
-`{"bot", "message", "images"?, "texts"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
+`{"bot", "message", "images"?, "texts"?, "files"?, "upload"?}` → `{"bot", "after", "delivery"}`: the user's
 message, delivered as a session's is; its process starts in its own folder.
 
 #### `bot.set`

@@ -5,6 +5,10 @@
 //! picture) and Play (a video) hand the system's default handler a copy written on this machine,
 //! as soon as its first chunk is in, the rest arriving into it while it plays.
 //!
+//! A file the user attached to a message (#2132) is read and opened the same way, on this machine
+//! as on another, named by the agent that has it and the name its marker says; a click on its chip
+//! opens the copy under the name the user gave it.
+//!
 //! The kit has no video element: a video is played by the user's own player, never in the window.
 
 use std::io::Write as _;
@@ -12,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use flottille_core::protocol::attached;
 use gpui_kit::{App, WeakEntity};
 use serde_json::{Value, json};
 
@@ -41,6 +46,8 @@ pub fn is_video(target: &str) -> bool {
 /// How the window reaches the machine shown, and where the copies it opens are written.
 pub struct ShownFiles {
     connect: Connect,
+    /// How it reaches this machine, whichever is shown.
+    here: Connect,
     shell: WeakEntity<Shell>,
     /// A folder of this window's own, readable by the user alone, removed with the window; none
     /// when no private folder could be made: nothing is then copied.
@@ -65,6 +72,7 @@ impl ShownFiles {
         }
         let folder = private_folder(runtime.as_deref(), &temp, std::process::id(), stamp).ok();
         ShownFiles {
+            here: connect.clone(),
             connect,
             shell,
             folder,
@@ -92,24 +100,53 @@ pub fn connect(cx: &App) -> Option<Connect> {
         .map(|files| files.connect.clone())
 }
 
-/// Reads the file `link` names from its machine, chunk by chunk from `offset`, giving each to
+/// A file a machine serves with `agent.file`.
+#[derive(Clone)]
+struct Served {
+    /// The request's parameters, without the place in the file.
+    asked: Value,
+    agent: String,
+    /// What names its copy on this machine after the agent: its number or its name there.
+    key: String,
+    /// The name it is shown under, which its copy ends with.
+    name: String,
+    /// The anchor its copy opens at, when it is a page.
+    fragment: Option<String>,
+}
+
+impl Served {
+    /// The file an agent showed.
+    fn shown(link: &ShownLink) -> Served {
+        let name = Path::new(&link.target)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("file");
+        Served {
+            asked: json!({"agent": link.agent, "shown": link.seq}),
+            agent: link.agent.clone(),
+            key: link.seq.to_string(),
+            name: name.to_owned(),
+            fragment: link.fragment.clone(),
+        }
+    }
+}
+
+/// Reads the file `served` names from its machine, chunk by chunk from `offset`, giving each to
 /// `each` with the file's size until it says stop or the file ends.
 fn fetch(
     conn: &mut Conn,
-    link: &ShownLink,
+    served: &Served,
     mut offset: u64,
     mut each: impl FnMut(&[u8], u64) -> Result<bool, String>,
 ) -> Result<u64, String> {
     use base64::Engine as _;
     loop {
+        let mut asked = served.asked.clone();
+        asked["offset"] = json!(offset);
         // A machine that is serving as much as it takes says it is busy: asked again shortly.
         let mut tries = 0;
         let answer: Value = loop {
-            match conn.ask_within(
-                "agent.file",
-                json!({"agent": link.agent, "shown": link.seq, "offset": offset}),
-                CHUNK_WITHIN,
-            )? {
+            match conn.ask_within("agent.file", asked.clone(), CHUNK_WITHIN)? {
                 Err(why) if why.contains("busy:") && tries < BUSY_TRIES => {
                     tries += 1;
                     std::thread::sleep(Duration::from_millis(500));
@@ -138,7 +175,7 @@ pub fn picture(
 ) -> Option<Arc<gpui_kit::Image>> {
     let mut conn = Conn::new(connect().ok()?).ok()?;
     let mut bytes = Vec::new();
-    fetch(&mut conn, link, 0, |chunk, size| {
+    fetch(&mut conn, &Served::shown(link), 0, |chunk, size| {
         if size > MOST_PICTURE {
             return Err("too large".to_owned());
         }
@@ -164,7 +201,7 @@ pub fn still(
     let mut conn = Conn::new(connect().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
-    fetch(&mut conn, link, 0, |chunk, size| {
+    fetch(&mut conn, &Served::shown(link), 0, |chunk, size| {
         if size > MOST_PICTURE {
             return Err("it is larger than 20 MiB".to_owned());
         }
@@ -184,7 +221,7 @@ pub fn still(
     )))
 }
 
-/// A copy of `link` being written on this machine: its first chunk is in.
+/// A copy of a file being written on this machine: its first chunk is in.
 struct Begun {
     conn: Conn,
     file: std::fs::File,
@@ -192,9 +229,9 @@ struct Begun {
     size: u64,
 }
 
-/// Writes the first chunk of `link` into `path`, a new file made for the user alone: one that is
+/// Writes the first chunk of `served` into `path`, a new file made for the user alone: one that is
 /// there already, or a link in its place, is an error, never written through.
-fn begin(connect: &Connect, link: &ShownLink, path: &Path) -> Result<Begun, String> {
+fn begin(connect: &Connect, served: &Served, path: &Path) -> Result<Begun, String> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -206,7 +243,7 @@ fn begin(connect: &Connect, link: &ShownLink, path: &Path) -> Result<Begun, Stri
     let mut conn = Conn::new(connect().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
     let mut size = 0;
-    let offset = fetch(&mut conn, link, 0, |chunk, whole| {
+    let offset = fetch(&mut conn, served, 0, |chunk, whole| {
         size = whole;
         file.write_all(chunk).map_err(|error| error.to_string())?;
         Ok(false)
@@ -221,7 +258,7 @@ fn begin(connect: &Connect, link: &ShownLink, path: &Path) -> Result<Begun, Stri
 }
 
 /// The rest of a copy begun, written as it arrives.
-fn rest(begun: Begun, link: &ShownLink) -> Result<(), String> {
+fn rest(begun: Begun, served: &Served) -> Result<(), String> {
     let Begun {
         mut conn,
         mut file,
@@ -231,7 +268,7 @@ fn rest(begun: Begun, link: &ShownLink) -> Result<(), String> {
     if offset >= size {
         return Ok(());
     }
-    fetch(&mut conn, link, offset, |chunk, _| {
+    fetch(&mut conn, served, offset, |chunk, _| {
         file.write_all(chunk).map_err(|error| error.to_string())?;
         Ok(true)
     })?;
@@ -240,19 +277,54 @@ fn rest(begun: Begun, link: &ShownLink) -> Result<(), String> {
 
 /// Open (a picture) or Play (a video) of a file of another machine: a copy is written on this
 /// machine, the system's handler is given it once its first chunk is in, and the rest follows.
-/// A link opened again is given the copy it has, never written over or fetched again.
-pub fn open(link: &ShownLink, cx: &mut App) {
-    open_then(link, cx, |_| {});
+/// A link opened again is given the copy it has, never written over or fetched again. The machine
+/// of its session is asked for it: this one (`here`), or the one shown. `opened` runs once the
+/// handler was given the copy, or the copy failed: what waits for it stops waiting.
+pub fn open_then(
+    link: &ShownLink,
+    here: bool,
+    cx: &mut App,
+    opened: impl FnOnce(&mut App) + 'static,
+) {
+    open_served(Served::shown(link), here, cx, opened);
 }
 
-/// [`open`], then `opened` once the handler was given the copy, or the copy failed: what waits
-/// for it stops waiting.
-pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) + 'static) {
+/// Opens the file `file` the user attached to a message of `agent`, `named` by them: a copy on
+/// this machine is handed to the system's default handler, as for a file an agent showed. One a
+/// desktop would run is not opened.
+pub fn open_attached(agent: &str, file: &str, named: &str, cx: &mut App) {
+    let name = copy_name(named);
+    if let Some(why) = flottille_core::shown::runs_by_name(Path::new(&name)) {
+        return crate::tunnels::failed(&why, cx);
+    }
+    let served = Served {
+        asked: json!({"agent": agent, "name": file}),
+        agent: agent.to_owned(),
+        key: file.split('.').next().unwrap_or_default().to_owned(),
+        name,
+        fragment: None,
+    };
+    // The machine shown is the one of its session.
+    open_served(served, false, cx, |_| {});
+}
+
+/// The name a copy of an attached file ends with: the user's, never a path, and its end alone
+/// when it is too long for a file's name.
+fn copy_name(named: &str) -> String {
+    let name: String = attached::shown_name(named)
+        .chars()
+        .map(|c| if c == '/' || c.is_control() { '_' } else { c })
+        .collect();
+    let start = name.ceil_char_boundary(name.len().saturating_sub(120));
+    name[start..].to_owned()
+}
+
+fn open_served(served: Served, here: bool, cx: &mut App, opened: impl FnOnce(&mut App) + 'static) {
     let Some(files) = cx.try_global::<ShownFiles>() else {
         opened(cx);
         return;
     };
-    if !is_plain_agent(&link.agent) {
+    if !is_plain_agent(&served.agent) {
         crate::tunnels::failed("that machine named a session in a way that is no name", cx);
         opened(cx);
         return;
@@ -262,16 +334,12 @@ pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) +
         opened(cx);
         return;
     };
-    let (connect, shell, copies) = (
-        files.connect.clone(),
-        files.shell.clone(),
-        files.copies.clone(),
-    );
-    let name = Path::new(&link.target)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("file");
-    let path = folder.join(format!("{}-{}-{name}", link.agent, link.seq));
+    let connect = match here {
+        true => &files.here,
+        false => &files.connect,
+    };
+    let (connect, shell, copies) = (connect.clone(), files.shell.clone(), files.copies.clone());
+    let path = folder.join(format!("{}-{}-{}", served.agent, served.key, served.name));
     let claim = copies.lock().unwrap().claim(&path);
     match claim {
         Claim::Wait => {
@@ -281,7 +349,7 @@ pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) +
         Claim::Open => {
             shell
                 .update(cx, |shell, _| {
-                    shell.open_local_at(&path, link.fragment.as_deref())
+                    shell.open_local_at(&path, served.fragment.as_deref())
                 })
                 .ok();
             opened(cx);
@@ -289,10 +357,9 @@ pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) +
         }
         Claim::Fetch => {}
     }
-    let link = link.clone();
     let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
-        let (to, of) = (path.clone(), link.clone());
+        let (to, of) = (path.clone(), served.clone());
         let begun = {
             let connect = connect.clone();
             executor
@@ -314,11 +381,11 @@ pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) +
         copies.lock().unwrap().begun(&path);
         shell
             .update(cx, |shell, _| {
-                shell.open_local_at(&path, link.fragment.as_deref())
+                shell.open_local_at(&path, served.fragment.as_deref())
             })
             .ok();
         cx.update(opened);
-        match executor.spawn(async move { rest(begun, &link) }).await {
+        match executor.spawn(async move { rest(begun, &served) }).await {
             Ok(()) => copies.lock().unwrap().complete(&path),
             Err(why) => {
                 copies.lock().unwrap().failed(&path);
@@ -486,6 +553,15 @@ impl Copies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_is_named_as_the_user_named_the_file_and_is_never_a_path() {
+        assert_eq!(copy_name("mandate.docx"), "mandate.docx");
+        assert_eq!(copy_name("../../x/y.pdf"), ".._.._x_y.pdf");
+        assert_eq!(copy_name("report\u{202E}fdp.exe"), "reportfdp.exe");
+        let long = copy_name(&format!("{}.pdf", "é".repeat(200)));
+        assert!(long.len() <= 120 && long.ends_with("é.pdf"), "{long}");
+    }
 
     #[test]
     fn an_agent_id_of_a_remote_goes_into_a_file_name_only_when_plain() {

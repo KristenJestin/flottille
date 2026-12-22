@@ -9,7 +9,7 @@ Every branch that matters publishes its own build, with a version that says wher
 | `dev` | beta | `0.3.0-beta.12` | a pre-release, tagged `v0.3.0-beta.12` |
 | `stable/X.Y` | rc (`install.sh` offers none: its builds install by `--version`) | `0.3.2-rc.1`, then `0.3.2` | a pre-release per push, tagged `v0.3.2-rc.1`; its release, marked latest when above the latest (see "Stable lines") |
 | `next/X.Y` | next | `0.5.0-next.7` | a pre-release per push and per merge of dev, tagged `v0.5.0-next.7` (see "The next version") |
-| `feat/*`, `fix/*` | alpha | `0.3.0-alpha.feat-46-packages.4` | a pre-release per push to its pull request, once that run's `verify` passed, tagged `v0.3.0-alpha.feat-46-packages.4` like a beta, all deleted with the branch |
+| `feat/*`, `fix/*` | alpha | `0.3.0-alpha.feat-46-packages.4` | only when its pull request holds the label `alpha` (see "An alpha, when asked"): a pre-release per push to it, once that run's `verify` passed, tagged `v0.3.0-alpha.feat-46-packages.4` like a beta, all deleted with the branch |
 
 Nothing is published anywhere but GitHub's releases of the repository. **Releases are immutable**
 (since 2026-11-04): a published version is never replaced, its tag never moved nor its files
@@ -221,7 +221,10 @@ about five minutes, not twenty.
   `tools/` (the tests that read `ci.yml` or run `package.sh` judge a change of them), and those
   listed on a line of its description, `Tests: <name> <name>…`, a binary's name or a grouped
   file's (the developing agent lists those it ran; the description is read when the jobs run, so
-  running them again picks up a line written after the push). A change of the run sandbox
+  running them again picks up a line written after the push). **The line names files, not whole
+  groups**: a group is 1,000 to 3,000 tests on one runner, 30 to 45 minutes where the files that
+  matter take under ten. One that names a group is obeyed, with a warning in the run's summary that
+  says the files to name instead when the changed files tell. A change of the run sandbox
   (`mounts.rs`, `landlock.rs`, `ssh_owned.rs`, `runs.rs`) runs `real_programs`, which runs real
   programs (`ssh`, `git`, `gh`, `cargo`, `node`, `pnpm`, `curl`) through it. Beside those binaries,
   it runs the **unit tests** of each crate whose `src/` it changes and that has a library (`-p
@@ -235,6 +238,8 @@ about five minutes, not twenty.
   request's files select (the unit tests of the `flottille` binary, every command's section of
   `docs/cli.md` among them, `window_parity`, and the window's `window_rules`). A push
   to a feature branch (`feat/**`, `fix/**`) runs **nothing**: its pull request's run is its run.
+  That run builds no package, unless the pull request holds the label `alpha` ("What CI
+  publishes").
 - **A push** to `dev` (each merge), `main`, `stable/*`, `next/*` or a tag runs **the whole suite**
   (below). It **blocks nothing**: a pull request's `verify` never waits for it, and a failure there
   names the test and the merge that brought it, to be fixed by a pull request of its own while
@@ -277,8 +282,13 @@ The jobs of the whole suite's run:
   connections extension, `landlock.rs`, `mounts.rs`, `browsers.rs`, `tests/connections.rs` or
   `ci.yml` (`changes`, its output `browser`). It builds on the cache dev writes, like
   `test-selected`, and its pull request says how long it took.
-- **`android`** (`apps/android/ci.sh`, when the app or its core changes) builds the mobile core and
-  runs the app's unit tests and its instrumentation tests. **The unit tests never fetch**:
+- **`android`** (`apps/android/ci.sh`) builds the mobile core and runs the app's unit tests and
+  its instrumentation tests. A pull request runs it only when it changes the phone's own code:
+  `apps/android/`, `crates/flottille-mobile/`, the window's face
+  (`crates/flottille-window/src/face/`, which the phone's is held to) or `ci.yml`; not for
+  `crates/flottille-link/` nor `Cargo.lock` alone, which the core is built from too. A push always
+  runs it, and a red one keeps that push's build (dev's beta) from being published: a change of
+  those that breaks the phone is seen there, and fixed by a pull request of its own. **The unit tests never fetch**:
   Robolectric would download the `android-all` jar of each SDK it runs on from Maven while the
   tests run, and a hiccup of the network failed a build. The jar is a Gradle dependency
   (`org.robolectric:android-all-instrumented`, in `apps/android/app/build.gradle.kts`), fetched
@@ -307,9 +317,18 @@ warning: those tests are fixed, not absorbed. A test that fails every attempt fa
 On a push to `dev`, `stable/*` or `next/*`, on `main` or a stable line's release tag when the
 `Release` workflow starts it, and on `next/X.Y` when `forward.yml` merged `dev` into it,
 `.github/workflows/ci.yml` runs two jobs beside its checks. A pull request from a branch of the
-repository named `feat/…` or `fix/…` runs them too, for its alpha, on the **head** commit of the
-branch, not on the merge commit GitHub makes for the tests (`changes` decides it: a fork's token
-cannot write, and a branch of another name never had an alpha):
+repository named `feat/…` or `fix/…` **that holds the label `alpha`** runs them too, for its alpha,
+on the **head** commit of the branch, not on the merge commit GitHub makes for the tests (`changes`
+decides it: a fork's token cannot write, and a branch of another name never had an alpha).
+
+**An alpha, when asked.** Without the label a pull request builds no package: no `build`, no
+`publish`, and `hub` only when it changes the hub. To have one, add the label (`gh pr edit <n>
+--add-label alpha`), then push, or run all the jobs of its last `ci` run again (`gh run rerun
+<run>`, once that run has ended; the failed jobs alone are not enough): `changes` reads the labels
+when it runs, not as they were at the push. Each later push publishes one more, until the label is
+removed. Labels that cannot be read publish nothing, with a warning.
+
+The two jobs:
 
 - **`build`** runs the branch's code with a token that can only read. On Ubuntu 22.04, old
   enough a C library (glibc 2.35) that the binary runs on current Arch and Debian stable, it
@@ -337,8 +356,18 @@ cannot write, and a branch of another name never had an alpha):
   and never works inside the artifact's folder, whose files the branch's code made (a
   repository's layout left there would hand git its configuration): only `gh`, naming the files
   it uploads. Right before writing, it reads the branch's tip again through GitHub's API: a
-  branch moved on to another commit, or deleted, publishes nothing (the later push publishes
-  itself). Then:
+  deleted branch publishes nothing. **A green run of `dev`, `stable/X.Y` or `next/X.Y` publishes
+  its pre-release though the branch moved on** (the suite takes longer than the next merge),
+  unless:
+  - a higher pre-release of the same branch is already out: the version counts from the commit, so
+    it is a later commit's, and the pre-releases stay in order (the beta channel takes the last one
+    published). The run says `v0.3.0-beta.13 is already out: v0.3.0-beta.12 is not published`, and
+    succeeds. `dev`'s are compared with every beta, a line's with those of its own `X.Y`; one
+    `publish` at a time runs per branch;
+  - the branch no longer holds the commit (its history was rewritten).
+
+  `main`, a line's release tag and an alpha's branch that moved on to another commit publish
+  nothing (the later push publishes itself). Then:
   - on `main`, the release `vX.Y.Z` on the commit released, marked latest;
   - on `dev`, the pre-release `vX.Y.Z-beta.N`;
   - on `stable/X.Y`, the pre-release `vX.Y.Z-rc.N`, and on `next/X.Y` the pre-release
@@ -348,9 +377,9 @@ cannot write, and a branch of another name never had an alpha):
     one marked (always so when only the latest line is kept: the fix reaches its users), and
     not when below (an older line's would take the channel back). When the API does not say
     which is latest, nothing is published and the run fails: run again;
-  - for a feature branch's pull request, the pre-release `vX.Y.Z-alpha.<branch>.N`, one per push
-    to the pull request, marked pre-release and never latest. A branch with no pull request has
-    no alpha.
+  - for a feature branch's pull request that holds the label `alpha`, the pre-release
+    `vX.Y.Z-alpha.<branch>.N`, one per push to the pull request, marked pre-release and never
+    latest. A branch with no pull request, or whose pull request has no such label, has no alpha.
 
   **Nothing is replaced**: the release is made with its files in one `gh release create` (an
   immutable release takes none afterwards), and a version already published, of any channel, is
@@ -433,14 +462,15 @@ what the release promises, each as a step named after its scenario:
 
 It runs on a pull request **only when the hub or its release changes** (`changes`: the hub, `flottille-link`
 and `flottille-protocol` it is built from, `Cargo.toml`, `Cargo.lock`, `LICENSE`, `ci.yml`,
-`release.yml` and the three tools above), and on every push that publishes, and on the pull request of a feature branch, whose alpha holds its archives. `verify`, the required
+`release.yml` and the three tools above), and on every push that publishes, and on a pull request that publishes an alpha (the label `alpha`), which holds its archives. `verify`, the required
 check, fails when `hub` ran and failed (skipped is fine), so that a red hub is not merged and does
 not stop every release afterwards: `publish` waits for it and puts the archives in the same
 `gh release create`: a release is whole or is not made.
 
 `.github/workflows/alpha-cleanup.yml` deletes **every** alpha of a branch, with their tags, when
 the branch is deleted (an immutable release may be deleted), and the rolling `alpha-<branch>`
-release of the former design when one is still there. It shares the branch's `publish` concurrency group, so it waits for one still running,
+release of the former design when one is still there. Its job runs for a `feat/*` or `fix/*` branch
+only: no other has alphas (a `try/*` branch, deleted after each try, takes no runner). It shares the branch's `publish` concurrency group, so it waits for one still running,
 which then finds the branch gone, or publishes what the cleanup then deletes.
 
 Flottille's own archive is x86_64 Linux only; its other targets (aarch64, macOS) come later. The hub's
@@ -454,7 +484,7 @@ are both Linux architectures ("The hub").
 | `stable/X.Y` | the fix line of a released `X.Y` (see "Stable lines") |
 | `dev` | the next version, `X.Y.0-beta.N` (its minor set by `Release-As`) |
 | `next/X.Y` | the version after `dev`'s, started early (see "The next version") |
-| `feat/<n>-<topic>`, `fix/<n>-<topic>` | a ticket, from the branch its pull request targets; no push run of its own: its pull request's run judges it and publishes its alphas |
+| `feat/<n>-<topic>`, `fix/<n>-<topic>` | a ticket, from the branch its pull request targets; no push run of its own: its pull request's run judges it, and publishes its alphas when it holds the label `alpha` |
 
 `dev`, `stable/*` and `next/*` take pull requests only, merged by squash (but the merges forward
 into `next/*`, below): the `pre-commit` hook refuses a commit on them.
@@ -549,7 +579,7 @@ as applied today):
   candidate stay protected). **Creating a tag is not restricted**: a personal repository cannot
   give GitHub Actions a bypass, and the CI creates the betas' tags (and `Release` the lines').
 - **Bypass**: the repository's admin (the maintainer) only.
-- **Labels** `backport X.Y`, one per line kept.
+- **Labels** `backport X.Y`, one per line kept, and `alpha` ("What CI publishes").
 
 ## Installing
 
@@ -561,7 +591,8 @@ curl -fsSL https://raw.githubusercontent.com/KristenJestin/flottille/dev/install
 ```
 
 `main` has an `install.sh` once the first stable release is out; until then take `dev`'s, or the
-one each release's notes name, of its own commit.
+one each release's notes name, of its own commit. A branch has an alpha to install only once its
+pull request held the label `alpha` ("What CI publishes").
 
 `install.sh` needs `curl`, `tar`, `sha256sum` and GNU `sort`, and no root. Its body is one
 function called on its last line, so a download cut short runs nothing. It reads the channel's
@@ -886,7 +917,7 @@ The tests run the version and changelog scripts on throwaway repositories, the r
 squash and the fast-forward ones after them included, run the `Release` workflow's script and
 `ci.yml`'s version step against a throwaway repository (a `gh` standing for GitHub's API), build
 the archive from a binary, and run `install.sh` and `flottille update` against a local server in
-a throwaway home. What they cannot run is the workflows themselves on GitHub. The pull request of a feature branch proves the alpha's: `build` on Ubuntu 22.04,
+a throwaway home. What they cannot run is the workflows themselves on GitHub. The pull request of a feature branch with the label `alpha` proves the alpha's: `build` on Ubuntu 22.04,
 `publish` with the job's token, from a `pull_request` run, a second push publishing the next alpha beside the first,
 GitHub's API answering as the scripts read it. Deleting the branch proves its cleanup. The first merge into `dev` proves the
 beta's, and the first `Release` run the move of `main` with the workflow's token, the pull

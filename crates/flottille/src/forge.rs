@@ -35,6 +35,7 @@ use crate::reads::{self, Kept, Reads};
 use crate::workspaces::{self, Head};
 
 mod bitbucket;
+pub(crate) mod budget;
 mod ci;
 mod closing;
 mod ending;
@@ -45,6 +46,7 @@ mod markdown;
 pub(crate) mod people;
 mod pipelines;
 mod review;
+pub(crate) mod shared;
 mod stacked;
 mod started;
 mod threads;
@@ -67,7 +69,7 @@ const COMMENT_CHARS: usize = 2000;
 /// What `gh pr view` is asked for.
 const FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,baseRefName,\
     mergeCommit,isCrossRepository,url,mergeable,reviewDecision,statusCheckRollup,comments,reviews,body,mergedBy,mergedAt,\
-    reviewRequests";
+    reviewRequests,updatedAt,author,assignees,labels,createdAt";
 /// The ways `forge` `merge` merges a pull request, the first by default.
 pub const MERGE_METHODS: [&str; 3] = ["squash", "merge", "rebase"];
 pub(crate) use pipelines::{HIDDEN_EVERYWHERE, bitbucket_key, with_branch};
@@ -643,6 +645,17 @@ impl Read {
 /// repository with none is said as such; one whose remote leads elsewhere is refused, and its
 /// forge is not asked.
 pub async fn read(repositories: &[Checkout], branches: &[String], obsolete: bool) -> Read {
+    read_as(repositories, branches, obsolete, false).await
+}
+
+/// `read`; `shared`, GitHub's pull requests are those the daemon keeps for every reader, asked
+/// again only when they moved (`shared`).
+async fn read_as(
+    repositories: &[Checkout],
+    branches: &[String],
+    obsolete: bool,
+    shared: bool,
+) -> Read {
     let mut found = Vec::new();
     for (checkout, branch) in repositories.iter().zip(branches) {
         let (forge, note, error) = match declared_forge(checkout).await {
@@ -673,9 +686,10 @@ pub async fn read(repositories: &[Checkout], branches: &[String], obsolete: bool
     let github = found
         .iter()
         .any(|r| matches!(r.forge, Some(Forge::GitHub { .. })));
-    let gh_problem = match github {
-        true => signed_in().await.err(),
-        false => None,
+    let gh_problem = match (github, shared) {
+        (true, true) => shared::signed_in().await.err(),
+        (true, false) => signed_in().await.err(),
+        (false, _) => None,
     };
     problems.extend(gh_problem.clone());
     let mut contexts = bitbucket::Contexts::default();
@@ -686,6 +700,9 @@ pub async fn read(repositories: &[Checkout], branches: &[String], obsolete: bool
         let read = match &forge {
             Forge::GitHub { .. } => match gh_problem {
                 Some(_) => Err(None),
+                None if shared => shared::pull_of(&forge, &repository.branch)
+                    .await
+                    .map_err(Some),
                 None => pull_of(&forge, &repository.branch).await.map_err(Some),
             },
             Forge::Bitbucket { .. } => match contexts.of(&forge).await {
@@ -890,6 +907,7 @@ pub(crate) async fn signed_in_for(write: bool) -> Result<(), String> {
             Auth::NotSignedIn => Err("gh is not signed in to github.com: run `gh auth login` \
                  to see the pull requests; the rest of Flottille works without it"
                 .into()),
+            Auth::Unchecked(why) if budget::waits(&why) => Err(why),
             Auth::Unchecked(why) => Err(unchecked("gh", &why, write)),
         },
     }
@@ -897,20 +915,32 @@ pub(crate) async fn signed_in_for(write: bool) -> Result<(), String> {
 
 /// The pull request of `branch`, the newest when there are several; none when there is none.
 async fn pull_of(forge: &Forge, branch: &str) -> Result<Option<Pull>, String> {
+    match number_of(forge, branch).await? {
+        Some(number) => shown_as(number, &view(forge, number).await?).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The number of the pull request of `branch`, the newest when there are several.
+async fn number_of(forge: &Forge, branch: &str) -> Result<Option<u64>, String> {
     let repo = forge.gh_repository();
     let listed = gh_json(&[
         "pr", "list", "-R", &repo, "--head", branch, "--state", "all", "--limit", "1", "--json",
         "number",
     ])
     .await?;
-    let Some(number) = listed[0]["number"].as_u64() else {
-        return Ok(None);
-    };
-    let number = number.to_string();
-    let viewed = gh_json(&["pr", "view", &number, "-R", &repo, "--json", FIELDS]).await?;
-    Pull::of(&viewed)
-        .map(Some)
-        .ok_or_else(|| format!("gh pr view {number} answered no pull request"))
+    Ok(listed[0]["number"].as_u64())
+}
+
+/// What `gh pr view` says of the pull request `number`.
+async fn view(forge: &Forge, number: u64) -> Result<Value, String> {
+    let (number, repo) = (number.to_string(), forge.gh_repository());
+    gh_json(&["pr", "view", &number, "-R", &repo, "--json", FIELDS]).await
+}
+
+/// The pull request `gh pr view` said.
+fn shown_as(number: u64, viewed: &Value) -> Result<Pull, String> {
+    Pull::of(viewed).ok_or_else(|| format!("gh pr view {number} answered no pull request"))
 }
 
 pub(crate) enum Gh {
@@ -918,8 +948,59 @@ pub(crate) enum Gh {
     Failed(String),
 }
 
-/// `gh <args>`: whether it succeeded, its output and its errors.
+/// `gh <args>`: whether it succeeded, its output and its errors. Nothing is asked while GitHub's
+/// limit is reached: the failure says until when (`budget`).
 pub(crate) async fn gh(args: &[&str]) -> Result<(bool, String, String), Gh> {
+    // Boxed, as every call of `gh` is: a tool's call holds the futures of all it may ask, each
+    // one whole, and answering a held request already goes deep (`daemon::STACK`).
+    Box::pin(async { heard(args, ask(args, false).await).await }).await
+}
+
+/// `gh auth status`, asked by the user: made at the limit too, since it says whether another
+/// account, with a limit of its own, is signed in now.
+pub(crate) async fn gh_status(host: &str) -> Result<(bool, String, String), Gh> {
+    let args = ["auth", "status", "--hostname", host];
+    budget::asked();
+    Box::pin(async { heard(&args, run_gh(&args).await).await }).await
+}
+
+/// `ran`, `gh <args>`'s, with what it says of GitHub's limit and of the sign-in heard.
+async fn heard(
+    args: &[&str],
+    ran: Result<(bool, String, String), Gh>,
+) -> Result<(bool, String, String), Gh> {
+    match &ran {
+        Ok((false, _, stderr)) if budget::says_limit(stderr) => {
+            return Err(Gh::Failed(budget::refused(None, stderr).await));
+        }
+        Ok((false, _, stderr)) => shared::failed(stderr),
+        Ok((true, stdout, stderr)) => {
+            budget::answered();
+            if args.starts_with(&["auth", "status"]) && args.contains(&declared::GITHUB) {
+                shared::signed_in_as(&format!("{stderr}\n{stdout}"));
+            }
+        }
+        _ => {}
+    }
+    ran
+}
+
+/// Runs `gh <args>` unless GitHub's limit holds it back. `free`, GitHub does not count it while
+/// nothing changed: it never waits near the limit.
+async fn ask(args: &[&str], free: bool) -> Result<(bool, String, String), Gh> {
+    if let Some(said) = budget::reached() {
+        return Err(Gh::Failed(said));
+    }
+    budget::look().await;
+    if !free && let Some(said) = budget::holds() {
+        return Err(Gh::Failed(said));
+    }
+    budget::asked();
+    run_gh(args).await
+}
+
+/// `gh`, as [`gh`] runs it, neither counted nor held back.
+async fn run_gh(args: &[&str]) -> Result<(bool, String, String), Gh> {
     run(
         "gh",
         &[
@@ -1031,6 +1112,7 @@ pub(crate) async fn gh_json(args: &[&str]) -> Result<Value, String> {
             Err(format!("gh {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find gh".into()),
+        Err(Gh::Failed(why)) if budget::waits(&why) => Err(why),
         Err(Gh::Failed(why)) => Err(format!("gh {shown}: {why}")),
     }
 }
@@ -1119,8 +1201,18 @@ pub fn repositories_of(workspace: &Workspace, project: Option<&Project>) -> Vec<
 #[derive(Default)]
 pub struct Forges {
     entries: crate::locks::Lock<HashMap<i64, Entry>>,
+    /// The account of `gh` (`shared::accounts`) the entries' waits were set under.
+    accounts: std::sync::atomic::AtomicU64,
     /// The pull requests `forge show` read in the last 30 s, by `kept_key` (`reads`).
     pulls: Kept<Pull>,
+}
+
+impl Forges {
+    /// A tool wrote on the forge: what is kept of the pull requests is read again.
+    fn wrote(&self) {
+        self.pulls.drop_all();
+        shared::wrote();
+    }
 }
 
 #[derive(Default)]
@@ -1161,21 +1253,31 @@ pub async fn state(daemon: &Arc<Daemon>, workspace: &Workspace) -> Value {
         .unwrap()
         .get(&workspace.id)
         .and_then(|entry| entry.state.clone());
-    if let Some(state) = kept
-        && now_ms().saturating_sub(state["read_at"].as_u64().unwrap_or(0)) < EVERY_MS
-    {
-        return state;
+    if let Some(state) = kept {
+        let github = state["repositories"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|r| r["forge"] == "github"));
+        // At GitHub's limit, what was read last is what is known until the reset.
+        if now_ms().saturating_sub(state["read_at"].as_u64().unwrap_or(0)) < EVERY_MS
+            || (github && budget::until().is_some())
+        {
+            return state;
+        }
     }
-    refresh(daemon, workspace).await
+    refresh(daemon, workspace, false).await
 }
 
 /// Reads the workspace's forges now and keeps what was read; an event says when it changed.
-async fn refresh(daemon: &Arc<Daemon>, workspace: &Workspace) -> Value {
-    refresh_read(daemon, workspace).await.0
+/// `own`, the daemon reads it for those that watch it; else someone asked for it now.
+async fn refresh(daemon: &Arc<Daemon>, workspace: &Workspace, own: bool) -> Value {
+    budget::counted("workspaces", own, refresh_read(daemon, workspace, true))
+        .await
+        .0
 }
 
-/// `refresh`, with what was read.
-async fn refresh_read(daemon: &Arc<Daemon>, workspace: &Workspace) -> (Value, Read) {
+/// `refresh`, with what was read: from what every reader shares when `shared`, else all of it
+/// now.
+async fn refresh_read(daemon: &Arc<Daemon>, workspace: &Workspace, shared: bool) -> (Value, Read) {
     let project = projects::load_project(daemon, &workspace.project).ok();
     let obsolete = project.as_ref().is_some_and(|p| {
         p.obsolete
@@ -1184,10 +1286,11 @@ async fn refresh_read(daemon: &Arc<Daemon>, workspace: &Workspace) -> (Value, Re
     });
     let (workspace, heads) = workspaces::follow(daemon, workspace.clone()).await;
     let repositories = repositories_of(&workspace, project.as_ref());
-    let read = read(
+    let read = read_as(
         &repositories,
         &workspaces::branches(&workspace, &heads),
         obsolete,
+        shared,
     )
     .await;
     let state = state_of(&workspace, &read);
@@ -1198,11 +1301,24 @@ async fn refresh_read(daemon: &Arc<Daemon>, workspace: &Workspace) -> (Value, Re
         entry.project = workspace.project.clone();
         entry.name = workspace.name.clone();
         entry.reading = false;
+        let github = repositories.iter().any(on_github);
+        // What waits for GitHub's limit did not fail.
+        let waits = (read.repositories.iter())
+            .filter_map(|repository| repository.error.as_deref())
+            .chain(read.problem.as_deref())
+            .any(budget::waits);
         entry.failures = match read.failed() {
+            // GitHub's limit is no failure of the workspace's: its reads go on at the reset.
+            true if waits => entry.failures,
             true => entry.failures.saturating_add(1),
             false => 0,
         };
-        entry.next_at = now + (EVERY_MS << entry.failures.min(8)).min(LONGEST_MS);
+        entry.next_at = (budget::until().filter(|_| github))
+            .unwrap_or(now + (EVERY_MS << entry.failures.min(8)).min(LONGEST_MS));
+        // Cut by GitHub's limit, a read says nothing: what was read last stands meanwhile.
+        if waits && let Some(kept) = &entry.state {
+            return (kept.clone(), read);
+        }
         entry.state.replace(state.clone())
     };
     let same = |a: &Value, b: &Value| {
@@ -1229,6 +1345,11 @@ async fn refresh_read(daemon: &Arc<Daemon>, workspace: &Workspace) -> (Value, Re
         }
     }
     (state, read)
+}
+
+/// Whether the project declares the repository on GitHub.
+pub(crate) fn on_github(checkout: &Checkout) -> bool {
+    matches!(checkout.declared, Some(RepositoryForge::Github { .. }))
 }
 
 /// A client watching a workspace: while one does, the daemon reads its forges again about once
@@ -1260,6 +1381,15 @@ impl Drop for Watch {
 
 /// Reads again the watched workspaces whose time has come (from the sweep).
 pub fn poll(daemon: &Arc<Daemon>) {
+    budget::check(daemon);
+    // Signed in as another: what waited for the limit of the one before waits no more.
+    let accounts = shared::accounts();
+    let before = (daemon.forges.accounts).swap(accounts, std::sync::atomic::Ordering::SeqCst);
+    if before != accounts {
+        for entry in daemon.forges.entries.lock().unwrap().values_mut() {
+            entry.next_at = 0;
+        }
+    }
     let now = now_ms();
     let due: Vec<(String, String)> = daemon
         .forges
@@ -1278,7 +1408,20 @@ pub fn poll(daemon: &Arc<Daemon>) {
         tokio::spawn(async move {
             match daemon.read(|store| store.workspace(&project, &name)) {
                 Ok(Some(workspace)) => {
-                    refresh(&daemon, &workspace).await;
+                    let declared = projects::load_project(&daemon, &project).ok();
+                    let github = repositories_of(&workspace, declared.as_ref())
+                        .iter()
+                        .any(on_github);
+                    // What was read last stands until the reset.
+                    if let Some(until) = budget::until().filter(|_| github) {
+                        let mut entries = daemon.forges.entries.lock().unwrap();
+                        if let Some(entry) = entries.get_mut(&workspace.id) {
+                            entry.reading = false;
+                            entry.next_at = until;
+                        }
+                        return;
+                    }
+                    refresh(&daemon, &workspace, true).await;
                 }
                 // Removed: nothing to read any more.
                 _ => {
@@ -1759,7 +1902,7 @@ pub async fn forge(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Value
                 asked.repository.clone(),
             );
             let written = forge_write(daemon, place, asked).await;
-            daemon.forges.pulls.drop_all();
+            daemon.forges.wrote();
             match written {
                 Outcome::Done(text) if subscribe => {
                     let said = created(daemon, agent, place, workspace, repository).await;
@@ -1776,33 +1919,33 @@ pub async fn forge(daemon: &Arc<Daemon>, agent: &str, place: &Place, args: Value
                 asked.excepted = Excepted::Holds(held);
             }
             let written = forge_write(daemon, place, asked).await;
-            daemon.forges.pulls.drop_all();
+            daemon.forges.wrote();
             written
         }
         ("comment" | "edit", _) => {
             let written = forge_note(daemon, agent, place, asked).await;
-            daemon.forges.pulls.drop_all();
+            daemon.forges.wrote();
             written
         }
         ("close" | "reopen", _) => {
             let written = forge_close(daemon, agent, place, asked).await;
-            daemon.forges.pulls.drop_all();
+            daemon.forges.wrote();
             written
         }
         ("review", _) => {
             let written = review::review(daemon, place, asked).await;
-            daemon.forges.pulls.drop_all();
+            daemon.forges.wrote();
             written
         }
         ("reply" | "resolve", _) => {
             let written = threads::call(daemon, place, asked).await;
-            daemon.forges.pulls.drop_all();
+            daemon.forges.wrote();
             written
         }
         (action, _) if pipelines::ACTIONS.contains(&action) => {
             // A run started or stopped changes the checks of the pull request it is for.
             let done = pipelines::call(daemon, agent, place, asked).await;
-            daemon.forges.pulls.drop_all();
+            daemon.forges.wrote();
             done
         }
         (action, _) => Outcome::Refused(format!(
@@ -2149,7 +2292,7 @@ async fn read_of_branch(
     // The read now is stored before the subscription opens, unless a round wrote meanwhile: what
     // is so now is no event of the next rounds.
     let before = crate::items::before_live(daemon, &place.project);
-    let (_, read) = refresh_read(daemon, &workspace).await;
+    let (_, read) = refresh_read(daemon, &workspace, false).await;
     let Some(repository) = read.repositories.iter().find(|r| r.path == path) else {
         return Err(Outcome::Failed(format!("{path} was not read")));
     };
@@ -4132,6 +4275,7 @@ pub(crate) async fn gh_text(args: &[&str]) -> Result<String, String> {
             Err(format!("gh {shown} failed: {}", masked_cut(said, 300)))
         }
         Err(Gh::Missing) => Err("Flottille cannot find gh".into()),
+        Err(Gh::Failed(why)) if budget::waits(&why) => Err(why),
         Err(Gh::Failed(why)) => Err(format!("gh {shown}: {why}")),
     }
 }
@@ -4420,12 +4564,14 @@ pub(crate) struct Pulls {
     forge: Forge,
     path: String,
     context: Option<String>,
+    /// Read now, whatever the daemon keeps of them: the user asked.
+    now: bool,
 }
 
 impl Pulls {
     /// Ready to read: the forge declared and agreeing with the remote, its command line there and
     /// signed in.
-    pub(crate) async fn open(checkout: &Checkout) -> Result<Pulls, String> {
+    pub(crate) async fn open(checkout: &Checkout, now: bool) -> Result<Pulls, String> {
         let forge = match declared_forge(checkout).await {
             Ok(forge) => forge,
             Err(None) => return Err(NO_FORGE.into()),
@@ -4433,7 +4579,10 @@ impl Pulls {
         };
         let context = match &forge {
             Forge::GitHub { .. } => {
-                signed_in().await?;
+                match now {
+                    true => signed_in().await?,
+                    false => shared::signed_in().await?,
+                }
                 None
             }
             Forge::Bitbucket { .. } => Some(bitbucket::Contexts::default().of(&forge).await?),
@@ -4442,6 +4591,7 @@ impl Pulls {
             forge,
             path: checkout.path.clone(),
             context,
+            now,
         })
     }
 
@@ -4490,6 +4640,21 @@ impl Pulls {
         })
     }
 
+    /// The pull request `number`, which GitHub says changed at `updated_at`, as a list says it:
+    /// what `detail` says of it is read with it.
+    pub(crate) async fn one(
+        &self,
+        number: u64,
+        updated_at: Option<&str>,
+    ) -> Result<Option<crate::items::Fetched>, String> {
+        let moved = shared::Moved::at(updated_at);
+        match shared::view(&self.forge, number, moved).await {
+            Ok(value) => Ok(listed_pull(&self.path, &value)),
+            Err(error) if not_found(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The stored open pull requests that GitHub no longer lists open, each read alone
     /// (`swept`). Bitbucket has none to find: Data Center reads its own at every round, and
     /// Cloud deletes no pull request.
@@ -4516,9 +4681,16 @@ impl Pulls {
         if let Forge::Bitbucket { .. } = self.forge {
             return bitbucket::detail(&self.forge, context, fetched).await;
         }
-        let repo = self.forge.gh_repository();
         let number = fetched.item.key.clone();
-        let viewed = match gh_json(&["pr", "view", &number, "-R", &repo, "--json", FIELDS]).await {
+        let asked: u64 = number.parse().unwrap_or_default();
+        let read = match self.now {
+            true => view(&self.forge, asked).await,
+            false => {
+                let moved = shared::Moved::at(fetched.item.updated_at.as_deref());
+                shared::view(&self.forge, asked, moved).await
+            }
+        };
+        let viewed = match read {
             Ok(viewed) => viewed,
             Err(error) if not_found(&error) => return Ok(false),
             Err(error) => return Err(error),
@@ -4545,14 +4717,21 @@ impl Pulls {
         Ok(true)
     }
 
-    /// The checks of the pull request `number` now, read on their own: they move without it.
+    /// The checks of the pull request `number` now, which its forge last said changed at
+    /// `updated_at`: they move without it.
     pub(crate) async fn checks(
         &self,
         number: u64,
+        updated_at: Option<&str>,
     ) -> Result<Vec<flottille_core::item::Check>, String> {
         let context = self.context.as_deref().unwrap_or_default();
         if let Forge::Bitbucket { .. } = self.forge {
             return bitbucket::checks_now(&self.forge, context, number).await;
+        }
+        if !self.now {
+            let moved = shared::Moved::at(updated_at);
+            let viewed = shared::view(&self.forge, number, moved).await?;
+            return Ok(github_checks(&viewed));
         }
         let number = number.to_string();
         let repo = self.forge.gh_repository();

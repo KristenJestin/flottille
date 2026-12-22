@@ -292,8 +292,7 @@ fn a_failed_run_of_the_workflow_starts_the_routine() {
                 .iter()
                 .filter_map(Value::as_str)
                 .collect();
-            args.starts_with(&["api", "repos/acme/app/actions/runs", "--method", "GET"])
-                && args.windows(2).any(|w| w == ["-f", "branch=dev"])
+            args.starts_with(&["api", "repos/acme/app/actions/runs?per_page=50&branch=dev"])
         }),
         "{:?}",
         user.gh_received()

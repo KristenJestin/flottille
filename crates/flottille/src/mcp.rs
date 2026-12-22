@@ -788,6 +788,7 @@ const SERVED: [Definition; 42] = [
                 "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Never Authorization, Cookie nor Proxy-Authorization."},
                 "auth": {"type": "string", "enum": ["basic", "bearer"], "description": "When entry's guess is wrong."},
                 "path": {"type": "string"},
+                "project": {"type": "string", "description": "show_link, a bot's: the project of its scope path is in."},
                 "title": {"type": "string", "description": "show_link: a few words."}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -912,7 +913,8 @@ const SERVED: [Definition; 42] = [
         description: "Says you are done: your report goes at once to your parent (to the user for \
             a root), and a child's session ends with this turn. Give the result, each point done \
             or skipped and why, what was not verified, open questions. Call it once, as your last \
-            action. What you need answered goes through ask.",
+            action. A question left in it is a follow-up, not a wait: what you need answered goes \
+            through ask.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -1116,7 +1118,7 @@ const SERVED: [Definition; 42] = [
             a session you did not start asks the user's leave, in every mode, once for that \
             session. A session of another project: {\"project\": \"kit\", \"session\": \"Release \
             the fonts\", \"text\": \"...\"}. A question goes through ask, which says where it goes \
-            for you.",
+            for you; one left in a last message is a follow-up, not a wait.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -1384,7 +1386,8 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
     \"workspace\": \"login\"}; {\"kind\": \"led\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
     \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
-    machines, judged there, in a copy of your place. project: a project of your scope, judged in \
+    machines, judged there, in a copy of your place; in a project only another machine has, the \
+    launch goes there by itself, in that project. project: a project of your scope, judged in \
     your mode, required unless your scope has only one; one out of it is refused. new_workspace: name its branch by \
     the repository's convention; steps chooses its setup steps, as workspace create does. \
     provider and effort are yours when left out, model is your settings' session model, and \
@@ -1661,11 +1664,35 @@ fn on_demand_for(daemon: &Daemon, agent: &str, name: &str) -> Option<&'static st
 
 /// The tool `definition` as a bot is listed it: short when it reads it on demand.
 pub fn bot_tool(definition: &Definition) -> Tool {
-    match bot_on_demand(definition.name) {
+    let mut tool = match bot_on_demand(definition.name) {
         Some((_, short)) => tool_with(definition, Some(short), true),
         None if definition.name == BOT_PROJECT.name => tool_with(definition, None, true),
         None => tool_of(definition, true),
+    };
+    // The project it names may be another one of the same name on another machine.
+    if definition.name == "web" || crate::bots::in_a_project(definition.name, &Value::Null) {
+        let mut schema = Value::Object((*tool.input_schema).clone());
+        if let Some(fields) = schema
+            .pointer_mut("/properties")
+            .and_then(Value::as_object_mut)
+        {
+            let said = match definition.name {
+                "workspace" => {
+                    "With project: its machine. remove: that \
+                     of a session you started."
+                }
+                _ => "With project: its machine.",
+            };
+            fields.insert(
+                "machine".into(),
+                json!({"type": "string", "description": said}),
+            );
+        }
+        if let Value::Object(schema) = schema {
+            tool.input_schema = Arc::new(schema);
+        }
     }
+    tool
 }
 
 /// The guide `whole` of `definition`, then a line for each argument that has a sentence.
@@ -2780,6 +2807,22 @@ pub fn project_changed(daemon: &Daemon, project: &Project) {
     }
 }
 
+/// The projects another machine lists changed: this machine's bots get the tools their scopes
+/// have now (`bots::bot_tools`).
+pub fn projects_elsewhere_changed(daemon: &Daemon) {
+    let _projects = daemon.projects.lock().unwrap();
+    for bot in daemon
+        .read(|store| store.bot_records())
+        .unwrap_or_default()
+        .iter()
+        .filter(|bot| !bot.state.is_final())
+    {
+        if let Some(own) = crate::bots::place_of_record(daemon, bot) {
+            with_tools_now(daemon, bot, &own);
+        }
+    }
+}
+
 /// Says that the agent's session runs an older list of tools than its role has, or no longer.
 fn say_outdated(daemon: &Daemon, agent: &str, outdated: bool) {
     let data = json!({"agent": agent, "outdated": outdated});
@@ -3298,6 +3341,18 @@ tokio::task_local! {
     static PICTURES: Mutex<Vec<String>>;
 }
 
+/// Runs `call`, a call of an agent of another machine, and gives what it says of itself beyond its
+/// text (`call_said`) with its own result.
+pub async fn with_said<T>(call: impl Future<Output = T>) -> (T, serde_json::Map<String, Value>) {
+    CALL_SAID
+        .scope(Mutex::default(), async {
+            let result = call.await;
+            let said = CALL_SAID.with(|said| said.lock().unwrap().clone());
+            (result, said)
+        })
+        .await
+}
+
 /// Runs `call`, a call whose result may carry pictures, and gives them with its own result: names
 /// of files in the agent's folder of images.
 pub async fn with_pictures<T>(call: impl Future<Output = T>) -> (T, Vec<String>) {
@@ -3375,6 +3430,8 @@ pub(crate) struct Played {
     pub(crate) error: bool,
     pub(crate) word: &'static str,
     pub(crate) request: Option<u64>,
+    /// The id its whole result is kept under, when it was cut.
+    pub(crate) result: Option<String>,
 }
 
 /// A call of an agent of another machine, stood in for by `grant` (`across::session_call`),
@@ -3435,6 +3492,7 @@ async fn played_whole(
         error: true,
         word: "failed",
         request: None,
+        result: None,
     })
 }
 
@@ -3465,8 +3523,12 @@ async fn played_through(
         .contains(&tool)
         .then(|| crate::bots::refusal(daemon, &grant.agent, tool, &args))
         .flatten();
-    let (placed, args) = match scoped_out
-        .is_none()
+    // One that names a project of another machine is played there, by the same code.
+    let holder =
+        (grant.tools.contains(&tool) && !replaced && removed.is_none() && scoped_out.is_none())
+            .then(|| crate::bots::placed_there(daemon, &grant.agent, tool, &args))
+            .flatten();
+    let (placed, args) = match (scoped_out.is_none() && holder.is_none())
         .then(|| crate::bots::placed(daemon, grant, tool, &args))
         .flatten()
     {
@@ -3474,6 +3536,13 @@ async fn played_through(
         None => (None, args),
     };
     let grant = placed.as_ref().unwrap_or(grant);
+    // Where a bot reads a path: one its message writes is found there (`show::paths`). That of
+    // another machine is said by its answer.
+    if holder.is_none()
+        && let Some(read_in) = crate::bots::read_in(daemon, grant, tool, &args)
+    {
+        call_said("read_in", read_in);
+    }
     // A line that only prints part of a file is the read it is, served and recorded as such, once
     // nothing refuses the call as the run it was sent as.
     let read = if replaced || removed.is_some() || !matches!(asking, Ok(None)) {
@@ -3494,7 +3563,7 @@ async fn played_through(
     let reads = Reads::default();
     // A run that names no branch says the one it will run on, to the card and the judge.
     let (args, branch_refused) = match tool {
-        "forge" if !replaced && removed.is_none() => {
+        "forge" if !replaced && removed.is_none() && holder.is_none() => {
             crate::forge::with_branch(daemon, &grant.agent, &grant.place, args).await
         }
         _ => (args, None),
@@ -3507,6 +3576,7 @@ async fn played_through(
         && !replaced
         && removed.is_none()
         && scoped_out.is_none()
+        && holder.is_none()
         && crate::across::aimed(daemon, &grant.agent, tool, &args).is_none()
     {
         match crate::session_name::resolve(daemon, grant, tool, args.clone()) {
@@ -3533,12 +3603,14 @@ async fn played_through(
         _ => None,
     };
     // The removal of the workspace of a session or child this agent started there: done there.
-    let removal_there = match grant.tools.contains(&tool) && !replaced && removed.is_none() {
-        true => crate::across::removal_aimed(daemon, &grant.agent, tool, &args),
-        false => None,
-    };
+    let removal_there =
+        match grant.tools.contains(&tool) && !replaced && removed.is_none() && holder.is_none() {
+            true => crate::across::removal_aimed(daemon, &grant.agent, tool, &args),
+            false => None,
+        };
     // Its answer comes as that machine shaped it: masked, escaped and cut there; masked here too.
-    let shaped = away.is_some() || launch_read.is_some() || removal_there.is_some();
+    let shaped =
+        away.is_some() || launch_read.is_some() || removal_there.is_some() || holder.is_some();
     let recorded = record_of(&args, &grant.place);
     let reads_a_result = reads_a_result(tool, &args);
     let mut verdict = None;
@@ -3576,6 +3648,9 @@ async fn played_through(
     } else if let Some(away) = &away {
         // Judged by the machine it runs on, as a call of its own agents is: nothing of it here.
         crate::across::forward(daemon, grant, tool, &args, away).await
+    } else if let Some(holder) = &holder {
+        // Judged by the machine the project is on, as its own bots' calls are.
+        crate::across::forward_in_project(daemon, grant, tool, &args, holder).await
     } else if let Some(launch) = &launch_read {
         crate::across::read_launch(daemon, grant, tool, &args, launch).await
     } else if let Some(removal) = removal_there {
@@ -3796,7 +3871,8 @@ async fn played_through(
         (Outcome::Done(text), Some(said)) => Outcome::Done(format!("{said}\n{text}")),
         (outcome, _) => outcome,
     };
-    let (outcome, cut) = match shaped {
+    // That of a call in a project is cut here too when that machine's limit let through more.
+    let (outcome, cut) = match shaped && holder.is_none() {
         true => (outcome, None),
         false => cut_long(daemon, grant, tool, reads_a_result, outcome),
     };
@@ -3853,6 +3929,7 @@ async fn played_through(
         error,
         word,
         request,
+        result: cut.map(|cut| cut.id),
     }
 }
 
@@ -4779,6 +4856,11 @@ pub async fn performed(
         Some(request),
         cut.as_ref(),
     );
+    if let Some(cut) = &cut
+        && let Err(error) = daemon.read(|store| store.result_for(&cut.id, request))
+    {
+        eprintln!("flottille daemon: request #{request}: its result: {error}");
+    }
     outcome
 }
 

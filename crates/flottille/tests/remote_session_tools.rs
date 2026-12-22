@@ -1458,8 +1458,8 @@ fn an_answer_nothing_awaits_holds_back_nothing_kept_behind_it() {
     let (_hub, pc, server, night) = night_lead("runner");
     let (_waiting, waits) = pc.root("ask");
     let awaited = held(&waits.call("session_read", json!({"session": night})));
-    // Another call is held there, and pc stops before it records the wait, as when the call's
-    // answer is lost with the link: nothing will ever await that answer.
+    // Another call is held there, and pc stops before it records the wait. It would ask what
+    // became of it: with no record of the call, nothing will ever await that answer.
     let (_gone, gone) = pc.root("ask");
     let slow = pc.user.path("slow-call");
     std::fs::write(&slow, "").unwrap();
@@ -1480,6 +1480,13 @@ fn an_answer_nothing_awaits_holds_back_nothing_kept_behind_it() {
         .map(|request| request["number"].as_u64().unwrap())
         .find(|number| *number != awaited)
         .unwrap();
+    {
+        let path = pc.user.path("state/flottille/flottille.db");
+        let mut store = flottille_core::store::Store::open(&path).unwrap();
+        for call in store.asked_calls(None).unwrap() {
+            store.forget_asked(&call.id).unwrap();
+        }
+    }
 
     // Kept for pc in this order: the answer nothing awaits, then the one awaited.
     approve(&server, never);

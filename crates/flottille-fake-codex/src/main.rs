@@ -13,7 +13,7 @@
 //!   (`{"pid", "answered": <the answer>}`);
 //!   For each turn, the request a model would get, `{"pid", "request": {"model", "tools"}}`: the
 //!   tools Codex offers it, read from the catalogue as the real one does (`offered`). A
-//!   `codex debug models` is `{"pid", "debug": {"argv", "codex_home"}}`;
+//!   `codex debug models` is `{"pid", "debug": {"argv", "codex_home", "signed_in"}}`;
 //! - `threads/<id>`, one empty file per thread `thread/start` made: `thread/resume` of a thread
 //!   that has none fails, as the real one does, and `thread/delete` removes it.
 //!
@@ -29,8 +29,13 @@
 //! stops it, in its `config.toml` it is ignored and named in a `configWarning`, the
 //! first three by name.
 //!
+//! `check` is what it gets wrong under Flottille's start check (`check.rs`), where it offers what it
+//! offers an agent.
+//!
 //! `account`, when given, replaces the account `account/read` answers (`null`: not signed in);
-//! `models` the models `model/list` answers (`MODELS`). A prompt plays the first turn whose
+//! `models` the models `model/list` answers (`MODELS`); `limits`, when given, is the `rateLimits`
+//! `account/rateLimits/read` answers (without it, the request is refused,
+//! or fails with the code `limits_error`). A prompt plays the first turn whose
 //! `when` is in its text; a prompt matching none is answered `ok`. A turn whose `error` is given
 //! (`{"message", "codexErrorInfo"}`) ends `failed` with it. A turn's `then` is the steps of a
 //! turn Codex starts on its own once that one completed (its id `own-<n>`). With `answer_late`,
@@ -49,6 +54,7 @@
 //! | `{"retry": "text"}` | an `error` notification that Codex retries |
 //! | `{"request": "method"}` | a request of Codex's own to the client, its answer recorded |
 //! | `{"context": 45000}` | a `thread/tokenUsage/updated` mid-turn: that many tokens in the last request, the window 272000 |
+//! | `{"limits": {…}}` | an `account/rateLimits/updated` with these `rateLimits` |
 //! | `{"wait": 500}` | waits that many milliseconds; an interrupt ends the turn |
 //! | `{"hang": true}` | goes silent until an interrupt |
 //! | `{"die": 3}` | exits at once with that code |
@@ -67,6 +73,8 @@ use serde_json::{Map, Value, json};
 
 #[path = "../../flottille-fake-gh/src/sign_in.rs"]
 mod sign_in;
+
+mod check;
 
 /// The version the bridge was checked against: `codex --version` prints it.
 const VERSION: &str = "0.162.0";
@@ -116,7 +124,11 @@ fn debug_models(script: &Value, args: &[String], record: &Record) -> Option<i32>
         return None;
     }
     record.write(json!({"debug": {"argv": args,
-        "codex_home": std::env::var("CODEX_HOME").unwrap_or_default()}}));
+        "codex_home": std::env::var("CODEX_HOME").unwrap_or_default(),
+        "signed_in": std::env::var_os("CODEX_ACCESS_TOKEN").is_some()
+            || PathBuf::from(std::env::var_os("CODEX_HOME").unwrap_or_default())
+                .join("auth.json")
+                .is_symlink()}}));
     let served = script.get("catalogue");
     // The server's is slow to come; the one it ships is not.
     if let Some(ms) = script["catalogue_ms"].as_u64()
@@ -282,6 +294,11 @@ fn main() {
     if let Some(code) = debug_models(&script, &args, &record) {
         std::process::exit(code);
     }
+    let settings = configuration();
+    if settings.contains_key("openai_base_url") {
+        check::serve(&dir, &script, &settings);
+        return;
+    }
     let overrides = args.windows(2).filter(|pair| pair[0] == "-c");
     for key in overrides.filter_map(|pair| pair[1].split('=').next()) {
         if unknown(&script).any(|unknown| unknown == key) {
@@ -397,6 +414,9 @@ impl Reader {
                     "requiresOpenaiAuth": true})),
                 "model/list" => Ok(json!({"data": self.script.get("models").cloned()
                     .unwrap_or_else(models), "nextCursor": null})),
+                "account/rateLimits/read" if self.script["limits"].is_object() => {
+                    Ok(json!({"rateLimits": self.script["limits"]}))
+                }
                 "thread/start" => {
                     let thread = format!("thread-{}", std::process::id());
                     std::fs::write(self.threads.join(&thread), "").unwrap();
@@ -459,7 +479,13 @@ impl Reader {
             };
             let reply = match answer {
                 Ok(result) => json!({"id": id, "result": result}),
-                Err(message) => json!({"id": id, "error": {"code": -32600, "message": message}}),
+                Err(message) => {
+                    let code = match method {
+                        "account/rateLimits/read" => self.script["limits_error"].as_i64(),
+                        _ => None,
+                    };
+                    json!({"id": id, "error": {"code": code.unwrap_or(-32600), "message": message}})
+                }
             };
             send(&self.out, reply);
             if method == "initialize"
@@ -661,6 +687,11 @@ impl Fake {
                 "thread/tokenUsage/updated",
                 json!({"threadId": thread, "turnId": turn, "tokenUsage": {"total": usage,
                     "last": usage, "modelContextWindow": 272000}}),
+            );
+        } else if step["limits"].is_object() {
+            self.notify(
+                "account/rateLimits/updated",
+                json!({"rateLimits": step["limits"]}),
             );
         } else if let Some(ms) = step["wait"].as_u64() {
             let deadline = Instant::now() + Duration::from_millis(ms);

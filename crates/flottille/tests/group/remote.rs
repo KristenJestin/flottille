@@ -31,10 +31,18 @@ mod remote_accounts;
 mod remote_asks;
 #[path = "../remote_bot_attached_sessions.rs"]
 mod remote_bot_attached_sessions;
+#[path = "../remote_bot_launches.rs"]
+mod remote_bot_launches;
+#[path = "../remote_bot_reads.rs"]
+mod remote_bot_reads;
 #[path = "../remote_bot_scope.rs"]
 mod remote_bot_scope;
 #[path = "../remote_bot_sessions.rs"]
 mod remote_bot_sessions;
+#[path = "../remote_bot_shows.rs"]
+mod remote_bot_shows;
+#[path = "../remote_bot_writes.rs"]
+mod remote_bot_writes;
 #[path = "../remote_bots.rs"]
 mod remote_bots;
 #[path = "../remote_browser_upload.rs"]

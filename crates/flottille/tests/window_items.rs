@@ -607,16 +607,24 @@ fn an_open_window_has_the_items_read_every_minute(cx: &mut TestAppContext) {
     declare(&user, &["api"], false);
     refresh(&user);
     let (shell, _items, cx) = open_page(&user, cx);
-    let lists = |user: &User| {
+    // A round asks the repository's page whether something changed, and lists nothing otherwise.
+    let rounds = |user: &User| {
         user.gh_received()
             .iter()
-            .filter(|call| call["args"][0] == "pr" && call["args"][1] == "list")
+            .filter(|call| {
+                call["args"][0] == "api"
+                    && call["args"][1]
+                        .as_str()
+                        .is_some_and(|path| path.starts_with("repos/acme/api/pulls?"))
+            })
             .count()
     };
-    let before = lists(&user);
+    let before = rounds(&user);
 
     user.call("test.advance", json!({"ms": 61_000})).unwrap();
-    until(&shell, cx, "a round a minute on", |_| lists(&user) > before);
+    until(&shell, cx, "a round a minute on", |_| {
+        rounds(&user) > before
+    });
 }
 
 /// The detail of the row `key`, once `items.show` answered and what it brought has unfolded.

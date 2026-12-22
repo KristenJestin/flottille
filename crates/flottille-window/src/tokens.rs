@@ -6,6 +6,9 @@
 //! marker (`[Pasted text 1: pasted-text.txt]`, `flottille_core::pasted`) with the text itself as a
 //! file the agent reads.
 //!
+//! Any other file attached (#2132) is a fourth: `File 1`, its name and size, sent as its marker
+//! (`[File 1: mandate.docx]`, `flottille_core::protocol::attached`) with its bytes beside it.
+//!
 //! A command's chip is its `/name` in the text, so the daemon reads the message as typed. A
 //! picture's is sent as its marker (`[Image 1: photo.png]`, `flottille_core::images::marker`),
 //! which the daemon cuts the prompt at, so that the agent reads each picture where it was put,
@@ -13,6 +16,7 @@
 
 use std::ops::Range;
 
+use flottille_core::protocol::attached;
 use gpui_design_system::{Piece, Token, TokenField, TokenLook};
 use gpui_kit::{Context, Entity, SharedString, Window};
 
@@ -59,6 +63,34 @@ pub fn pasted_look(name: &str, bytes: Option<usize>) -> TokenLook {
     }
 }
 
+/// The id of an attached file's chip in a composer: the file it stands for (#2132).
+pub fn file_id(file: u64) -> SharedString {
+    format!("file-{file}").into()
+}
+
+/// The attached file a chip's id stands for, when it is one's.
+pub fn file_of(id: &str) -> Option<u64> {
+    id.strip_prefix("file-")?.parse().ok()
+}
+
+/// How an attached file's chip is drawn: its glyph, `File <number>`, its name and its size (none
+/// yet for a message the daemon did not record).
+pub fn file_look(number: usize, name: &str, bytes: Option<usize>) -> TokenLook {
+    let detail = match bytes {
+        Some(bytes) => format!("{name} · {}", size(bytes)),
+        None => name.to_owned(),
+    };
+    TokenLook::new(format!("File {number}"))
+        .glyph(glyphs::FILE)
+        .detail(detail)
+}
+
+/// The file a sent message's chip stands for, in its agent's folder, and the name the user gave
+/// it, when it is an attached file's: what opens it.
+pub fn sent_file_of(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix("attached-")?.split_once('/')
+}
+
 /// The id of the chip of a sent message's pasted text, by the file the daemon wrote: what opens it.
 pub fn sent_text_id(file: &str) -> String {
     format!("text-{file}")
@@ -73,7 +105,42 @@ pub fn sent_text_of(id: &str) -> Option<&str> {
 /// the others left as they are. A marker `chip` makes none of stays text.
 pub fn text_chips(
     pieces: Vec<Piece>,
-    mut chip: impl FnMut(&flottille_core::pasted::Marker) -> Option<Token>,
+    chip: impl FnMut(&flottille_core::pasted::Marker) -> Option<Token>,
+) -> Vec<Piece> {
+    let markers = |text: &str| {
+        flottille_core::pasted::markers(text)
+            .into_iter()
+            .map(|marker| (marker.range.clone(), marker))
+            .collect()
+    };
+    chips(pieces, markers, chip)
+}
+
+/// [`text_chips`], of the markers of attached files.
+pub fn file_chips(
+    pieces: Vec<Piece>,
+    chip: impl FnMut(&attached::Marker) -> Option<Token>,
+) -> Vec<Piece> {
+    let markers = |text: &str| {
+        attached::markers(text)
+            .into_iter()
+            .map(|marker| (marker.range.clone(), marker))
+            .collect()
+    };
+    chips(pieces, markers, chip)
+}
+
+/// The chips of a message shown that stand for files, its pasted texts and the files attached:
+/// `pending` while it is still being sent.
+pub fn shown_chips(pieces: Vec<Piece>, pending: bool) -> Vec<Piece> {
+    let pieces = text_chips(pieces, |found| shown_chip(found, pending));
+    file_chips(pieces, |found| shown_file(found, pending))
+}
+
+fn chips<M>(
+    pieces: Vec<Piece>,
+    markers: impl Fn(&str) -> Vec<(Range<usize>, M)>,
+    mut chip: impl FnMut(&M) -> Option<Token>,
 ) -> Vec<Piece> {
     let mut out = Vec::new();
     for piece in pieces {
@@ -82,15 +149,15 @@ pub fn text_chips(
             continue;
         };
         let mut at = 0;
-        for found in flottille_core::pasted::markers(&text) {
+        for (range, found) in markers(&text) {
             let Some(token) = chip(&found) else {
                 continue;
             };
-            if found.range.start > at {
-                out.push(Piece::Text(text[at..found.range.start].to_owned().into()));
+            if range.start > at {
+                out.push(Piece::Text(text[at..range.start].to_owned().into()));
             }
             out.push(Piece::Token(token));
-            at = found.range.end;
+            at = range.end;
         }
         if at < text.len() {
             out.push(Piece::Text(text[at..].to_owned().into()));
@@ -122,6 +189,28 @@ pub fn shown_chip(found: &flottille_core::pasted::Marker, pending: bool) -> Opti
     }
 }
 
+/// The chip of an attached file's marker in a message shown, as [`shown_chip`] makes one of a
+/// pasted text's.
+fn shown_file(found: &attached::Marker, pending: bool) -> Option<Token> {
+    match &found.file {
+        Some(file) => {
+            let written = file
+                .file_name()
+                .filter(|name| attached::is_file_name(name))?;
+            Some(Token::new(
+                format!("attached-{written}/{}", found.name),
+                file_look(found.number, &found.name, Some(file.bytes)),
+            ))
+        }
+        None => pending.then(|| {
+            Token::new(
+                format!("pending-file-{}", found.number),
+                file_look(found.number, &found.name, None),
+            )
+        }),
+    }
+}
+
 /// A command's chip: its `/name`, which is also its text.
 pub fn command(name: &str) -> Token {
     Token::new(
@@ -141,15 +230,16 @@ pub fn size(bytes: usize) -> String {
 }
 
 /// The text of `pieces` as it is sent: a picture's chip as its marker (`marker` gives it, by id,
-/// with its number), any other chip as its label. A pasted text's marker typed by hand is sent
-/// as text: only a chip's takes its file's place.
+/// with its number), any other chip as its label. A marker of a pasted text or a file typed by
+/// hand is sent as text: only a chip's takes its file's place.
 pub fn sent_text(pieces: &[Piece], mut marker: impl FnMut(&str) -> Option<String>) -> String {
     let mut text = String::new();
     for piece in pieces {
         match piece {
-            // A marker typed by hand, a pasted text's or a quote's, stays text (#848, #2122).
-            Piece::Text(part) => text.push_str(&flottille_core::quote::as_typed(
-                &flottille_core::pasted::as_typed(part),
+            // A marker typed by hand, a pasted text's, a quote's or a file's, stays text (#848,
+            // #2122, #2132).
+            Piece::Text(part) => text.push_str(&attached::as_typed(
+                &flottille_core::quote::as_typed(&flottille_core::pasted::as_typed(part)),
             )),
             Piece::Token(token) => match marker(&token.id) {
                 Some(marker) => text.push_str(&marker),

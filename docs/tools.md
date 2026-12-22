@@ -2730,8 +2730,13 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   deepest; the path without `..` chooses the project, the tool resolves it as written): the read
   is made in that project's main checkout, judged as its sessions' reads there, its card naming
   the project. An empty or null `project` is no project, for every agent. A name of no project
-  is refused as unknown, a project file that cannot be used as such, and a project of another
-  machine as not carried there yet.
+  is refused as unknown, and a project file that cannot be used as such.
+- **A project only another machine has** (#2171): each of these calls that names it is played by
+  that machine, in that project's main checkout, and answered as one played here (`docs/bots.md`,
+  "Its scope"). `machine`, beside `project`, says which one when several machines have different
+  projects of that name. A long result is kept on the bot's own machine too, held call or not,
+  where `run_status` reads the rest, and a picture reaches the bot. `agent_launch` goes there too
+  (#2185), and starts the session or the agent in that project. `session_read` and `session_send` find a session by its title in such a project too.
 - **Outside the scope, refused before anything is asked**, nothing of that project read or listed
   and no request made: `refused: kit is not in this bot's scope (app, site): the user changes it
   in the bot's settings`.
@@ -2980,6 +2985,11 @@ agent never drives the user's desktop through a program (`run` has no graphical 
   so. The URL and the path are exclusive, and a title is at most 120 characters. The tool's own
   address check is not `web read`'s: a link is for the user's eyes, so `localhost` (a dev server)
   is allowed.
+- **A bot names the project a path is in** with `project`, as in its reads (#2180), and `machine`
+  beside it when several machines have one of that name: the path is then relative to that
+  project's main checkout. In a project of another machine the call is judged and played there, as
+  a read is (`docs/bots.md`, "Its scope"), and shows that machine's file, whatever this one has at
+  the same path. `project` with a `url` is refused.
 - **The gate lets an address through in every mode**, with no card: like a read it changes
   nothing, and the user decides by clicking. **A path is judged as an `fs_read` of it**, with the
   same verdict, everywhere and for every agent, a bot's included: inside its place it passes, and
@@ -3111,6 +3121,13 @@ link that opens the file, whatever machine the session runs on and whatever devi
   agent shows it with `show_link`, which asks. Each one is said in an `agent.path_shown` event
   (`docs/events.md`), the file's place and never its bytes; a file written several ways
   (`/w/a.html`, `file:///w/a.html`) is one event with every source.
+- **A path a bot read in a project of another machine is that machine's** (#2180), whatever this
+  one has at the same place: the daemon looks among the bot's last 200 calls for the last read, or
+  path shown, of that very file, else the last listing or search of a folder it is in (each call
+  says where it read, `read_in`, `docs/events.md`). Such a path is checked by that machine, as one
+  of its own bot's messages is, and served by it. One it refuses (the file is gone, or may not be
+  shown), or that cannot be asked while it is off, is no link, and a Markdown link says why; it
+  never opens this machine's file instead.
 - **Every client finds them again** in the message with the same reading, and makes a link of each
   source the daemon said, nothing else: the window and the phone alike. The text of a message is
   masked before it is recorded, so a secret in a path was masked before it was read.
@@ -3354,8 +3371,9 @@ says who answers a call to judge (`docs/design.md` §7.1).
      `.local/share/opencode` wherever they sit along the path, the agents' folders of the home
      (`~/.claude`, `~/.claude.json`, `~/.codex`), `/etc/shadow`, `/etc/sudoers`, `/etc/sudoers.d`
      (all refused above, read or written), and Flottille's own folders (data, configuration, state, runtime), which are
-     base to read and refused to write. One file of them is harmless to read: an agent's own
-     pasted text (#848), `<data>/images/<that agent>/<stamp>-text-<n>.txt`, which its message
+     base to read and refused to write. Two kinds of file of them are harmless to read: an agent's
+     own pasted text (#848), `<data>/images/<that agent>/<stamp>-text-<n>.txt`, and a file the user
+     attached to its message (#2132), `<stamp>-file-<n>.<ext>` and its extracted text, which the message
      tells it to read, by `fs_read` alone, the path as written and where it leads both right in
      that folder (no link, no `..` out of it); another agent's, a picture of the folder and any
      other file of the data folder stay base. Inside the place only what sits below it counts. A path

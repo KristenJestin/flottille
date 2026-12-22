@@ -172,8 +172,9 @@ OpenCode, set in its environment: every tool denied but Flottille's, its own age
 its prompt the agent's instructions, and no configuration of the user's or the project's. For
 Codex, set by the bridge on `codex app-server`: its own folder, a list of switches that turn its
 tools off, a model catalogue that gives no model any, no environment in any thread, the agent's instructions in place of Codex's, and
-Flottille's server alone; Codex has no allowlist, so the bridge also fails a turn in which a tool
-of Codex's own starts.
+Flottille's server alone; Codex has no allowlist, so the installed one is checked by what it offers a
+model, whatever its version (`docs/agents.md`, "The start check"), and the bridge also fails a turn in
+which a tool of Codex's own starts.
 
 Nor does it reach the web but through Flottille: no fetch or search tool of its provider's, only
 `web`, which the daemon performs under the gate, never to this machine nor a private network,
@@ -1412,7 +1413,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   line cross-fades when it changes, and the panel keeps what arrived meanwhile. Settings has a
   **Notifications** tab (the desktop's status, then **What rings** with each kind's Ring / Centre
   only / Off, its sound and, under it while it is heard, which one, **Sound** with its switch, its
-  default sound and its volume, **Quiet hours** with the range and the days), and a project's
+  default sound (a family, or one sound; the list is grouped and what is typed filters it) and its
+  volume, **Quiet hours** with the range and the days), and a project's
   Settings a **Notifications** tab with each kind's level ("As Settings: …", the general level, or
   Ring, Centre only, Off) for that project only;
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
@@ -1891,7 +1893,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   name (`Claude`), its version as a tag (the path of its program in the version's tooltip), and
   one line saying its state once: `Ready · signed in` (or `signed in with an API key`), `Not
   signed in: run claude login` (the command in a block to copy), `Not found on this machine` with
-  a link to how to install it, `Off: sessions that run keep running`; a warning is one faint line
+  a link to how to install it, `Off: sessions that run keep running`; under it, for a provider whose
+  account gives its usage limits (Codex, Claude: the active account's), one line: `5-hour limit: 67% used, resets at 13:00 ·
+  Weekly limit: 11% used, resets on 28 Dec 2026, 09:00`; a warning is one faint line
   with its icon; Check again, secondary, in the section's header. It names no file of the
   configuration, no path of a login file, no environment variable. **Claude accounts** (a count;
   "Each account is a folder where Claude Code keeps its sign-in. New sessions start on the one you
@@ -2108,7 +2112,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   alarm colour on Full, each step Full let through saying "allowed by Full mode") in its bar, whose Stop
   button, in Send's place while a turn runs and Send has nothing to send (the two cross-fade), and
   `Escape` interrupt the turn that runs (the agent stays), which grows with its lines up to
-  about ten and then scrolls, and takes pictures (pasted from the clipboard, dropped from a file or
+  about ten and then scrolls, and takes pictures and any other file (pasted from the clipboard, dropped from a file or
   picked with Attach: thumbnails with a remove button, sent with the message as ACP image blocks,
   stored in Flottille's data folder so the conversation shows them again; said in one sentence and
   left out when the session's agent takes none). The thumbnails are one row above the field whatever
@@ -2133,7 +2137,23 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   folder and the message names the file where the chip was (`[Pasted text 1: pasted-text.txt · N
   bytes · read it at <path>]`), so that the agent reads it with its own read tool; the message in
   the conversation shows the chip, and a click opens the text in the large modal, read-only. The
-  same holds in the project page's composer. A passage of a message of the conversation (the
+  same holds in the project page's composer. **Any other file** (#2132: a PDF, a document, a log, a
+  CSV) is attached the same way, pasted, dropped or picked: a chip where it was put (a file glyph,
+  `File 1`, its name and size), numbered from 1 among the files in the order of their chips, as the
+  pictures are among theirs, and a tile of the same strip, in the order of the text (a file glyph and
+  its type, `PDF`, over its name and its size; Tab reaches it and Delete removes it); removing the
+  chip or the tile removes the file, and an undo brings it back. The message is sent with each chip as its marker, and the daemon keeps the file in
+  the agent's folder and says in the marker's place what the agent reads: the file itself when it is
+  text (masked), the text extracted from an office document or a PDF, or that no text could be
+  extracted (`docs/protocol.md`, `agent.send`). A PDF's text is all the agent gets of it; a scan,
+  which has none, is shown as a document once to an agent that takes one (Claude does), 20 pages
+  and 5 MiB a session at most. A message carries 20 files at most, 20
+  MiB each, 50 MiB together; one over it, an empty one or a folder is refused in a toast that says
+  why. In the conversation a click on the chip opens the file with the system's default handler,
+  from a copy on this machine whichever machine the session is on; one a desktop would run (a
+  script, a program) is not opened. A message taken back to be edited keeps its files; one whose chip is then removed is
+  deleted when the next message is sent, since an undo may bring it back until then. A machine that runs a Flottille from before
+  this says to update it, and the message stays to be sent again. A passage of a message of the conversation (the
   agent's, the user's own, a led session's) is answered in place (#1933): selecting it shows a
   **Quote** button by the end of the selection, fading in and away, and standing while it is
   pressed however long, clickable from the first frame of its fade-in where it stands (it never
@@ -2337,7 +2357,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   draft and window methods"), so that they survive the window, a restart of the daemon and are the
   same in every window of the machine. A draft is the text a session's composer or a project's
   first message holds and did not send, with its pictures (the picture strip and the markers'
-  chips; a large pasted text, attached as a file, is not kept): the window writes it 500 ms after
+  chips; a large pasted text and an attached file are not kept): the window writes it 500 ms after
   the last change, at once when the message is sent, which forgets it, as emptying the composer
   does, and when the program ends however it ends (the window closed, the desktop's quit, a
   signal); it reads it when the composer is made, which takes it only if the user has not typed
@@ -2436,20 +2456,27 @@ window is closed.
   seconds (a window that hangs) counts as away.
 - **Sound.** Each notification that rings plays, unless the sound is off (for all, or for its
   kind), a short sound at the volume the user set (0 to 100), in the window or out of it, once
-  for a notification. The user chooses which: **Soft chime** (the default), **Glass**, **Pop**,
-  **Bell**, **Tick**, **The desktop's own**, or **None** (seen, not heard); a kind, or a bot's
-  message, may have its own in place of the default. One chosen in the window is heard once, at the
-  volume set, whatever the quiet hours. **The desktop's own** is offered where the notification
+  for a notification. The user chooses a **family**, **Zen** (the default), **Minimal** or
+  **Cinematic**, and each kind rings with its own sound of it, so that one hears what came without
+  looking: *mention* for a request, a question and a vault ask, *receive* for a bot's message (*info*
+  in Cinematic, which has no *receive*), *complete* for a report, *success* for a routine, *error* for
+  a failure and an incident, *info* for a pull request and a ticket, *warning* for a pause and what
+  the daemon says, *notification* for any other. Or they choose one sound for every kind: any of the
+  43 (the families' and Kenney's), **The desktop's own**, or **None** (seen, not heard). A kind, or a
+  bot's message, may have one sound of its own in place of the default. What is chosen in the window
+  is heard once (a family by its *notification*), at the volume set, whatever the quiet hours.
+  **The desktop's own** is offered where the notification
   server says it plays sounds (`sound`): the notification then carries the hint `sound-name:
   message-new-instant`, the desktop's volume and theme are what is heard, and the daemon plays
   nothing; its preview is a `transient` notification. It is taken to last 2 seconds, during which no
   other sound plays, and the window says the desktop's volume in place of its own. Where the desktop
-  shows nothing (a window is focused) or plays no sound, Soft chime stands in.
+  shows nothing (a window is focused) or plays no sound, Zen's sound for the kind stands in.
   The choices are in `notification-sounds.toml` of the configuration folder, a file of their own
   written once one is chosen: 0.7.1 refuses the whole of `notifications.toml` for a key it does not
-  know. A sound a file names and this version does not know is read as the default.
-  Flottille's sounds are its own, made from sine waves by a script and committed under
-  `assets/sounds/`, under the repository's licence, and the daemon plays them through the sound
+  know. A sound a file names and this version does not know (another version's, or one of the five
+  before the families) is read as the default, and kept.
+  The sounds are uisfx's and Kenney's, in the public domain (CC0; `assets/sounds/README.md`),
+  committed under `assets/sounds/`, and the daemon plays them through the sound
   server (PulseAudio's protocol, which PipeWire answers too), never by running `paplay` or `aplay`.
   With a sound of Flottille's the system notification carries no sound hint, so the desktop plays no
   second one. No sound server: the daemon says it once in its log, plays nothing and goes on. One

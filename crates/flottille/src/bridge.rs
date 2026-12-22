@@ -401,6 +401,8 @@ impl Bridge {
             "agentCapabilities": {
                 "loadSession": true,
                 "promptCapabilities": {"image": true, "audio": false, "embeddedContext": false},
+                // A PDF as a binary resource (`acp::pdf_block`): Claude reads its pages.
+                "_meta": {"flottille": {"pdf": true}},
                 "mcpCapabilities": {"http": true, "sse": false},
                 "sessionCapabilities": sessions,
             },
@@ -573,7 +575,7 @@ impl Bridge {
         if self.turn.is_some() {
             return Err((INVALID, "a prompt is playing already".into()));
         }
-        // Text and images, as `initialize` said (`embeddedContext: false`).
+        // Text, images and PDFs, as `initialize` said (`embeddedContext: false`, `pdf`).
         let mut texts = Vec::new();
         let mut images = Vec::new();
         for block in params["prompt"].as_array().into_iter().flatten() {
@@ -581,6 +583,12 @@ impl Bridge {
                 Some("text") => texts.push(block["text"].as_str().unwrap_or_default()),
                 Some("image") => images.push(json!({"type": "image", "source": {
                     "type": "base64", "media_type": block["mimeType"], "data": block["data"]}})),
+                Some("resource") if block["resource"]["mimeType"] == "application/pdf" => {
+                    images.push(json!({"type": "document",
+                        "title": block["_meta"]["flottille"]["title"],
+                        "source": {"type": "base64", "media_type": "application/pdf",
+                            "data": block["resource"]["blob"]}}));
+                }
                 other => {
                     return Err((
                         INVALID,
@@ -702,6 +710,11 @@ impl Bridge {
                     && !overage
                 {
                     turn.limited = true;
+                }
+                if let Some(limits) = limit_windows(&info["unifiedWindows"]) {
+                    self.update(json!({"sessionUpdate": "session_info_update",
+                        "_meta": {"flottille": {"limits": limits}}}))
+                        .await;
                 }
             }
             _ => {}
@@ -1129,6 +1142,27 @@ impl Bridge {
         )
         .await;
     }
+}
+
+/// The windows of the account's usage limits as the daemon takes them of any provider, from the
+/// `unifiedWindows` of a `rate_limit_event`: the share used a fraction of one (more when usage went
+/// past the limit), the reset in seconds since the epoch. Claude Code marks them internal, and
+/// gives those its account has: one missing or of another shape is left out, and `None` when none
+/// is left, which says nothing.
+fn limit_windows(unified: &Value) -> Option<Value> {
+    let windows: Vec<Value> = [("five_hour", 300), ("seven_day", 10_080)]
+        .into_iter()
+        .filter_map(|(name, minutes)| {
+            let window = &unified[name];
+            let used = window["utilization"].as_f64().filter(|used| *used >= 0.)?;
+            let resets_at = window["resetsAt"].as_u64()?.checked_mul(1000)?;
+            Some(
+                json!({"minutes": minutes, "used_percent": (used * 100.).round() as u64,
+                "resets_at": resets_at}),
+            )
+        })
+        .collect();
+    (!windows.is_empty()).then(|| windows.into())
 }
 
 async fn next(receiver: &mut Option<mpsc::UnboundedReceiver<Value>>) -> Option<Value> {

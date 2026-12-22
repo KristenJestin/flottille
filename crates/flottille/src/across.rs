@@ -17,7 +17,7 @@ use std::time::Duration;
 use flottille_core::agent::Agent;
 use flottille_core::approval::{self, Request};
 use flottille_core::secrets::Secrets;
-use flottille_core::store::{Launch, LaunchFilter, Outgoing, now_ms};
+use flottille_core::store::{AskedCall, Launch, LaunchFilter, Outgoing, now_ms};
 use flottille_link::{Call, Deliver, LinkError, MachineMessage, Message, PublicKey, Received};
 use serde_json::{Value, json};
 
@@ -121,6 +121,17 @@ fn playing_slow_deliver() -> bool {
     cfg!(debug_assertions)
         && std::env::var_os("FLOTTILLE_TEST_SLOW_DELIVER_FILE")
             .is_some_and(|file| std::path::Path::new(&file).exists())
+}
+
+/// Whether a test has the link cut at `point` of the next call: `before` it is played, `during`
+/// it, or `after`, before it is answered. In a test build, once each time the file
+/// `FLOTTILLE_TEST_CUT_ANSWER_FILE` names is made, which holds the point and which it removes.
+fn cutting(point: &str) -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("FLOTTILLE_TEST_CUT_ANSWER_FILE").is_some_and(|file| {
+            std::fs::read_to_string(&file).is_ok_and(|said| said.trim() == point)
+                && std::fs::remove_file(&file).is_ok()
+        })
 }
 
 /// The calls of this machine's agents sent to another machine whose answer is not back yet, by
@@ -938,6 +949,12 @@ fn tell_with(
     kept_for_caller(daemon, launch, id, kind, body, urgency, back, ended);
 }
 
+/// Whether the code of `launch` was sent here with it, so that its commits go back. One in a
+/// project of this machine alone, or of a session taken for a bot's task, sent none.
+fn came_with_code(launch: &Launch) -> bool {
+    launch.asked["asked"]["repositories"].is_array()
+}
+
 /// With `id`, the delivery is kept under it.
 #[allow(clippy::too_many_arguments)]
 fn kept_for_caller(
@@ -973,6 +990,7 @@ fn kept_replacing(
             flottille_core::agent::new_id().unwrap_or_default()
         )
     });
+    let back = back && came_with_code(launch);
     // The user's answer is kept beyond the most, up to `MOST_KEPT_WITH_ANSWERS`: an end that came
     // without it would tell the caller its session never ran (#1385). Cut rather than refused.
     let answer = kind == "approval";
@@ -1454,6 +1472,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     if told_stand_ins(&outgoing) {
                         continue;
                     }
+                    tell_unsent(daemon, &name, &outgoing, &reason);
                     let _ = daemon.emit(
                         "remote.delivery_dropped",
                         dropped(daemon, &outgoing, Some(&reason), None),
@@ -1464,6 +1483,36 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
             }
         }
     }
+}
+
+/// The agent of this machine whose message to a session or child it started on `name` was kept
+/// (`outgoing`), and which was told it was sent, is told that machine refused it for `reason`: a
+/// daemon that stopped while it delivered it says so, and it is never delivered twice.
+fn tell_unsent(daemon: &Arc<Daemon>, name: &str, outgoing: &Outgoing, reason: &str) {
+    let Ok(MachineMessage::Call(call)) = serde_json::from_value(outgoing.message.clone()) else {
+        return;
+    };
+    let read = match call.tool.as_str() {
+        "session_send" => "session_read",
+        "agent_send" => "agent_status",
+        _ => return,
+    };
+    let Ok(Some(caller)) = daemon.read(|store| store.agent(&call.caller)) else {
+        return;
+    };
+    let body = format!(
+        "Your message to agent {} on {name}, which you were told was sent, may not have reached \
+         it: {name} did not take it ({reason}). Read it with {read} before you send it again.",
+        call.agent
+    );
+    deliveries::deliver(
+        daemon,
+        &caller.id,
+        ANSWERED_LATE,
+        Some(format!("{ANSWERED_LATE}-{}", outgoing.id)),
+        &masked_for(daemon, &caller, &body, false),
+        approval::URGENT,
+    );
 }
 
 fn forget(daemon: &Daemon, id: &str) {
@@ -1574,6 +1623,8 @@ pub(crate) fn drop_old(daemon: &Daemon) {
         });
         crate::bots::forget_stand_ins(daemon);
     }
+    let answered = now_ms().saturating_sub(ANSWERS_KEPT.as_millis() as u64);
+    let _ = daemon.write(|store| store.forget_served_calls(answered).map(|()| ((), None)));
     let old = daemon
         .write(|store| store.drop_outgoing_before(before).map(|old| (old, None)))
         .unwrap_or_default();
@@ -1636,7 +1687,15 @@ pub(crate) async fn serve_deliver(
     while playing_slow_deliver() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let answer = serving(&remote).and_then(|daemon| delivered(&daemon, &remote, &from, *deliver));
+    let answer = match serving(&remote) {
+        Ok(daemon) => {
+            let name = remote.name_of(&from).unwrap_or_default();
+            answer_brought(&daemon, &from, &name, &deliver)
+                .await
+                .and_then(|pictures| delivered(&daemon, &remote, &from, *deliver, pictures))
+        }
+        Err(refused) => Err(refused),
+    };
     received.answer(answer_of(answer, "a delivery"));
 }
 
@@ -1645,6 +1704,7 @@ fn delivered(
     remote: &Remote,
     from: &PublicKey,
     deliver: Deliver,
+    pictures: Vec<String>,
 ) -> Result<Value, Refused> {
     let name = remote
         .name_of(from)
@@ -1684,7 +1744,7 @@ fn delivered(
         .into());
     }
     if deliver.launch.starts_with("request-") {
-        return delivered_answer(daemon, remote, &machine, &name, &deliver);
+        return delivered_answer(daemon, remote, &machine, &name, &deliver, pictures);
     }
     // The user wrote to the sender's agent there: its stand-in here forgets what it waited on,
     // as the agent there does (`to_stand_ins`).
@@ -1885,6 +1945,15 @@ fn delivered_stood_in(
         crate::bot_handoff::told(daemon, &deliver.agent, &deliver.body);
         return Ok(json!({}));
     }
+    // A call asked about while it ran there ended: it says what became of it now.
+    if deliver.kind == CALL_ENDED {
+        ask_about(daemon, machine);
+        return Ok(json!({}));
+    }
+    if deliver.kind == WATCH_TOLD {
+        crate::bot_tasks::watch_told(daemon, &deliver.agent, machine, &deliver.body);
+        return Ok(json!({}));
+    }
     // The sender's ids are its own: another machine's may be the same.
     let from: String = machine.chars().take(12).collect();
     stored(daemon, deliver, format!("{STOOD_IN}-{from}-{}", deliver.id))?;
@@ -1928,7 +1997,26 @@ pub(crate) async fn serve_call(
         Ok(daemon) if call.tool == LOSSES => losses_here(&daemon, &remote, &from, &call).await,
         // A bot there attached a session of the user's here to its task.
         Ok(daemon) if call.tool == TAKEN => taken_here(&daemon, &remote, &from, *call).await,
-        Ok(daemon) => session_call(&daemon, &remote, &from, *call).await,
+        // What a call's answer left here for its caller, and the watches of a bot's task that
+        // ended on its machine.
+        Ok(daemon) if call.tool == KEPT => kept_here(&daemon, &from, &call),
+        Ok(daemon) if call.tool == FILE => file_here(&daemon, &from, &call).await,
+        // Read again whenever it is asked: nothing of it is lost with its answer.
+        Ok(daemon) if call.tool == PATHS => session_call(&daemon, &remote, &from, *call).await,
+        Ok(daemon) if call.tool == STATE => states_here(&daemon, &from, &call),
+        Ok(daemon) if call.tool == TASK_ENDED => task_ended_there(&daemon, &from, &call),
+        Ok(daemon) => {
+            if cutting("before") {
+                cut(&remote, &from);
+                return;
+            }
+            let answer = served_once(&daemon, &remote, &from, *call).await;
+            if cutting("after") {
+                cut(&remote, &from);
+                return;
+            }
+            answer
+        }
     };
     received.answer(answer_of(answer, "a call"));
 }
@@ -3594,11 +3682,20 @@ async fn session_call(
     let (key, came) = match &removed {
         Some(launch) => (
             format!("{}/{}", launch.launch, call.id),
-            Some(crate::travel::send_back(daemon, &launch.launch).await),
+            match came_with_code(launch) {
+                true => Some(crate::travel::send_back(daemon, &launch.launch).await),
+                false => None,
+            },
         ),
         None => (call.id.clone(), None),
     };
-    let played = crate::mcp::played_for(daemon, &grant, tool, args, &key).await;
+    if tool == PATHS {
+        return paths_here(daemon, &grant, &args).await;
+    }
+    let ((played, pictures), said) = crate::mcp::with_said(crate::mcp::with_pictures(
+        crate::mcp::played_for(daemon, &grant, tool, args, &key),
+    ))
+    .await;
     eprintln!(
         "flottille daemon: {tool} of agent {} of {name} on {}: {}",
         call.caller, call.agent, played.word
@@ -3610,7 +3707,1499 @@ async fn session_call(
             text = format!("{}\n{text}", lines.join("\n"));
         }
     }
-    Ok(json!({"text": text, "outcome": played.word, "request": played.request}))
+    let mut answer = json!({"text": text, "outcome": played.word, "request": played.request});
+    // Read back by its caller's machine (`KEPT`): a link carries no picture whole, and a cut
+    // result's text says how to read it by an id kept here.
+    if let Some(result) = &played.result {
+        answer["result"] = json!(result);
+    }
+    if !pictures.is_empty() {
+        answer["pictures"] = json!(pictures);
+    }
+    // Where it read, for the paths its caller's message writes, and what it showed, which its
+    // machine says to the user.
+    if let Some(read_in) = said.get("read_in") {
+        answer["read_in"] = read_in.clone();
+    }
+    if let Some(seq) = said.get("shown").and_then(Value::as_u64) {
+        answer["shown"] = shown_here(daemon, &agent.id, seq);
+    }
+    if tool == LAUNCHES {
+        answer["launched"] = launched_answer(daemon, &machine, &call.id);
+    }
+    Ok(answer)
+}
+
+// A call whose answer is lost, and what an answer leaves here.
+
+/// The tool a machine asks with what became of calls of its agents whose answer never came: the
+/// link was cut, or one of the two daemons restarted (#2171). It plays nothing, and is answered at
+/// once. No agent's tool, its daemon's; a machine of before does not know it.
+const STATE: &str = "call-state";
+
+/// The kind of what a machine tells another once a call it was asked about while it ran has ended:
+/// the other asks again, and is given its answer.
+const CALL_ENDED: &str = "call-ended";
+
+/// How long what a call was answered is kept here for its caller's machine to ask, and how long
+/// that machine asks: an hour less, so that a call forgotten here is never taken for one that never
+/// came.
+const ANSWERS_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
+const ASKED_FOR: Duration = Duration::from_secs(23 * 60 * 60);
+
+/// The most calls one question names, and about how much of their answers one answer carries, in
+/// bytes: what is left out is asked next.
+const MOST_ASKED: usize = 100;
+const STATES_ROOM: usize = 512 * 1024;
+
+/// The calls being played here for agents of other machines, by their caller stood in for here and
+/// their id: the same one, come twice, waits for its answer.
+type Playing = BTreeMap<(String, String), tokio::sync::watch::Receiver<Option<Value>>>;
+static PLAYING: Mutex<Playing> = Mutex::new(BTreeMap::new());
+/// Those of them their machine asked about meanwhile: it is told once they end.
+static ASKED_WHILE_PLAYED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
+/// A call of [`PLAYING`], until it was answered or given up.
+struct Played((String, String));
+
+impl Drop for Played {
+    fn drop(&mut self) {
+        PLAYING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+/// Whether a call only reads: made again, it does nothing twice.
+fn only_reads(call: &Call) -> bool {
+    serde_json::from_str::<Value>(&call.arguments)
+        .is_ok_and(|args| crate::routines::reads(&call.tool, &args))
+}
+
+/// [`session_call`], once however often `call` comes: one that writes is recorded by its id before
+/// it is played, with its answer after, which is what its machine is told when it asks what became
+/// of it (`STATE`), across a restart of this daemon too. One that reads is recorded only when it is
+/// held: nothing else of it is lost.
+async fn served_once(
+    daemon: &Arc<Daemon>,
+    remote: &Arc<Remote>,
+    from: &PublicKey,
+    call: Call,
+) -> Result<Value, Refused> {
+    if !an_id(&call.id) || !agent_word(&call.caller) {
+        return session_call(daemon, remote, from, call).await;
+    }
+    let writes = !only_reads(&call);
+    let machine = hex(from.as_bytes());
+    let caller = format!("{}@{machine}", call.caller);
+    let (id, agent) = (call.id.clone(), call.caller.clone());
+    let key = (caller.clone(), id.clone());
+    let first = {
+        let mut playing = PLAYING.lock().unwrap();
+        match playing.get(&key) {
+            Some(answer) => Err(answer.clone()),
+            None => {
+                let (sender, receiver) = tokio::sync::watch::channel(None);
+                playing.insert(key.clone(), receiver);
+                Ok((sender, Played(key.clone())))
+            }
+        }
+    };
+    let (sender, playing) = match first {
+        Ok(first) => first,
+        Err(mut answer) => {
+            return match answer.wait_for(Option::is_some).await {
+                Ok(answer) => Ok(answer.clone().unwrap_or_default()),
+                Err(_) => Err(Refused::Now("its first sending was not played".to_owned())),
+            };
+        }
+    };
+    let known = match writes {
+        true => daemon.write(|store| store.serve_call(&caller, &id).map(|known| (known, None))),
+        false => daemon.read(|store| store.call_served(&caller, &id)),
+    }
+    .map_err(|error| Refused::Now(error.to_string()))?;
+    match known {
+        None => {}
+        Some(Some(answer)) => {
+            let answer: Value = serde_json::from_str(&answer).unwrap_or_default();
+            return match answer["never"] == true {
+                // Its caller was told it was not done.
+                true => Err("this call was asked about before it came: it is not done"
+                    .to_owned()
+                    .into()),
+                false => Ok(answer),
+            };
+        }
+        Some(None) => return Err(format!("this daemon stopped while it did call {id}").into()),
+    }
+    if writes {
+        held_playing(remote, from).await;
+    }
+    let answer = session_call(daemon, remote, from, call).await;
+    let kept = match &answer {
+        Ok(answer) => Some(answer.clone()),
+        Err(Refused::Never(why)) => {
+            Some(json!({"outcome": "refused", "text": format!("refused: {why}")}))
+        }
+        // Not played: it never came, as far as its caller goes.
+        Err(Refused::Now(_)) => None,
+    };
+    let held = kept
+        .as_ref()
+        .is_some_and(|answer| answer["request"].is_u64());
+    if (writes || held)
+        && let Err(error) = daemon.write(|store| {
+            store
+                .served_call(&caller, &id, kept.as_ref().map(Value::to_string).as_deref())
+                .map(|()| ((), None))
+        })
+    {
+        eprintln!("flottille daemon: the answer of call {id} of {caller} is not kept: {error}");
+    }
+    if let Some(answer) = kept {
+        sender.send_replace(Some(answer));
+    }
+    // Kept before it is no longer said to run: asked about at any time, it is one or the other.
+    drop(playing);
+    if ASKED_WHILE_PLAYED.lock().unwrap().remove(&key) {
+        tell_ended(daemon, &machine, &agent, &id);
+    }
+    answer
+}
+
+/// For the tests of what happens while a call is played: in a test build, the link is cut when
+/// `FLOTTILLE_TEST_CUT_ANSWER_FILE` says `during`, and the call waits while the file
+/// `FLOTTILLE_TEST_HELD_PLAY_FILE` names exists, `<file>.reached` saying it does.
+async fn held_playing(remote: &Remote, from: &PublicKey) {
+    if cutting("during") {
+        cut(remote, from);
+    }
+    if cfg!(debug_assertions)
+        && let Some(file) =
+            std::env::var_os("FLOTTILLE_TEST_HELD_PLAY_FILE").map(std::path::PathBuf::from)
+        && file.exists()
+    {
+        let _ = std::fs::write(file.with_extension("reached"), "");
+        while file.exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// Cuts the link to the machine of `from`, for a test.
+fn cut(remote: &Remote, from: &PublicKey) {
+    if let Some(name) = remote.name_of(from)
+        && let Ok((link, _)) = remote.link_to(&name)
+    {
+        link.close("cut by a test");
+    }
+}
+
+/// Tells the machine of key `machine` that the call `id` of its agent `agent`, which it asked about
+/// while it ran, has ended: kept until that machine takes it.
+fn tell_ended(daemon: &Arc<Daemon>, machine: &str, agent: &str, id: &str) {
+    let name = crate::link::remote_of(daemon)
+        .ok()
+        .zip(key_of(machine))
+        .and_then(|(remote, key)| remote.name_of(&key))
+        .unwrap_or_else(|| "another machine".to_owned());
+    let message = MachineMessage::Deliver(Box::new(Deliver {
+        id: id.to_owned(),
+        launch: STOOD_IN.to_owned(),
+        agent: agent.to_owned(),
+        kind: CALL_ENDED.to_owned(),
+        body: String::new(),
+        urgency: approval::BETWEEN_TURNS.to_owned(),
+        ended: false,
+    }));
+    if let Err(why) = keep(
+        daemon,
+        machine,
+        STOOD_IN,
+        &name,
+        format!("{CALL_ENDED}-{id}"),
+        &message,
+        false,
+        true,
+    ) {
+        eprintln!("flottille daemon: {name} is not told that call {id} ended: {why}");
+    }
+}
+
+/// What became of the calls a `STATE` of the machine of `from` names, `[id, caller]` each: `done`
+/// with its answer, `running` (it is told when it ends), `interrupted` by a stop of this daemon,
+/// or `never` come, which is recorded, so that it is not played should it come after all. Those
+/// whose answers do not fit are left out.
+fn states_here(daemon: &Daemon, from: &PublicKey, call: &Call) -> Result<Value, Refused> {
+    let asked: Vec<(String, String)> = serde_json::from_str::<Value>(&call.arguments)
+        .ok()
+        .and_then(|args| serde_json::from_value(args["calls"].clone()).ok())
+        .filter(|calls: &Vec<_>| calls.len() <= MOST_ASKED)
+        .ok_or_else(|| {
+            format!("a question names {MOST_ASKED} calls at most, each with its id and caller")
+        })?;
+    let mut states = serde_json::Map::new();
+    let mut size = 0;
+    for (id, caller) in asked {
+        if !an_id(&id) || !agent_word(&caller) {
+            return Err("a call and its caller are named by short words"
+                .to_owned()
+                .into());
+        }
+        let key = (format!("{caller}@{}", hex(from.as_bytes())), id);
+        let running = {
+            let playing = PLAYING.lock().unwrap();
+            let running = playing.contains_key(&key);
+            if running {
+                ASKED_WHILE_PLAYED.lock().unwrap().insert(key.clone());
+            }
+            running
+        };
+        let state = if running {
+            json!({"state": "running"})
+        } else {
+            let known = daemon
+                .write(|store| store.call_state(&key.0, &key.1).map(|known| (known, None)))
+                .map_err(|error| Refused::Now(error.to_string()))?;
+            match known {
+                // Stopped once the session it started was recorded: it is there, and goes on.
+                None => match launched_answer(daemon, &hex(from.as_bytes()), &key.1) {
+                    Value::Null => json!({"state": "interrupted"}),
+                    launched => {
+                        let text = format!(
+                            "Flottille stopped here just after it started what you launched \
+                             (agent {}): it is started once, and goes on now that Flottille is \
+                             back.",
+                            launched["session"].as_str().unwrap_or_default()
+                        );
+                        json!({"state": "done",
+                            "answer": {"outcome": "ok", "text": text, "launched": launched}})
+                    }
+                },
+                Some(answer) => {
+                    let answer: Value = serde_json::from_str(&answer).unwrap_or_default();
+                    match answer["never"] == true {
+                        true => json!({"state": "never"}),
+                        false => json!({"state": "done", "answer": answer}),
+                    }
+                }
+            }
+        };
+        let room = state.to_string().len();
+        if !states.is_empty() && size + room > STATES_ROOM {
+            break;
+        }
+        size += room;
+        states.insert(key.1, state);
+    }
+    Ok(json!({"calls": states}))
+}
+
+/// What became of a call of an agent of this machine.
+enum Became {
+    /// It was answered this.
+    Answered(Value),
+    /// It never came there, and is not done.
+    Never,
+    /// That machine's daemon stopped while it did it.
+    Interrupted,
+    /// Nobody can say: a machine of before, one that left, or that never came back.
+    Unsaid,
+}
+
+/// Where a call this process sent stands: its link carries it, or its caller waits for what became
+/// of it. One in neither was sent before a restart, or its caller went on: its answer is a message.
+enum Mine {
+    Live,
+    Waiting(tokio::sync::oneshot::Sender<Became>),
+}
+static MINE: Mutex<BTreeMap<String, Mine>> = Mutex::new(BTreeMap::new());
+
+/// A call of [`MINE`], recorded in the store before it was sent (`Store::keep_asked`): forgotten
+/// there once its answer is its caller's (`settled`). Given up before, what became of it is asked.
+struct Sending {
+    daemon: Arc<Daemon>,
+    machine: String,
+    id: String,
+    settled: bool,
+}
+
+impl Sending {
+    fn settled(mut self) {
+        self.settled = true;
+        forget_asked(&self.daemon, &self.id);
+    }
+
+    /// Its caller goes on without its answer, asked for already.
+    fn left(mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        MINE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+        if !self.settled && tokio::runtime::Handle::try_current().is_ok() {
+            ask_about(&self.daemon, &self.machine);
+        }
+    }
+}
+
+fn forget_asked(daemon: &Daemon, id: &str) {
+    let _ = daemon.write(|store| store.forget_asked(id).map(|()| ((), None)));
+}
+
+/// How long a caller waits for what became of its call once the link was cut, before it goes on
+/// and is handed it as a message.
+const STATE_WAIT: Duration = Duration::from_secs(20);
+
+/// What became of the call of `sending`, whose link was cut before its answer came: asked once its
+/// machine links, and waited for a moment. `None` when it is not known yet.
+async fn became(sending: &Sending) -> Option<Became> {
+    let (sender, mut answer) = tokio::sync::oneshot::channel();
+    MINE.lock()
+        .unwrap()
+        .insert(sending.id.clone(), Mine::Waiting(sender));
+    ask_about(&sending.daemon, &sending.machine);
+    let wait = match playing_short_live_wait() {
+        true => Duration::ZERO,
+        false => STATE_WAIT,
+    };
+    if let Ok(Ok(became)) = tokio::time::timeout(wait, &mut answer).await {
+        return Some(became);
+    }
+    {
+        let mut mine = MINE.lock().unwrap();
+        if matches!(mine.get(&sending.id), Some(Mine::Waiting(_))) {
+            mine.remove(&sending.id);
+            return None;
+        }
+    }
+    // Said meanwhile, it is on its way to this wait.
+    answer.await.ok()
+}
+
+/// Asks the machine of key `machine` what became of the calls it did not answer, while it is
+/// linked: when a link to it is made, when a call's link is cut, when it says one ended. On the
+/// side: it holds back no message kept for that machine, and no call.
+pub(crate) fn ask_about(daemon: &Arc<Daemon>, machine: &str) {
+    let (daemon, machine) = (daemon.clone(), machine.to_owned());
+    tokio::spawn(async move {
+        asked_about(&daemon, &machine).await;
+    });
+}
+
+/// [`ask_about`], done: whether that machine answered for every call.
+async fn asked_about(daemon: &Arc<Daemon>, machine: &str) -> bool {
+    loop {
+        let calls: Vec<AskedCall> = {
+            let kept = daemon
+                .read(|store| store.asked_calls(Some(machine)))
+                .unwrap_or_default();
+            let mine = MINE.lock().unwrap();
+            kept.into_iter()
+                .filter(|call| !matches!(mine.get(&call.id), Some(Mine::Live)))
+                .filter(|call| now_ms().saturating_sub(call.at) < ASKED_FOR.as_millis() as u64)
+                .take(MOST_ASKED)
+                .collect()
+        };
+        if calls.is_empty() {
+            return true;
+        }
+        let Some((remote, name, link)) = crate::link::remote_of(daemon).ok().and_then(|remote| {
+            let name = remote.name_of(&key_of(machine)?)?;
+            let (link, _) = remote.link_to(&name).ok()?;
+            Some((remote, name, link))
+        }) else {
+            return false;
+        };
+        let named: Vec<(&str, &str)> = calls
+            .iter()
+            .map(|call| (call.id.as_str(), call.agent.as_str()))
+            .collect();
+        let message = Message::Machine(MachineMessage::Call(Box::new(Call {
+            id: format!(
+                "state-{}",
+                flottille_core::agent::new_id().unwrap_or_default()
+            ),
+            tool: STATE.to_owned(),
+            arguments: json!({"calls": named}).to_string(),
+            ..Call::default()
+        })));
+        let answer = match tokio::time::timeout(KEPT_WAIT, remote.send(&link, &message)).await {
+            Ok(Ok(answer)) if !answer["later"].is_string() => answer,
+            // A machine of before does not know the question.
+            Ok(Err(LinkError::Declined { .. })) => {
+                for call in &calls {
+                    settle(daemon, &name, call, Became::Unsaid).await;
+                }
+                return true;
+            }
+            // Its link went: asked when the next one is made. Otherwise it is slow, or stopping.
+            Ok(Err(_)) if remote.link_to(&name).is_err() => return false,
+            _ => {
+                ask_again_later(daemon, machine);
+                return false;
+            }
+        };
+        let mut settled = 0;
+        let mut left_out = false;
+        for call in &calls {
+            let state = &answer["calls"][&call.id];
+            let became = match state["state"].as_str() {
+                Some("done") => Became::Answered(state["answer"].clone()),
+                Some("never") => Became::Never,
+                Some("interrupted") => Became::Interrupted,
+                // It says when it ends.
+                Some(_) => continue,
+                None => {
+                    left_out = true;
+                    continue;
+                }
+            };
+            settled += 1;
+            settle(daemon, &name, call, became).await;
+        }
+        if !left_out || settled == 0 {
+            return !left_out;
+        }
+    }
+}
+
+fn ask_again_later(daemon: &Arc<Daemon>, machine: &str) {
+    let (daemon, machine) = (Arc::downgrade(daemon), machine.to_owned());
+    tokio::spawn(async move {
+        tokio::time::sleep(RETRY).await;
+        if let Some(daemon) = daemon.upgrade() {
+            ask_about(&daemon, &machine);
+        }
+    });
+}
+
+/// The kind of the message that hands an agent what became of a call it no longer waits for.
+pub(crate) const ANSWERED_LATE: &str = "call-answered";
+
+/// What became of `call` on `name`, given to its caller: to its call when it still waits, as a
+/// message otherwise, once.
+async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Became) {
+    {
+        let mut mine = MINE.lock().unwrap();
+        match mine.remove(&call.id) {
+            Some(Mine::Waiting(waiting)) => {
+                mine.insert(call.id.clone(), Mine::Live);
+                let _ = waiting.send(became);
+                return;
+            }
+            Some(live) => {
+                mine.insert(call.id.clone(), live);
+                return;
+            }
+            None => {}
+        }
+    }
+    // Settled meanwhile by another answer to the same question.
+    if !matches!(daemon.read(|store| store.asked_call(&call.id)), Ok(true)) {
+        return;
+    }
+    // A bot removed meanwhile is told nothing.
+    let Ok(Some(caller)) = daemon.read(|store| store.agent(&call.agent)) else {
+        if let (LAUNCHES, Became::Answered(answer)) = (call.tool.as_str(), &became) {
+            launch_answered(daemon, name, &call.machine, &call.id, answer);
+        }
+        forget_asked(daemon, &call.id);
+        return;
+    };
+    let answered = matches!(became, Became::Answered(_));
+    let aim = Aim {
+        machine: &call.machine,
+        name,
+        agent: "",
+        launch: "",
+        session: format!("your call of {}", call.tool),
+        woken: false,
+    };
+    let place = place_known(daemon, &caller);
+    let (outcome, pictures) =
+        crate::mcp::with_pictures(said(daemon, &aim, call, became, &place)).await;
+    let (Outcome::Done(text)
+    | Outcome::Held(text)
+    | Outcome::Refused(text)
+    | Outcome::Failed(text)
+    | Outcome::Invalid(text)) = outcome;
+    let body = match answered {
+        true => format!(
+            "The link to {name} was cut before it answered your call of {}. Its answer:\n\n{text}",
+            call.tool
+        ),
+        false => text,
+    };
+    hand(daemon, &caller, call, &body, pictures);
+}
+
+/// Hands `caller` what became of `call`, `body`, and forgets the call.
+fn hand(daemon: &Arc<Daemon>, caller: &Agent, call: &AskedCall, body: &str, pictures: Vec<String>) {
+    deliveries::deliver_message(
+        daemon,
+        &caller.id,
+        ANSWERED_LATE,
+        Some(format!("{ANSWERED_LATE}-{}", call.id)),
+        &crate::commands::Message::plain(&masked_for(daemon, caller, body, false)),
+        approval::URGENT,
+        pictures,
+    );
+    forget_asked(daemon, &call.id);
+}
+
+/// Drops the calls nobody can say anything of any more, each said once to its caller: their
+/// machine did not come back in time, or is no longer one of the user's.
+pub(crate) fn drop_asked(daemon: &Arc<Daemon>) {
+    let calls = daemon
+        .read(|store| store.asked_calls(None))
+        .unwrap_or_default();
+    if calls.is_empty() {
+        return;
+    }
+    let trusted: Option<Vec<String>> = crate::link::remote_of(daemon)
+        .ok()
+        .and_then(|remote| remote.trusted_keys())
+        .map(|keys| keys.iter().map(|key| hex(key.as_bytes())).collect());
+    for call in calls {
+        let late = now_ms().saturating_sub(call.at) >= ASKED_FOR.as_millis() as u64;
+        let left = trusted
+            .as_ref()
+            .is_some_and(|trusted| !trusted.contains(&call.machine));
+        if !(late || left) || MINE.lock().unwrap().contains_key(&call.id) {
+            continue;
+        }
+        match daemon.read(|store| store.agent(&call.agent)) {
+            Ok(Some(caller)) => {
+                let body = unsaid(&call.name, &call);
+                hand(daemon, &caller, &call, &body, Vec::new());
+            }
+            Ok(None) => forget_asked(daemon, &call.id),
+            Err(_) => {}
+        }
+    }
+}
+
+/// What the caller of `call` is told when nobody can say what became of it.
+fn unsaid(name: &str, call: &AskedCall) -> String {
+    let tool = &call.tool;
+    match call.reads {
+        true => format!(
+            "refused: the link to {name} was cut before it answered your call of {tool}: call again \
+             if it is still wanted, once {name} is back"
+        ),
+        false => format!(
+            "refused: the link to {name} was cut before it answered your call of {tool}, and it \
+             cannot say what became of it: it may have been done. Check before you call again"
+        ),
+    }
+}
+
+/// What became of `call`, as its caller is told it.
+async fn said(
+    daemon: &Arc<Daemon>,
+    aim: &Aim<'_>,
+    call: &AskedCall,
+    became: Became,
+    place: &Place,
+) -> Outcome {
+    let (name, tool) = (aim.name, &call.tool);
+    // Nothing was started, as far as that machine knows. One it cannot say anything of keeps its
+    // launch: what it may have started is still heard.
+    if tool == LAUNCHES && matches!(became, Became::Never | Became::Interrupted) {
+        launch_answered(daemon, name, &call.machine, &call.id, &Value::Null);
+    }
+    match became {
+        Became::Answered(answer) => taken(daemon, aim, call, Ok(answer), place).await,
+        Became::Never => Outcome::Refused(format!(
+            "refused: the link to {name} was cut before your call of {tool} reached it: it was not \
+             done. Call again if it is still wanted"
+        )),
+        Became::Interrupted => Outcome::Failed(format!(
+            "Flottille stopped on {name} while it was doing your call of {tool}, and cannot tell \
+             whether it took effect: check before you call again"
+        )),
+        Became::Unsaid => Outcome::Refused(unsaid(name, call)),
+    }
+}
+
+/// The answer `sent` of the machine of `aim` to `call`, as its caller is given it: what it
+/// launched there recorded, the request it is held for awaited, and what it left there brought
+/// here.
+async fn taken(
+    daemon: &Arc<Daemon>,
+    aim: &Aim<'_>,
+    call: &AskedCall,
+    sent: Result<Value, LinkError>,
+    place: &Place,
+) -> Outcome {
+    let caller = call.agent.as_str();
+    if call.tool == LAUNCHES {
+        let answer = match &sent {
+            Ok(answer) if !answer["later"].is_string() => answer,
+            _ => &Value::Null,
+        };
+        launch_answered(daemon, aim.name, aim.machine, &call.id, answer);
+    }
+    let Ok(answer) = &sent else {
+        return answered(sent, aim, place);
+    };
+    if answer["later"].is_string() {
+        return answered(sent, aim, place);
+    }
+    if let Some(number) = answer["request"].as_u64() {
+        let _ = daemon.write(|store| {
+            store
+                .await_answer(aim.machine, number, caller)
+                .map(|()| ((), None))
+        });
+    }
+    // Where a read of its bot was, with the machine it was on (`bots::last_reads`).
+    if answer["read_in"].is_object() {
+        crate::mcp::call_said(
+            "read_in",
+            json!({"root": answer["read_in"]["root"], "home": answer["read_in"]["home"],
+                "key": aim.machine, "machine": aim.name}),
+        );
+    }
+    let left_out = brought(daemon, aim.machine, aim.name, caller, answer).await;
+    with_lines(answered(sent, aim, place), &left_out)
+}
+
+fn with_lines(outcome: Outcome, lines: &[String]) -> Outcome {
+    match outcome {
+        Outcome::Done(text) if !lines.is_empty() => {
+            Outcome::Done(format!("{text}\n{}", lines.join("\n")))
+        }
+        outcome => outcome,
+    }
+}
+
+/// The tool a machine reads with what an answer left on another for one of its agents: a picture,
+/// the whole text of a cut result, the names of the pictures of a request's answer. No agent's
+/// tool, its daemon's.
+const KEPT: &str = "call-kept";
+
+/// How much of it one answer of `KEPT` carries, in bytes: in base64 it fits in what a link does.
+const KEPT_CHUNK: usize = 512 * 1024;
+/// How long one answer of `KEPT` is waited for: past it, what it is of goes without it. A machine
+/// that stopped answering never holds back the answer itself, which is here already.
+const KEPT_WAIT: Duration = Duration::from_secs(10);
+/// The most of one picture or one result that is brought back.
+const KEPT_MOST: usize = 16 * 1024 * 1024;
+
+/// What the answer of a call of `call`'s caller left here (`KEPT`): only what is its own.
+fn kept_here(daemon: &Daemon, from: &PublicKey, call: &Call) -> Result<Value, Refused> {
+    use base64::Engine as _;
+    if !agent_word(&call.caller) {
+        return Err("a caller is named by a short word".to_owned().into());
+    }
+    let caller = format!("{}@{}", call.caller, hex(from.as_bytes()));
+    let args: Value = serde_json::from_str(&call.arguments)
+        .map_err(|_| "the call's arguments are not JSON".to_owned())?;
+    let failed = |error: flottille_core::Error| Refused::Now(error.to_string());
+    if let Some(number) = args["request"].as_u64() {
+        let pictures = daemon
+            .read(|store| store.delivery(&format!("approval-{number}")))
+            .map_err(failed)?
+            .filter(|delivery| delivery.agent == caller)
+            .map(|delivery| delivery.images)
+            .unwrap_or_default();
+        let result = daemon
+            .read(|store| store.result_of_request(number, &caller))
+            .map_err(failed)?;
+        // What the call showed once it was allowed, by the call's own record.
+        let shown = daemon
+            .read(|store| store.last_agent_events(&caller, "agent.tool_served", 200))
+            .map_err(failed)?
+            .iter()
+            .filter(|event| event.data["request"] == number)
+            .find_map(|event| event.data["shown"].as_u64())
+            .map(|seq| shown_here(daemon, &caller, seq));
+        // What an allowed launch started, which its answer names in words only.
+        let launched = daemon
+            .read(|store| store.request(number))
+            .map_err(failed)?
+            .filter(|request| request.agent == caller && request.tool == LAUNCHES)
+            .and_then(|request| {
+                request.arguments["launch"]["id"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .map(|id| launched_answer(daemon, &hex(from.as_bytes()), &id));
+        return Ok(
+            json!({"pictures": pictures, "result": result, "launched": launched,
+            "shown": shown}),
+        );
+    }
+    let bytes = if let Some(name) = args["picture"].as_str() {
+        if name.contains('/') || name.starts_with('.') {
+            return Err("a picture is named by its file".to_owned().into());
+        }
+        std::fs::read(daemon.paths.images(&caller).join(name))
+            .map_err(|_| format!("there is no picture {name}"))?
+    } else if let Some(id) = args["result"].as_str() {
+        match daemon
+            .read(|store| store.kept_result(id, &caller))
+            .map_err(failed)?
+        {
+            Some(flottille_core::store::Kept::Text(text)) => text.into_bytes(),
+            _ => return Err(format!("there is no result {id}").into()),
+        }
+    } else {
+        return Err("a request, a picture or a result is named"
+            .to_owned()
+            .into());
+    };
+    let start = (args["from"].as_u64().unwrap_or(0) as usize).min(bytes.len());
+    let end = bytes.len().min(start + KEPT_CHUNK);
+    Ok(json!({
+        "data": base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]),
+        "size": bytes.len(),
+    }))
+}
+
+/// What the machine named `name` answers a `KEPT` of `caller` with `args`.
+async fn kept_there(
+    daemon: &Daemon,
+    name: &str,
+    caller: &str,
+    args: &Value,
+) -> Result<Value, LinkError> {
+    let call = Call {
+        id: format!(
+            "kept-{}",
+            flottille_core::agent::new_id().unwrap_or_default()
+        ),
+        caller: caller.to_owned(),
+        tool: KEPT.to_owned(),
+        arguments: args.to_string(),
+        ..Call::default()
+    };
+    asked_there(daemon, name, call).await
+}
+
+/// What the machine named `name` answers `call`, a question of this daemon's, within `KEPT_WAIT`.
+async fn asked_there(daemon: &Daemon, name: &str, call: Call) -> Result<Value, LinkError> {
+    let (remote, link) = crate::link::remote_of(daemon)
+        .map_err(|failure| failure.message)
+        .and_then(|remote| remote.link_to(name).map(|(link, _)| (remote, link)))
+        .map_err(LinkError::Closed)?;
+    let message = Message::Machine(MachineMessage::Call(Box::new(call)));
+    match tokio::time::timeout(KEPT_WAIT, remote.send(&link, &message)).await {
+        Ok(answer) => answer,
+        Err(_) => Err(LinkError::Unreachable {
+            peer: name.to_owned(),
+            why: format!("it did not answer in {} s", KEPT_WAIT.as_secs()),
+        }),
+    }
+}
+
+/// The bytes of `what` (a `picture` or a `result`) the machine named `name` kept for `caller`.
+async fn read_there(
+    daemon: &Daemon,
+    name: &str,
+    caller: &str,
+    what: (&str, &str),
+) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    let mut bytes = Vec::new();
+    loop {
+        let mut args = json!({"from": bytes.len()});
+        args[what.0] = json!(what.1);
+        let answer = kept_there(daemon, name, caller, &args)
+            .await
+            .map_err(|error| error.to_string())?;
+        let size = answer["size"].as_u64().unwrap_or(0) as usize;
+        let chunk = base64::engine::general_purpose::STANDARD
+            .decode(answer["data"].as_str().unwrap_or_default())
+            .map_err(|_| format!("{name} answered what is no {}", what.0))?;
+        if size > KEPT_MOST {
+            return Err(format!("it is over {} MiB", KEPT_MOST >> 20));
+        }
+        let empty = chunk.is_empty();
+        bytes.extend(chunk);
+        if bytes.len() >= size {
+            return Ok(bytes);
+        }
+        if empty {
+            return Err(format!("{name} answered a part of it"));
+        }
+    }
+}
+
+/// What an answer of `name` left there for `caller`, brought here as if its call had been played
+/// here: the whole text of the `result` it was cut from, under the same id, which `run_status`
+/// reads, its `pictures`, given to the call in progress, and what it showed the user. The lines
+/// that say what could not be.
+async fn brought(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    name: &str,
+    caller: &str,
+    answer: &Value,
+) -> Vec<String> {
+    let mut left_out = Vec::new();
+    show_from(daemon, machine, name, caller, &answer["shown"]);
+    let pictures: Vec<String> =
+        serde_json::from_value(answer["pictures"].clone()).unwrap_or_default();
+    if let Some(id) = answer["result"].as_str()
+        && crate::results::is_id(id)
+        && an_id(id)
+        && matches!(daemon.read(|store| store.kept_result(id, caller)), Ok(None))
+    {
+        match read_there(daemon, name, caller, ("result", id)).await {
+            Ok(whole) => {
+                let whole = String::from_utf8_lossy(&whole).into_owned();
+                let whole = match agent_here(daemon, caller) {
+                    Ok(Some(agent)) => masked_for(daemon, &agent, &whole, false),
+                    _ => whole,
+                };
+                if let Err(error) =
+                    daemon.read(|store| store.keep_result(id, caller, "run_status", &whole))
+                {
+                    eprintln!("flottille daemon: agent {caller}: the result {id}: {error}");
+                }
+            }
+            Err(why) => eprintln!(
+                "flottille daemon: agent {caller}: the result {id} of {name} ({machine}) could \
+                 not be brought here: {why}"
+            ),
+        }
+    }
+    let mut files = Vec::new();
+    for picture in pictures.iter().take(crate::pictures::MAX_PICTURES) {
+        match read_there(daemon, name, caller, ("picture", picture)).await {
+            Ok(bytes) => files.push(bytes),
+            Err(why) => left_out.push(format!("(an image was left out: {why})")),
+        }
+    }
+    if files.is_empty() {
+        return left_out;
+    }
+    let (daemon, caller) = (daemon.clone(), caller.to_owned());
+    let taken = crate::timings::spawn_blocking(move || {
+        crate::mcp::with_pictures_blocking(|| {
+            let mut pictures = crate::pictures::Pictures::of_result(&daemon, &caller, false);
+            files
+                .into_iter()
+                .filter_map(|bytes| {
+                    let mime = crate::pictures::sniffed(&bytes).unwrap_or_default();
+                    pictures.take(mime, || Ok(bytes)).err()
+                })
+                .collect::<Vec<String>>()
+        })
+    })
+    .await;
+    if let Ok((refused, names)) = taken {
+        for name in &names {
+            crate::mcp::picture_served(name);
+        }
+        left_out.extend(
+            refused
+                .into_iter()
+                .map(|why| format!("(an image was left out: {why})")),
+        );
+    }
+    left_out
+}
+
+// What a bot showed or wrote the path of, a file of a project of another machine (#2180).
+
+/// The tool a machine reads with a chunk of a file one of its agents showed on another, named by
+/// the event kept there (`show::SHOWN_ELSEWHERE`), never by a path. No agent's tool, its daemon's.
+const FILE: &str = "shown-file";
+
+/// The tool a machine asks with what the paths of a bot's message lead to in a project of another,
+/// where the bot read them. No agent's tool, its daemon's.
+const PATHS: &str = "written-paths";
+
+/// The fields of an event of a file or a folder shown that another machine is told: where it is
+/// there and what it is.
+const SHOWN_FIELDS: [&str; 8] = [
+    "kind", "target", "shown", "title", "dev", "ino", "size", "program",
+];
+
+/// What `stand_in` showed here by its event `seq`, as its machine is answered it.
+fn shown_here(daemon: &Daemon, stand_in: &str, seq: u64) -> Value {
+    let event = daemon
+        .read(|store| store.agent_events(stand_in, seq.saturating_sub(1), 1))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|event| event.seq == seq);
+    event.map_or(Value::Null, |event| {
+        let mut data = event.data;
+        data["seq"] = seq.into();
+        data
+    })
+}
+
+/// What the machine `(key, name)` says of a file or a folder of its own, `shown`, as the event of
+/// this machine's agent says it: its fields, the machine, and what names it there. `None` when it
+/// says none.
+fn shown_there((key, name): (&str, &str), shown: &Value) -> Option<Value> {
+    let seq = shown["seq"].as_u64()?;
+    if !matches!(shown["kind"].as_str(), Some("file" | "folder")) || !shown["target"].is_string() {
+        return None;
+    }
+    let mut data = json!({"machine": name, "there": {"key": key, "shown": seq}});
+    for field in SHOWN_FIELDS {
+        if let Some(value) = shown.get(field) {
+            data[field] = value.clone();
+        }
+    }
+    Some(data)
+}
+
+/// Says to the user what `caller`'s call showed on the machine `name`, `shown`, as `show_link` says
+/// a file of this one.
+fn show_from(daemon: &Daemon, machine: &str, name: &str, caller: &str, shown: &Value) {
+    let Some(mut data) = shown_there((machine, name), shown) else {
+        return;
+    };
+    data["agent"] = caller.into();
+    data["host"] = Value::Null;
+    if let (Some(title), Ok(Some(agent))) = (data["title"].as_str(), agent_here(daemon, caller)) {
+        data["title"] = masked_for(daemon, &agent, title, false).into();
+    }
+    if let Err(error) = daemon.write(|store| {
+        let event = store.append_agent_event(caller, crate::show::LINK_SHOWN, data, false)?;
+        Ok(((), event))
+    }) {
+        eprintln!("flottille daemon: agent {caller}: what it showed on {name}: {error}");
+    }
+}
+
+/// `agent.file` of a file `agent` showed that is on another machine, `there` naming it as its event
+/// does: the chunk that machine serves, by the code that serves its own (`show::serve_file`).
+pub(crate) async fn file_there(
+    daemon: &Daemon,
+    agent: &str,
+    there: &Value,
+    asked: &flottille_core::protocol::AgentFile,
+) -> Result<Value, crate::projects::Failure> {
+    let refused = |why: String| crate::projects::Failure::refused(why);
+    let name = crate::link::remote_of(daemon)?
+        .name_of(
+            &key_of(there["key"].as_str().unwrap_or_default())
+                .ok_or_else(|| refused("the machine of this file is named by no key".to_owned()))?,
+        )
+        .ok_or_else(|| {
+            refused("the machine of this file is no longer one of the user's".to_owned())
+        })?;
+    let call = Call {
+        id: format!(
+            "file-{}",
+            flottille_core::agent::new_id().unwrap_or_default()
+        ),
+        caller: agent.to_owned(),
+        tool: FILE.to_owned(),
+        arguments: json!({"shown": there["shown"], "offset": asked.offset,
+            "length": asked.length})
+        .to_string(),
+        ..Call::default()
+    };
+    match asked_there(daemon, &name, call).await {
+        Ok(answer) if answer["later"].is_string() => {
+            Err(refused(format!("busy: {name} cannot serve it now")))
+        }
+        Ok(answer) => Ok(answer),
+        // As that machine says it.
+        Err(LinkError::Declined { reason, .. }) => Err(refused(reason)),
+        Err(error) => Err(refused(error.to_string())),
+    }
+}
+
+/// A chunk of a file `call`'s caller showed here ([`FILE`]).
+async fn file_here(daemon: &Arc<Daemon>, from: &PublicKey, call: &Call) -> Result<Value, Refused> {
+    if !agent_word(&call.caller) {
+        return Err("a caller is named by a short word".to_owned().into());
+    }
+    let mut args: Value = serde_json::from_str(&call.arguments)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| "the call's arguments are not a JSON object".to_owned())?;
+    args["agent"] = format!("{}@{}", call.caller, hex(from.as_bytes())).into();
+    let asked = serde_json::from_value(args)
+        .map_err(|error| format!("a file is named by the event that showed it: {error}"))?;
+    crate::show::serve_file(daemon, asked)
+        .await
+        .map_err(|failure| failure.message.into())
+}
+
+/// What the paths `named` of a message of the bot `agent` lead to in `project` of the machine
+/// `(key, name)`, where it read them, in their order: the data of the event that says each, or why
+/// it opens nothing.
+pub(crate) async fn paths_there(
+    daemon: &Daemon,
+    agent: &str,
+    (key, name, project): &(String, String, String),
+    named: &[&str],
+) -> Result<Vec<Result<Value, String>>, String> {
+    let caller = daemon
+        .read(|store| store.agent(agent))
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("there is no agent {agent}"))?;
+    // Its name now, if it was renamed since.
+    let name = key_of(key)
+        .and_then(|key| crate::link::remote_of(daemon).ok()?.name_of(&key))
+        .unwrap_or_else(|| name.clone());
+    let call = call_of(
+        daemon,
+        &caller,
+        carried(daemon, &caller),
+        format!(
+            "paths-{}",
+            flottille_core::agent::new_id().unwrap_or_default()
+        ),
+        ("", agent),
+        PATHS,
+        &json!({"project": project, "paths": named}),
+    );
+    let answer = asked_there(daemon, &name, call)
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(why) = answer["later"].as_str().or(answer["text"].as_str()) {
+        return Err(why.to_owned());
+    }
+    Ok(answer["paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|said| {
+            shown_there((key, &name), said).ok_or_else(|| {
+                said["refused"]
+                    .as_str()
+                    .unwrap_or("it leads to no file")
+                    .to_owned()
+            })
+        })
+        .collect())
+}
+
+/// What the paths a bot of another machine wrote lead to in the project it names ([`PATHS`]), the
+/// bot stood in for by `grant`: in its scope, as its read there is.
+async fn paths_here(
+    daemon: &Arc<Daemon>,
+    grant: &Arc<Grant>,
+    args: &Value,
+) -> Result<Value, Refused> {
+    let named: Vec<String> = serde_json::from_value(args["paths"].clone())
+        .map_err(|_| "the paths of a message are a list".to_owned())?;
+    let read = json!({"project": args["project"], "path": "."});
+    if let Some(why) = crate::bots::refusal(daemon, &grant.agent, "fs_read", &read) {
+        return Err(why.into());
+    }
+    let (placed, _) = crate::bots::placed(daemon, grant, "fs_read", &read)
+        .ok_or_else(|| "a path of a message is in a project".to_owned())?;
+    let daemon = daemon.clone();
+    let paths =
+        crate::timings::spawn_blocking(move || crate::show::paths_for(&daemon, &placed, &named))
+            .await
+            .map_err(|_| Refused::Now("the paths could not be read".to_owned()))?;
+    Ok(json!({"paths": paths}))
+}
+
+/// Whether a call of `agent` to the machine of key `machine` has no answer yet, and none waits for
+/// it on its link.
+fn asking(daemon: &Daemon, machine: &str, agent: &str) -> bool {
+    let calls = daemon
+        .read(|store| store.asked_calls(Some(machine)))
+        .unwrap_or_default();
+    let mine = MINE.lock().unwrap();
+    calls
+        .iter()
+        .any(|call| call.agent == agent && !matches!(mine.get(&call.id), Some(Mine::Live)))
+}
+
+/// The answer of a request of `name` its agent here waits for, `deliver`: what it left there
+/// brought here, its pictures by their names in the agent's folder. Refused for now when that
+/// machine cannot be read, which sends it again.
+async fn answer_brought(
+    daemon: &Arc<Daemon>,
+    from: &PublicKey,
+    name: &str,
+    deliver: &Deliver,
+) -> Result<Vec<String>, Refused> {
+    let machine = hex(from.as_bytes());
+    let Some(number) = deliver
+        .launch
+        .strip_prefix("request-")
+        .and_then(|number| number.parse::<u64>().ok())
+        .filter(|_| deliver.kind == "approval")
+    else {
+        return Ok(Vec::new());
+    };
+    let awaits = || {
+        daemon
+            .read(|store| store.awaits(&machine, number, &deliver.agent))
+            .unwrap_or(false)
+    };
+    // It may answer a call whose own answer was lost: that is asked first, which says the request.
+    if !awaits() && asking(daemon, &machine, &deliver.agent) && !asked_about(daemon, &machine).await
+    {
+        return Err(Refused::Now(format!(
+            "what became of the calls of agent {} is not known yet",
+            deliver.agent
+        )));
+    }
+    // The launch this answers, when it is one: what it started is not known without that machine.
+    // Looked up whether its bot waits or not: one removed meanwhile lets go what it started.
+    let launch = daemon
+        .read(|store| store.launches("out", Some(&machine), LaunchFilter::Request(number)))
+        .map_err(|error| Refused::Now(error.to_string()))?
+        .into_iter()
+        .find(|launch| launch.agent.is_none() && launch.caller == deliver.agent);
+    if launch.is_none() && !awaits() {
+        return Ok(Vec::new());
+    }
+    let left = match kept_there(daemon, name, &deliver.agent, &json!({"request": number})).await {
+        Ok(answer) => answer,
+        Err(error) if launch.is_some() => return Err(Refused::Now(error.to_string())),
+        // A machine of before keeps none, and one that does not answer holds nothing back.
+        Err(LinkError::Declined { .. } | LinkError::Unreachable { .. }) => return Ok(Vec::new()),
+        Err(error) => return Err(Refused::Now(error.to_string())),
+    };
+    if let Some(launch) = launch {
+        launch_answered(daemon, name, &machine, &launch.launch, &left);
+    }
+    let (_, names) =
+        crate::mcp::with_pictures(brought(daemon, &machine, name, &deliver.agent, &left)).await;
+    Ok(names)
+}
+
+// What a bot launches in a project of another machine (#2185).
+
+/// The tool a bot starts a session or an agent of its own with: in a project only another machine
+/// has, that machine plays it as its own bots' (`forward_in_project`).
+const LAUNCHES: &str = "agent_launch";
+
+/// How the daemon of a bot's machine names a launch it sends (`agent_launch`'s `launch`): the
+/// call's id, under which both machines record it, and the bot's scope, for one held here across a
+/// restart. A machine of before does not know it, and refuses the launch rather than start a
+/// session its bot would never hear.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Named {
+    id: String,
+    #[serde(default)]
+    bot: Option<flottille_link::BotScope>,
+}
+
+/// The stand-in `caller` of a bot of another machine whose launch `args`, held here, is allowed
+/// now acts as that bot again when this daemon restarted meanwhile.
+pub(crate) fn bot_again(daemon: &Daemon, caller: &str, tool: &str, args: &Value) {
+    if tool != LAUNCHES || !is_stand_in(caller) || crate::bots::acts_as_bot(daemon, caller) {
+        return;
+    }
+    if let Ok(named) = serde_json::from_value::<Named>(args["launch"].clone()) {
+        crate::bots::stood_in(daemon, caller, named.bot.as_ref());
+    }
+}
+
+/// Records `session`, which `caller`, the stand-in here of a bot of another machine, launched in a
+/// project of this one as `named`, as a launch that machine sent is: what it says goes to the bot
+/// through it. `made` is the workspace made for it, when one was; `task` the bot's task.
+pub(crate) fn launched_here(
+    daemon: &Daemon,
+    caller: &Agent,
+    named: &Named,
+    (kind, task): (crate::tree::LaunchKind, Option<u64>),
+    session: &Agent,
+    made: Option<&str>,
+) -> Result<(), String> {
+    let (bot, machine) = caller
+        .id
+        .split_once('@')
+        .ok_or_else(|| "only a bot of another machine names its launch".to_owned())?;
+    let kind = crate::launches::kind_word(kind);
+    let workspace = made.and_then(|name| {
+        daemon
+            .read(|store| store.workspace(&session.project, name))
+            .ok()
+            .flatten()
+    });
+    let launch = Launch {
+        way: "in".into(),
+        machine: machine.to_owned(),
+        launch: named.id.clone(),
+        caller: bot.to_owned(),
+        kind: kind.to_owned(),
+        project: session.project.clone(),
+        state: "started".into(),
+        request: None,
+        agent: Some(session.id.clone()),
+        workspace: workspace.as_ref().map(|workspace| workspace.name.clone()),
+        workspace_id: workspace.as_ref().map(|workspace| workspace.id),
+        asked: json!({"from": caller.brief, "mode": session.gate_mode.as_str(), "asked": {
+            "launch": named.id, "caller": bot, "tree": bot, "kind": kind,
+            "project": caller.project, "title": session.title, "tools": caller.tools,
+            "bot": named.bot, "task": task}}),
+        at: now_ms(),
+    };
+    daemon
+        .write(|store| store.record_launch(&launch).map(|()| ((), None)))
+        .map_err(|error| error.to_string())
+}
+
+/// What the launch `id` of the machine of key `machine` started here, as its answer says it to
+/// that machine: `null` when it started nothing.
+fn launched_answer(daemon: &Daemon, machine: &str, id: &str) -> Value {
+    daemon
+        .read(|store| store.launches("in", Some(machine), LaunchFilter::Named(id)))
+        .unwrap_or_default()
+        .into_iter()
+        .find_map(|launch| {
+            let session = launch.agent?;
+            Some(json!({"session": session, "workspace": launch.workspace}))
+        })
+        .unwrap_or_default()
+}
+
+/// Records the launch `call` is, about to be sent with `args`: `asked` until its machine says what
+/// it started.
+fn launching(daemon: &Daemon, call: &AskedCall, args: &Value) -> Result<(), String> {
+    let word = |field: &str| args[field].as_str().unwrap_or_default().trim().to_owned();
+    let project = word("project");
+    let launch = Launch {
+        way: "out".into(),
+        machine: call.machine.clone(),
+        launch: call.id.clone(),
+        caller: call.agent.clone(),
+        kind: word("kind"),
+        project: project.clone(),
+        state: "asked".into(),
+        request: None,
+        agent: None,
+        workspace: None,
+        workspace_id: None,
+        asked: json!({"kind": word("kind"), "title": word("title"), "task": args["task"],
+            "there": {"project": project, "made": false}}),
+        at: call.at,
+    };
+    daemon
+        .write(|store| store.record_launch(&launch).map(|()| ((), None)))
+        .map_err(|error| error.to_string())
+}
+
+/// What `name` answered of the launch `id` of this machine, `answer`: the session or agent it
+/// started is its bot's from now on, as one started with `machine` is (its task, its following); a
+/// launch held there keeps its request, whose own answer says it; any other started nothing, and
+/// is forgotten. Once: a launch whose agent is known already is left as it is.
+fn launch_answered(daemon: &Arc<Daemon>, name: &str, machine: &str, id: &str, answer: &Value) {
+    let session = answer["launched"]["session"]
+        .as_str()
+        .filter(|session| agent_word(session));
+    let request = answer["request"].as_u64();
+    let written = daemon.write(|store| {
+        let Some(mut launch) = store
+            .launches("out", Some(machine), LaunchFilter::Named(id))?
+            .into_iter()
+            .find(|launch| launch.agent.is_none())
+        else {
+            return Ok((None, None));
+        };
+        match (session, request) {
+            (Some(session), _) => {
+                launch.agent = Some(session.to_owned());
+                launch.workspace = answer["launched"]["workspace"].as_str().map(str::to_owned);
+                // Its end may have come before its answer: it stays ended.
+                if launch.state == "asked" {
+                    launch.state = "started".into();
+                }
+                store.record_launch(&launch)?;
+                Ok((Some(launch), None))
+            }
+            (None, Some(number)) => {
+                launch.request = Some(number);
+                store.record_launch(&launch)?;
+                Ok((None, None))
+            }
+            (None, None) => {
+                store.forget_launch("out", machine, id)?;
+                Ok((None, None))
+            }
+        }
+    });
+    let launch = match written {
+        Ok(Some(launch)) => launch,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("flottille daemon: launch {id} on {name} is not recorded: {error}");
+            return;
+        }
+    };
+    let session = launch.agent.clone().unwrap_or_default();
+    // Its bot was removed meanwhile: a session of its stays, the user's alone, and an agent of its
+    // ends, as those it had then.
+    if let Ok(None) = daemon.read(|store| store.agent(&launch.caller)) {
+        match launch.kind.as_str() {
+            "led" => {
+                let _ = keep_call(daemon, &launch, FOLLOWING, &json!({"state": "removed"}));
+            }
+            _ => stop_started(daemon, &launch, name, false),
+        }
+        return;
+    }
+    if let Some(task) = launch.asked["task"].as_u64() {
+        crate::bot_tasks::launched(daemon, &launch.caller, task, &session, Some(machine));
+    }
+    let gone = recorded(daemon, &launch);
+    if launch.kind == "led"
+        && launch.state == "started"
+        && !gone
+        && let Err(error) = crate::subscriptions::lead_elsewhere(
+            daemon,
+            &launch.caller,
+            &session,
+            launch.asked["title"].as_str().unwrap_or_default(),
+            name,
+        )
+    {
+        eprintln!("flottille daemon: launch {id} on {name} is not followed: {error}");
+    }
+}
+
+// The watches of a bot's task held on another machine.
+
+/// The kind of what the machine that holds a watch of a bot's task tells the bot's: opened, or
+/// ended (`bot_tasks::watch_told`).
+pub(crate) const WATCH_TOLD: &str = "watch-told";
+
+/// The tool a bot's machine calls when a task of the bot ends, whose watches here end with it. No
+/// agent's tool, its daemon's.
+const TASK_ENDED: &str = "task-ended";
+
+/// Tells the machine of the bot `watch` is of, stood in for here, that it opened or ended.
+pub(crate) fn tell_watch(
+    daemon: &Daemon,
+    watch: &flottille_core::subscription::Subscription,
+    task: u64,
+) {
+    let Some(daemon) = crate::link::remote_of(daemon)
+        .ok()
+        .and_then(|remote| remote.daemon())
+    else {
+        return;
+    };
+    let open = daemon
+        .read(|store| store.subscriptions())
+        .unwrap_or_default()
+        .iter()
+        .any(|kept| kept.id == watch.id);
+    let body = json!({"id": watch.id, "task": task, "source": watch.source,
+        "named": crate::subscriptions::named(watch), "open": open});
+    deliveries::deliver(
+        &daemon,
+        &watch.agent,
+        WATCH_TOLD,
+        None,
+        &body.to_string(),
+        approval::BETWEEN_TURNS,
+    );
+}
+
+/// The task `task` of the bot `bot` of this machine ended: its watches on the machine of key
+/// `machine` end there, told by a call kept until that machine takes it.
+pub(crate) fn end_watches(daemon: &Daemon, machine: &str, bot: &str, task: u64) {
+    let Ok(remote) = crate::link::remote_of(daemon) else {
+        return;
+    };
+    let (Some(daemon), Some(name)) = (
+        remote.daemon(),
+        key_of(machine).and_then(|key| remote.name_of(&key)),
+    ) else {
+        return;
+    };
+    let id = format!(
+        "call-{}",
+        flottille_core::agent::new_id().unwrap_or_default()
+    );
+    let message = MachineMessage::Call(Box::new(Call {
+        id: id.clone(),
+        caller: bot.to_owned(),
+        tool: TASK_ENDED.to_owned(),
+        arguments: json!({"task": task}).to_string(),
+        ..Call::default()
+    }));
+    if let Err(why) = keep(&daemon, machine, "", &name, id, &message, false, true) {
+        eprintln!("flottille daemon: task {task}: its watches on {name} go on: {why}");
+    }
+}
+
+/// `TASK_ENDED` of a bot of the machine of `from`: the watches it holds here for that task end.
+fn task_ended_there(daemon: &Daemon, from: &PublicKey, call: &Call) -> Result<Value, Refused> {
+    let args: Value = serde_json::from_str(&call.arguments)
+        .map_err(|_| "the call's arguments are not JSON".to_owned())?;
+    let task = args["task"]
+        .as_u64()
+        .ok_or_else(|| "a task is named by its id".to_owned())?;
+    let bot = format!("{}@{}", call.caller, hex(from.as_bytes()));
+    crate::bot_tasks::end_watches_of(daemon, &bot, task);
+    Ok(json!({"text": format!("The watches of task {task} ended.")}))
+}
+
+/// The bots of the machine of key `machine` it lists now, `bots`: what one it lists no more owned
+/// here is nobody's. Its routines stay, the user's, what it watched ends, and what it asked of the
+/// user is cancelled, as on its own machine.
+pub(crate) fn bots_listed(daemon: &Daemon, machine: &str, bots: &[flottille_link::LightBot]) {
+    let gone = |id: &str| {
+        id.split_once('@')
+            .is_some_and(|(bot, key)| key == machine && !bots.iter().any(|listed| listed.id == bot))
+    };
+    let mut owners: Vec<String> = daemon
+        .read(|store| store.routines(None))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|routine| routine.bot)
+        .filter(|bot| gone(bot))
+        .collect();
+    owners.sort();
+    owners.dedup();
+    for bot in owners {
+        let owned = crate::routines::owned_by(daemon, &bot);
+        let _ = daemon.write(|store| store.release_routines(&bot).map(|()| ((), None)));
+        crate::routines::bot_removed(daemon, &owned);
+    }
+    for watch in daemon
+        .read(|store| store.subscriptions())
+        .unwrap_or_default()
+        .iter()
+        .filter(|watch| watch.seen[crate::bot_tasks::WATCH_TASK].is_u64() && gone(&watch.agent))
+    {
+        crate::subscriptions::end(daemon, watch, "agent-ended");
+    }
+    let mut askers: Vec<String> = daemon
+        .read(|store| store.pending_requests(approval::USER))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|request| request.agent)
+        .filter(|id| gone(id) && stands_for_a_bot(daemon, id))
+        .collect();
+    askers.sort();
+    askers.dedup();
+    for asker in askers {
+        let cancelled = daemon.write_all(|store| {
+            let events = store.cancel_requests(&asker, "its bot was removed")?;
+            Ok(((), events))
+        });
+        if let Err(error) = cancelled {
+            eprintln!("flottille daemon: the requests of agent {asker} stay: {error}");
+        }
+    }
+}
+
+/// Whether the stand-in `id` is a bot's rather than a session's, which its machine lists among no
+/// bots: by its last call since this daemon started, else by its project, which a bot has none of.
+fn stands_for_a_bot(daemon: &Daemon, id: &str) -> bool {
+    crate::bots::acts_as_bot(daemon, id)
+        || matches!(daemon.read(|store| store.agent(id)), Ok(Some(agent)) if agent.project.is_empty())
 }
 
 /// `call`, of a daemon of before that names no project, mode nor tree in a call of a session or
@@ -3689,6 +5278,20 @@ fn removed_launch(
                 .and_then(|id| daemon.read(|store| store.workspace_by_id(id)).ok())
                 .is_some_and(|made| made.name == asked && made.project == launch.project)
         })
+}
+
+/// Whether the call of the bot `caller` (its stand-in here for one of another machine) removes the
+/// workspace of a session it launched on another machine than its own: that session's, it needs no
+/// project named.
+pub(crate) fn removes_a_launch_s(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> bool {
+    match is_stand_in(caller) {
+        true => daemon
+            .read(|store| store.agent(caller))
+            .ok()
+            .flatten()
+            .is_some_and(|agent| removed_launch(daemon, &agent, "", tool, args).is_some()),
+        false => removal_aimed(daemon, caller, tool, args).is_some_and(|aimed| aimed.is_ok()),
+    }
 }
 
 /// The grant of the caller stood in for as `agent`, for `tool` with `args`: [`stand_in_grant`],
@@ -3836,6 +5439,53 @@ pub(crate) async fn forward(
     forward_to(daemon, grant, tool, args, aim).await
 }
 
+/// A call of the grant's bot that names `project`, a project of its scope only the machine
+/// `(key, name)` has: sent to that machine, which plays it in that project's main checkout as a
+/// call of one of its own bots, the caller's scope and mode carried (`docs/bots.md`, "Its scope").
+pub(crate) async fn forward_in_project(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    tool: &str,
+    args: &Value,
+    (project, (machine, name)): &(String, (String, String)),
+) -> Outcome {
+    let aim = Aim {
+        machine,
+        name,
+        agent: &grant.agent,
+        launch: "",
+        session: format!("the project {project}"),
+        woken: false,
+    };
+    // The machine it names is this one's to read: there, the project is its own.
+    let mut args = args.clone();
+    if let Some(args) = args.as_object_mut() {
+        args.remove("machine");
+    }
+    older_project(forward_to(daemon, grant, tool, &args, aim).await, name)
+}
+
+/// What `outcome`, the answer of `name` to a call in a project of its own, says to the bot: a
+/// machine of before knows no project in another machine's call, and says its arguments do not fit.
+fn older_project(outcome: Outcome, name: &str) -> Outcome {
+    match outcome {
+        Outcome::Refused(text) | Outcome::Failed(text)
+            if text.contains("unknown field `project`")
+                || text.contains("unknown field `launch`")
+                || text.contains("unknown field `in_project`")
+                // 0.7.1 starts no agent of a bot's, and sends it to a tool that is gone.
+                || text.contains("a bot is the parent of no session")
+                || text.trim_end().ends_with("no project named") =>
+        {
+            Outcome::Refused(format!(
+                "refused: {name} needs updating to serve its projects to a bot of another \
+                 machine: update {name}, then call again"
+            ))
+        }
+        other => other,
+    }
+}
+
 /// A `bot_create` of the grant's bot naming `machine`: sent to that machine, which plays the same
 /// call through the same code, its creator's scope and mode carried (`docs/bots.md`, "The bots it
 /// creates").
@@ -3939,14 +5589,24 @@ async fn forward_to(
             ));
         }
     };
+    let id = format!(
+        "call-{}",
+        flottille_core::agent::new_id().unwrap_or_default()
+    );
+    let completed = (tool == LAUNCHES).then(|| {
+        let mut args = crate::tree::launch_sent(daemon, &caller, args);
+        args["launch"] = json!(Named {
+            id: id.clone(),
+            bot: crate::bots::carried(daemon, &caller.id),
+        });
+        args
+    });
+    let args = completed.as_ref().unwrap_or(args);
     let call = call_of(
         daemon,
         &caller,
         grant.tools.iter().map(|tool| (*tool).to_owned()).collect(),
-        format!(
-            "call-{}",
-            flottille_core::agent::new_id().unwrap_or_default()
-        ),
+        id,
         (aim.launch, aim.agent),
         tool,
         args,
@@ -3955,27 +5615,67 @@ async fn forward_to(
     // sent again, one that comes after none is refused.
     before_live(daemon, aim.machine).await;
     let _sent = Calling::sent(&remote, aim.machine, &caller.id);
+    // Kept before it is sent: whatever is cut or restarted, what became of it is asked.
+    let asked = AskedCall {
+        id: call.id.clone(),
+        machine: aim.machine.to_owned(),
+        name: name.to_owned(),
+        agent: caller.id.clone(),
+        tool: tool.to_owned(),
+        reads: only_reads(&call),
+        at: now_ms(),
+    };
+    // Recorded before it is sent: what it starts there may be heard before its answer is.
+    if tool == LAUNCHES
+        && let Err(why) = launching(daemon, &asked, args)
+    {
+        return Outcome::Failed(format!(
+            "this launch was not sent to {name}: it cannot be recorded here: {why}"
+        ));
+    }
+    MINE.lock().unwrap().insert(asked.id.clone(), Mine::Live);
+    let sending = Sending {
+        daemon: daemon.clone(),
+        machine: asked.machine.clone(),
+        id: asked.id.clone(),
+        settled: false,
+    };
+    if let Err(error) = daemon.write(|store| store.keep_asked(&asked).map(|()| ((), None))) {
+        return Outcome::Failed(format!(
+            "this call was not sent to {name}: it cannot be kept here: {error}"
+        ));
+    }
     let sent = remote
         .send(
             &link,
             &Message::Machine(MachineMessage::Call(Box::new(call))),
         )
         .await;
-    if let Ok(answer) = &sent
-        && !answer["later"].is_string()
+    if sent
+        .as_ref()
+        .is_ok_and(|answer| !answer["later"].is_string())
     {
         while playing_slow_call() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        if let Some(number) = answer["request"].as_u64() {
-            let _ = daemon.write(|store| {
-                store
-                    .await_answer(aim.machine, number, &caller.id)
-                    .map(|()| ((), None))
-            });
-        }
     }
-    answered(sent, &aim, &grant.place)
+    let outcome = match sent {
+        // Sent, and cut before its answer came: that machine may have done it.
+        Err(LinkError::Closed(_)) => match became(&sending).await {
+            Some(became) => said(daemon, &aim, &asked, became, &grant.place).await,
+            None => {
+                sending.left();
+                return Outcome::Held(format!(
+                    "The link to {name} was cut before it answered this call, which it may have \
+                     done. Flottille asks it what became of it once {name} is back, and hands you \
+                     the answer as a message. Do not call it again meanwhile; go on."
+                ));
+            }
+        },
+        sent => taken(daemon, &aim, &asked, sent, &grant.place).await,
+    };
+    sending.settled();
+    outcome
 }
 
 /// The call of `tool` with `args` that `caller`, which has `tools`, makes of `agent` on another
@@ -4101,7 +5801,12 @@ fn known_in(place: &Place) -> Secrets {
 /// meanwhile) is no reason to keep the text waiting, nor to show it whole: it is the folder the
 /// agent was given, as far as it still is, and the daemon's and the vault's secrets, that mask it.
 pub(crate) fn known_for(daemon: &Daemon, agent: &Agent) -> Secrets {
-    let place = match crate::mcp::grant_of(daemon, agent) {
+    known_in(&place_known(daemon, agent))
+}
+
+/// The place of `agent`, or the folder it was given when that place cannot be read any more.
+fn place_known(daemon: &Daemon, agent: &Agent) -> Place {
+    match crate::mcp::grant_of(daemon, agent) {
         Ok(grant) => grant.place,
         Err(_) => Place {
             project: agent.project.clone(),
@@ -4112,8 +5817,7 @@ pub(crate) fn known_for(daemon: &Daemon, agent: &Agent) -> Secrets {
             variables: Default::default(),
             home: None,
         },
-    };
-    known_in(&place)
+    }
 }
 
 /// `text`, said by another machine to `agent` of this one, masked of the secrets of the agent's
@@ -4396,6 +6100,7 @@ fn delivered_answer(
     machine: &str,
     name: &str,
     deliver: &Deliver,
+    pictures: Vec<String>,
 ) -> Result<Value, Refused> {
     let number = deliver
         .launch
@@ -4457,13 +6162,14 @@ fn delivered_answer(
             Refused::Never(why)
         });
     }
-    deliveries::deliver(
+    deliveries::deliver_message(
         daemon,
         &deliver.agent,
         "approval",
         Some(id),
-        &body,
+        &crate::commands::Message::plain(&body),
         approval::URGENT,
+        pictures,
     )
     .ok_or_else(|| Refused::Now("the delivery could not be stored".to_owned()))?;
     Ok(json!({}))
@@ -4511,6 +6217,76 @@ mod tests {
             !told.contains("is not a tool another machine calls"),
             "{told}"
         );
+    }
+
+    #[test]
+    fn a_released_older_machine_asked_for_a_project_is_told_to_be_updated() {
+        // As the tag v0.7.1 answers a call that names one of its projects, read in it: `forge`,
+        // `routine` and the reads by their arguments (`mcp::arguments`), `tickets` and
+        // `workspace`, whose project is read first (`actions::own`), by the caller's, which is
+        // none (`projects::load`).
+        let fields = |tool: &str| {
+            Outcome::Refused(format!(
+                "refused: the arguments do not fit {tool}: unknown field `project`, expected one \
+                 of `repository`, `path`; see its input schema"
+            ))
+        };
+        for answer in [
+            fields("fs_read"),
+            fields("forge"),
+            Outcome::Failed("no project named ".to_owned()),
+            Outcome::Failed("the call failed: no project named ".to_owned()),
+            // `agent_launch`: a session by its arguments, an agent by its kind (`bots::NO_CHILD`).
+            Outcome::Refused(
+                "refused: the arguments do not fit agent_launch: unknown field `launch`, expected \
+                 one of `title`, `brief`; see its input schema"
+                    .to_owned(),
+            ),
+            Outcome::Refused(
+                "refused: a bot is the parent of no session: agent_launch starts a session for \
+                 the user, {\"kind\": \"led\"} that wakes you when it reports, asks, ends or \
+                 fails; for a short read of your own, use helper"
+                    .to_owned(),
+            ),
+        ] {
+            let told = text_of(older_project(answer, "server"));
+
+            assert_eq!(
+                told,
+                "refused: server needs updating to serve its projects to a bot of another \
+                 machine: update server, then call again"
+            );
+        }
+        for said in [
+            "refused: site is not in this bot's scope (app)",
+            "refused: no project named site",
+        ] {
+            let told = text_of(older_project(Outcome::Refused(said.to_owned()), "server"));
+            assert_eq!(told, said);
+        }
+    }
+
+    #[test]
+    fn a_machine_that_cannot_say_what_became_of_a_write_says_to_check() {
+        let call = |reads: bool| AskedCall {
+            id: "call-1".into(),
+            machine: "aa".into(),
+            name: "server".into(),
+            agent: "a1".into(),
+            tool: "tickets".into(),
+            reads,
+            at: 0,
+        };
+
+        let wrote = unsaid("server", &call(false));
+        let read = unsaid("server", &call(true));
+
+        assert!(
+            wrote.ends_with("it may have been done. Check before you call again"),
+            "{wrote}"
+        );
+        assert!(read.contains("call again if it is still wanted"), "{read}");
+        assert!(!read.contains("may have been done"), "{read}");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The pictures and pasted texts of a message that came in chunks (`agent.upload`, `docs/remote.md`,
+//! The pictures, pasted texts and files of a message that came in chunks (`agent.upload`, `docs/remote.md`,
 //! "Pictures sent to another machine"): a message to another machine is one signed request, one
 //! frame of the link, so its files come first, each chunk a request of its own, and the message
 //! names their upload (`agent.send` and `agent.start`, `upload`). The bytes come from another
@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use flottille_core::pasted;
 use flottille_core::paths::ensure_private_dir;
-use flottille_core::protocol::{AgentUpload, ImageUpload, TextUpload, UploadKind};
+use flottille_core::protocol::attached;
+use flottille_core::protocol::{AgentUpload, FileUpload, ImageUpload, TextUpload, UploadKind};
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
@@ -56,6 +57,7 @@ struct Upload {
 enum Kind {
     Picture,
     Text,
+    File,
 }
 
 impl Kind {
@@ -63,6 +65,7 @@ impl Kind {
         match kind {
             UploadKind::Image => Kind::Picture,
             UploadKind::Text => Kind::Text,
+            UploadKind::File => Kind::File,
         }
     }
 
@@ -70,12 +73,15 @@ impl Kind {
         match self {
             Kind::Picture => "picture",
             Kind::Text => "pasted text",
+            Kind::File => "file",
         }
     }
 }
 
 struct File {
     mime: Option<String>,
+    /// The name of an attached file, the sender's word: said in the message, never a path.
+    name: Option<String>,
     size: u64,
     received: u64,
 }
@@ -210,6 +216,7 @@ fn keep(
     let (most, most_bytes) = match kind {
         Kind::Picture => (MAX_IMAGES, MAX_IMAGE_BYTES),
         Kind::Text => (pasted::MAX_TEXTS, pasted::MAX_TEXT_BYTES),
+        Kind::File => (attached::MAX_FILES, attached::MAX_FILE_BYTES),
     };
     if number == 0 || number as usize > most {
         return Err(Failure::refused(format!(
@@ -223,10 +230,19 @@ fn keep(
                 "{said} {number} is of a type not taken: png, jpeg, gif and webp are"
             )));
         }
-        (Kind::Text, None) => {}
-        (Kind::Text, Some(_)) => {
-            return Err(Failure::new("invalid-params", "a pasted text has no mime"));
+        (Kind::Text | Kind::File, None) => {}
+        (Kind::Text | Kind::File, Some(_)) => {
+            return Err(Failure::new(
+                "invalid-params",
+                format!("a {said} has no mime"),
+            ));
         }
+    }
+    if (kind == Kind::File) != asked.name.is_some() {
+        return Err(Failure::new(
+            "invalid-params",
+            "a file has a name, a picture and a pasted text none",
+        ));
     }
     if asked.size == 0 || asked.size > most_bytes as u64 {
         return Err(Failure::refused(format!(
@@ -275,11 +291,28 @@ fn keep(
     if let Some(file) = uploads
         .get(&key)
         .and_then(|upload| upload.files.get(&(kind, number)))
-        && (file.size != asked.size || file.mime != asked.mime)
+        && (file.size != asked.size || file.mime != asked.mime || file.name != asked.name)
     {
         return Err(Failure::refused(format!(
-            "{said} {number} changed its size or its type between its chunks"
+            "{said} {number} changed its size, its type or its name between its chunks"
         )));
+    }
+    // The files of a message are bound together: judged by the sizes said, before a byte is kept.
+    if kind == Kind::File && expected == 0 {
+        let others: u64 = uploads.get(&key).map_or(0, |upload| {
+            upload
+                .files
+                .iter()
+                .filter(|((kind, _), _)| *kind == Kind::File)
+                .map(|(_, file)| file.size)
+                .sum()
+        });
+        if others + asked.size > attached::MAX_TOTAL_BYTES as u64 {
+            return Err(Failure::refused(format!(
+                "the files of a message are {} MiB at most, together",
+                attached::MAX_TOTAL_BYTES / 1024 / 1024
+            )));
+        }
     }
     if asked.offset != expected {
         return Err(Failure::refused(format!(
@@ -325,6 +358,7 @@ fn keep(
         .entry((kind, number))
         .or_insert(File {
             mime: asked.mime,
+            name: asked.name,
             size: asked.size,
             received: 0,
         })
@@ -358,21 +392,22 @@ fn write(
         .write_all(bytes)
 }
 
-/// The file of a picture or a text of an upload: this daemon's name, never the sender's.
+/// The file of a picture, a text or an attached file of an upload: this daemon's name, never the sender's.
 fn file_name(kind: Kind, number: u32) -> String {
     match kind {
         Kind::Picture => format!("picture-{number}"),
         Kind::Text => format!("text-{number}"),
+        Kind::File => format!("file-{number}"),
     }
 }
 
-/// The pictures and texts of the upload `upload`, which its message takes, as `agent.send` takes
+/// What a message carries beside its words: its pictures, its pasted texts and its files.
+pub type Carried = (Vec<ImageUpload>, Vec<TextUpload>, Vec<FileUpload>);
+
+/// The pictures, texts and files of the upload `upload`, which its message takes, as `agent.send` takes
 /// them inline: the upload is gone once they are read. `not-found` when the sender has no such
 /// upload; `refused` when a file of it arrived in part, the upload then kept for the rest.
-pub async fn take(
-    daemon: &Arc<Daemon>,
-    upload: &str,
-) -> Result<(Vec<ImageUpload>, Vec<TextUpload>), Failure> {
+pub async fn take(daemon: &Arc<Daemon>, upload: &str) -> Result<Carried, Failure> {
     named(upload)?;
     let key = (sender(), upload.to_owned());
     let held = daemon.uploads.0.clone();
@@ -381,10 +416,7 @@ pub async fn take(
         .map_err(|e| Failure::new("unavailable", format!("the upload was not read: {e}")))?
 }
 
-fn read(
-    held: &Held,
-    key: (String, String),
-) -> Result<(Vec<ImageUpload>, Vec<TextUpload>), Failure> {
+fn read(held: &Held, key: (String, String)) -> Result<Carried, Failure> {
     use base64::Engine as _;
     // Only the table is touched under the guard: the upload leaves it and its folder is renamed,
     // so that a chunk of the same name finds neither, and no sender waits for the read.
@@ -420,11 +452,11 @@ fn read(
     // Whatever the read did, the folder goes.
     aside.delete();
     let read = read?;
-    let (mut images, mut texts) = (Vec::new(), Vec::new());
-    for (kind, number, mime, bytes) in read {
+    let (mut images, mut texts, mut files) = (Vec::new(), Vec::new(), Vec::new());
+    for (kind, number, said, bytes) in read {
         match kind {
             Kind::Picture => images.push(ImageUpload {
-                mime: mime.unwrap_or_default(),
+                mime: said.unwrap_or_default(),
                 data: base64::engine::general_purpose::STANDARD.encode(bytes),
             }),
             Kind::Text => texts.push(TextUpload {
@@ -433,12 +465,16 @@ fn read(
                     Failure::refused(format!("pasted text {number} is not UTF-8 text"))
                 })?,
             }),
+            Kind::File => files.push(FileUpload {
+                name: said.unwrap_or_default(),
+                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            }),
         }
     }
-    Ok((images, texts))
+    Ok((images, texts, files))
 }
 
-/// A file read: its kind, number, mime and bytes.
+/// A file read: its kind, its number, its mime (a picture) or its name (a file), and its bytes.
 type Read = (Kind, u32, Option<String>, Vec<u8>);
 
 /// Every file of `upload`, read from its folder, which is `aside`.
@@ -459,7 +495,8 @@ fn read_files(upload: &Upload, aside: &Aside) -> Result<Vec<Read>, Failure> {
             };
             let bytes =
                 std::fs::read(folder.join(file_name(*kind, *number))).map_err(unavailable)?;
-            Ok((*kind, *number, file.mime.clone(), bytes))
+            let said = file.mime.clone().or_else(|| file.name.clone());
+            Ok((*kind, *number, said, bytes))
         })
         .collect()
 }

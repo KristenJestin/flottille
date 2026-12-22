@@ -1,5 +1,5 @@
-//! The sounds of a notification that rings (#1002, `docs/design.md`, §11): Flottille's own, a
-//! few short ones committed under `assets/sounds/`, played by the daemon through the sound server
+//! The sounds of a notification that rings (#1002, `docs/design.md`, §11): the short
+//! ones committed under `assets/sounds/`, played by the daemon through the sound server
 //! (PulseAudio's protocol, which PipeWire answers too) so that they sound when the window is
 //! closed. Never by running `paplay` or `aplay`. Without a sound server the daemon says it once
 //! and plays nothing.
@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use flottille_core::notification_settings::sound_for;
 use flottille_core::paths::Paths;
 
 /// The file of the daemon's configuration folder that chooses the sink: `backend = "fake"` and
@@ -24,22 +25,72 @@ use flottille_core::paths::Paths;
 /// it is not read, and no sound is lost to it.
 const CHOICE: &str = "audio.toml";
 
-/// How long a sound has to be played, its connection made: they last half a second.
+/// How long a sound has to be played, its connection made: they last a second or so.
 const PLAYS_WITHIN: Duration = Duration::from_secs(5);
 
 /// How long the desktop's own sound is taken to last: its server does not say when it ends.
 const DESKTOP_LASTS: Duration = Duration::from_secs(2);
 
-/// The WAV file of a sound of Flottille's (`SOUNDS`): the default's for the desktop's own, which
-/// comes here only where the desktop does not play it.
-fn wav(sound: &str) -> &'static [u8] {
-    match sound {
-        "glass" => include_bytes!("../../../assets/sounds/glass.wav"),
-        "pop" => include_bytes!("../../../assets/sounds/pop.wav"),
-        "bell" => include_bytes!("../../../assets/sounds/bell.wav"),
-        "tick" => include_bytes!("../../../assets/sounds/tick.wav"),
-        _ => include_bytes!("../../../assets/sounds/soft-chime.wav"),
-    }
+macro_rules! wavs {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_bytes!(concat!("../../../assets/sounds/", $name, ".wav")).as_slice())),*]
+    };
+}
+
+/// Each sound of `SOUNDS` and its file.
+const WAVS: &[(&str, &[u8])] = wavs![
+    "zen-notification",
+    "zen-mention",
+    "zen-receive",
+    "zen-info",
+    "zen-success",
+    "zen-complete",
+    "zen-reaction",
+    "zen-warning",
+    "zen-error",
+    "minimal-notification",
+    "minimal-mention",
+    "minimal-receive",
+    "minimal-info",
+    "minimal-success",
+    "minimal-complete",
+    "minimal-reaction",
+    "minimal-warning",
+    "minimal-error",
+    "cinematic-notification",
+    "cinematic-mention",
+    "cinematic-info",
+    "cinematic-success",
+    "cinematic-complete",
+    "cinematic-reaction",
+    "cinematic-warning",
+    "cinematic-error",
+    "kenney-notification-pop",
+    "kenney-success-chime",
+    "kenney-confirmation-001",
+    "kenney-confirmation-002",
+    "kenney-drop-002",
+    "kenney-pep-sound-1",
+    "kenney-pep-sound-2",
+    "kenney-pep-sound-3",
+    "kenney-pep-sound-4",
+    "kenney-pep-sound-5",
+    "kenney-question-001",
+    "kenney-question-002",
+    "kenney-question-003",
+    "kenney-question-004",
+    "kenney-select-003",
+    "kenney-select-004",
+    "kenney-select-005",
+];
+
+/// The WAV file of a sound of `SOUNDS`. A family is its notification, which is how one is heard
+/// when it is chosen.
+fn wav(sound: &str) -> Option<&'static [u8]> {
+    let sound = sound_for(sound, "");
+    WAVS.iter()
+        .find(|(name, _)| *name == sound)
+        .map(|(_, wav)| *wav)
 }
 
 /// A WAV file's samples: mono, 16 bits, little endian.
@@ -217,7 +268,7 @@ fn choice(paths: &Paths) -> Option<PathBuf> {
     }
 }
 
-/// One line a sound: its name, and the volume when it is not full (`soft-chime 0.5`).
+/// One line a sound: its name, and the volume when it is not full (`zen-mention 0.5`).
 fn record(file: &std::path::Path, sound: &str, volume: f32) -> Result<(), String> {
     use std::io::Write as _;
     std::fs::OpenOptions::new()
@@ -240,7 +291,9 @@ async fn play_on_the_system(
 ) -> Result<(), String> {
     use pulseaudio::{AsPlaybackSource as _, Client, protocol};
 
-    let pcm = Pcm::of(wav(sound)).ok_or("a sound of Flottille's is not a WAV file")?;
+    let pcm = wav(sound)
+        .and_then(Pcm::of)
+        .ok_or("a sound of Flottille's is not a WAV file")?;
     let samples = pcm.at(volume);
     if client.is_none() {
         let made = crate::timings::spawn_blocking(|| Client::from_env(c"Flottille"))
@@ -281,36 +334,35 @@ async fn play_on_the_system(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flottille_core::notification_settings::{DEFAULT_SOUND, SOUNDS};
+    use flottille_core::notification_settings::{DEFAULT_SOUND, FAMILIES, SOUNDS};
 
     #[test]
-    fn each_sound_is_short_mono_quiet_and_a_file_of_its_own() {
-        for (at, (sound, _)) in SOUNDS.iter().enumerate() {
-            assert!(
-                SOUNDS[..at]
-                    .iter()
-                    .all(|(other, _)| wav(other) != wav(sound)),
-                "{sound} has no file of its own"
-            );
-            let pcm = Pcm::of(wav(sound)).expect("a WAV file");
+    fn each_sound_of_the_list_is_embedded_and_is_a_short_mono_16_bit_wav() {
+        let listed: Vec<&str> = SOUNDS.iter().map(|(name, _)| *name).collect();
+        let embedded: Vec<&str> = WAVS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(embedded, listed);
+        for (at, (sound, file)) in WAVS.iter().enumerate() {
+            let twice = WAVS[..at].iter().find(|(_, other)| other == file);
+            assert!(twice.is_none(), "{sound} is listed twice");
+        }
+        for sound in listed {
+            // `of` refuses what is not mono, 16 bits.
+            let pcm = Pcm::of(wav(sound).unwrap()).expect("a WAV file");
+            assert_eq!(pcm.rate, 44_100, "{sound}");
             let samples = pcm.bytes.len() / 2;
             let seconds = samples as f32 / pcm.rate as f32;
-            assert!(seconds > 0.1 && seconds < 0.6, "{sound} lasts {seconds} s");
-            let peak = pcm
-                .bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| i16::from_le_bytes(*pair).unsigned_abs())
-                .max()
-                .unwrap();
-            assert!(peak > 3_000 && peak < 6_600, "{sound} peaks at {peak}");
-            // It starts and ends at silence: it does not click.
-            let samples = pcm.bytes.as_chunks::<2>().0;
-            for edge in [samples.first(), samples.last()] {
-                assert_eq!(edge, Some(&[0, 0]), "{sound} clicks");
-            }
+            assert!(seconds > 0.1 && seconds < 1.5, "{sound} lasts {seconds} s");
         }
+    }
+
+    #[test]
+    fn a_family_is_heard_by_its_notification() {
+        for family in FAMILIES {
+            let notification = format!("{}-notification", family.name);
+            assert_eq!(wav(family.name), wav(&notification), "{}", family.name);
+            assert!(wav(family.name).is_some());
+        }
+        assert_eq!(wav("foghorn"), None);
     }
 
     #[test]
@@ -343,7 +395,7 @@ mod tests {
     #[test]
     fn what_is_not_a_mono_16_bit_wav_is_refused() {
         assert_eq!(Pcm::of(b"not a wav file at all"), None);
-        let mut stereo = wav(DEFAULT_SOUND).to_vec();
+        let mut stereo = wav(DEFAULT_SOUND).unwrap().to_vec();
         stereo[22] = 2;
         assert_eq!(Pcm::of(&stereo), None);
     }

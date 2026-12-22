@@ -23,8 +23,8 @@ use flottille_link::{
     Requests, Role, Tls, ToDevice, arrive,
 };
 use flottille_mobile::{
-    Batch, BotChanges, Core, Listener, MobileError, Picture, Quote, Reply, Sealer, ViewState,
-    hub_card,
+    AttachedFile, Batch, BotChanges, Core, Listener, MobileError, Picture, Quote, Reply, Sealer,
+    ViewState, hub_card,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -1952,6 +1952,7 @@ async fn a_message_with_a_picture_is_sent() {
                 data: png(),
             }],
             vec![],
+            vec![],
         )
         .await
         .unwrap();
@@ -1980,6 +1981,7 @@ async fn a_message_with_a_picture_is_sent() {
                 data: vec![0xFF, 0xD8, 1],
             }],
             vec![],
+            vec![],
         )
         .await
         .unwrap();
@@ -2002,6 +2004,7 @@ async fn a_message_with_quotes_sends_each_with_its_answer_and_where_it_was_writt
             "server".to_owned(),
             "a1".to_owned(),
             "and ship it".to_owned(),
+            vec![],
             vec![],
             vec![
                 quote("Run the migration first", "done", 4),
@@ -2035,6 +2038,7 @@ async fn a_quote_alone_is_a_message() {
             "a1".to_owned(),
             String::new(),
             vec![],
+            vec![],
             vec![Quote {
                 text: "Run the migration first".to_owned(),
                 answer: String::new(),
@@ -2057,11 +2061,89 @@ async fn a_quote_alone_is_a_message() {
             "hello".to_owned(),
             vec![],
             vec![],
+            vec![],
         )
         .await
         .unwrap();
     let sent = place.runner.taken("agent.send");
     assert!(params_of(&sent[1]).get("quotes").is_none());
+    place.served.stop().await;
+}
+
+/// #2132: the phone attaches any file, sent beside the pictures as the window sends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_with_a_file_is_sent_with_its_name() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let decoded = |data: &Value| {
+        base64::engine::general_purpose::STANDARD
+            .decode(data.as_str().unwrap())
+            .unwrap()
+    };
+    let send = |files: Vec<AttachedFile>| {
+        phone.send(
+            "server".to_owned(),
+            "a1".to_owned(),
+            String::new(),
+            vec![Picture {
+                mime: "image/png".to_owned(),
+                data: png(),
+            }],
+            files,
+            vec![],
+        )
+    };
+    let file = |name: &str, data: Vec<u8>| AttachedFile {
+        name: name.to_owned(),
+        data,
+    };
+    send(vec![file("shares.csv", b"alder,40".to_vec())])
+        .await
+        .unwrap();
+    let params = params_of(&place.runner.taken("agent.send")[0]);
+    assert_eq!(params["files"][0]["name"], "shares.csv");
+    assert_eq!(decoded(&params["files"][0]["data"]), b"alder,40");
+    assert_eq!(params["images"][0]["mime"], "image/png");
+
+    // Larger than a frame of the link, it goes in chunks with its name.
+    let big: Vec<u8> = (0..3 * 1024 * 1024).map(|n| (n % 253) as u8).collect();
+    send(vec![file("mandate.docx", big.clone())]).await.unwrap();
+    let mut arrived = Vec::new();
+    for chunk in place.runner.taken("agent.upload") {
+        let params = params_of(&chunk);
+        if params["kind"] == "file" {
+            assert_eq!(params["name"], "mandate.docx");
+            assert_eq!(params["file"], 1);
+            arrived.extend(decoded(&params["data"]));
+        }
+    }
+    assert!(arrived == big, "the whole file");
+
+    // A machine from before files could be attached: said older, not in its parser's words.
+    place.runner.refuse_as(
+        "agent.send",
+        "invalid-params",
+        "unknown field `files`, expected one of `agent`, `message`",
+    );
+    let refused = send(vec![file("a.csv", vec![1])]).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("older Flottille: update it"),
+        "{refused}"
+    );
+
+    // The window's limits hold before anything is sent.
+    let sent = place.runner.taken("agent.send").len();
+    let most = 20 * 1024 * 1024;
+    for (files, why) in [
+        (vec![file("a", vec![1]); 21], "20 files"),
+        (vec![file("a", vec![1; most + 1])], "20 MiB"),
+        (vec![file("a", vec![1; most]); 3], "50 MiB"),
+        (vec![file("a", vec![])], "empty"),
+    ] {
+        let refused = send(files).await.unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+    }
+    assert_eq!(place.runner.taken("agent.send").len(), sent);
     place.served.stop().await;
 }
 
@@ -2075,6 +2157,7 @@ async fn the_window_s_limits_on_pictures_hold_before_anything_is_sent() {
             "a1".to_owned(),
             text.to_owned(),
             pictures,
+            vec![],
             vec![],
         )
     };
@@ -2112,6 +2195,7 @@ async fn the_phone_sends_a_full_size_picture() {
                 mime: "image/jpeg".to_owned(),
                 data: photo.clone(),
             }],
+            vec![],
             vec![],
         )
         .await
@@ -2155,6 +2239,7 @@ async fn the_phone_sends_a_full_size_picture() {
                 mime: "image/png".to_owned(),
                 data: png(),
             }],
+            vec![],
             vec![],
         )
         .await
@@ -2454,7 +2539,14 @@ async fn a_message_whose_escapes_pass_the_frame_is_refused() {
     // a second time: the frame is past 1 MiB while the parameters are not.
     let quotes = "\"".repeat(400_000);
     let why = phone
-        .send("server".to_owned(), "a1".to_owned(), quotes, vec![], vec![])
+        .send(
+            "server".to_owned(),
+            "a1".to_owned(),
+            quotes,
+            vec![],
+            vec![],
+            vec![],
+        )
         .await
         .unwrap_err()
         .to_string();
@@ -2469,6 +2561,7 @@ async fn a_message_whose_escapes_pass_the_frame_is_refused() {
             "server".to_owned(),
             "a1".to_owned(),
             "hello".to_owned(),
+            vec![],
             vec![],
             vec![],
         )
@@ -2607,7 +2700,14 @@ async fn a_viewer_s_writes_are_refused_by_the_machine() {
         (
             "send a message",
             phone
-                .send(server.clone(), agent.clone(), "hi".into(), vec![], vec![])
+                .send(
+                    server.clone(),
+                    agent.clone(),
+                    "hi".into(),
+                    vec![],
+                    vec![],
+                    vec![],
+                )
                 .await,
         ),
         (
@@ -4360,7 +4460,10 @@ async fn the_new_session_s_choices_are_the_window_s_defaults() {
                 {"name": "codex", "title": "Codex", "enabled": true, "ready": true, "why": null,
                     "warnings": ["Codex's login expired: sign in again (run codex login)",
                         "version 0.9 is not the one checked"],
-                    "warning_kinds": ["sign_in", "version"]},
+                    "warning_kinds": ["sign_in", "version"],
+                    "limits": [
+                        {"minutes": 300, "used_percent": 67, "resets_at": 1_797_940_800_000_u64},
+                        {"minutes": 10_080, "used_percent": 11, "resets_at": null}]},
                 {"name": "gemini", "title": "Gemini", "enabled": true, "ready": false,
                     "why": "is not signed in (run gemini)", "warnings": [], "warning_kinds": []},
                 {"name": "opencode", "title": "OpenCode", "enabled": false, "ready": false,
@@ -4425,6 +4528,20 @@ async fn the_new_session_s_choices_are_the_window_s_defaults() {
         choices.agents[1].warnings,
         ["Codex's login expired: sign in again (run codex login)"]
     );
+    // The limits of its account, in the window's words; none for an agent that gives none.
+    let limits: Vec<(&str, Option<u64>)> = choices.agents[1]
+        .limits
+        .iter()
+        .map(|limit| (limit.said.as_str(), limit.resets_at))
+        .collect();
+    assert_eq!(
+        limits,
+        [
+            ("5-hour limit: 67% used", Some(1_797_940_800_000)),
+            ("Weekly limit: 11% used", None)
+        ]
+    );
+    assert!(choices.agents[0].limits.is_empty());
     assert!(choices.why_none.is_empty());
     assert_eq!(choices.mode, "ask");
     let places: Vec<(&str, bool)> = choices
@@ -4817,6 +4934,7 @@ async fn a_path_written_in_a_message_is_a_link_of_its_entry() {
             folder: false,
             program: false,
             refused: String::new(),
+            machine: String::new(),
         }]
     );
     place.served.stop().await;
@@ -4834,7 +4952,7 @@ async fn a_file_an_agent_showed_is_a_card_that_opens_its_copy() {
     let folder = runner.emit(
         "agent.link_shown",
         json!({"agent": "a1", "kind": "folder", "target": "/w/out", "title": null,
-            "host": null, "shown": "out", "dev": 1, "ino": 3}),
+            "host": null, "machine": "nas", "shown": "out", "dev": 1, "ino": 3}),
     );
     runner.show(a1("auto", "idle"), None);
     runner.answer(
@@ -4865,11 +4983,14 @@ async fn a_file_an_agent_showed_is_a_card_that_opens_its_copy() {
             folder: false,
             program: false,
             refused: String::new(),
+            machine: String::new(),
         }]
     );
     assert_eq!(cards[1].text, "out");
     assert_eq!(cards[1].files[0].shown, folder);
     assert!(cards[1].files[0].folder);
+    // One of a project of another machine says which.
+    assert_eq!(cards[1].files[0].machine, "nas");
     place.served.stop().await;
 }
 
@@ -4919,6 +5040,7 @@ async fn a_markdown_link_the_daemon_refused_is_a_link_that_says_why() {
                 folder: false,
                 program: false,
                 refused: "/w/brief.md is outside what this agent may show".to_owned(),
+                machine: String::new(),
             },
             flottille_mobile::FileLink {
                 src: "/w/tool".to_owned(),
@@ -4927,6 +5049,7 @@ async fn a_markdown_link_the_daemon_refused_is_a_link_that_says_why() {
                 folder: false,
                 program: true,
                 refused: String::new(),
+                machine: String::new(),
             }
         ]
     );
@@ -5064,6 +5187,7 @@ async fn a_message_from_the_phone_reaches_the_bot_and_its_reply_streams_in() {
             "Ship the export".to_owned(),
             vec![],
             vec![],
+            vec![],
         )
         .await
         .unwrap();
@@ -5102,6 +5226,7 @@ async fn a_message_from_the_phone_reaches_the_bot_and_its_reply_streams_in() {
             "server".to_owned(),
             "b1".to_owned(),
             " ".to_owned(),
+            vec![],
             vec![],
             vec![],
         )

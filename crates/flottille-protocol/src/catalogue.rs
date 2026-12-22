@@ -263,6 +263,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("agent.answer", Drive),
     ("agent.image", Read),
     ("agent.file", Read),
+    ("agent.forget_file", Drive),
     ("agent.cancel", Drive),
     ("agent.stop", Drive),
     ("agent.resume", Drive),
@@ -339,6 +340,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("provider.list", Read),
     ("provider.enable", Drive),
     ("provider.disable", Drive),
+    ("provider.check", Drive),
     ("provider.set_judge", Drive),
     ("provider.set_new_session", Drive),
     ("provider.set_new_session_mode", Drive),
@@ -437,6 +439,7 @@ mod tests {
         for method in [
             "agent.send",
             "agent.upload",
+            "agent.forget_file",
             "agent.send_now",
             "agent.answer",
             "agent.cancel",

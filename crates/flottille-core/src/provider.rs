@@ -16,7 +16,11 @@ const ENABLED_BY_DEFAULT: [&str; 1] = ["claude"];
 
 /// The providers whose bare mode holds only on the version it was qualified on: another one is
 /// refused unless the user allows it (`allow_unqualified_version`).
-pub const QUALIFIED_ONLY: [&str; 2] = ["opencode", "codex"];
+pub const QUALIFIED_ONLY: [&str; 1] = ["opencode"];
+
+/// The provider whose bare mode is known by its start check, whatever its version: the user names
+/// the tools and the addresses they accept of it (`accept_tools`, `accept_addresses`).
+const CHECKED: &str = "codex";
 
 pub use flottille_protocol::models::{OWN_CHOICE, listed_model, resolved_model};
 
@@ -91,6 +95,13 @@ pub fn middle_effort<S: AsRef<str>>(levels: &[S]) -> Option<&S> {
 pub struct Settings {
     enabled: BTreeMap<&'static str, bool>,
     unqualified: Vec<&'static str>,
+    /// The tools of its own Codex may offer, by name (`accept_tools` under `[codex]`).
+    pub accept_tools: Vec<String>,
+    /// The addresses it may ask for beside those Flottille expects (`accept_addresses`), each as
+    /// Flottille says it: `host/path`.
+    pub accept_addresses: Vec<String>,
+    /// `allow_unqualified_version` is set for Codex, where it no longer counts.
+    pub old_codex_consent: bool,
     /// The Auto judge (`[judge]`): the one the user chose, or the one Flottille picked for them
     /// (`picked`); none while neither, or when the user chose none.
     pub judge: Option<Judge>,
@@ -209,6 +220,8 @@ impl Judge {
 struct Entry {
     enabled: Option<bool>,
     allow_unqualified_version: Option<bool>,
+    accept_tools: Option<Vec<String>>,
+    accept_addresses: Option<Vec<String>>,
     account: Option<String>,
     accounts: Option<Vec<Account>>,
     removed_folders: Option<Vec<std::path::PathBuf>>,
@@ -222,6 +235,9 @@ impl Default for Settings {
                 .map(|name| (*name, ENABLED_BY_DEFAULT.contains(name)))
                 .collect(),
             unqualified: Vec::new(),
+            accept_tools: Vec::new(),
+            accept_addresses: Vec::new(),
+            old_codex_consent: false,
             judge: None,
             judge_set: false,
             judge_from_all: false,
@@ -391,7 +407,29 @@ impl Settings {
                 settings.removed_folders = entry.removed_folders.unwrap_or_default();
                 settings.account = entry.account.filter(|active| active != DEFAULT_ACCOUNT);
             }
-            if let Some(allow) = entry.allow_unqualified_version {
+            for (key, given, kept) in [
+                (
+                    "accept_tools",
+                    entry.accept_tools,
+                    &mut settings.accept_tools,
+                ),
+                (
+                    "accept_addresses",
+                    entry.accept_addresses,
+                    &mut settings.accept_addresses,
+                ),
+            ] {
+                let Some(given) = given else { continue };
+                if *known != CHECKED {
+                    return Err(refuse(format!(
+                        "{name}.{key}: only Codex is checked by what it offers and asks for"
+                    )));
+                }
+                *kept = given;
+            }
+            if *known == CHECKED {
+                settings.old_codex_consent = entry.allow_unqualified_version == Some(true);
+            } else if let Some(allow) = entry.allow_unqualified_version {
                 if !QUALIFIED_ONLY.contains(known) {
                     let whose: Vec<String> = QUALIFIED_ONLY
                         .iter()
@@ -454,9 +492,84 @@ pub fn known(name: &str) -> bool {
     NAMES.contains(&name)
 }
 
+/// The usage limits of a provider's account on one line, as every client says them (`limits` of
+/// `provider.list`): `5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on
+/// 28 Dec 2026, 09:00`, in the machine's local time, the day said when it is not today's. `None`
+/// for a provider that gives none. A window whose reset has passed is left out: a client may show
+/// what it read a while ago.
+pub fn limits_said(limits: &serde_json::Value, now: u64) -> Option<String> {
+    limits_said_in(limits, now, &jiff::tz::TimeZone::system())
+}
+
+fn limits_said_in(
+    limits: &serde_json::Value,
+    now: u64,
+    zone: &jiff::tz::TimeZone,
+) -> Option<String> {
+    let local = |ms: u64| {
+        let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
+        Some(at.to_zoned(zone.clone()))
+    };
+    let said: Vec<String> = limits
+        .as_array()?
+        .iter()
+        .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
+        .filter_map(|window| {
+            let used = flottille_protocol::words::limit_said(window)?;
+            let resets = window["resets_at"].as_u64().and_then(local).map(|at| {
+                let today = local(now).is_some_and(|now| now.date() == at.date());
+                let when = if today {
+                    "at %H:%M"
+                } else {
+                    "on %-d %b %Y, %H:%M"
+                };
+                format!(", resets {}", at.strftime(when))
+            });
+            Some(used + &resets.unwrap_or_default())
+        })
+        .collect();
+    (!said.is_empty()).then(|| said.join(" · "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limits_of_an_account_are_said_on_one_line_in_the_users_time() {
+        // 22 December 2026, 10:00 in Paris (09:00 UTC).
+        const NOW: u64 = 1_797_930_000_000;
+        const HOUR: u64 = 3_600_000;
+        let zone = jiff::tz::TimeZone::get("Europe/Paris").unwrap();
+        let said = |limits: serde_json::Value| limits_said_in(&limits, NOW, &zone);
+        assert_eq!(
+            said(serde_json::json!([
+                {"minutes": 300, "used_percent": 67, "resets_at": NOW + 3 * HOUR},
+                {"minutes": 10_080, "used_percent": 11, "resets_at": NOW + 143 * HOUR}
+            ]))
+            .as_deref(),
+            Some(
+                "5-hour limit: 67% used, resets at 13:00 · \
+                 Weekly limit: 11% used, resets on 28 Dec 2026, 09:00"
+            )
+        );
+        assert_eq!(
+            said(serde_json::json!([{"minutes": 300, "used_percent": 2, "resets_at": null}]))
+                .as_deref(),
+            Some("5-hour limit: 2% used")
+        );
+        assert_eq!(said(serde_json::json!([])), None);
+        // The one that has reset is left out, the other stays.
+        assert_eq!(
+            said(serde_json::json!([
+                {"minutes": 300, "used_percent": 67, "resets_at": NOW},
+                {"minutes": 10_080, "used_percent": 11, "resets_at": NOW + 1}
+            ]))
+            .as_deref(),
+            Some("Weekly limit: 11% used, resets at 10:00")
+        );
+        assert_eq!(said(serde_json::Value::Null), None);
+    }
 
     #[test]
     fn a_model_id_without_its_date_suffix_is_the_listed_model() {
@@ -691,8 +804,31 @@ mod tests {
         let claude = Settings::parse("[claude]\nallow_unqualified_version = true\n").unwrap_err();
         assert_eq!(
             claude,
-            "providers.toml: claude.allow_unqualified_version: only opencode's and codex's \
-             versions are checked before their agents start"
+            "providers.toml: claude.allow_unqualified_version: only opencode's versions are \
+             checked before their agents start"
+        );
+    }
+
+    #[test]
+    fn the_tools_accepted_of_codex_are_named_and_its_old_consent_only_noted() {
+        let settings = Settings::parse(
+            "[codex]\nallow_unqualified_version = true\naccept_tools = [\"clock.now\"]\n\
+             accept_addresses = [\"chatgpt.com/x\"]\n",
+        )
+        .unwrap();
+        assert_eq!(settings.accept_tools, ["clock.now"]);
+        assert_eq!(settings.accept_addresses, ["chatgpt.com/x"]);
+        assert!(settings.old_codex_consent);
+        assert!(!settings.allows_unqualified_version("codex"));
+        assert!(
+            !Settings::parse("[codex]\nenabled = true\n")
+                .unwrap()
+                .old_codex_consent
+        );
+        let other = Settings::parse("[opencode]\naccept_tools = []\n").unwrap_err();
+        assert!(
+            other.contains("opencode.accept_tools: only Codex"),
+            "{other}"
         );
     }
 

@@ -55,7 +55,7 @@ pub const NO_BOT_YET: &str = "No bot yet.";
 /// What the Bots section says when this machine hides every bot.
 pub const ALL_HIDDEN: &str = "Every bot is hidden on this machine";
 /// The side of a bot's avatar on its row, and in its page's header (#2042).
-pub const ROW_AVATAR: f32 = 28.;
+pub const ROW_AVATAR: f32 = 36.;
 pub const PAGE_AVATAR: f32 = 40.;
 
 /// The ⋯ menu's entry of a bot's routines: how many it owns.
@@ -89,11 +89,21 @@ pub fn page_face_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-page-face-{id}").into())
 }
 
-/// What a bot's face says for its state, and whether a question of its waits: the core's mapping
-/// (`flottille_core::bot::face_expression`), which the daemon says to every client too.
-pub fn face_expression(state: &str, waiting: bool) -> Expression {
-    Expression::named(flottille_core::bot::face_expression(state, waiting))
-        .unwrap_or(Expression::Loading)
+/// The expression named `said`; loading for a name the window does not know.
+pub fn face_expression(said: &str) -> Expression {
+    Expression::named(said).unwrap_or(Expression::Loading)
+}
+
+/// What a bot's face shows: the expression its daemon says (`expression` of a bot), the one
+/// answer of every client. A bot of a machine of before is said none: its state gives it, asking
+/// while the bell counts something of it waiting for the user (`waiting`).
+pub fn face_of(bot: &Bot, waiting: bool) -> Expression {
+    match &bot.expression {
+        Some(said) => face_expression(said),
+        None => face_expression(flottille_core::bot::face_expression(
+            &bot.state, waiting, false, false,
+        )),
+    }
 }
 
 /// The head named `name`, a squircle for a name it does not know.
@@ -116,7 +126,8 @@ pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
 
 /// The bot's face, when its look is one: `id` its element. Still, with its events, wherever it
 /// is (`docs/bots.md`, "Its face"); a view of its own, so that what it moves redraws it alone
-/// where GPUI can ([`Face::view`]).
+/// where GPUI can ([`Face::view`]). Its expression is the one its daemon says, wherever it is
+/// ([`face_of`], `waiting` the bell's count for a bot of a machine of before).
 pub fn face(
     bot: &Bot,
     id: ElementId,
@@ -137,7 +148,7 @@ pub fn face(
         id,
         face_head(head),
         face_shade(colour),
-        face_expression(&bot.state, waiting),
+        face_of(bot, waiting),
     )
     .size(size)
     .mouth(*mouth)
@@ -319,7 +330,7 @@ pub fn same_pictures(
 }
 
 /// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, still, at
-/// the avatar's size, asking while a request of the bot's waits for the user (`waiting`).
+/// the avatar's size, in the expression its daemon says ([`face_of`], `waiting` the bell's count).
 pub fn avatar(
     bot: &Bot,
     size: f32,
@@ -865,12 +876,13 @@ impl Render for BotsSection {
                 cx,
             )
             .unwrap_or_else(|| avatar(&bot, ROW_AVATAR, picture, waiting > 0, window, cx));
-            // 4 px inside the chosen fill, as the prototype's bot row: the row's own inset less
-            // a step.
+            // As far from the left of the chosen fill as from its top and its bottom: what the
+            // row's height leaves around it, in place of the row's own inset.
+            let inset = px((gpui_design_system::rows::TWO_LINES - ROW_AVATAR) / 2.);
             let leading = div()
                 .id(bot_row_avatar_id(&bot.id))
                 .flex_none()
-                .ml(-space::XS)
+                .ml(inset - space::SM)
                 .size(px(ROW_AVATAR))
                 .flex()
                 .items_center()

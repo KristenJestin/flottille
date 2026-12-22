@@ -226,6 +226,38 @@ fn new_context(user: &User) -> String {
         .unwrap()
 }
 
+/// #2132: a scan the user gave a bot is shown to it once: its past messages, given again after a
+/// compaction, name it and show nothing of it.
+#[test]
+fn a_scan_is_not_shown_again_to_a_bot_once_compacted() {
+    let user = user();
+    let mut script = script(remembers());
+    script["pdf"] = json!(true);
+    user.fake_script(script);
+    let id = bot(&user);
+    use base64::Engine as _;
+    let scan = base64::engine::general_purpose::STANDARD.encode(common::files::scan(2));
+    user.call(
+        "bot.send",
+        json!({"bot": id, "message": "FULL, sum up [File 1: plan.pdf]",
+            "files": [{"name": "plan.pdf", "data": scan}]}),
+    )
+    .unwrap();
+    compacted(&user, &id);
+    send(&user, &id, "again");
+    eventually("the next answer", || {
+        said(&user, &id).contains("Here again.")
+    });
+
+    let shown: usize = user
+        .received_requests("session/prompt")
+        .iter()
+        .flat_map(|prompt| prompt["params"]["prompt"].as_array().unwrap().clone())
+        .filter(|block| block["type"] == "resource")
+        .count();
+    assert_eq!(shown, 1);
+}
+
 #[test]
 fn a_bot_past_the_threshold_is_not_compacted_during_a_turn_but_once_at_rest() {
     // Even with the sessions' own handoff, which cuts a turn far past the threshold.

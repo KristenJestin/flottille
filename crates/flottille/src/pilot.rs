@@ -558,6 +558,7 @@ fn agent_start(paths: &Paths, args: Value) -> Done {
         message,
         images: Vec::new(),
         texts: Vec::new(),
+        files: Vec::new(),
         upload: None,
     };
     let started = ask(paths, "agent.start", &asked)?;
@@ -590,6 +591,7 @@ fn agent_send(paths: &Paths, args: Value) -> Done {
             message: asked.message,
             images: Vec::new(),
             texts: Vec::new(),
+            files: Vec::new(),
             upload: None,
             compact: None,
             quotes: Vec::new(),

@@ -3,6 +3,7 @@
 //! the window offers the user an Open button (`docs/events.md`). A picture the agent writes in its
 //! message is checked as a file shown is, and said in an event of its own.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,6 +16,13 @@ use crate::daemon::Daemon;
 use crate::gate::Verdict;
 use crate::mcp::{Grant, Outcome, arguments};
 use crate::place::{Place, Resolved};
+
+/// The event that says a link an agent handed the user (`docs/events.md`).
+pub const LINK_SHOWN: &str = "agent.link_shown";
+
+/// The event that keeps, on the machine that has it, what an agent of another machine showed or
+/// wrote the path of (`docs/events.md`): its machine says it to the user.
+pub const SHOWN_ELSEWHERE: &str = "agent.shown_elsewhere";
 
 /// The action's name in `web`.
 pub const ACTION: &str = "show_link";
@@ -30,6 +38,8 @@ struct Arguments {
     action: String,
     url: Option<String>,
     path: Option<String>,
+    /// A bot's: the project `path` is in, taken off a call that is placed there (`bots::placed`).
+    project: Option<String>,
     title: Option<String>,
 }
 
@@ -67,6 +77,9 @@ fn asked(args: &Value) -> Result<(Link, Option<String>), String> {
         return Err(refuse(format!(
             "the title is longer than {TITLE_CHARS} characters: give a short one"
         )));
+    }
+    if args.url.is_some() && args.project.is_some() {
+        return Err(refuse("project says where a path is, and a url takes none"));
     }
     let link = match (args.url, args.path) {
         (Some(url), None) => address(&url)?,
@@ -282,12 +295,24 @@ pub fn show(
             (title.clone().unwrap_or(found.shown), data)
         }
     };
+    // For an agent of another machine it is said there, in that agent's conversation (`across`);
+    // here it is kept, for that machine to be served the file by.
+    let elsewhere = crate::across::is_stand_in(&grant.agent);
+    let name = match elsewhere {
+        true => SHOWN_ELSEWHERE,
+        false => LINK_SHOWN,
+    };
     let said = daemon.write(|store| {
-        let event = store.append_agent_event(&grant.agent, "agent.link_shown", data, false)?;
-        Ok(((), event))
+        let event = store.append_agent_event(&grant.agent, name, data, false)?;
+        Ok((event.seq, event))
     });
     match said {
-        Ok(()) => Outcome::Done(format!("Shown to the user: {named}. {opened}")),
+        Ok(shown) => {
+            if elsewhere {
+                crate::mcp::call_said("shown", shown.into());
+            }
+            Outcome::Done(format!("Shown to the user: {named}. {opened}"))
+        }
         Err(error) => Outcome::Failed(error.to_string()),
     }
 }
@@ -448,7 +473,10 @@ pub const MOST_PATHS: usize = 50;
 /// folder. A path written alone that leads nowhere, or where the agent may not show it, is not
 /// said: it stays text. A Markdown link to a path is always said, with why it does not open when
 /// it does not. It reads the disk: run it off the async workers.
-pub fn paths(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
+///
+/// A path a bot read in a project of another machine is that machine's, whatever this one has at
+/// the same place (#2180): it is checked there, and served by it.
+pub fn paths(daemon: &Arc<Daemon>, agent: &str, text: &str) -> Vec<Value> {
     let written = flottille_core::written_paths::written(text);
     if written.is_empty() {
         return Vec::new();
@@ -463,24 +491,32 @@ pub fn paths(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
     };
     let full = crate::judge::mode(daemon, agent) == flottille_core::agent::GateMode::Full;
     let roots = message_roots(daemon, &grant);
-    let file_of = |data: &Value| data["dev"].as_u64().zip(data["ino"].as_u64());
+    let file_of = |data: &Value| {
+        let machine = data["there"]["key"].as_str().map(str::to_owned);
+        Some((machine, data["dev"].as_u64()?, data["ino"].as_u64()?))
+    };
     let mut said: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let written: Vec<_> = written
+        .into_iter()
+        .filter(|path| seen.insert(path.source.clone()))
+        .take(MOST_PATHS)
+        .collect();
+    let there = elsewhere(daemon, agent, written.iter().map(|path| path.path.as_str()));
     for path in written {
-        if !seen.insert(path.source.clone()) {
-            continue;
-        }
-        if seen.len() > MOST_PATHS {
-            break;
-        }
-        let mut data = match path_of(daemon, &grant, &roots, full, &path.path) {
+        let found = match there.get(&path.path) {
+            Some(found) => found.clone(),
+            None => path_of(daemon, &grant, &roots, full, &path.path),
+        };
+        let mut data = match found {
             Ok(data) => data,
             Err(why) if path.label.is_some() => json!({"refused": why}),
             Err(_) => continue,
         };
         // The same file written another way (`/w/a.html`, `file:///w/a.html`) is one path.
-        if let Some(id) = file_of(&data)
-            && let Some(same) = said.iter_mut().find(|other| file_of(other) == Some(id))
+        let id = file_of(&data);
+        if id.is_some()
+            && let Some(same) = said.iter_mut().find(|other| file_of(other) == id)
         {
             if let Some(sources) = same["sources"].as_array_mut() {
                 sources.push(path.source.into());
@@ -496,6 +532,82 @@ pub fn paths(daemon: &Daemon, agent: &str, text: &str) -> Vec<Value> {
         said.push(data);
     }
     said
+}
+
+/// What the other machines say of those of the paths `written` in a message of `agent` that it
+/// read there last (`bots::read_of`), by path: the data of its event, or why it opens nothing. What
+/// such a machine refuses is never looked for here: the file of the same path here is another.
+fn elsewhere<'a>(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    written: impl Iterator<Item = &'a str>,
+) -> HashMap<String, Result<Value, String>> {
+    let mut found = HashMap::new();
+    // A session acts on its own machine: only a bot reads a project of another.
+    if !crate::bots::is_bot(daemon, agent) {
+        return found;
+    }
+    // A message checked while the daemon stops has no link to ask through.
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return found;
+    };
+    let reads = crate::bots::last_reads(daemon, agent);
+    let mut asked: BTreeMap<_, Vec<&str>> = BTreeMap::new();
+    for path in written {
+        if let Some(read) = crate::bots::read_of(&reads, path)
+            && let Some(there) = &read.there
+        {
+            let paths = asked.entry(there).or_default();
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    for (there, paths) in asked {
+        let answered = runtime.block_on(crate::across::paths_there(daemon, agent, there, &paths));
+        for (at, path) in paths.into_iter().enumerate() {
+            let said = match &answered {
+                Ok(said) => said
+                    .get(at)
+                    .cloned()
+                    .unwrap_or_else(|| Err(format!("{path}: its machine said nothing of it"))),
+                Err(why) => Err(format!("{path}: {why}")),
+            };
+            found.insert(path.to_owned(), said);
+        }
+    }
+    found
+}
+
+/// What the paths `named` of a message of `stand_in`, a bot of another machine whose place here is
+/// the grant's project, lead to: each checked as one of a message of this machine's bot is, and
+/// kept (`SHOWN_ELSEWHERE`) for its file to be served by, `seq` naming it; or `refused`.
+pub fn paths_for(daemon: &Arc<Daemon>, grant: &Grant, named: &[String]) -> Vec<Value> {
+    let full = crate::judge::mode(daemon, &grant.agent) == flottille_core::agent::GateMode::Full;
+    let roots = message_roots(daemon, grant);
+    named
+        .iter()
+        .take(MOST_PATHS)
+        .map(|named| {
+            let kept = path_of(daemon, grant, &roots, full, named).and_then(|mut data| {
+                data["agent"] = grant.agent.as_str().into();
+                let seq = daemon
+                    .write(|store| {
+                        let event = store.append_agent_event(
+                            &grant.agent,
+                            SHOWN_ELSEWHERE,
+                            data.clone(),
+                            false,
+                        )?;
+                        Ok((event.seq, event))
+                    })
+                    .map_err(|error| error.to_string())?;
+                data["seq"] = seq.into();
+                Ok(data)
+            });
+            kept.unwrap_or_else(|why| json!({"refused": why}))
+        })
+        .collect()
 }
 
 /// The folders a path written in a message may lead into with no word of the gate, as #1932 set
@@ -693,8 +805,32 @@ pub async fn serve_file(
     asked: flottille_core::protocol::AgentFile,
 ) -> Result<Value, crate::projects::Failure> {
     use crate::projects::Failure;
-    let agent = asked.agent;
-    let shown = asked.shown;
+    let agent = asked.agent.clone();
+    let page = (asked.offset, asked.length.unwrap_or(CHUNK).min(CHUNK));
+    let shown = match (asked.shown, asked.name.clone()) {
+        (Some(shown), None) => shown,
+        // A file the user attached to one of the agent's messages (#2132), by the name the
+        // daemon gave it: it is in the agent's own folder, which no agent writes in.
+        (None, Some(name)) => {
+            let none = || Failure::new("not-found", format!("{agent} has no attached file {name}"));
+            if !flottille_core::protocol::attached::is_file_name(&name) {
+                return Err(none());
+            }
+            let folder = std::fs::canonicalize(daemon.paths.images(&agent)).map_err(|_| none())?;
+            let path = folder.join(&name);
+            if std::fs::symlink_metadata(&path).is_err() {
+                return Err(none());
+            }
+            let target = path.to_string_lossy().into_owned();
+            return serve(target, "application/octet-stream", page, |_| Ok(())).await;
+        }
+        _ => {
+            return Err(Failure::new(
+                "invalid-params",
+                "a file is named by `shown` or by `name`, one of them",
+            ));
+        }
+    };
     let none = || {
         Failure::new(
             "not-found",
@@ -708,10 +844,15 @@ pub async fn serve_file(
         .next()
         .filter(|event| {
             event.seq == shown
-                && ["agent.link_shown", PICTURE_SHOWN, PATH_SHOWN].contains(&event.name.as_str())
+                && [LINK_SHOWN, PICTURE_SHOWN, PATH_SHOWN, SHOWN_ELSEWHERE]
+                    .contains(&event.name.as_str())
                 && event.data["kind"] == "file"
         })
         .ok_or_else(none)?;
+    // A file of another machine is served by it, by what it kept of it.
+    if event.data["there"].is_object() {
+        return crate::across::file_there(daemon, &agent, &event.data["there"], &asked).await;
+    }
     let target = event.data["target"].as_str().ok_or_else(none)?.to_owned();
     let shown_as = event.data["shown"].as_str().unwrap_or_default().to_owned();
     // A file shown by `show_link` or written in a message is a document of any kind, opened as it
@@ -725,26 +866,41 @@ pub async fn serve_file(
             )));
         }
     };
+    let key = (agent, shown);
+    let first = !SERVED.lock().unwrap().contains(&key);
+    let own = own_folders(daemon);
+    let served = serve(target, mime, page, move |target| match first {
+        // Once per file: what this machine never sends is decided before its first chunk.
+        true => never_served(&own, target, &shown_as),
+        false => Ok(()),
+    })
+    .await?;
+    SERVED.lock().unwrap().insert(key);
+    Ok(served)
+}
+
+/// A chunk of the file at `target`, once this machine has room and time for it, and `judged` lets
+/// it go.
+async fn serve(
+    target: String,
+    mime: &str,
+    (offset, length): (u64, u64),
+    judged: impl FnOnce(&str) -> Result<(), String> + Send + 'static,
+) -> Result<Value, crate::projects::Failure> {
+    use crate::projects::Failure;
     let busy = || {
         Failure::refused(
             "busy: this machine is serving as many files as it takes at once; ask again in a moment",
         )
     };
     let _held = InFlight::enter().ok_or_else(busy)?;
-    let (offset, length) = (asked.offset, asked.length.unwrap_or(CHUNK).min(CHUNK));
-    let first = !SERVED.lock().unwrap().contains(&(agent.clone(), shown));
-    let own = own_folders(daemon);
     let read = crate::timings::spawn_blocking(move || {
-        // Once per file: what this machine never sends is decided before its first chunk.
-        if first {
-            never_served(&own, &target, &shown_as)?;
-        }
+        judged(&target)?;
         read_chunk(&target, offset, length)
     })
     .await
     .map_err(|error| Failure::new("internal", error.to_string()))?
     .map_err(Failure::refused)?;
-    SERVED.lock().unwrap().insert((agent, shown));
     let (size, bytes) = read;
     let wait = wait_for(
         bytes.len() as u64,

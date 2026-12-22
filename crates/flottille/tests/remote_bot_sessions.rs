@@ -251,6 +251,94 @@ fn a_session_a_bot_launches_on_another_machine_is_attached_to_its_task_with_its_
 }
 
 #[test]
+fn a_bot_at_rest_while_its_session_on_another_machine_works_shows_busy() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"hold": "release"}, {"say": "Working on it."}]}]),
+    );
+
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+
+    // Its session works on the server, the bot rests on the pc: busy, as its machine says it.
+    let shown =
+        |pc: &Machine| pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone();
+    eventually("the bot busy while its session works there", || {
+        let shown = shown(&pc);
+        shown["state"] == "at_rest" && shown["expression"] == "busy"
+    });
+    std::fs::write(server.user.path("fake").join("release"), "").unwrap();
+    eventually("its session at rest there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+    eventually("the bot awake again", || {
+        shown(&pc)["expression"] == "awake"
+    });
+}
+
+#[test]
+fn a_bot_whose_session_on_another_machine_rests_while_its_sub_agent_works_shows_busy() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([
+            {"when": "Finish the export.", "times": 1, "do": [
+                {"mcp": {"tool": "agent_launch", "arguments": {"kind": "child",
+                    "title": "Tests", "brief": "Run the export tests."}}},
+                {"say": "Handed to a helper."}]},
+            {"when": "Run the export tests.", "do": [{"hold": "release"},
+                {"mcp": {"tool": "report", "arguments": {"text": "Green."}}}, {"say": "Green."}]}
+        ]),
+    );
+
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+
+    // The session rests on the server, its sub-agent works: its tree works, the bot is busy.
+    let shown =
+        |pc: &Machine| pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone();
+    eventually(
+        "the session at rest there, the bot busy for its sub-agent",
+        || server.agent(&session)["state"] == "idle" && shown(&pc)["expression"] == "busy",
+    );
+    assert_eq!(shown(&pc)["state"], "at_rest");
+    std::fs::write(server.user.path("fake").join("release"), "").unwrap();
+    eventually("the bot awake once its sub-agent is done", || {
+        shown(&pc)["expression"] == "awake"
+    });
+}
+
+#[test]
+fn a_bot_whose_session_s_machine_goes_off_shows_its_face_again() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"hold": "release"}, {"say": "Working on it."}]}]),
+    );
+
+    let (bot, _session) = launched_by_bot(&pc, &server, "Finish the export.");
+    let shown =
+        |pc: &Machine| pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone();
+    eventually("the bot busy while its session works there", || {
+        shown(&pc)["expression"] == "busy"
+    });
+
+    // The server goes off: what it said of its sessions says nothing any more, the face is said
+    // again once its link is cleared, as a `bot.state` every client follows.
+    assert!(server.user.run(&["daemon", "stop"]).status.success());
+    let busy = std::cell::Cell::new(false);
+    pc.user.watch(&["--after", "0"]).until(|event| {
+        let its = event["name"] == "bot.state" && event["data"]["bot"] == bot.as_str();
+        if its && event["data"]["expression"] == "busy" {
+            busy.set(true);
+        }
+        its && busy.get() && event["data"]["expression"] == "awake"
+    });
+    assert_eq!(shown(&pc)["expression"], "awake");
+}
+
+#[test]
 fn a_plain_turn_of_a_bot_s_session_on_another_machine_does_not_wake_it() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     script(

@@ -827,7 +827,9 @@ pub(crate) const fn expression_def(expression: super::Expression) -> ExpressionD
                 ..REST
             },
             idle: Idle::Scan,
-            blink: Some(([1.8, 4.8], 0.2)),
+            // As thinking's: busy is a working bot's face, in every row of working bots, and
+            // each blink is a frame (`docs/bots.md`, "Its face").
+            blink: Some(([2.4, 6.5], 0.15)),
             ..lively
         },
         E::Asking => ExpressionDef {
@@ -966,18 +968,18 @@ pub(crate) const fn detail(size: super::FaceSize) -> Detail {
             mouth: 1.35,
             mouth_wave: 0.8,
         },
-        // 28 px keeps the features of 22 (its eyes, their spread, its lids, its moves and its
-        // mouth); its strokes and its glint come a third of the way to 40's.
+        // 36 px is seven ninths of the way from 22 to 40, and so is all of its tuning; the
+        // second glint, under a pixel wide here, waits for 40.
         S::Row => Detail {
-            eye: 1.2,
-            spread: 1.04,
-            weight: 1.24,
-            gain: 1.12,
-            lid: 0.85,
-            glint: 1.2,
+            eye: 1.083,
+            spread: 1.009,
+            weight: 1.133,
+            gain: 1.058,
+            lid: 0.928,
+            glint: 1.067,
             glint2: false,
-            mouth: 1.35,
-            mouth_wave: 0.8,
+            mouth: 1.311,
+            mouth_wave: 0.956,
         },
         S::Medium => Detail {
             eye: 1.05,

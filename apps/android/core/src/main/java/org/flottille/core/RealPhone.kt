@@ -80,7 +80,8 @@ class RealPhone(
                 machine,
                 agent,
                 text,
-                pictures.map { org.flottille.core.ffi.Picture(it.mime, it.bytes) },
+                pictures.filter { !it.file }.map { org.flottille.core.ffi.Picture(it.mime, it.bytes) },
+                pictures.filter { it.file }.map { org.flottille.core.ffi.AttachedFile(it.name, it.bytes) },
                 quotes.map { org.flottille.core.ffi.Quote(it.text, it.answer, it.agent, it.seq.toULong()) },
             )
         }
@@ -91,7 +92,8 @@ class RealPhone(
                 machine,
                 bot,
                 text,
-                pictures.map { org.flottille.core.ffi.Picture(it.mime, it.bytes) },
+                pictures.filter { !it.file }.map { org.flottille.core.ffi.Picture(it.mime, it.bytes) },
+                pictures.filter { it.file }.map { org.flottille.core.ffi.AttachedFile(it.name, it.bytes) },
                 quotes.map { org.flottille.core.ffi.Quote(it.text, it.answer, it.agent, it.seq.toULong()) },
             )
         }
@@ -149,7 +151,12 @@ class RealPhone(
     override suspend fun startChoices(machine: String, project: String): StartChoices =
         guarded { core.startChoices(machine, project) }.let { choices ->
             StartChoices(
-                agents = choices.agents.map { StartAgent(it.name, it.title, it.model, it.effort, it.warnings) },
+                agents = choices.agents.map { agent ->
+                    StartAgent(
+                        agent.name, agent.title, agent.model, agent.effort, agent.warnings,
+                        agent.limits.map { StartLimit(it.said, it.resetsAt?.toLong()) },
+                    )
+                },
                 agent = choices.agent,
                 mode = choices.mode,
                 places = choices.places.map { StartPlace(it.workspace, it.ready) },
@@ -249,7 +256,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
             )
         },
         bots = bots.map {
-            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.faceHead, it.faceColour, it.faceMouth, it.showWork)
+            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.faceHead, it.faceColour, it.faceMouth, it.showWork, it.expression)
         },
         listed = listed.map { ListedProject(it.machine, it.name, it.last.toLong()) },
         workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },
@@ -268,7 +275,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 entries = page.entries.map { entry ->
                     Entry(
                         entry.seq.toLong(), entry.kind, entry.text, entry.images, entry.link, entry.delivery, entry.summary,
-                        entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused) },
+                        entry.files.map { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
                         entry.task.toLong(), entry.work,
                     )
                 },

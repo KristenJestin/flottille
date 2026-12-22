@@ -6,7 +6,7 @@
 //! what it was given, so that no browser and no link opens. No window opens on a screen.
 
 use crate::common;
-use crate::remote::{Machine, NoKeyring, TestHub, pc_and_server_on};
+use crate::remote::{Machine, NoKeyring, TestHub, key_of, pc_and_server_on};
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -1054,4 +1054,136 @@ fn a_folder_written_in_a_message_on_another_machine_opens_in_its_folder_picker(
     assert!(opened.lock().unwrap().is_empty(), "nothing is opened here");
     settle(&shell, cx);
     assert_eq!(pending_frames(cx), 0, "at rest once the picker shows it");
+}
+
+/// Appends the event `name` with `data` to the store of `machine`, as said of `agent`: its number.
+fn say(machine: &Machine, agent: &str, name: &str, data: Value) -> u64 {
+    let mut store =
+        flottille_core::store::Store::open(&machine.user.path("state/flottille/flottille.db"))
+            .unwrap();
+    store
+        .append_agent_event(agent, name, data, false)
+        .unwrap()
+        .seq
+}
+
+/// What a bot of this machine shows of a project of another one (#2180): its conversation is this
+/// machine's, the file and the folder the other's.
+#[gpui_kit::test]
+fn a_file_and_a_folder_of_another_machine_open_there_from_a_conversation_of_this_one(
+    cx: &mut TestAppContext,
+) {
+    let _turn = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let user = User::with_fake_agent();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(User::with_fake_agent()), user);
+    std::fs::write(pc.user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    project(&pc.user);
+    project(&server.user);
+    let started = pc
+        .user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "lead the work"}),
+        )
+        .unwrap();
+    let agent = started["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("the agent's first turn", || {
+        pc.user.call("agent.show", json!({"agent": agent})).unwrap()["agent"]["state"] == "idle"
+    });
+    let place = server.user.path("work/app");
+    std::fs::write(place.join("report.html"), "<h1>report</h1>").unwrap();
+    std::fs::create_dir_all(place.join("out/pages")).unwrap();
+    let hex = |machine: &Machine| -> String {
+        key_of(machine)
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    // The file, kept there as shown for the agent of pc, which is stood in for there.
+    let stand_in = format!("{agent}@{}", hex(&pc));
+    let store = |machine: &Machine| {
+        flottille_core::store::Store::open(&machine.user.path("state/flottille/flottille.db"))
+            .unwrap()
+    };
+    let caller = store(&pc).agent(&agent).unwrap().unwrap();
+    store(&server)
+        .keep_stand_in(
+            &flottille_core::agent::Agent {
+                id: stand_in.clone(),
+                ..caller
+            },
+            64,
+        )
+        .unwrap();
+    let report = std::fs::canonicalize(place.join("report.html")).unwrap();
+    let kept = say(
+        &server,
+        &stand_in,
+        "agent.shown_elsewhere",
+        json!({"kind": "file", "target": report, "shown": "report.html"}),
+    );
+    let there = json!({"key": hex(&server), "shown": kept});
+    say(
+        &pc,
+        &agent,
+        "agent.link_shown",
+        json!({"agent": agent, "kind": "file", "target": report, "title": null, "host": null,
+            "shown": "report.html", "machine": "server", "there": there}),
+    );
+    let out = std::fs::canonicalize(place.join("out")).unwrap();
+    let src = out.to_str().unwrap().to_owned();
+    let text = format!("The pages: `{src}`");
+    say(
+        &pc,
+        &agent,
+        "agent.message",
+        json!({"agent": agent, "text": text}),
+    );
+    say(
+        &pc,
+        &agent,
+        "agent.path_shown",
+        json!({"agent": agent, "src": src, "sources": [src], "kind": "folder", "target": out,
+            "shown": "out", "line": null, "machine": "server", "there": there}),
+    );
+    // Its paths are links once the message is no longer arriving.
+    say(
+        &pc,
+        &agent,
+        "agent.turn_ended",
+        json!({"agent": agent, "stop_reason": "end_turn"}),
+    );
+    let (shell, cx, opened) = window(&pc, cx);
+    on_the_server(&shell, cx);
+    let row = session_id(&agent);
+    until(&shell, cx, "the session is in the list", |cx| {
+        cx.update(|window, _| window.try_find(row.clone()).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(row, cx));
+    let page = session_page(&shell, cx);
+    until(&shell, cx, "the card is in the conversation", |cx| {
+        card_at(&page, cx).is_some()
+    });
+    settle(&shell, cx);
+    let at = card_at(&page, cx).unwrap();
+
+    let said = label(cx, &format!("row-{at}-link-0")).expect("the line is drawn");
+    assert!(said.contains("File of server"), "{said}");
+    click(&shell, cx, &format!("row-{at}-link-0-open"));
+    let copy = opened_file(&shell, &opened, cx);
+    assert_ne!(copy, report, "the server's path is not on this machine");
+    assert_eq!(std::fs::read(&copy).unwrap(), b"<h1>report</h1>");
+
+    let link = format!("path-{src}-{}", text.find('`').unwrap());
+    until(&shell, cx, "the folder is a link", |cx| present(cx, &link));
+    click(&shell, cx, &link);
+    until(&shell, cx, "the server's folder is listed", |cx| {
+        picker_lists(&shell, &out, cx)
+    });
+    assert_eq!(opened.lock().unwrap().len(), 1, "no folder is opened here");
 }

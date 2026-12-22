@@ -5,6 +5,7 @@
 
 pub mod claude_drops;
 pub mod desktop;
+pub mod files;
 pub mod mcp;
 pub mod status_pages;
 

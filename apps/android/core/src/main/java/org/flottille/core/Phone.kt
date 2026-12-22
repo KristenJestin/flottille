@@ -80,6 +80,8 @@ data class FileLink(
     val program: Boolean = false,
     /** Why a Markdown link to it opens nothing, which a tap says; empty when it opens. */
     val refused: String = "",
+    /** The machine it is on when it is another than its session's, which serves it; empty otherwise. */
+    val machine: String = "",
 )
 
 /** A command of the session that runs and reports an address: [url] opens through a tunnel. */
@@ -99,7 +101,8 @@ data class OpenedTunnel(val tunnel: Tunnel, val url: String)
  * [machine]. Its look is one of [colour] (`#rrggbb`), [icon] (a name of the window's set), a
  * [picture] ([Phone.botPicture]) or a face, [faceHead] in [faceColour] by their names (`dome`,
  * `teal`; empty for another look), with a mouth when [faceMouth]. [state] is `working`, `at_rest` or `offline`; [default] marks the
- * bot the app opens on; [waiting] counts its questions to the user; [showWork] is its ⋯'s "Show its work".
+ * bot the app opens on; [waiting] counts its questions to the user; [showWork] is its ⋯'s "Show its work";
+ * [expression] is what its face shows, as its machine says it (`awake`, `busy`, `thinking`…).
  */
 data class Bot(
     val machine: String,
@@ -115,6 +118,7 @@ data class Bot(
     val faceColour: String = "",
     val faceMouth: Boolean = false,
     val showWork: Boolean = false,
+    val expression: String = "awake",
 )
 
 /**
@@ -259,8 +263,11 @@ data class Ask(
     val at: Long = 0,
 )
 
-/** A picture of a message: its type, its bytes and the name shown for it. */
-class Picture(val mime: String, val bytes: ByteArray, val name: String = "")
+/**
+ * A picture of a message: its type, its bytes and the name shown for it. Any other file the user
+ * attached is one with [file] (#2132): the machine writes it where the agent reads it.
+ */
+class Picture(val mime: String, val bytes: ByteArray, val name: String = "", val file: Boolean = false)
 
 /**
  * A passage of the conversation the user quoted to answer it, and their [answer] (empty: the quote
@@ -287,7 +294,8 @@ data class ListedProject(val machine: String, val name: String, val last: Long =
 /**
  * An agent a session can start on: [name] is what the machine takes, [title] what it is shown by;
  * [model] and [effort] are those the window starts a session on it with (none: the machine's
- * default); [warnings] what the user can act on first (a sign-in), as the window says it.
+ * default); [warnings] what the user can act on first (a sign-in), as the window says it;
+ * [limits] the usage limits of its account on that machine, empty for one that gives none.
  */
 data class StartAgent(
     val name: String,
@@ -295,7 +303,14 @@ data class StartAgent(
     val model: String? = null,
     val effort: String? = null,
     val warnings: List<String> = emptyList(),
+    val limits: List<StartLimit> = emptyList(),
 )
+
+/**
+ * One window of an account's usage limits: how much of it is used ([said], `5-hour limit: 67%
+ * used`) and when it resets (milliseconds since the epoch), when its agent says it.
+ */
+data class StartLimit(val said: String, val resetsAt: Long? = null)
 
 /** A workspace of the project, and whether a session can start there now. */
 data class StartPlace(val workspace: String, val ready: Boolean)
