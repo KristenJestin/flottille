@@ -888,7 +888,7 @@ fn a_card_of_before_that_names_its_loose_files_is_kept() {
     let mut state = String::new();
     for repository in repositories.as_array().unwrap() {
         let path = repository["path"].as_str().unwrap();
-        let head = user.git(&there.join(path), &["rev-parse", "HEAD"]);
+        let head = user.git_output(&there.join(path), &["rev-parse", "HEAD"]);
         state.push_str(&format!("{path}\0{}\n\0\0\0", head.trim()));
     }
     let before: String = sha2::Sha256::digest(state.as_bytes())
