@@ -1110,6 +1110,9 @@ judges its lines as it judges `gh`'s, by what they do, and lists its reads in th
   branch would delete the user's branch at a merge Flottille does not make. The card says what
   the forge does: on GitHub that Flottille deletes the branch when it merges the pull request and
   that a merge by anyone else leaves it, on Bitbucket that the merge deletes it.
+  On Bitbucket a `merge` the server goes on with in the background is answered `The pull request
+  #12 of app/login is merging into main in acme/api, not merged yet: …`, and a delivery says how it
+  ended, 5 minutes later at most (`docs/forges.md`, `merge`).
   **`merge`** takes `delete_branch`: the source branch is deleted on the forge once merged
   (GitHub `gh pr merge --delete-branch`, run with `-R` so that no local branch of a checkout is
   touched; Bitbucket `bkt pr merge --close-source=true`, else `=false` as before). Left out, it
