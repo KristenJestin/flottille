@@ -36,6 +36,7 @@ const EVENTS: &[&str] = &[
     "approval.cancelled",
     "agent.asked",
     "agent.answered",
+    "delivery.withdrawn",
     "agent.replaced",
     "agent.resumed",
     "agent.ended",
@@ -335,7 +336,7 @@ fn seed(
                 Some(id) => waiting
                     .entry(id.clone())
                     .or_insert_with(|| {
-                        crate::tree::unanswered(daemon, &id)
+                        crate::tree::waiting_for_the_user(daemon, &id)
                             .unwrap_or_default()
                             .iter()
                             .filter_map(|question| question["seq"].as_u64())
@@ -609,6 +610,25 @@ fn note(
                 ),
             )?
         }
+        // An answer taken back before it was read: its question waits again.
+        "delivery.withdrawn" => {
+            let Some(id) = agent else {
+                return Ok(Vec::new());
+            };
+            let waiting = crate::tree::waiting_for_the_user(daemon, id).unwrap_or_default();
+            let mut changed = Vec::new();
+            for seq in data["deliveries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|delivery| flottille_core::question::answered_ask(delivery.as_str()?))
+                .filter(|seq| waiting.iter().any(|question| question["seq"] == *seq))
+            {
+                let source = format!("question:{id}:{seq}");
+                changed.extend(daemon.read(|store| store.reopen_notification(&source))?);
+            }
+            changed
+        }
         "agent.answered" | "agent.replaced" | "agent.resumed" | "agent.ended" | "agent.failed" => {
             let mut changed = match (event.name.as_str(), session(daemon, agent)) {
                 ("agent.failed", Some(id)) => add(
@@ -875,7 +895,7 @@ fn reconcile_questions(
         .is_none_or(|agent| agent.state.is_final());
     let waiting: Vec<u64> = match final_agent {
         true => Vec::new(),
-        false => crate::tree::unanswered(daemon, agent)
+        false => crate::tree::waiting_for_the_user(daemon, agent)
             .unwrap_or_default()
             .iter()
             .filter_map(|question| question["seq"].as_u64())

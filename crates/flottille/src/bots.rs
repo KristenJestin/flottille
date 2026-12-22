@@ -8,7 +8,7 @@
 //! comes back by itself.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -31,7 +31,7 @@ type Answer = Result<Value, Failure>;
 /// ask, report and end), answers no request of the gate's (they stay the user's), titles
 /// no session and reports to nobody. It ends a session of its scope with `agent_stop`. Those that
 /// act on the agent's own project can only fail for a bot, which has none.
-const LEFT_OUT: [&str; 10] = [
+const LEFT_OUT: [&str; 11] = [
     "agent_status",
     "approval_answer",
     "session_title",
@@ -42,6 +42,7 @@ const LEFT_OUT: [&str; 10] = [
     "skills",
     "commands",
     "skill_read",
+    "spec",
 ];
 
 /// How long a bot whose agent failed waits before it comes back by itself. `FLOTTILLE_BOT_BACK_MS`
@@ -683,14 +684,18 @@ pub fn bot_tools(
             .iter()
             .any(|project| project.repositories.iter().any(|r| r.forge.is_some()));
     let tracker = elsewhere || covered.iter().any(|project| project.tracker.is_some());
-    with_bot_tools(provider, forge, tracker, tools);
+    let vault = elsewhere
+        || covered
+            .iter()
+            .any(|project| crate::vault::listed_to(daemon, project));
+    with_bot_tools(provider, (forge, tracker, vault), tools);
 }
 
-/// A root's `tools` as a bot has them, its scope declaring a forge or a tracker or not.
+/// A root's `tools` as a bot has them, its scope declaring a forge or a tracker, or seeing an entry
+/// of the vault, or not.
 fn with_bot_tools(
     provider: &crate::providers::Provider,
-    forge: bool,
-    tracker: bool,
+    (forge, tracker, vault): (bool, bool, bool),
     tools: &mut Vec<String>,
 ) {
     tools.retain(|tool| {
@@ -701,6 +706,7 @@ fn with_bot_tools(
     for (given, tool) in [
         (forge, "forge"),
         (tracker, "tickets"),
+        (vault, "vault"),
         (true, SESSIONS),
         (true, crate::bot_tell::TOOL),
         (true, NOTEBOOK),
@@ -821,17 +827,25 @@ fn outside(scope: &Scope, project: &str) -> String {
     )
 }
 
-/// The project a bot's call of `forge`, `workspace` or `routine` (`project`) or of `tickets`
-/// (`in_project`, `project` being the tracker's there) names, as given.
+/// The argument a bot names a project of its scope with: `in_project` for `tickets`, whose
+/// `project` is the tracker's, and for `vault`, whose `project` says whose an entry is.
+fn project_key(tool: &str) -> &'static str {
+    match tool {
+        "tickets" | "vault" => "in_project",
+        _ => "project",
+    }
+}
+
+/// The project a bot's call names (`project_key`), as given.
 fn project_named<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
-    let key = match tool {
+    match tool {
         "forge" | "workspace" | "routine" | "sessions" | "session_read" | "session_send"
-        | "agent_launch" | "fs_read" | "fs_list" | "search" => "project",
-        "tickets" => "in_project",
-        _ if shows_a_path(tool, args) => "project",
+        | "agent_launch" | "fs_read" | "fs_list" | "search" | "tickets" | "vault" | "review"
+        | "run" | "run_status" => {}
+        _ if shows_a_path(tool, args) => {}
         _ => return None,
-    };
-    args[key]
+    }
+    args[project_key(tool)]
         .as_str()
         .map(str::trim)
         .filter(|project| !project.is_empty())
@@ -891,7 +905,7 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     }
     // A call of a project names it when its scope has more than one: no hidden default.
     // The workspace of a session it launched on another machine is that session's.
-    if TAKE_A_PROJECT.contains(&tool)
+    if needs_a_project(tool, args)
         && project_named(tool, args).is_none()
         && !crate::across::removes_a_launch_s(daemon, caller, tool, args)
     {
@@ -934,13 +948,28 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
 /// What a call that acts in a project is refused with while the user's machines have none.
 const NO_PROJECT_YET: &str = "refused: there is no project yet: the user adds a project first";
 
-/// The tools of a bot that act in a project, which it names unless its scope has only one.
-const TAKE_A_PROJECT: [&str; 5] = ["forge", "tickets", "workspace", "routine", "agent_launch"];
+/// Whether a bot's call acts in a project, which it names unless its scope has only one. A line it
+/// runs acts in its own folder when it names none; a review of a session it leads is in that
+/// session's project.
+fn needs_a_project(tool: &str, args: &Value) -> bool {
+    let given = |key: &str| !args[key].is_null();
+    match tool {
+        "forge" | "tickets" | "workspace" | "routine" | "agent_launch" | "vault" => true,
+        "review" => args["action"] == "start" && given("pull_request"),
+        // `command` is `task`'s name of before.
+        "run" => given("task") || given("command") || given("machine"),
+        "run_status" => given("machine"),
+        _ => false,
+    }
+}
 
 /// Whether a bot's call of `tool` that names a project of its scope is played in that project's
 /// main checkout: here (`placed`), or on the machine that has it (`placed_there`).
 pub fn in_a_project(tool: &str, args: &Value) -> bool {
-    matches!(tool, "forge" | "workspace" | "tickets" | "routine") || reads_a_path(tool, args)
+    matches!(
+        tool,
+        "forge" | "workspace" | "tickets" | "routine" | "vault" | "review" | "run" | "run_status"
+    ) || reads_a_path(tool, args)
 }
 
 /// Whether a call hands the user a file or a folder by its path (`web` `show_link`), which is
@@ -1048,7 +1077,7 @@ pub fn placed_there(
     }
 }
 
-/// The call of a bot's `forge`, `workspace`, `routine` or `tickets`, which names a project of its
+/// The call of a bot's tool that acts in a project (`in_a_project`), which names one of its
 /// scope: the grant of that project's main checkout, and the arguments without the project, so that the
 /// tool, the gate and the result are that project's as they are for its own sessions. `None` for
 /// any other call.
@@ -1071,12 +1100,7 @@ pub fn placed(
         return None;
     }
     let mut args = here_named(daemon, args);
-    let key = if tool == "tickets" {
-        "in_project"
-    } else {
-        "project"
-    };
-    args.as_object_mut()?.remove(key);
+    args.as_object_mut()?.remove(project_key(tool));
     let project = projects::load_project(daemon, &project).ok()?;
     let place = crate::place::Place::main(&project, project.folder.clone());
     Some((
@@ -1136,14 +1160,8 @@ fn read_placed(
             }
             // The path without `..` only chooses the project: the tool resolves the path as
             // written, a link before the `..` after it followed first.
-            let chosen = crate::place::lexical(&named);
             let scope = of_record(daemon, &grant.agent)?.scope;
-            // The deepest: a project nested in another is its own.
-            let project = projects_in(daemon, &scope)
-                .iter()
-                .filter_map(|name| projects::load_project(daemon, name).ok())
-                .filter(|project| chosen.starts_with(&project.folder))
-                .max_by_key(|project| project.folder.components().count())?;
+            let (project, _) = project_at(daemon, &scope, &named)?;
             if tool == "search" {
                 // A repository is named by its path in the project, which a `..` is not.
                 match named.strip_prefix(&project.folder).ok()?.to_str()? {
@@ -1168,6 +1186,169 @@ fn read_placed(
         },
         args,
     ))
+}
+
+/// The project of `scope`, of this machine, whose main checkout the full path `named` is in, and
+/// where it is there. The deepest: a project nested in another is its own.
+fn project_at(daemon: &Daemon, scope: &Scope, named: &Path) -> Option<(Project, String)> {
+    let chosen = crate::place::lexical(named);
+    let project = projects_in(daemon, scope)
+        .iter()
+        .filter_map(|name| projects::load_project(daemon, name).ok())
+        .filter(|project| chosen.starts_with(&project.folder))
+        .max_by_key(|project| project.folder.components().count())?;
+    let inside = chosen.strip_prefix(&project.folder).ok()?;
+    let inside = inside.to_str()?.to_owned();
+    Some((project, inside))
+}
+
+/// `named`, its `~` being the user's home.
+fn full_path(named: &str) -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    from_home(Path::new(""), named, home.as_deref())
+}
+
+/// Where the project's checks of a git line run: the place of the project it works in, and the
+/// repository there with its folder.
+pub struct CheckedIn {
+    pub place: crate::place::Place,
+    pub repository: String,
+    pub folder: PathBuf,
+}
+
+impl CheckedIn {
+    /// `place`, in the deepest of its repositories that holds `at`, else at its top.
+    fn of(place: crate::place::Place, at: &Path) -> CheckedIn {
+        let (repository, folder) = place
+            .repositories
+            .iter()
+            .filter(|(_, folder)| at.starts_with(real(folder)))
+            .max_by_key(|(_, folder)| folder.components().count())
+            .cloned()
+            .unwrap_or_else(|| (".".to_owned(), place.root.clone()));
+        CheckedIn {
+            place,
+            repository,
+            folder,
+        }
+    }
+}
+
+/// A path as the disk has it, or as it is when it is not there.
+fn real(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+/// Where the checks of the line `words`, which the bot `bot` runs from `from` in its own place
+/// `own`, run: for each git command of it that may commit or push, the workspace or the project
+/// its folder is in, of the user's whatever the bot's scope (the checks are the user's), else the
+/// scope's only project. None for a folder of no project; a refusal when the project cannot be
+/// told.
+pub async fn checked_in(
+    daemon: &Daemon,
+    bot: &str,
+    own: &crate::place::Place,
+    from: &Path,
+    words: &[String],
+) -> Result<Vec<CheckedIn>, String> {
+    use crate::message_checks::{commits_after_all, makes_no_commit, pushes};
+    let mut found: Vec<CheckedIn> = Vec::new();
+    let gits: Vec<_> = crate::gate::gits(own, from, words)
+        .into_iter()
+        .filter(|git| pushes(git) || !makes_no_commit(git))
+        .collect();
+    if gits.is_empty() {
+        return Ok(found);
+    }
+    const NOTHING: &str = "nothing was committed nor pushed";
+    let unread = |why: String| {
+        format!(
+            "refused: the user's projects cannot be read, so their checks cannot run ({why}); {NOTHING}"
+        )
+    };
+    let loaded = flottille_core::registry::Registry::new(&daemon.paths)
+        .load_all()
+        .map_err(|error| unread(error.to_string()))?;
+    let workspaces = daemon
+        .read(|store| store.workspaces(None))
+        .map_err(|error| unread(error.to_string()))?;
+    let scope = scope_of(daemon, bot).unwrap_or(Scope::All);
+    let env = crate::runs::environment(daemon, own, ".").map_err(unread)?;
+    for git in gits {
+        // Its folder says nothing of a commit or a push another program, an option or a variable
+        // leads elsewhere.
+        let astray = match pushes(&git) {
+            true => crate::commit_checks::pushes_elsewhere(&git),
+            false if !commits_after_all(&git, &env).await => continue,
+            false => crate::commit_checks::doubt(&git).is_some(),
+        };
+        let at = real(&git.folder);
+        let within = |at: &Path| {
+            loaded
+                .projects
+                .iter()
+                .filter(|project| at.starts_with(real(&project.folder)))
+                .max_by_key(|project| project.folder.components().count())
+                .map(|project| crate::place::Place::main(project, project.folder.clone()))
+        };
+        let place = match astray {
+            true => None,
+            false => {
+                let workspace = workspaces
+                    .iter()
+                    .filter(|workspace| at.starts_with(real(&workspace.folder)))
+                    .max_by_key(|workspace| workspace.folder.components().count())
+                    .map(|workspace| {
+                        crate::place::Place::of_workspace(workspace, workspace.folder.clone())
+                    });
+                match workspace.or_else(|| within(&at)) {
+                    Some(place) => Some(place),
+                    // A worktree made outside the project is its repository's all the same.
+                    None => match crate::commit_checks::repository_at(&at, &env).await {
+                        Ok((common, _)) => within(&common),
+                        Err(_) => None,
+                    },
+                }
+            }
+        };
+        let place = place.or_else(|| {
+            let only = projects_in(daemon, &scope);
+            let [only] = only.as_slice() else {
+                return None;
+            };
+            loaded
+                .projects
+                .iter()
+                .find(|project| project.name == *only)
+                .map(|project| crate::place::Place::main(project, project.folder.clone()))
+        });
+        let Some(place) = place else {
+            // It may be the project of its scope whose file cannot be read, whose checks would not
+            // run.
+            if let Some(invalid) = loaded
+                .invalid
+                .iter()
+                .find(|invalid| scope.covers(&invalid.name))
+            {
+                return Err(unread(invalid.to_string()));
+            }
+            if astray {
+                return Err(format!(
+                    "refused: Flottille cannot tell which project this git line works in, so \
+                     its checks cannot run: give run its project, one of {}; {NOTHING}",
+                    projects_in(daemon, &scope).join(", ")
+                ));
+            }
+            continue;
+        };
+        let checked = CheckedIn::of(place, &at);
+        if !found.iter().any(|known| {
+            (&known.place.root, &known.repository) == (&checked.place.root, &checked.repository)
+        }) {
+            found.push(checked);
+        }
+    }
+    Ok(found)
 }
 
 /// Where a call that takes a path of a project (a read, a path shown) finds it, as its
@@ -1232,7 +1413,7 @@ pub fn last_reads(daemon: &Daemon, bot: &str) -> Vec<ReadIn> {
 }
 
 /// `path` as `base` finds it, a `~` being `home`.
-fn from_home(base: &std::path::Path, path: &str, home: Option<&std::path::Path>) -> PathBuf {
+fn from_home(base: &Path, path: &str, home: Option<&Path>) -> PathBuf {
     match (path.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => base.join(path),
@@ -1265,12 +1446,7 @@ pub fn unplaced(daemon: &Daemon, grant: &crate::mcp::Grant, tool: &str, args: &V
         && acts_as_bot(daemon, &grant.agent)
         && let Some(given) = args.as_object_mut()
     {
-        let key = if tool == "tickets" {
-            "in_project"
-        } else {
-            "project"
-        };
-        given.insert(key.to_owned(), json!(grant.place.project));
+        given.insert(project_key(tool).to_owned(), json!(grant.place.project));
     }
     args
 }
@@ -1358,7 +1534,9 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
                 pull["state"].as_str().unwrap_or_default()
             ));
         }
-        if summary["waiting_on_answer"] == true {
+        if let Some(waits) = summary["waits_for"].as_str() {
+            line.push_str(&format!(" · {waits}"));
+        } else if summary["waiting_on_answer"] == true {
             line.push_str(" · waits for an answer");
         }
         text.push_str("\n- ");
@@ -1367,6 +1545,17 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
     for away in &away {
         text.push_str("\n- ");
         text.push_str(&crate::session_name::away_line_in(daemon, away, now));
+        // What it waits for, as its machine's own list says it (its ghost here).
+        let ghost = daemon
+            .read(|store| store.ghost_line(&away.machine, &away.session.id))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if away.session.state != "running"
+            && let Some(waits) = ghost["waits_for"].as_str()
+        {
+            text.push_str(&format!(" · {waits}"));
+        }
     }
     Outcome::Done(crate::mcp::masked(&text, &grant.place))
 }
@@ -1702,6 +1891,10 @@ const ITS_BOT_REMOVED: &str = "its bot was removed";
 /// Whether `agent` is one of a bot's agents: a child of a bot's agent record, or of the stand-in
 /// of a bot of another machine.
 pub fn is_bot_child(daemon: &Daemon, agent: &Agent) -> bool {
+    // An agent an extension launched for it (a review's pilot) is the extension's.
+    if crate::extensions::launched(daemon, &agent.id).is_some() {
+        return false;
+    }
     match (agent.parent_here(), agent.parent.as_deref()) {
         (Some(parent), _) => is_bot(daemon, parent),
         // Launched here by a bot of another machine: its stand-in acts as that bot once it called
@@ -2020,31 +2213,38 @@ fn beyond(creator: &Creator, args: &Value) -> Option<String> {
 
 /// A bot's call with what it leaves out made explicit, so that the refusal, the card and the judge
 /// see what will be done: the project of a call that acts in one, when its scope has only one
-/// (`TAKE_A_PROJECT`); for `bot_create`, its creator's scope and mode, and the look of a bot
+/// (`needs_a_project`), a review's by the full path of its repository first; for `bot_create`, its creator's scope and mode, and the look of a bot
 /// created with none. Any other call as it is.
 pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value) -> Value {
-    // A read naming no project, empty or null, is a read of the agent's own place.
-    if reads_a_path(tool, &args)
+    // A read or a run naming no project, empty or null, is one of the agent's own place.
+    if (reads_a_path(tool, &args) || matches!(tool, "run" | "run_status" | "review" | "vault"))
         && let Some(given) = args.as_object_mut()
         && given
-            .get("project")
+            .get(project_key(tool))
             .is_some_and(|project| project.as_str().is_none_or(|name| name.trim().is_empty()))
     {
-        given.remove("project");
+        given.remove(project_key(tool));
     }
-    if TAKE_A_PROJECT.contains(&tool)
+    if tool == "review"
+        && project_named(tool, &args).is_none()
+        && let Some(repository) = args["repository"].as_str()
+        && let Some(scope) = scope_of(daemon, caller)
+        && let Some((project, inside)) = project_at(daemon, &scope, &full_path(repository))
+    {
+        args["project"] = json!(project.name);
+        args["repository"] = json!(match inside.as_str() {
+            "" => ".",
+            inside => inside,
+        });
+    }
+    if needs_a_project(tool, &args)
         && project_named(tool, &args).is_none()
         && !crate::across::removes_a_launch_s(daemon, caller, tool, &args)
         && let Some(scope) = scope_of(daemon, caller)
         && let [only] = projects_in(daemon, &scope).as_slice()
         && let Some(given) = args.as_object_mut()
     {
-        let key = if tool == "tickets" {
-            "in_project"
-        } else {
-            "project"
-        };
-        given.insert(key.to_owned(), json!(only));
+        given.insert(project_key(tool).to_owned(), json!(only));
     }
     if tool != CREATE {
         return args;
@@ -2181,7 +2381,7 @@ mod tests {
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));
-        with_bot_tools(provider, true, true, &mut tools);
+        with_bot_tools(provider, (true, true, true), &mut tools);
         let names: Vec<&str> = tools.iter().filter_map(|t| provider.tool_of(t)).collect();
         let rules = crate::rules::Rules {
             shared: crate::rules::DEFAULT.to_owned(),
@@ -2204,7 +2404,7 @@ mod tests {
     fn a_tool_a_bot_can_never_use_is_not_listed_to_it() {
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
-        with_bot_tools(provider, true, true, &mut tools);
+        with_bot_tools(provider, (true, true, true), &mut tools);
         let names: Vec<&str> = tools.iter().filter_map(|t| provider.tool_of(t)).collect();
         // They act on the agent's own project, and a bot has none: each could only fail.
         for tool in ["tasks", "setup", "skills", "commands", "skill_read"] {

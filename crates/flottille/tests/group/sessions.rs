@@ -9,6 +9,8 @@ mod common;
 
 #[path = "../attached_files.rs"]
 mod attached_files;
+#[path = "../bot_project.rs"]
+mod bot_project;
 #[path = "../cli_agent.rs"]
 mod cli_agent;
 #[path = "../cli_follow.rs"]
