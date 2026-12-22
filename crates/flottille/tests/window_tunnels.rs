@@ -771,7 +771,8 @@ fn the_toast_of_a_document_of_another_machine_opens_the_copy_it_sends(cx: &mut T
     std::fs::write(machines.server.user.path("work/app/notes.md"), "# notes\n").unwrap();
     let (shell, cx, opened) = window(&machines.pc, cx);
     on_the_server(&shell, cx);
-    // The session is not on screen: its link is a toast.
+    // The server's pages are shown, its session's conversation is not: its link is a toast.
+    project_page(&shell, cx);
     tell(&machines.server, &machines.agent, "SHOW NOTES");
     until(&shell, cx, "the toast is in sight", |cx| {
         present(cx, "toast-1-action")
