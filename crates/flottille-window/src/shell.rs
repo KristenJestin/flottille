@@ -11175,9 +11175,16 @@ impl Shell {
 
     /// A task's card was clicked on its bot's page: the rail shows the task, unfolded, ringing.
     pub fn reveal_bot_task(&mut self, task: u64, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = self.main.read(cx).session_page().cloned() {
-            page.update(cx, |page, cx| page.reveal_task(task, cx));
+        let Some(page) = self.main.read(cx).session_page().cloned() else {
+            return;
+        };
+        // The column opens, kept for the bot, here: the page does not reach the shell while the
+        // shell is being updated.
+        let column = page.read(cx).rail_column_of_bot().map(str::to_owned);
+        if let Some(bot) = column {
+            self.set_bot_rail(&bot, true, cx);
         }
+        page.update(cx, |page, cx| page.reveal_task(task, cx));
     }
 
     /// A watch of a bot's task was clicked: what it follows opens in its project's lists.

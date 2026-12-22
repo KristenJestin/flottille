@@ -4738,20 +4738,26 @@ impl SessionPage {
     /// A task's card was clicked: the rail opens (the column, or the drawer of a narrower
     /// window), its Tasks unfold, and the task unfolds and rings there.
     pub fn reveal_task(&mut self, task: u64, cx: &mut Context<Self>) {
-        let Some(bot) = self.bot.as_ref().map(|head| head.bot.id.clone()) else {
+        if self.bot.is_none() {
             return;
-        };
-        if self.layout == Layout::Wide {
-            if let Some(shell) = self.shell.upgrade() {
-                shell.update(cx, |shell, cx| shell.set_bot_rail(&bot, true, cx));
-            }
-        } else {
+        }
+        // The column is opened by the shell, which keeps it for the bot; a narrower window's
+        // drawer opens here.
+        if self.layout != Layout::Wide {
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
         }
         self.rail.update(cx, |rail, cx| rail.open_tasks(cx));
         self.bot_tasks
             .update(cx, |tasks, cx| tasks.reveal(task, cx));
         cx.notify();
+    }
+
+    /// The bot whose page this is, when its rail is a column (a wide window), not a drawer.
+    pub fn rail_column_of_bot(&self) -> Option<&str> {
+        (self.layout == Layout::Wide)
+            .then_some(())
+            .and(self.bot.as_ref())
+            .map(|head| head.bot.id.as_str())
     }
 
     /// The bot's rail toggled from its header: the column closes or opens, kept for the bot; a

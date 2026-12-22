@@ -952,14 +952,16 @@ fn a_rail_kept_closed_is_never_drawn_open_at_the_start(cx: &mut TestAppContext) 
     let (shell, cx) = window(&user, cx);
     // From its first frame on, its column has no width.
     let mut widths = Vec::new();
-    for _ in 0..200 {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !present(cx, "bot-header") {
+        assert!(Instant::now() < deadline, "the bot's page never came");
         step(&shell, cx);
         widths.push(width(cx, "session-rail"));
-        if present(cx, "bot-header") && widths.len() > 60 {
-            break;
-        }
     }
-    assert!(present(cx, "bot-header"));
+    for _ in 0..60 {
+        step(&shell, cx);
+        widths.push(width(cx, "session-rail"));
+    }
     assert!(widths.iter().all(|w| *w == 0.), "{widths:?}");
     assert_eq!(
         label(cx, rail_toggle_id()).as_deref(),
@@ -1261,6 +1263,9 @@ fn a_task_in_progress_turns_its_spinner(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, cx);
     let page = its_page(&shell, cx);
     unfold(&shell, cx, TASKS_HEADING);
+    until(&shell, cx, "its state", |cx| {
+        label(cx, task_state_id(task)).as_deref() == Some("In progress")
+    });
     settle(&shell, cx);
     let mark = page.read_with(cx, |p, cx| p.bot_task_list().read(cx).task_mark(task, cx));
     assert_eq!(mark, Some(flottille_window::state::AgentState::Running));
