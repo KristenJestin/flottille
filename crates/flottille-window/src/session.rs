@@ -1001,6 +1001,10 @@ impl SessionPage {
             .collect();
         self.queued
             .update(cx, |queued, cx| queued.set_pending(waiting, cx));
+        // A bot's face listens while what was sent waits to be read.
+        if self.bot.is_some() {
+            cx.notify();
+        }
     }
 
     /// What the root's events say of its prompt cache: expired, the composer offers to compact
@@ -1110,8 +1114,22 @@ impl SessionPage {
                 }
             });
         }
+        let at_once = head.is_some();
+        self.queued
+            .update(cx, |queued, cx| queued.set_at_once(at_once, cx));
         self.bot = head;
         cx.notify();
+    }
+
+    /// A message the user sent the bot that it has not read yet: its face listens meanwhile, from
+    /// the moment the message is sent (#2118).
+    fn bot_listening(&self, cx: &App) -> bool {
+        self.reply
+            .read(cx)
+            .pending()
+            .iter()
+            .any(|p| p.refused.is_none())
+            || !self.queued.read(cx).messages().is_empty()
     }
 
     /// Shows the bot's work or folds it away, at once, before the daemon keeps the choice.
@@ -4318,29 +4336,37 @@ impl Render for SessionPage {
             })
             .test_support();
         // A bot's page says its name and its avatar, Settings and its ⋯: nothing more.
+        let listening = self.bot.is_some() && self.bot_listening(cx);
         let header = match self.bot.clone() {
             // It grows to hold the bot's avatar at 40 px.
-            Some(head) => div()
-                .id("session-header")
-                .flex_none()
-                .py(space::SM)
-                .pl(if narrow { space::MD } else { space::XL })
-                .pr(space::MD)
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(p.line)
-                .child(crate::bots::header(
-                    self.shell.clone(),
-                    &head.bot,
-                    head.picture,
-                    head.waiting,
-                    &head.status,
-                    Some(head.menu),
-                    window,
-                    cx,
-                ))
-                .test_support(),
+            Some(mut head) => {
+                // Its face reads the message with the expression of a turn: only the face moves,
+                // its state stays the one the daemon gives.
+                if listening && head.bot.state == "at_rest" && !head.waiting {
+                    head.bot.state = "working".into();
+                }
+                div()
+                    .id("session-header")
+                    .flex_none()
+                    .py(space::SM)
+                    .pl(if narrow { space::MD } else { space::XL })
+                    .pr(space::MD)
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(p.line)
+                    .child(crate::bots::header(
+                        self.shell.clone(),
+                        &head.bot,
+                        head.picture,
+                        head.waiting,
+                        &head.status,
+                        Some(head.menu),
+                        window,
+                        cx,
+                    ))
+                    .test_support()
+            }
             None => header,
         };
         let root = self.shown == self.opened.id;

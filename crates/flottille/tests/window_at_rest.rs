@@ -615,10 +615,10 @@ fn the_window_draws_no_frame_at_rest_on_the_memory_tab_with_an_entry_unfolded(
     assert_eq!(frames_at_rest(&shell, cx), (0, 0), "an entry unfolded");
 }
 
-/// #1893: the project's Routines group in the sidebar, while a result is not opened and once it
-/// folded away, leaves the window at rest.
+/// #1893: a project's routine result not opened, and once it is, leaves the window at rest; the
+/// sidebar says nothing of it (#2111).
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_with_and_without_a_project_s_routines_group(
+fn the_window_draws_no_frame_at_rest_with_and_without_a_project_s_unread_routine_result(
     cx: &mut TestAppContext,
 ) {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
@@ -647,18 +647,20 @@ fn the_window_draws_no_frame_at_rest_with_and_without_a_project_s_routines_group
     let present = |cx: &mut VisualTestContext, id: &str| {
         cx.update(|window, _| window.try_find(id.to_owned()).is_some())
     };
-    until(&shell, cx, "the project's group shows", |cx| {
-        present(cx, "project-routines-app")
+    until(&shell, cx, "the project's row shows", |cx| {
+        present(cx, "project-app")
     });
     settle(&shell, cx);
-    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "with the group");
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "with the result");
 
     user.call("routine.open", json!({"run": run})).unwrap();
-    until(&shell, cx, "the group is gone", |cx| {
-        !present(cx, "project-routines-app")
+    eventually("the result is opened", || {
+        user.call("routine.show", json!({"routine": "Tickets to review"}))
+            .unwrap()["routine"]["unread"]
+            == 0
     });
     settle(&shell, cx);
-    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "without the group");
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "once it is opened");
 }
 
 #[gpui_kit::test]

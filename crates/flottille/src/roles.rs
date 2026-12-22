@@ -439,6 +439,14 @@ mod tests {
     }
 
     #[test]
+    fn a_bots_instructions_say_it_leads_every_session_it_launches_and_never_offer_handed() {
+        let folder = Path::new("/data/bots/b1");
+        let bot = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, folder, "");
+        assert!(bot.contains("You lead every session you launch"), "{bot}");
+        assert!(!bot.contains("handed"), "{bot}");
+    }
+
+    #[test]
     fn a_bots_fixed_part_is_before_the_boundary_and_its_role_after() {
         let folder = Path::new("/data/bots/b1");
         let text = bot_instructions(
@@ -452,6 +460,19 @@ mod tests {
         assert!(!before.contains("Merge once the checks are green."));
         assert!(after.contains("Merge once the checks are green."));
         assert!(after.contains("/data/bots/b1"));
+    }
+
+    #[test]
+    fn a_bots_instructions_say_it_reads_to_understand_itself() {
+        let text = bot_instructions(&DEFAULT_RULES, &NO_ABOUT, Path::new("/data/bots/b1"), "");
+        let (before, _) = text.split_once(BOUNDARY).unwrap();
+        assert!(
+            before.contains(
+                "Reading is not work: read yourself what the user names and your projects' files \
+                 (`project`)."
+            ),
+            "{before}"
+        );
     }
 
     #[test]

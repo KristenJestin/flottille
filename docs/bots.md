@@ -51,6 +51,19 @@ unblock what went wrong (a stuck workspace, a session that died mid-way), never 
 itself nor as routine housekeeping. Before an action that would lose anything (a workspace whose
 work is on no remote), it tells the user first and lets them decide.
 
+**Reading is not work** (#2130). To understand, a bot reads itself: a file or a folder the user
+points to, a file of a project of its scope, a log, with `fs_read`, `fs_list` and `search`,
+judged by the gate in its mode as any agent's read. A read that names a project of its scope
+(`project`, as `forge` takes it), or a full path in one (`~` is the home; of nested projects, the
+deepest), is made in that project's main checkout, exactly as that project's sessions read there:
+what passes for them passes, what they are asked for (a sensitive place, a link that leads out of
+the project) is asked for. A full path anywhere else is outside its folder, asked for as any read
+outside a place (the user's card in Ask, the judge in Auto). A `project` out of its scope, or a
+`search` whose `repository` is a folder of no project of its scope, is refused. A project of its
+scope that lives on another machine is not read from here yet: the read is refused, naming it.
+Its instructions say it in one line; a long read goes to a helper. It still never writes the work
+itself.
+
 ## What the user sees
 
 A bot thinks and acts in every turn, but **it speaks to the user only through `tell {text}`**
@@ -69,8 +82,11 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   messages, its questions' cards, its tasks' cards and Flottille's lines stay in sight.
 - **The user's message comes first**: it goes ahead of every delivery waiting for the bot (a
   session's report, a wake), read first in the prompt that takes them. One that reaches it in the
-  middle of a turn enters after the step under way (Send now cuts the step), and its instructions
-  tell it to answer it first with `tell`, even briefly, then carry on.
+  middle of a turn is taken at once: the step under way is cut, as a session's Send now cuts it,
+  and the message enters now, ahead of what else waits (#2118). It is never queued: no Send now,
+  Edit or Cancel under it in the window or on the phone, it reads as sent, saying `Sending…` until
+  the bot read it, and the bot's face listens (the expression of a turn) from the moment it is
+  sent. Its instructions tell it to answer it first with `tell`, even briefly, then carry on.
 - **It never leaves the user unanswered**: a turn that took a message of the user's and ends
   without a `tell`, nor a question of its to the user (`ask`, whose card reaches them), is reminded once (`You did not answer the user: answer with tell.`, a delivery
   of `tell-reminder`); when the turn of that reminder ends without one too, its last message is
@@ -138,8 +154,10 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
 
 A bot launches real root sessions, the user's own: `agent_launch {"kind": "led", "title",
 "brief", project?, workspace? | new_workspace?, machine?}` (`docs/tools.md`, "Sessions an agent
-starts"), the bot as their pilot (`led_by`). `handed` starts one it then lets go, as any root's;
-`child` is refused (`refused: a bot is the parent of no session: …`): its helpers are its short
+starts"), the bot as their pilot (`led_by`). **A bot leads every session it launches** (#2121):
+`handed` is refused, whatever its role or a reason says (`refused: a bot leads every session it
+launches; the user starts a session of their own from the window`), and neither its tool nor its
+instructions offer it; a session handed before stays the user's. `child` is refused (`refused: a bot is the parent of no session: …`): its helpers are its short
 reads. A session it launches is a root of its project, in the sidebar, the user's to talk to,
 with the same page as any session; it runs on the bot's session model (its settings) unless the
 launch names a model or a provider.

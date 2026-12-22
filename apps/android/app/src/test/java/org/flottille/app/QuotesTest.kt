@@ -248,6 +248,8 @@ class QuotesTest {
 
         assertEquals(listOf(Quote("Merged", "", "b1", 2)), phone.sentToBots.single().quotes)
         assertEquals("[Quote 1]", phone.sentToBots.single().text)
+        // While it is sent, it reads as the bot will read it: the passage, never its marker.
+        rule.onNode(hasText("> Merged") and hasAnyAncestor(hasTestTag("sending:0"))).assertExists()
         assertEquals(0, phone.sent.size)
     }
 

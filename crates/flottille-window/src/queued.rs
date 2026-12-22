@@ -59,6 +59,9 @@ pub struct QueuedMessages {
     asked: HashSet<String>,
     /// The pictures of the waiting messages, read back from the daemon by name.
     pictures: HashMap<String, Arc<gpui_kit::Image>>,
+    /// The root is a bot, which takes a message at once (#2118): one that waits is still being
+    /// sent, with nothing to change on it.
+    at_once: bool,
 }
 
 impl QueuedMessages {
@@ -80,6 +83,7 @@ impl QueuedMessages {
             list: Listing::default(),
             asked: HashSet::new(),
             pictures: HashMap::new(),
+            at_once: false,
         }
     }
 
@@ -110,6 +114,14 @@ impl QueuedMessages {
 
     pub fn messages(&self) -> &[Queued] {
         &self.messages
+    }
+
+    /// Whether the root takes a message at once, as a bot does: what waits reads as being sent.
+    pub fn set_at_once(&mut self, at_once: bool, cx: &mut Context<Self>) {
+        if self.at_once != at_once {
+            self.at_once = at_once;
+            cx.notify();
+        }
     }
 
     pub fn set_compacting(&mut self, compacting: bool, cx: &mut Context<Self>) {
@@ -379,6 +391,13 @@ impl Render for QueuedMessages {
                         .child(div().min_w_0().child(said))
                 };
                 let (said, line) = match &entry {
+                    // A bot's: it is being sent, as any message to a person is (#2118).
+                    Entry::Waiting(_) if self.at_once => (
+                        SharedString::from(SENDING),
+                        line(Icon::Clock, SENDING.into(), p.faint)
+                            .test_support()
+                            .into_any_element(),
+                    ),
                     Entry::Waiting(_) => {
                         let (waits, full) = match self.compacting {
                             true => (WAITS_COMPACTION, WAITS_COMPACTION_FULL),
@@ -458,6 +477,7 @@ impl Render for QueuedMessages {
                     .child(line)
                     .test_support();
                 let buttons: Vec<AnyElement> = match &entry {
+                    Entry::Waiting(_) if self.at_once => Vec::new(),
                     Entry::Waiting(message) => {
                         let delivery = message.delivery.clone();
                         let waiting = self.asked.contains(&delivery);
