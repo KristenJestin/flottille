@@ -1032,7 +1032,7 @@ pub(crate) fn matters(event: &Event) -> bool {
         Some("bot") => true,
         // Another machine linked or left: its bots are `offline` while it is off, and back with it.
         Some("remote") => matches!(name, "remote.connected" | "remote.disconnected"),
-        // A run that starts, ends or whose result is opened: its project's Routines group.
+        // A run that starts, ends or whose result is opened: what its project's routines hold.
         Some("routine") => true,
         // The notification centre: a notification came, was read or was answered, in any client.
         // (What rings, or when, is a setting the settings views follow, not a notification.)
