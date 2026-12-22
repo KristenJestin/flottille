@@ -17,6 +17,8 @@ struct Bridge {
     stdin: Option<ChildStdin>,
     lines: mpsc::Receiver<Value>,
     next: u64,
+    /// What `initialize` said it takes.
+    capabilities: Value,
 }
 
 impl Bridge {
@@ -44,6 +46,7 @@ impl Bridge {
             stdin,
             lines,
             next: 0,
+            capabilities: Value::Null,
         };
         let (initialized, _) = bridge.request(
             "initialize",
@@ -56,6 +59,7 @@ impl Bridge {
             initialized["agentCapabilities"]["sessionCapabilities"],
             json!({"resume": {}})
         );
+        bridge.capabilities = initialized["agentCapabilities"].clone();
         bridge
     }
 
@@ -357,6 +361,67 @@ fn a_prompt_streams_text_thoughts_and_tool_calls_then_the_usage_and_its_stop_rea
     );
 }
 
+/// The input of the one turn the fake `codex` was given for this prompt, on a bridge that says it
+/// takes images.
+fn input_of(blocks: Value) -> Value {
+    let user = User::with_fake_codex();
+    let mut bridge = Bridge::start(&user);
+    assert_eq!(
+        bridge.capabilities["promptCapabilities"],
+        json!({"image": true, "audio": false, "embeddedContext": false})
+    );
+    let (session, _) = bridge.open(&user, &[]);
+
+    let (answer, _) = bridge.request(
+        "session/prompt",
+        json!({"sessionId": session, "prompt": blocks}),
+    );
+
+    assert_eq!(answer.unwrap()["stopReason"], "end_turn");
+    let turns = sent(&user, "turn/start");
+    assert_eq!(turns.len(), 1);
+    turns[0]["params"]["input"].clone()
+}
+
+#[test]
+fn an_image_reaches_codex() {
+    let input = input_of(json!([
+        {"type": "text", "text": "what is this?"},
+        {"type": "image", "mimeType": "image/png", "data": "aW52ZW50ZWQ="},
+    ]));
+
+    assert_eq!(
+        input,
+        json!([
+            {"type": "text", "text": "what is this?", "text_elements": []},
+            {"type": "image", "url": "data:image/png;base64,aW52ZW50ZWQ="},
+        ])
+    );
+}
+
+#[test]
+fn several_images_keep_their_order_in_the_message() {
+    let input = input_of(json!([
+        {"type": "image", "mimeType": "image/png", "data": "b25l"},
+        {"type": "text", "text": "before"},
+        {"type": "text", "text": "and between"},
+        {"type": "image", "mimeType": "image/jpeg", "data": "dHdv"},
+        {"type": "image", "mimeType": "image/webp", "data": "dGhyZWU="},
+        {"type": "text", "text": "after"},
+    ]));
+
+    assert_eq!(
+        input,
+        json!([
+            {"type": "image", "url": "data:image/png;base64,b25l"},
+            {"type": "text", "text": "before\n\nand between", "text_elements": []},
+            {"type": "image", "url": "data:image/jpeg;base64,dHdv"},
+            {"type": "image", "url": "data:image/webp;base64,dGhyZWU="},
+            {"type": "text", "text": "after", "text_elements": []},
+        ])
+    );
+}
+
 #[test]
 fn a_cancel_interrupts_codex_and_the_turn_ends_cancelled() {
     let user = User::with_fake_codex();
@@ -377,6 +442,84 @@ fn a_cancel_interrupts_codex_and_the_turn_ends_cancelled() {
     assert_eq!(interrupts.len(), 1);
     assert_eq!(interrupts[0]["params"]["threadId"], session.as_str());
     assert_eq!(interrupts[0]["params"]["turnId"], "turn-1");
+}
+
+/// A call of Flottille's `fs_read` that starts, and that Codex never says the end of.
+fn slow_call(id: &str) -> Value {
+    json!({"item": {"type": "mcpToolCall", "id": id, "server": "flottille", "tool": "fs_read",
+        "status": "inProgress", "arguments": {}}})
+}
+
+/// The updates of the tool calls, as their id and status.
+fn call_ends(seen: &[Value]) -> Vec<(String, String)> {
+    updates(seen)
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "tool_call_update")
+        .map(|u| {
+            let text = |key: &str| u[key].as_str().unwrap_or_default().to_owned();
+            (text("toolCallId"), text("status"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_codex_tool_call_cancelled_midway_is_ended() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"turns": [{"when": "long", "do": [
+        {"tool": {"id": "call-done", "tool": "fs_read", "arguments": {}, "result": []}},
+        slow_call("call-slow"),
+        {"hang": true},
+    ]}]}));
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &["mcp__flottille__fs_read"]);
+    let id = bridge.prompt_later(&session, "a long task");
+    let mut seen = Vec::new();
+    while seen
+        .last()
+        .is_none_or(|m: &Value| m["params"]["update"]["toolCallId"] != "call-slow")
+    {
+        seen.push(bridge.next());
+    }
+
+    bridge.send(
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    );
+
+    // Its end comes before the prompt's answer, and the call that had one gets no other.
+    while seen.last().is_none_or(|m| m["id"] != id) {
+        seen.push(bridge.next());
+    }
+    assert_eq!(
+        seen.last().unwrap()["result"]["stopReason"],
+        "cancelled",
+        "{seen:?}"
+    );
+    assert_eq!(
+        call_ends(&seen),
+        [
+            ("call-done".to_owned(), "completed".to_owned()),
+            ("call-slow".to_owned(), "failed".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_codex_tool_call_open_when_its_turn_fails_is_ended() {
+    let user = User::with_fake_codex();
+    user.codex_script(
+        json!({"turns": [{"when": "long", "do": [slow_call("call-slow")],
+        "error": {"message": "the server is down", "codexErrorInfo": "serverOverloaded"}}]}),
+    );
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &["mcp__flottille__fs_read"]);
+
+    let (answer, seen) = bridge.prompt(&session, "a long task");
+
+    answer.unwrap();
+    assert_eq!(
+        call_ends(&seen),
+        [("call-slow".to_owned(), "failed".to_owned())]
+    );
 }
 
 #[test]
@@ -848,6 +991,38 @@ fn a_model_without_efforts_gets_its_turns_without_one() {
     let turn = &sent(&user, "turn/start")[0]["params"];
     assert_eq!(turn["model"], "gpt-plain");
     assert!(turn.get("effort").is_none(), "{turn}");
+}
+
+#[test]
+fn an_effort_flottille_does_not_know_is_not_offered() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"models": [
+        {"id": "gpt-long", "model": "gpt-long", "displayName": "GPT Long", "description": "",
+            "hidden": false, "isDefault": true, "defaultReasoningEffort": "persistent",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low", "description": ""},
+                {"reasoningEffort": "high", "description": ""},
+                {"reasoningEffort": "ultra", "description": ""},
+                {"reasoningEffort": "persistent", "description": ""},
+                {"reasoningEffort": "invented", "description": ""}]}]}));
+    let mut bridge = Bridge::start(&user);
+    let (session, opened) = bridge.open(&user, &[]);
+
+    assert_eq!(
+        offered(&opened, "effort").unwrap(),
+        ["low", "high", "ultra"]
+    );
+    // The model's own default is not offered either: the middle of those that are.
+    assert_eq!(current(&opened, "effort"), "high");
+    for effort in ["persistent", "invented"] {
+        let (set, _) = bridge.request(
+            "session/set_config_option",
+            json!({"sessionId": session, "configId": "effort", "value": effort}),
+        );
+        assert!(set.is_err(), "{effort}");
+    }
+    bridge.prompt(&session, "hello").0.unwrap();
+    assert_eq!(sent(&user, "turn/start")[0]["params"]["effort"], "high");
 }
 
 #[test]

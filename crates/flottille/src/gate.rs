@@ -3343,9 +3343,7 @@ fn publishing(layer: &[String]) -> String {
 /// The first words of a line, as a reason names them.
 fn shown_words(words: &[String]) -> String {
     let shown: Vec<&str> = words.iter().take(3).map(|word| base(word)).collect();
-    let mut text = shown.join(" ");
-    text.truncate(200);
-    text
+    shown.join(" ").chars().take(200).collect()
 }
 
 /// What git's configuration under `key` can do that a call must not do behind the user's back,
@@ -7963,6 +7961,13 @@ mod tests {
             json!({"line": "ls"}),
             None
         )));
+    }
+
+    #[test]
+    fn a_long_line_with_accents_is_shown_cut_at_a_letter() {
+        // The 200th byte is inside a letter.
+        let word = format!("a{}", "é".repeat(300));
+        assert_eq!(shown_words(&[word]), format!("a{}", "é".repeat(199)));
     }
 
     #[test]

@@ -218,6 +218,25 @@ fn codex_s_models_are_listed_without_a_thread() {
 }
 
 #[test]
+fn an_effort_flottille_does_not_know_is_not_listed() {
+    let user = User::with_fake_codex().with_env(ASKS.0, ASKS.1);
+    user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    user.codex_script(json!({"models": [
+        {"id": "gpt-long", "model": "gpt-long", "displayName": "GPT Long", "description": "",
+            "hidden": false, "isDefault": true, "defaultReasoningEffort": "low",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low", "description": ""},
+                {"reasoningEffort": "persistent", "description": ""},
+                {"reasoningEffort": "invented", "description": ""}]}]}));
+    eventually("the models of Codex", || {
+        !ids(&listed(&user, "codex")).is_empty()
+    });
+
+    let codex = listed(&user, "codex");
+    assert_eq!(codex["models"][0]["efforts"], json!(["low"]), "{codex}");
+}
+
+#[test]
 fn opencode_s_models_are_listed_and_its_empty_session_deleted() {
     let user = User::with_fake_providers().with_env(ASKS.0, ASKS.1);
     user.write_providers("[claude]\nenabled = false\n[opencode]\nenabled = true\n");

@@ -1593,6 +1593,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE drafts ADD COLUMN quotes TEXT NOT NULL DEFAULT '[]';
 ",
     "
+    -- Codex takes images now (#2155): what its agents said before is not known any more, so that a
+    -- picture is not refused until one of them starts again.
+    UPDATE agents SET images = NULL WHERE provider = 'codex' AND images = 0;
+",
+    "
     -- A line of the conversation the user ran, as a run of its agent (`docs/protocol.md`,
     -- `run.start`).
     ALTER TABLE runs ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0;
@@ -5167,6 +5172,47 @@ impl Store {
         Ok(())
     }
 
+    /// The session `id` records `launched_by` as the agent that started it, `led` by it or not: a
+    /// bot takes a session attached to its task, and gives it back (`docs/bots.md`, "Its tasks").
+    pub fn set_launcher(&mut self, id: &str, launched_by: Option<&str>, led: bool) -> Result<()> {
+        self.connection.execute(
+            "UPDATE agents SET launched_by = ?2, led = ?3 WHERE id = ?1",
+            params![id, launched_by, led],
+        )?;
+        Ok(())
+    }
+
+    /// The led launch `launch` of `machine` is held while a bot that took its session for a task
+    /// leads it (#2127): it leads it no more until `unhold_launch` gives it back.
+    pub fn hold_launch(&mut self, machine: &str, launch: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE launches SET kind = 'handed', asked = json_set(asked, '$.held', json('true')) \
+             WHERE way = 'in' AND machine = ?1 AND launch = ?2 AND kind = 'led'",
+            params![machine, launch],
+        )?;
+        Ok(())
+    }
+
+    /// The launch `launch` of `machine` held by `hold_launch` is held no more: it leads its
+    /// session again when `lead`, otherwise it is released as one the user took is.
+    pub fn unhold_launch(&mut self, machine: &str, launch: &str, lead: bool) -> Result<()> {
+        let set = match lead {
+            true => "kind = 'led', asked = json_remove(asked, '$.held')",
+            false => {
+                "asked = json_set(json_remove(asked, '$.held', '$.asked.bot'), '$.detached', \
+                 json('true'))"
+            }
+        };
+        self.connection.execute(
+            &format!(
+                "UPDATE launches SET {set} WHERE way = 'in' AND machine = ?1 AND launch = ?2 \
+                 AND json_extract(asked, '$.held') = 1"
+            ),
+            params![machine, launch],
+        )?;
+        Ok(())
+    }
+
     /// The bot of another machine that led the session of the launch `launch` was removed: the
     /// launch no longer leads it nor says a bot, as one the user took is.
     pub fn release_launch(&mut self, machine: &str, launch: &str) -> Result<()> {
@@ -8500,6 +8546,36 @@ mod tests {
             .unwrap();
         let store = Store::prepare(connection, || {}).unwrap();
         assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+    }
+
+    /// #2155: the Codex agents of a store from before said they take no image, and theirs alone
+    /// is forgotten.
+    #[test]
+    fn a_codex_agent_from_before_is_not_said_to_refuse_images() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|migration| migration.contains("UPDATE agents SET images = NULL"))
+            .unwrap();
+        let transaction = connection.transaction().unwrap();
+        for migration in &MIGRATIONS[..before] {
+            transaction.execute_batch(migration).unwrap();
+        }
+        transaction
+            .pragma_update(None, "user_version", before)
+            .unwrap();
+        transaction
+            .execute_batch(
+                "INSERT INTO agents (id, provider, role, project, folder, state, created_at, \
+                 updated_at, instructions, tools, images) VALUES \
+                 ('a1', 'codex', 'lead', 'app', '/data/app', 'ended', 0, 0, '', '[]', 0), \
+                 ('a2', 'opencode', 'lead', 'app', '/data/app', 'ended', 0, 0, '', '[]', 0);",
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+        let store = Store::prepare(connection, || {}).unwrap();
+        assert_eq!(store.agent("a1").unwrap().unwrap().images, None);
+        assert_eq!(store.agent("a2").unwrap().unwrap().images, Some(false));
     }
 
     /// A store edited by hand (`sqlite3` checks no foreign key) may hold an agent's event whose
