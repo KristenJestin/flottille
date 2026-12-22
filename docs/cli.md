@@ -187,7 +187,7 @@ The window's **Settings › General › Check Flottille** shows the same checks 
 Each provider, whether its agents can run, the Auto judge (`docs/design.md` §7.1), said
 picked by Flottille until you saw its notice in the window, and what a new session starts on. `--json` prints `provider.list`'s
 answer, the judge's `"picked": true` while it is so. Under a provider whose account has usage limits
-and says them (Codex), what is used of each and when it resets, once a session said them.
+and says them (Codex, Claude for its active account), what is used of each and when it resets, once a session said them.
 
 ```
 $ flottille provider list

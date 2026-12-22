@@ -1883,7 +1883,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   one line saying its state once: `Ready · signed in` (or `signed in with an API key`), `Not
   signed in: run claude login` (the command in a block to copy), `Not found on this machine` with
   a link to how to install it, `Off: sessions that run keep running`; under it, for a provider whose
-  account gives its usage limits (Codex), one line: `5-hour limit: 67% used, resets at 13:00 ·
+  account gives its usage limits (Codex, Claude: the active account's), one line: `5-hour limit: 67% used, resets at 13:00 ·
   Weekly limit: 11% used, resets on 28 Dec 2026, 09:00`; a warning is one faint line
   with its icon; Check again, secondary, in the section's header. It names no file of the
   configuration, no path of a login file, no environment variable. **Claude accounts** (a count;

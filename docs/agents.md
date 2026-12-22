@@ -988,6 +988,14 @@ bridge runs one session.
   adapter. Only a signed-out `claude` (`Please run /login`, an error `authentication_failed` or
   `oauth_org_not_allowed`) fails the prompt, the error's kind as its `data.code` when it named
   one: it cannot go on until the user signs in again ("A failed turn", above).
+- **The account's usage limits**: a `rate_limit_event` whose `unifiedWindows` has `five_hour` or
+  `seven_day` (each `utilization`, a fraction of one, and `resetsAt`, in seconds) is at once a
+  `session_info_update` with `_meta.flottille.limits`, kept and shown as Codex's ("The Codex
+  bridge"). Claude Code marks them internal and optional: it gives those the account has (2.1.332
+  gave one account the weekly one alone), a window missing or of another shape is left out, and an
+  event with none says nothing, so what was known stays. The daemon keeps them for each Claude
+  account and shows the active one's; removing an account forgets its own, a sign-in or a sign-out
+  from Flottille those of the first.
 - **A cancel** (`session/cancel`) is an `interrupt` control request.
 - **Claude's permission prompts** (`can_use_tool`) become `session/request_permission` (the tool
   in `_meta.claudeCode.toolName`, the tool use's id, options `allow_once` and `reject_once`); the
@@ -1064,8 +1072,8 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
   `_meta.flottille.one_question`) reads none. The daemon keeps them for the provider, not for the
   session, in memory (`limits` of `provider.list`), until the user signs that provider in or out
   from Flottille: the provider's row in Settings, `flottille provider list` and the phone's New
-  session show them, on each machine its own. Claude gives windows too (`rate_limit_event`:
-  `five_hour`, `seven_day`), which its bridge does not read yet.
+  session show them, on each machine its own. Claude's bridge says its account's the same way ("The
+  Claude bridge").
 - **A prompt** is its text and image blocks, in their order (`initialize` says `image: true`; texts
   that follow each other are one, parted by a blank line; an image is Codex's `image` input, its
   bytes in a `data:` URL), sent as one `turn/start` with the model, the effort (left out when the
