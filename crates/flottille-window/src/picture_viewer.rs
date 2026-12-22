@@ -21,10 +21,10 @@ use crate::a11y::Told as _;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{Button, Icon, fade, space};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage as _, TestSupportExt as _, Window, div, point,
-    px,
+    AnyElement, App, Context, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage as _, TestSupportExt as _,
+    Window, div, point, px,
 };
 
 /// What the dialog's header, its margin and its body's padding take of the window's height, which
@@ -54,6 +54,10 @@ pub struct PictureViewer {
     pictures: Vec<Arc<gpui_kit::Image>>,
     at: usize,
     open: bool,
+    /// What had the focus when it opened, given it back when the person closes it.
+    back: Option<FocusHandle>,
+    /// Whether it was open when last drawn.
+    was_open: bool,
     /// How many times it was opened: the pictures of an earlier opening do not fade out in the
     /// place of this one's.
     opening: usize,
@@ -82,6 +86,8 @@ impl PictureViewer {
             pictures: Vec::new(),
             at: 0,
             open: false,
+            back: None,
+            was_open: false,
             opening: 0,
             zoom: None,
             anchor: ((0., 0.), (0.5, 0.5)),
@@ -403,6 +409,11 @@ impl PictureViewer {
 impl Render for PictureViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewer = cx.entity().downgrade();
+        // Read before the modal, drawn below, takes the focus.
+        if self.open && !self.was_open {
+            self.back = window.focused(cx);
+        }
+        self.was_open = self.open;
         let count = self.pictures.len();
         let now = cx.background_executor().now();
         let ((stage_w, stage_h), (content_w, content_h)) = if count > 0 {
@@ -415,8 +426,14 @@ impl Render for PictureViewer {
             .takes_focus()
             .on_close({
                 let viewer = viewer.clone();
-                move |_, cx| {
-                    viewer.update(cx, |viewer, cx| viewer.close(cx)).ok();
+                move |window, cx| {
+                    let back = viewer.update(cx, |viewer, cx| {
+                        viewer.close(cx);
+                        viewer.back.take()
+                    });
+                    if let Ok(Some(back)) = back {
+                        window.focus(&back, cx);
+                    }
                 }
             });
         if count > 1 {

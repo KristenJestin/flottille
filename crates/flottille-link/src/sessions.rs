@@ -72,6 +72,46 @@ pub struct LightRoutines {
     pub results: u64,
 }
 
+/// The receiver's sessions and bots whose page is in front in a focused window of the sender
+/// (#2128, `docs/remote.md`, "Machines are one"): the receiver counts them in sight as it counts
+/// those of its own windows. Of the receiver's alone: no machine is told what the user looks at on
+/// another. A message of its own, for the reason of [`ProjectList`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InFront {
+    /// Each by its root agent's id, or the bot's, on the receiver.
+    pub sessions: Vec<String>,
+}
+
+/// The most sessions an [`InFront`] names: one a focused window, and there are few.
+const MOST_IN_FRONT: usize = 64;
+
+impl InFront {
+    /// Those of `ids` a machine may name, each once: a page whose session has not started yet has
+    /// no id of its machine's.
+    pub fn of(ids: impl IntoIterator<Item = String>) -> InFront {
+        let ids: std::collections::BTreeSet<String> =
+            ids.into_iter().filter(|id| an_id(id)).collect();
+        InFront {
+            sessions: ids.into_iter().take(MOST_IN_FRONT).collect(),
+        }
+    }
+
+    /// Whether what another machine says is in front is one to keep: within the bounds, every id
+    /// one of the receiver's form.
+    pub fn check(&self) -> Result<(), String> {
+        if self.sessions.len() > MOST_IN_FRONT {
+            return Err(format!("{MOST_IN_FRONT} sessions at most are in front"));
+        }
+        if !self.sessions.iter().all(|id| an_id(id)) {
+            return Err(
+                "an id of a session is 1 to 64 letters, digits, dashes or underscores".to_owned(),
+            );
+        }
+        Ok(())
+    }
+}
+
 /// A session of the sender's list led from another machine: that machine by its name among the
 /// members, and the pilot by its id there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -714,6 +754,38 @@ mod tests {
         let back: Message =
             serde_json::from_value(serde_json::to_value(&routines).unwrap()).unwrap();
         assert_eq!(back, routines);
+    }
+
+    #[test]
+    fn a_machine_of_before_refuses_what_is_in_front_alone() {
+        use crate::link::{MachineMessage, Message};
+        let front = Message::Machine(MachineMessage::InFront(InFront {
+            sessions: vec!["a1".to_owned()],
+        }));
+        let machine = serde_json::to_value(&front).unwrap()["machine"].clone();
+        assert_eq!(
+            machine,
+            serde_json::json!({"in_front": {"sessions": ["a1"]}})
+        );
+        assert!(serde_json::from_value::<Before>(machine).is_err());
+        let back: Message = serde_json::from_value(serde_json::to_value(&front).unwrap()).unwrap();
+        assert_eq!(back, front);
+    }
+
+    #[test]
+    fn what_is_in_front_names_ids_of_the_receiver_each_once() {
+        let ids = ["b2", "starting:1", "a1", "b2"].map(str::to_owned);
+        let front = InFront::of(ids);
+        assert_eq!(front.sessions, ["a1", "b2"]);
+        assert_eq!(front.check(), Ok(()));
+        let odd = InFront {
+            sessions: vec!["../x".to_owned()],
+        };
+        assert!(odd.check().is_err());
+        let many = InFront {
+            sessions: vec!["a1".to_owned(); MOST_IN_FRONT + 1],
+        };
+        assert!(many.check().is_err());
     }
 
     #[test]

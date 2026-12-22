@@ -19,6 +19,8 @@ mod window;
 mod window_about_all_machines;
 #[path = "../window_accessibility.rs"]
 mod window_accessibility;
+#[path = "../window_attachments.rs"]
+mod window_attachments;
 #[path = "../window_bot_conversation.rs"]
 mod window_bot_conversation;
 #[path = "../window_bot_create.rs"]
@@ -83,6 +85,8 @@ mod window_rail_runs;
 mod window_remote_browser;
 #[path = "../window_remote_rail_runs.rs"]
 mod window_remote_rail_runs;
+#[path = "../window_run_line.rs"]
+mod window_run_line;
 #[path = "../window_runs_on.rs"]
 mod window_runs_on;
 #[path = "../window_session_options.rs"]

@@ -493,7 +493,9 @@ scrolled to.
 - A reply's fenced code block gets its Copy button from the text view's `code_block_actions`
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
-  button; the block's right padding keeps its lines clear of the button.
+  button; the block's right padding keeps its lines clear of the button. A shell block of an agent's
+  reply has Run before Copy (#2140, `run_line.rs`): only a piece holding one has the padding of two
+  buttons.
 - A reply's fenced code block whose info string names a known language is coloured (#1806,
   `highlight.rs`) through the text view's `code_block_highlighter`, in the kit's `Syntax` inks.
   The view asks for a block's colours where it draws it, on the main thread, and reuses them

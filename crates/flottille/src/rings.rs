@@ -1,7 +1,8 @@
 //! What rings (#1002, #1003, `docs/design.md`, §11): each new notification of the centre whose
 //! settings say it rings (`notification_settings.rs`) plays its sound, and is told either to the window, which draws it as a toast, or
 //! to the desktop, as a system notification of its own. Never both, and nothing at all for the
-//! session whose page is open in the focused window: it is in sight.
+//! session whose page is open in the focused window, on this machine or another of the user's: it
+//! is in sight.
 //!
 //! The daemon does it, so that it works with the window closed. The window tells its presence
 //! (`presence.set`, `presence.rs`): focused or not, and the session it shows. A notification that
@@ -157,15 +158,15 @@ async fn ring(daemon: &Arc<Daemon>, hears: &Hears, notification: &Notification, 
     if !rings(&settings, notification) {
         return;
     }
-    let focused = daemon.presence.focused();
     // The session whose page is open in a focused window is in sight: it rings nothing.
-    if notification.session.is_some()
-        && focused
-            .iter()
-            .any(|window| window.session == notification.session)
+    if notification
+        .session
+        .as_deref()
+        .is_some_and(|session| crate::presence::in_sight(daemon, session))
     {
         return;
     }
+    let focused = daemon.presence.focused();
     // Inside the quiet hours, or with Do not disturb on, it waits in the centre and is counted:
     // the first ring after them says how many.
     if crate::notification_settings::muted(&settings) {

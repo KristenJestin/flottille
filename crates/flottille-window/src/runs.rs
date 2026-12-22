@@ -163,6 +163,8 @@ pub struct CommandRow {
     /// Who stopped it, for one stopped or interrupted (`agent`, `user`, `session`, `workspace`,
     /// `daemon`).
     pub stopped_by: Option<String>,
+    /// A command of the conversation the user ran (#2140): `agent`'s run, started by the user.
+    pub by_user: bool,
 }
 
 /// The lines of a running command's output its row keeps, as `run.list` gives them.
@@ -222,6 +224,7 @@ impl CommandRow {
                 .filter_map(|name| name.as_str().map(str::to_owned))
                 .collect(),
             stopped_by: value["stopped_by"].as_str().map(str::to_owned),
+            by_user: value["by_user"] == true,
         }
     }
 
@@ -258,6 +261,7 @@ impl CommandRow {
             service: false,
             needs_stopped: Vec::new(),
             stopped_by: None,
+            by_user: false,
         }
     }
 
@@ -282,10 +286,11 @@ impl CommandRow {
         moved
     }
 
-    /// A run of one of the project's tasks, not of a one-off line (`run {"line": …}`): the daemon
-    /// gives a run its task's name, and a line none.
-    pub fn is_task(&self) -> bool {
-        self.name.is_some()
+    /// Whether the Runs list it: a run of one of the project's tasks (the daemon gives it its
+    /// task's name), or a command of the conversation the user ran, which no card of a call shows;
+    /// not a one-off line of the agent's (`run {"line": …}`).
+    pub fn is_listed(&self) -> bool {
+        self.name.is_some() || self.by_user
     }
 
     /// `starting`, `ready` or `down` while it runs, for a task that says when it is ready.
@@ -521,7 +526,7 @@ pub fn arrange(rows: &[CommandRow]) -> Arranged<'_> {
 
 /// [`arrange`] for the runs `agent` started, the user's, and those of the agents under it
 /// (#1887), which `parents` says (each agent's parent, a led session's its pilot), its own and
-/// the user's first; for every one when no agent is given. A one-off line is left out: its card
+/// the user's first; for every one when no agent is given. A one-off line of the agent's is left out: its card
 /// in the conversation is where it is seen.
 pub fn arrange_of<'a>(
     rows: &'a [CommandRow],
@@ -542,7 +547,7 @@ pub fn arrange_of<'a>(
         }
         false
     };
-    let mine = |row: &&CommandRow| row.is_task() && (own(row) || under(row));
+    let mine = |row: &&CommandRow| row.is_listed() && (own(row) || under(row));
     let mut running: Vec<&CommandRow> = rows
         .iter()
         .filter(mine)
@@ -649,6 +654,10 @@ fn who(row: &CommandRow, names: &HashMap<String, String>) -> Option<String> {
                 None => said,
             },
         );
+    }
+    if row.by_user {
+        let of = names.get(&row.agent).filter(|by| *by != THE_CONVERSATION);
+        return Some(of.map_or_else(|| "you".to_owned(), |by| format!("you · {by}")));
     }
     let agent = match row.agent.as_str() {
         "" => Some("you".to_owned()),
@@ -2407,6 +2416,7 @@ mod tests {
             service: false,
             needs_stopped: Vec::new(),
             stopped_by: None,
+            by_user: false,
         }
     }
 
@@ -2449,6 +2459,21 @@ mod tests {
             who(&run, &HashMap::new()).as_deref(),
             Some("task web · starting")
         );
+    }
+
+    #[test]
+    fn a_command_the_user_ran_is_listed_as_started_by_them() {
+        let names = HashMap::from([
+            ("a".to_owned(), crate::session::THE_CONVERSATION.to_owned()),
+            ("b".to_owned(), "Docs".to_owned()),
+        ]);
+        let mut run = row("r1", "running", 1, None);
+        assert!(!run.is_listed(), "a line of the agent's own is not");
+        run.by_user = true;
+        assert!(run.is_listed());
+        assert_eq!(who(&run, &names).as_deref(), Some("you"));
+        run.agent = "b".into();
+        assert_eq!(who(&run, &names).as_deref(), Some("you · Docs"));
     }
 
     #[test]

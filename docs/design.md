@@ -1386,9 +1386,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   its notifications read; **Mark all read** marks every one; an empty state says "No
   notifications." A bot's messages are **one line** under its heading, `3 messages` (those unread, or all once
   read), its newest's words and time: a click opens the bot's page at the oldest message unread.
-  A message a bot tells while its page is in front in a focused window is read as it arrives, and
-  rings nothing. The panel draws what waits first, then the three read groups that heard last, and
-  **Show earlier** for the rest, a page of lines at a time: what fits and a little more, never the
+  A message a bot tells while its page is in front in a focused window, the user at it (§11), on
+  whichever machine the bot runs, is read as it arrives, and rings nothing. The panel draws what
+  waits first, then the three read groups that heard last, and **Show earlier** for the rest, a page of lines at a time: what fits and a little more, never the
   whole centre at once, so that it opens at once however many it keeps. An excerpt that is an
   agent's text (a bot's message, a report, a question, a routine's summary, what was posted to a
   pull request or a ticket) is plain text, its Markdown reduced to its words, in the bell and in a
@@ -1399,8 +1399,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   what is unread, and the panel says it apart, what needs
   the user (a request, a question, a vault entry) and the rest: `2 need you · 5 new`. Opening a
   session marks its notifications read; what arrives in the session that is open stays unread
-  until the user opens it again, clicks the row or marks all read, the window being perhaps open
-  with nobody looking. A row answered says so (`Request #3 answered`), its glyph cross-fading to a
+  until the user opens it again, comes back to it (§11), clicks the row or marks all read, the
+  window being perhaps open with nobody looking. A row answered says so (`Request #3 answered`), its glyph cross-fading to a
   check; a request or a question answered anywhere (the window, the command line,
   an agent that holds it) is resolved, and so read. A row read or unread fades between its two
   looks, a row arriving unfolds and one forgotten folds away. The centre keeps 30 days, or 1,000,
@@ -2110,8 +2110,13 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   about ten and then scrolls, and takes pictures (pasted from the clipboard, dropped from a file or
   picked with Attach: thumbnails with a remove button, sent with the message as ACP image blocks,
   stored in Flottille's data folder so the conversation shows them again; said in one sentence and
-  left out when the session's agent takes none). A picture is also a chip in the text where it was
-  put, at the caret (an image glyph, `Image 1`, its name and size), the same number on its
+  left out when the session's agent takes none). The thumbnails are one row above the field whatever
+  their number (#2120; the kit's `ScrollStrip`): it scrolls sideways, with a mouse's wheel too, and
+  glides to one just attached, each with its name and its size under it (whole in its tooltip);
+  Shift+Tab from the field goes over them, each brought into sight, Enter opens it and Delete removes
+  it, and the focus goes back to what had it once the large picture closes. A picture is also a chip
+  in the text where it was put, at the caret (an image glyph and `Image 1`, no more: twenty of them
+  take a few lines), the same number on its
   thumbnail, numbered from 1 in the order of the chips: removing the chip removes the picture, the
   thumbnail's remove button removes the chip, and an undo or a paste of the chip within the
   composer brings the picture back. The message is sent with each chip as its marker,
@@ -2255,7 +2260,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   are the project's `/name` instructions), running first, each with its line, who started it (the
   agent, and the task), how long, its last output line and Stop, then the last five that ended,
   greyed, folded under `N ended` (unfolded by a click, as the Agents' `N ended`), with how they
-  ended. A one-off line (`run {"line": …}`) is not listed, running or ended: its card in the
+  ended. A command of a message the user ran (**Run**, below) is listed too,
+  as `you`. A one-off line (`run {"line": …}`) is not listed, running or ended: its card in the
   conversation is where it is seen, and the section folds away when there is no task run and the
   project has no task. Its title holds **Run a task**, which opens the list of the project's tasks;
   picking one runs it as the user, in the session's workspace (or the project folder), without the
@@ -2277,6 +2283,20 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   server is forgotten. The conversation draws a run as one line, its ANSI colours turned into the
   palette's in the panel (the stored output keeps the program's bytes, masked); a call that came
   back through an approval is the same line with "allowed by you", never the daemon's raw text;
+- **Run on a shell block** (#2140): a fenced block of an agent's message whose language is a shell
+  (`sh`, `bash`, `zsh`, `fish`, `ksh`, `shell`) has **Run** beside Copy, held until the reply ended
+  (a command still arriving may be cut). It opens the confirmation dialog, which shows what will
+  run and not only the text: the program and each argument on a row of its own, as the machine it
+  runs on read them (`run.check`, a skeleton meanwhile), a leading `~/` expanded and a comment left
+  out; the machine and the folder, always; that the agent sees its output; and, when the command is
+  higher than the dialog, that it goes on below. **Run** is focused, Escape cancels. What cannot run
+  says why there, its Run disabled. When the place changed between its answer and Run, nothing runs:
+  it opens again, says so, and shows what would run now. A machine whose Flottille is older says to
+  update it. Confirmed, it is a run of the agent of the
+  conversation shown, on its machine, started by the user (`docs/tools.md`, "Tasks and runs"): its
+  row unfolds in the Runs, or its drawer opens where the Runs are not in sight (a bot's page, a
+  narrower window), and its end is a toast. The phone has Copy only: the command would show and act
+  on the machine of the session, which is not the screen in hand;
 - **a dialog opens over the page it is asked from**, whichever page that is (#1018): the window
   never goes to a page only to open a dialog there. An agent's request for a vault entry, **New
   entry**, an agent's request to write a connection, **Edit** or **Review**, a project's
@@ -2389,9 +2409,14 @@ window is closed.
   session; it folds away after a few seconds unless hovered, and at once when the notification is
   answered or read. A window that lost the focus before the toast came tells the daemon
   (`notifications.unshown`), and the desktop shows it instead. Nothing at all, not even a sound,
-  for the session whose page is open: it is in sight. **Window not focused, minimised or
-  closed**: the system notification. The window says its presence again every 30 seconds: a
-  focus not said again for 75 seconds (a window that hangs) counts as away.
+  for the session whose page is open: it is in sight, on whichever of the user's machines the
+  session and the window are (`remote.md`, `in_front`). In sight means somebody is there: a window
+  of that machine had an input (a key, a click, the wheel) in the last two minutes, the bound after
+  which the phone is told too. Past them, what comes is unread, rings and reaches the phone; the
+  first input puts the page in front again, and what arrived on it meanwhile is read, as when it is
+  opened: its toast folds away, the desktop's and the phone's notifications go. **Window not focused, minimised or closed**: the system
+  notification. The window says its presence again every 30 seconds: a focus not said again for 75
+  seconds (a window that hangs) counts as away.
 - **Sound.** Each notification that rings plays, unless the sound is off (for all, or for its
   kind), a short sound at the volume the user set (0 to 100), in the window or out of it, once
   for a notification. The user chooses which: **Soft chime** (the default), **Glass**, **Pop**,
