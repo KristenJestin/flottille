@@ -3926,15 +3926,20 @@ impl Store {
         Ok(Some((request, event)))
     }
 
-    /// What a pending request says is said again, in other words: its `approval.reworded` event;
-    /// `None` when it waits no more.
-    pub fn reword_request(&mut self, number: u64, says: &[String]) -> Result<Option<Event>> {
+    /// What a pending removal says is said again, in other words, of the workspace's state
+    /// `digest`: its `approval.reworded` event; `None` when it waits no more or says so already.
+    pub fn reword_request(
+        &mut self,
+        number: u64,
+        says: &[String],
+        digest: &str,
+    ) -> Result<Option<Event>> {
         let transaction = self.connection.transaction()?;
         let agent: Option<String> = transaction
             .query_row(
-                "UPDATE approval_requests SET says = ?2 WHERE number = ?1 AND state = 'pending' \
-                 RETURNING agent",
-                params![number, serde_json::to_string(says)?],
+                "UPDATE approval_requests SET says = ?2, digest = ?3 WHERE number = ?1 \
+                 AND state = 'pending' AND (says <> ?2 OR digest IS NOT ?3) RETURNING agent",
+                params![number, serde_json::to_string(says)?, digest],
                 |row| row.get(0),
             )
             .optional()?;
@@ -7399,8 +7404,8 @@ impl Store {
         let read = now.saturating_sub(notification::READ_KEPT_MS);
         let old = self.connection.execute(
             &format!(
-                "DELETE FROM notifications WHERE at < ?1 \
-                 OR (read_at IS NOT NULL AND at < ?2 AND NOT ({}))",
+                "DELETE FROM notifications \
+                 WHERE (at < ?1 OR (read_at IS NOT NULL AND at < ?2)) AND NOT ({})",
                 still_waits()
             ),
             [oldest, read],
@@ -7589,8 +7594,8 @@ impl Store {
         let read = now.saturating_sub(notification::READ_KEPT_MS);
         Ok(self.connection.query_row(
             &format!(
-                "SELECT EXISTS (SELECT 1 FROM notifications WHERE at < ?1 \
-                 OR (read_at IS NOT NULL AND at < ?3 AND NOT ({}))) \
+                "SELECT EXISTS (SELECT 1 FROM notifications \
+                 WHERE (at < ?1 OR (read_at IS NOT NULL AND at < ?3)) AND NOT ({})) \
                  OR (SELECT count(*) FROM notifications) > ?2",
                 still_waits()
             ),

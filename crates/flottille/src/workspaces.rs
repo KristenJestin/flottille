@@ -2820,7 +2820,20 @@ pub async fn remove_with_project(
 /// content of each file it names. The losses' sentences cannot tell a file not committed from
 /// the same file with more written in it; two equal digests can.
 pub async fn digest(workspace: &Workspace) -> Result<String, Failure> {
-    let mut read = String::new();
+    Ok(states(workspace).await?.digest)
+}
+
+/// A workspace's state as `digest` names it, and as a Flottille of before #2217 did.
+pub struct States {
+    pub digest: String,
+    /// Without what is in no repository, nor what a repository standing in another holds.
+    pub before: String,
+    /// The files in no repository, below the workspace's folder: what `before` leaves out.
+    pub loose: Vec<String>,
+}
+
+pub async fn states(workspace: &Workspace) -> Result<States, Failure> {
+    let (mut read, mut before) = (String::new(), String::new());
     for worktree in &workspace.repositories {
         let dir = workspace.folder_of(&worktree.path);
         if std::fs::symlink_metadata(dir.join(".git")).is_err() {
@@ -2855,23 +2868,36 @@ pub async fn digest(workspace: &Workspace) -> Result<String, Failure> {
             files
                 .iter()
                 .map(|file| match std::fs::symlink_metadata(file) {
-                    Ok(meta) if meta.is_symlink() => {
-                        std::fs::read_link(file).map(|target| format!("link {}", target.display()))
-                    }
+                    // Another repository: its files, and where its commits are.
+                    Ok(meta) if meta.is_dir() => repository_state(file).map(|state| (state, true)),
+                    Ok(meta) if meta.is_symlink() => std::fs::read_link(file)
+                        .map(|target| (format!("link {}", target.display()), false)),
                     Ok(meta) if meta.is_file() => std::fs::File::open(file)
-                        .and_then(|mut file| crate::files::sha256_of(&mut file)),
-                    // Gone, or a folder (another repository): `git status` said it already.
-                    _ => Ok("-".to_owned()),
+                        .and_then(|mut file| crate::files::sha256_of(&mut file))
+                        .map(|hash| (hash, false)),
+                    // Gone: `git status` said it already.
+                    _ => Ok(("-".to_owned(), false)),
                 })
-                .collect::<std::io::Result<Vec<String>>>()
+                .collect::<std::io::Result<Vec<(String, bool)>>>()
         })
         .await
         .map_err(|error| Failure::new("unavailable", error.to_string()))?
         .map_err(|error| cannot_check(&worktree.path, &error.to_string()))?;
-        read.push_str(&format!(
-            "{}\0{head}\0{status}\0{}\0",
-            worktree.path,
-            contents.join("\0")
+        let said = |contents: Vec<&str>| {
+            format!(
+                "{}\0{head}\0{status}\0{}\0",
+                worktree.path,
+                contents.join("\0")
+            )
+        };
+        read.push_str(&said(
+            contents.iter().map(|(now, _)| now.as_str()).collect(),
+        ));
+        before.push_str(&said(
+            contents
+                .iter()
+                .map(|(now, nested)| if *nested { "-" } else { now.as_str() })
+                .collect(),
         ));
     }
     // What is in no repository is said by folder: another file in the place of one is no longer
@@ -2883,12 +2909,16 @@ pub async fn digest(workspace: &Workspace) -> Result<String, Failure> {
         .filter(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
         .collect();
     let of = workspace.clone();
-    let outside = crate::timings::spawn_blocking(move || outside_state(&of, &made))
+    let (outside, loose) = crate::timings::spawn_blocking(move || outside_state(&of, &made))
         .await
         .map_err(|error| Failure::new("unavailable", error.to_string()))?
         .map_err(Failure::refused)?;
     read.push_str(&outside);
-    Ok(crate::files::sha256(read.as_bytes()))
+    Ok(States {
+        digest: crate::files::sha256(read.as_bytes()),
+        before: crate::files::sha256(before.as_bytes()),
+        loose,
+    })
 }
 
 async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checked<'a>, Failure> {
@@ -2932,7 +2962,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             .map_or(&Head::Unknown, |at| &heads[at]);
         let on = match head {
             Head::Detached(hash) => format!("on no branch (detached at {hash})"),
-            head => format!("on its branch {}", head.branch_or(&workspace.branch)),
+            head => format!("kept on its branch {}", head.branch_or(&workspace.branch)),
         };
         let (changes, links) = own_changes(workspace, &made, &dir)
             .await
@@ -2946,7 +2976,7 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             Some(snapshot) => as_laid(&dir, snapshot, &changes).await,
             None => vec![false; changes.len()],
         };
-        let (mut changed, mut new) = (Vec::new(), Vec::new());
+        let (mut changed, mut new, mut nested) = (Vec::new(), Vec::new(), Vec::new());
         for ((code, path), as_laid) in changes.iter().zip(as_laid) {
             if as_laid {
                 if !laid.contains(&worktree.path) {
@@ -2955,6 +2985,8 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
                 continue;
             }
             match code.as_str() {
+                // Another repository, which `git status` gives as one folder.
+                "?? " if path.ends_with('/') => nested.push(path.as_str()),
                 "?? " => new.push(path.as_str()),
                 _ => changed.push(path.as_str()),
             }
@@ -2963,6 +2995,9 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             "." => String::new(),
             repository => format!("{repository}/"),
         };
+        for path in nested {
+            commits_alone.push(nested_repository(&within, path));
+        }
         tracked.extend(not_committed(&within, by_folder(&changed)));
         if !new.is_empty() {
             let known = match new.iter().any(|path| path.contains('/')) {
@@ -3021,8 +3056,9 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         if !commits.is_empty() && !merged {
             unpushed += 1;
             commits_alone.push(format!(
-                "{} has commits on {nowhere}, {on}: {}",
+                "{} has commits on {nowhere}, {on} ({}): {}",
                 worktree.path,
+                counted(commits.len()),
                 first_of(&commits)
             ));
         }
@@ -3050,9 +3086,10 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             if !left.is_empty() {
                 unpushed += 1;
                 commits_alone.push(format!(
-                    "{} has commits on {nowhere}, on its branch {}: {}",
+                    "{} has commits on {nowhere}, kept on its branch {} ({}): {}",
                     worktree.path,
                     workspace.branch,
+                    counted(left.len()),
                     first_of(&left)
                 ));
             }
@@ -3069,9 +3106,19 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
 }
 
 /// The most lines a removal says of the files it would lose, in all its repositories, and the most
-/// files or commits of one it names one by one.
-const LOSS_LINES: usize = 50;
+/// commits it names of one branch: high bounds, which a card shows the start of (`Show all` gives
+/// the rest).
+const LOSS_LINES: usize = 2_000;
+const LOSS_COMMITS: usize = 1_000;
+/// Past this many files of a repository, those of a folder are said together.
 const LOSS_NAMES: usize = 20;
+
+/// What a removal says of the repository `path`, untracked in a workspace's copy. No git runs in
+/// it, here nor for the digest: its settings are whatever made it, an agent's as well, and may name
+/// a program (`gpg.program`, `core.fsmonitor`) that would run as the daemon does.
+fn nested_repository(within: &str, path: &str) -> String {
+    format!("{within}{path} {}", flottille_protocol::words::NESTED)
+}
 
 /// The files of a repository a removal would lose, as its lines name them: a file, or a folder
 /// (its path ending in `/`) with how many it holds.
@@ -3104,17 +3151,8 @@ fn not_committed(within: &str, lost: Lost) -> Lost {
         .collect()
 }
 
-/// `14264` as `14,264`.
 fn thousands(count: usize) -> String {
-    let digits = count.to_string();
-    let mut said = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            said.push(',');
-        }
-        said.push(digit);
-    }
-    said
+    flottille_protocol::words::thousands(count as u64)
 }
 
 /// `paths` one by one while they are few; past [`LOSS_NAMES`], those of a folder at the top
@@ -3173,10 +3211,55 @@ fn grouped(paths: &[&str], folder: impl Fn(&str) -> Option<String>) -> Lost {
     lost
 }
 
-/// The first [`LOSS_NAMES`] of the commits `lines`, then how many more there are.
+/// A repository standing untracked in another, as `digest` reads it: the path, the size and the
+/// time of each of its files, and those of the log of its `HEAD`, never opened: it may be anything.
+fn repository_state(dir: &Path) -> std::io::Result<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let mut read = String::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let mut entries = std::fs::read_dir(&folder)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let (path, meta) = (entry.path(), entry.metadata()?);
+            // What git writes of its own as it is read says nothing of the work.
+            if entry.file_name() == ".git" {
+                if let Ok(log) = std::fs::symlink_metadata(path.join("logs/HEAD")) {
+                    read.push_str(&format!(
+                        "{}.{}.{}\0",
+                        log.len(),
+                        log.mtime(),
+                        log.mtime_nsec()
+                    ));
+                }
+            } else if meta.is_dir() {
+                folders.push(path);
+            } else {
+                read.push_str(&format!(
+                    "{}\0{}\0{}.{}\0",
+                    path.display(),
+                    meta.len(),
+                    meta.mtime(),
+                    meta.mtime_nsec()
+                ));
+            }
+        }
+    }
+    Ok(crate::files::sha256(read.as_bytes()))
+}
+
+/// `1 commit`, `1,204 commits`.
+fn counted(commits: usize) -> String {
+    match commits {
+        1 => "1 commit".to_owned(),
+        commits => format!("{} commits", thousands(commits)),
+    }
+}
+
+/// The first [`LOSS_COMMITS`] of the commits `lines`, then how many more there are.
 fn first_of(lines: &[&str]) -> String {
-    let named = lines[..lines.len().min(LOSS_NAMES)].join(", ");
-    match lines.len().saturating_sub(LOSS_NAMES) {
+    let named = lines[..lines.len().min(LOSS_COMMITS)].join(", ");
+    match lines.len().saturating_sub(LOSS_COMMITS) {
         0 => named,
         left => format!("{named}, and {} more", thousands(left)),
     }
@@ -4278,22 +4361,22 @@ fn outside_worktrees(workspace: &Workspace, made: &[PathBuf]) -> Result<Lost, St
 }
 
 /// The files outside every repository as `digest` reads them: each one's path, size and time, and
-/// the content of a small one. Empty when there is none.
-fn outside_state(workspace: &Workspace, made: &[PathBuf]) -> Result<String, String> {
+/// the content of a small one that can be read; then their paths below the workspace's folder.
+fn outside_state(workspace: &Workspace, made: &[PathBuf]) -> Result<(String, Vec<String>), String> {
     use std::os::unix::fs::MetadataExt as _;
     const SMALL: u64 = 1 << 20;
-    let mut read = String::new();
+    let (mut read, mut loose) = (String::new(), Vec::new());
     for path in outside_files(workspace, made)? {
-        let cannot = |error: std::io::Error| format!("cannot read {}: {error}", path.display());
-        let meta = std::fs::symlink_metadata(&path).map_err(cannot)?;
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        // One whose content the user cannot read is told by its size and its time alone.
         let content = match () {
             _ if meta.is_symlink() => std::fs::read_link(&path)
-                .map_err(cannot)?
-                .display()
-                .to_string(),
+                .map(|target| target.display().to_string())
+                .unwrap_or_default(),
             _ if meta.is_file() && meta.len() <= SMALL => std::fs::File::open(&path)
                 .and_then(|mut file| crate::files::sha256_of(&mut file))
-                .map_err(cannot)?,
+                .unwrap_or_default(),
             _ => String::new(),
         };
         read.push_str(&format!(
@@ -4303,8 +4386,10 @@ fn outside_state(workspace: &Workspace, made: &[PathBuf]) -> Result<String, Stri
             meta.mtime(),
             meta.mtime_nsec()
         ));
+        let below = path.strip_prefix(&workspace.folder).unwrap_or(&path);
+        loose.push(below.display().to_string());
     }
-    Ok(read)
+    Ok((read, loose))
 }
 
 /// A link into the project folder, made by a `link` or `root_entries` step.
@@ -4325,17 +4410,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_repository_standing_in_another_is_read_by_its_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        let before = repository_state(dir.path()).unwrap();
+        assert_eq!(repository_state(dir.path()).unwrap(), before);
+        std::fs::write(dir.path().join("b.txt"), "b").unwrap();
+        assert_ne!(repository_state(dir.path()).unwrap(), before);
+    }
+
+    #[test]
     fn a_lone_commit_is_said_before_the_files_of_every_repository() {
         let names: Vec<String> = (0..20).map(|n| format!("file-{n}.rs")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let files: Lost = (0..5)
-            .flat_map(|n| not_committed(&format!("repo-{n}/"), by_folder(&names)))
-            .collect();
-        let commit = "repo-4 has commits on no remote, on its branch login: 1a2b3c work";
-        let said = losses_said(vec![commit.to_owned()], files);
+        let files = |repositories: usize| -> Lost {
+            (0..repositories)
+                .flat_map(|n| not_committed(&format!("repo-{n}/"), by_folder(&names)))
+                .collect()
+        };
+        let commit = "repo-4 has commits on no remote, kept on its branch login: 1a2b3c work";
+        let said = losses_said(vec![commit.to_owned()], files(5));
+        assert_eq!(said[0], commit);
+        assert_eq!(said.len(), 1 + 100, "whole: the card shows its start");
+        // Past the high bound, how many more there are.
+        let said = losses_said(vec![commit.to_owned()], files(101));
         assert_eq!(said[0], commit);
         assert_eq!(said.len(), 1 + LOSS_LINES + 1);
-        assert_eq!(said.last().unwrap(), "50 more files would be lost");
+        assert_eq!(said.last().unwrap(), "20 more files would be lost");
     }
 
     /// A project whose setup and teardown give the task `own` a value its bounds no longer take,

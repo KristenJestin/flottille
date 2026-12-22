@@ -3104,7 +3104,7 @@ pub fn asks_parent(daemon: &Arc<Daemon>, request: &Request) {
         request.number,
         named(&asker),
         request.tool,
-        request.shown,
+        request.to_json()["call"],
         request.reasons.join("; ")
     );
     for forward in &request.forwards {

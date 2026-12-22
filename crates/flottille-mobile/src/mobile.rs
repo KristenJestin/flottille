@@ -249,6 +249,11 @@ pub(crate) enum Note {
         machine: String,
         bots: Value,
     },
+    /// What the runner lists again of the requests that wait, once one of them was reworded.
+    Requests {
+        machine: String,
+        requests: Value,
+    },
     /// What the runner lists again of the launches on other machines, once one of them had news
     /// while a bot's page of it is followed: its rail lists those of the bot.
     Launches {
@@ -460,25 +465,77 @@ impl Core {
             .await
     }
 
-    /// Allows or denies the request `number` of `machine`.
+    /// Allows or denies the request `number` of `machine`; an Allow from a card is to its `words`,
+    /// and is refused once the request says something else.
     pub async fn answer(
         &self,
         machine: String,
         number: u64,
         allow: bool,
+        words: Option<String>,
     ) -> Result<(), MobileError> {
         let method = if allow {
             "approval.approve"
         } else {
             "approval.deny"
         };
+        let mut asked = json!({"number": number});
+        if let Some(words) = words.filter(|words| allow && !words.is_empty()) {
+            asked["words"] = words.into();
+        }
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move { inner.call(&machine, method, asked).await.map(drop) })
+            .await
+    }
+
+    /// Allows the removal `number` of `machine` with what its card says would be lost: the card
+    /// that says `words`, no other.
+    pub async fn allow_discarding(
+        &self,
+        machine: String,
+        number: u64,
+        words: String,
+    ) -> Result<(), MobileError> {
         let inner = self.inner.clone();
         self.inner
             .on(async move {
+                let mut asked = json!({"number": number, "discard": true});
+                // A machine of before names no words, and knows none.
+                if !words.is_empty() {
+                    asked["words"] = words.into();
+                }
                 inner
-                    .call(&machine, method, json!({"number": number}))
+                    .call(&machine, "approval.approve", asked)
                     .await
                     .map(drop)
+            })
+            .await
+    }
+
+    /// The request `number` of `machine` whole, as text, read by the parts its machine gives:
+    /// what the card that says `words` left out, refused once it says something else.
+    pub async fn whole_request(
+        &self,
+        machine: String,
+        number: u64,
+        words: String,
+    ) -> Result<String, MobileError> {
+        let inner = self.inner.clone();
+        self.inner
+            .on(async move {
+                let mut whole = String::new();
+                let mut from = Some(0);
+                while let Some(at) = from {
+                    let asked = json!({"number": number, "from": at});
+                    let part = inner.call(&machine, "approval.show", asked).await?;
+                    if part["words"].as_str().is_some_and(|now| now != words) {
+                        return Err(MobileError::new("it says something else now"));
+                    }
+                    whole.push_str(part["text"].as_str().unwrap_or_default());
+                    from = part["next"].as_u64();
+                }
+                Ok(whole)
             })
             .await
     }
@@ -1459,6 +1516,19 @@ impl Inner {
                         }
                     });
                 }
+                // A request said in other words says only its number: the list is read again, so
+                // that the card says what an answer would be to (#2217).
+                if event["name"] == "approval.reworded" {
+                    let (inner, link, machine) = (self.clone(), link.clone(), machine.to_owned());
+                    tokio::spawn(async move {
+                        if let Ok(requests) = inner
+                            .call_on(&machine, &link, "approval.list", json!({}))
+                            .await
+                        {
+                            inner.note(Note::Requests { machine, requests });
+                        }
+                    });
+                }
                 // The followed bot's agents on other machines follow their news, as the window's
                 // rail does: one launched, what that machine says of them in a `remote.` event, or
                 // a delivery to the bot.
@@ -1997,6 +2067,7 @@ async fn pump(
                         }
                     }
                     Note::Bots { machine, bots } => state.view.bots(&machine, &bots),
+                    Note::Requests { machine, requests } => state.view.waiting(&machine, &requests),
                     Note::Launches { machine, launches } => {
                         if let Some(bot) = state.view.followed_bot(&machine) {
                             state.view.launched(&machine, &bot, &launches);

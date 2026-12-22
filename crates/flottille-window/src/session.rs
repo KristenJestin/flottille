@@ -251,6 +251,10 @@ pub const NOT_SENT: &str = "The message was not sent";
 /// What a message says under it from the moment it is sent until the daemon records it.
 pub const SENDING: &str = "Sending…";
 
+/// Why the confirmation of a removal is not answered yet.
+const REMOVAL_REWORDED: &str = "The request says something else now: read it before you answer.";
+const REMOVAL_EMPTY: &str = "It says nothing it would lose: answer its card.";
+const REMOVAL_UNREAD: &str = "Not all of it is here: open the rest first.";
 /// What a page says while its follow cannot start again though Flottille answers (#2143).
 pub const BEHIND: &str = "This conversation may be behind, trying again";
 /// What a message the daemon refused says before its reason.
@@ -487,6 +491,14 @@ struct Aside {
     decisions: HashMap<u64, String>,
 }
 
+/// The confirmation of a removal that would lose something: what the card said when it opened.
+#[derive(Clone, Debug, PartialEq)]
+struct Removal {
+    key: RequestKey,
+    card: ApprovalCard,
+    open: bool,
+}
+
 /// The links a page reads through: its own, that of the launch of another machine shown in its
 /// place, and that of each launch of its tree on another machine, by its key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -699,6 +711,13 @@ pub struct SessionPage {
     behind: Option<SharedString>,
     /// What of the page could not be read, by the link that read it (#2217).
     unread: BTreeMap<Reader, session_link::Unread>,
+    /// The user came by a dot that says something waits: its card is brought in sight once known.
+    seeking: std::cell::Cell<bool>,
+    /// The confirmation of a removal that would lose something, kept while it fades out.
+    removal: Option<Removal>,
+    removal_scroll: gpui_kit::ScrollHandle,
+    /// The words of each request the user opened whole, by Show all.
+    read_whole: HashMap<RequestKey, String>,
     /// A reload of the root's tools was asked and not answered yet.
     reloading: bool,
     /// It was opened by a switch to its machine: its sections enter, one after the other.
@@ -975,6 +994,10 @@ impl SessionPage {
             resume_error: None,
             behind: None,
             unread: BTreeMap::new(),
+            seeking: std::cell::Cell::new(false),
+            removal: None,
+            removal_scroll: gpui_kit::ScrollHandle::new(),
+            read_whole: HashMap::new(),
             reloading: false,
             arrived: false,
             renders: 0,
@@ -3233,6 +3256,9 @@ impl SessionPage {
                 self.requests = requests.into_iter().map(|r| (r.number, r)).collect();
                 // The rail's cards do not wait for the conversation to be read.
                 self.refresh_conversation(cx);
+                // None waits any more: a later one is not what the user came for.
+                self.seeking.set(false);
+                self.follow_removal(cx);
             }
             SessionUpdate::VaultAsks(asks) => {
                 self.vault_asks = asks;
@@ -3589,6 +3615,7 @@ impl SessionPage {
         key: RequestKey,
         answer: Answer,
         steps: Option<Vec<String>>,
+        words: Option<String>,
         _: &mut Context<Self>,
     ) {
         let Some((asks, session)) = self.answering(&key) else {
@@ -3599,6 +3626,7 @@ impl SessionPage {
             number: key.number,
             answer,
             steps,
+            words,
         });
     }
 
@@ -3612,6 +3640,7 @@ impl SessionPage {
         from_step: usize,
         _: &mut Context<Self>,
     ) {
+        let words = self.request(&key).and_then(|r| r.words.clone());
         let Some((asks, session)) = self.answering(&key) else {
             return;
         };
@@ -3620,6 +3649,7 @@ impl SessionPage {
             number: key.number,
             needs,
             from_step,
+            words,
         });
     }
 
@@ -3632,6 +3662,7 @@ impl SessionPage {
         fields: Vec<(String, String)>,
         _: &mut Context<Self>,
     ) {
+        let words = self.request(&key).and_then(|r| r.words.clone());
         let Some((asks, session)) = self.answering(&key) else {
             return;
         };
@@ -3639,6 +3670,7 @@ impl SessionPage {
             session,
             number: key.number,
             fields,
+            words,
             aimed: false,
         });
     }
@@ -3714,6 +3746,203 @@ impl SessionPage {
         }
         let key = self.shown_key(number);
         self.rail.update(cx, |rail, cx| rail.reveal(key, cx));
+    }
+
+    /// Brings the first card that waits in sight, now or once it is read.
+    pub fn seek_waiting(&self, cx: &mut Context<Self>) {
+        self.seeking.set(true);
+        self.sight_waiting(cx);
+    }
+
+    fn sight_waiting(&self, cx: &mut Context<Self>) {
+        if !self.seeking.get() {
+            return;
+        }
+        let first = self.waiting(cx).read(cx).cards().first().cloned();
+        if let Some(card) = first {
+            self.seeking.set(false);
+            self.rail.update(cx, |rail, cx| rail.reveal(card.key, cx));
+        }
+    }
+
+    /// Show all on a card that is cut: the request is read whole on its machine.
+    pub fn show_request(&mut self, key: RequestKey) {
+        if let Some((asks, session)) = self.answering(&key) {
+            asks.send(Command::ShowRequest {
+                session,
+                number: key.number,
+            });
+        }
+    }
+
+    /// "Remove…" on the card of a removal that would lose something: its confirmation opens on
+    /// what the card says.
+    pub fn ask_removal(&mut self, key: RequestKey, cx: &mut Context<Self>) {
+        if let Some(card) = self.card(&key) {
+            self.removal = Some(Removal {
+                key,
+                card,
+                open: true,
+            });
+            cx.notify();
+        }
+    }
+
+    /// The confirmation closes with its request, answered or gone.
+    fn follow_removal(&mut self, cx: &mut Context<Self>) {
+        let waits = self.removal.as_ref().is_some_and(|removal| {
+            self.card(&removal.key)
+                .is_some_and(|card| card.decision.is_none())
+        });
+        if let Some(removal) = self
+            .removal
+            .as_mut()
+            .filter(|removal| removal.open && !waits)
+        {
+            removal.open = false;
+            cx.notify();
+        }
+    }
+
+    /// Why the confirmation's action waits: the card says something else since it opened, or the
+    /// rest of its list was not opened yet.
+    fn removal_held(&self, removal: &Removal) -> Option<&'static str> {
+        let now = self.card(&removal.key).and_then(|card| card.words);
+        if now != removal.card.words {
+            return Some(REMOVAL_REWORDED);
+        }
+        if flottille_protocol::words::loss_groups(removal.card.losses()).is_empty() {
+            return Some(REMOVAL_EMPTY);
+        }
+        let read = self.read_whole.get(&removal.key);
+        (removal.card.cut && read.is_none_or(|read| Some(read) != removal.card.words.as_ref()))
+            .then_some(REMOVAL_UNREAD)
+    }
+
+    /// The confirmation's "Remove and discard": an answer to the words it shows.
+    fn confirm_removal(&mut self, cx: &mut Context<Self>) {
+        let Some(removal) = self.removal.clone().filter(|removal| removal.open) else {
+            return;
+        };
+        if self.removal_held(&removal).is_some() {
+            return;
+        }
+        if let Some(removal) = &mut self.removal {
+            removal.open = false;
+        }
+        let waiting = self.waiting(cx);
+        // The card answers through the page, which is being updated now.
+        cx.defer(move |cx| {
+            waiting.update(cx, |waiting, cx| {
+                waiting.discard(removal.key, removal.card.words, cx)
+            });
+        });
+        cx.notify();
+    }
+
+    fn removal_dialog(&self, cx: &mut Context<Self>) -> Option<gpui_design_system::Confirm> {
+        let removal = self.removal.clone()?;
+        let p = palette(cx);
+        let held = self.removal_held(&removal);
+        let card = removal.card;
+        let named = card
+            .asked
+            .clone()
+            .unwrap_or_else(|| "Remove the workspace".to_owned());
+        let groups = flottille_protocol::words::loss_groups(card.losses());
+        // What its machine cut is all that is not here; the commits are named in the whole.
+        let cut = self.request(&removal.key).map(|request| &request.cut);
+        let more = cut
+            .and_then(|cut| flottille_protocol::words::show_more(cut, 0))
+            .unwrap_or_else(|| "Show all".to_owned());
+        let (confirm, cancel, whole, again) = (
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+        );
+        let key = removal.key;
+        let shown = key.clone();
+        Some(
+            crate::dialogs::confirm("request-removal", format!("{named}?"), removal.open, cx)
+                .action(flottille_protocol::words::DISCARD)
+                .refused(held.map(SharedString::from))
+                .child(
+                    gpui_design_system::ScrollArea::new(
+                        "request-removal-losses",
+                        &self.removal_scroll,
+                        px(320.),
+                    )
+                    .fading(p.card)
+                    .child(crate::waiting::losses_block(
+                        ElementId::Name("request-removal-lines".into()),
+                        &groups,
+                        p,
+                    )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(space::SM)
+                        .child(Button::quiet("request-removal-all", more).on_click(
+                            move |_, _, cx| {
+                                let key = key.clone();
+                                whole.update(cx, |page, _| page.show_request(key)).ok();
+                            },
+                        ))
+                        .child(presence(
+                            "request-removal-again-block",
+                            held == Some(REMOVAL_REWORDED),
+                            Button::quiet("request-removal-again", "Show what it says now")
+                                .on_click(move |_, _, cx| {
+                                    let key = shown.clone();
+                                    again.update(cx, |page, cx| page.ask_removal(key, cx)).ok();
+                                }),
+                        )),
+                )
+                .on_confirm(move |_, cx| {
+                    confirm.update(cx, |page, cx| page.confirm_removal(cx)).ok();
+                })
+                .on_cancel(move |_, cx| {
+                    cancel
+                        .update(cx, |page, cx| {
+                            if let Some(removal) = &mut page.removal {
+                                removal.open = false;
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                }),
+        )
+    }
+
+    /// The request asked by [`SessionPage::show_request`]: shown whole, or why not on its card.
+    pub fn request_shown(
+        &mut self,
+        key: RequestKey,
+        text: Result<(String, Option<String>), String>,
+        cx: &mut Context<Self>,
+    ) {
+        match text {
+            Ok((text, words)) => {
+                if let Some(words) = words {
+                    self.read_whole.insert(key.clone(), words);
+                    cx.notify();
+                }
+                let name = format!("Request #{}", key.number);
+                self.text_viewer
+                    .update(cx, |viewer, cx| viewer.show_fitting(&name, &text, cx));
+            }
+            Err(why) => {
+                let waiting = self.waiting(cx);
+                waiting.update(cx, |waiting, cx| waiting.unshown(key, why, cx));
+            }
+        }
+    }
+
+    /// The text a chip or a card opened, large.
+    pub fn text_viewer(&self) -> &Entity<TextViewer> {
+        &self.text_viewer
     }
 
     /// A decision on a request, read from the shown agent's events.
@@ -4331,6 +4560,7 @@ impl SessionPage {
             waiting.set(cards, cx);
             waiting.set_asks(asks, cx);
         });
+        self.sight_waiting(cx);
     }
 
     /// The sessions and the children this tree started on other machines, those of an agent of
@@ -4504,6 +4734,19 @@ impl SessionPage {
             asker: request.map(|r| self.said_name(&r.agent)),
             needs: request.and_then(|r| r.needs.clone()),
             shares_about: request.and_then(|r| r.shares_about.clone()),
+            missing: request.and_then(|r| {
+                let hidden = match r.tool == "workspace" {
+                    true => {
+                        let lines = flottille_protocol::words::losses(&r.says);
+                        let groups = flottille_protocol::words::loss_groups(lines);
+                        flottille_protocol::words::first_losses(&groups).1
+                    }
+                    false => 0,
+                };
+                flottille_protocol::words::show_more(&r.cut, hidden)
+            }),
+            cut: request.is_some_and(|r| !r.cut.is_null()),
+            words: request.and_then(|r| r.words.clone()),
             shared: self.shared.get(key).copied(),
             decision,
         })
@@ -4954,6 +5197,8 @@ impl Render for SessionPage {
             .child(self.run_drawer.clone())
             .child(self.end_modal(cx))
             .child(crate::run_line::dialog(self.run_line.as_ref(), cx))
+            // Under the viewer Show all opens.
+            .children(self.removal_dialog(cx))
             .child(self.viewer.clone())
             .child(self.text_viewer.clone())
     }
@@ -7873,6 +8118,12 @@ pub struct ApprovalCard {
     pub needs: Option<crate::waiting::Needs>,
     /// The fields of About you an agent proposes for all machines: Allow signs them first.
     pub shares_about: Option<Vec<(String, String)>>,
+    /// The control that gives what is left out of it, which says how much: `Show 3 more`.
+    pub missing: Option<String>,
+    /// Its machine left something out of it: only Show all gives the rest.
+    pub cut: bool,
+    /// The words the card says: its Allow answers these.
+    pub words: Option<String>,
     /// How many files this window shared before it allowed it.
     pub shared: Option<usize>,
     /// `deny`, `once` or `cancelled`, once decided.
@@ -7884,6 +8135,24 @@ impl ApprovalCard {
     /// dialog that shows what it would write.
     pub fn proposes_a_connection(&self) -> bool {
         self.tool == "connections" && self.kind == "action"
+    }
+
+    /// A workspace's removal: its title says it whole.
+    pub fn removes_a_workspace(&self) -> bool {
+        self.tool == "workspace"
+            && self
+                .asked
+                .as_deref()
+                .is_some_and(|asked| asked.starts_with("Remove "))
+    }
+
+    /// What the removal it asks holds that is saved nowhere else, a line each: it is then allowed
+    /// from its confirmation alone.
+    pub fn losses(&self) -> &[String] {
+        match self.tool == "workspace" {
+            true => flottille_protocol::words::losses(&self.says),
+            false => &[],
+        }
     }
 
     /// Why a base card always comes back: a session's first message to another asks a leave,
@@ -17790,6 +18059,9 @@ mod tests {
             asker: Some("lead".into()),
             needs: None,
             shares_about: None,
+            missing: None,
+            cut: false,
+            words: None,
             shared: None,
             decision: Some("once".into()),
         };

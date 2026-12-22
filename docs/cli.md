@@ -2140,11 +2140,13 @@ The end of what it wrote, masked, without the colours the program wrote (`servic
 
 Each takes `--json` and prints what the daemon answered.
 
-### `flottille approvals`
+### `flottille approvals [<number>]`
 
 The requests of your agents that wait for your answer: the call, its class, why the gate held it,
 what the Auto judge said of it when it judged it, and who forwarded it up the tree. `--json`
-prints `approval.list`. Only you answer them; the pilot door cannot.
+prints `approval.list`. A request too long for the list says how much is missing; with its number,
+it is printed whole (`approval.show`). A workspace's removal lists what it would lose. Only you answer
+them; the pilot door cannot.
 
 ```
 $ flottille approvals
@@ -2156,12 +2158,15 @@ $ flottille approvals
 Answer with `flottille approve <n>` or `flottille deny <n>`.
 ```
 
-### `flottille approve <number> [--discard] [--step <label>]… [--no-steps]`
+### `flottille approve <number> [--discard] [--read <words>] [--step <label>]… [--no-steps]`
 
 Allows the request: its call is checked again, performed, and its result handed to the agent. It
 allows that call once; nothing is remembered for the next one, but for a request that asks an
 exception, whose rule no longer stops that session (`flottille exception list`). `--discard`, for an agent's removal
-of a workspace only, removes it even with the work its card says would be lost. `--step` (once
+of a workspace only, removes it even with the work its card says would be lost; without it such a
+removal is refused, and the request still waits. `--read`, the words you read as `flottille approvals`
+names them, refuses the answer once the request says something else; without it, an Allow is to what it
+says now, and `--discard` discards nothing: it prints what is lost and the command that answers it. `--step` (once
 per step) and `--no-steps`, for an agent's removal of a workspace, choose the teardown steps
 that run in place of those its card checked; for an agent's creation of a workspace (`workspace`
 `create`, `agent_launch` with `new_workspace`), its setup steps.

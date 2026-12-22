@@ -2228,7 +2228,14 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   as many lines as it takes, its class
   and the judge's reason, or the first reason it was held, on one line, "Details" unfolding the
   rest (why it was held, one sentence for each reason, and for a base card the sentence that says
-  why it always comes back), and Deny and Allow; an agent's request for a vault entry is a card
+  why it always comes back), and Deny and Allow; a card its machine cut says how much is missing,
+  in the one control that opens it whole (`Show 3 more`); the removal of a workspace that would lose something lists
+  the first lines of it by cause, short (**Lost for good**: not committed, in no repository,
+  repositories and commits on no branch; **Kept on this machine**: the commits that stay on their
+  branch), only the first heading in red, and has **Remove…** in place of Allow: its confirmation lists them all, and its **Remove and discard**
+  answers the words it shows, waiting for the new ones when the card is reworded meanwhile, and for
+  Show all when its machine cut the list; the click on a bot whose dot says it waits brings its
+  first card in sight; an agent's request for a vault entry is a card
   of the same section (its entry, where the secret goes, its project and its reason on lines,
   "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in
   the place of Deny and Allow), counted in the section's number, marking its session's row and

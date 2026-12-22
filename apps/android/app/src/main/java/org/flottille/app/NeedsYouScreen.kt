@@ -27,8 +27,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -156,6 +158,8 @@ fun NeedsYouScreen(
         }
     }
 
+    // The removal whose confirmation is open, as its card was when it was tapped.
+    var removing by remember { mutableStateOf<Request?>(null) }
     Entrance(0, Modifier.fillMaxSize().testTag("needs-you")) {
         // The line of an empty screen fades in once the last card has folded, and out as one comes.
         AnimatedContent(
@@ -204,7 +208,9 @@ fun NeedsYouScreen(
                                         readOnly = readOnly,
                                         answering = off,
                                         refusal = refused[item.key]?.second,
-                                        onAnswer = { allow -> answer(item) { phone.answer(item.machine, item.request.number, allow) } },
+                                        onAnswer = { allow -> answer(item) { phone.answerRequest(item.request, allow) } },
+                                        whole = { phone.wholeRequest(item.machine, item.request.number, item.request.words) },
+                                        onRemove = { removing = item.request },
                                     )
                                     is Waiting.OfAsk -> AskCard(
                                         ask = item.ask,
@@ -221,6 +227,13 @@ fun NeedsYouScreen(
             }
         }
     }
+    RemovalConfirm(
+        asked = removing,
+        now = removing?.let { asked -> view.requests.find { it.machine == asked.machine && it.number == asked.number } },
+        whole = { phone.wholeRequest(it.machine, it.number, it.words) },
+        onAsk = { removing = it },
+        onConfirm = { request -> answer(Waiting.OfRequest(request)) { phone.answerRequest(request, true) } },
+    )
 }
 
 /**
