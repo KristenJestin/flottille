@@ -3879,11 +3879,15 @@ result:
   `{"kind": "icon", "icon", "colour"}` (`colour` `null` for an icon kept before it had one),
   `{"kind": "colour", "colour": "#rrggbb"}` or `{"kind": "picture"}` (read with `bot.show`).
 - `expression`: what the window's face of the bot shows now, by the window's own mapping
-  (`flottille_core::bot::face_expression`): `awake` at rest, `thinking` in a turn, `asking` while a
-  question of its waits for the user (as the bell says it), `offline`; `loading` for a state not
-  read. Given whatever its look; `bot.state` says each change of it. The face's other
-  expressions (`asleep`, `busy`, `done`, `error`, `blocked`) are said by no state of a bot today
-  (`docs/reference/face.md`).
+  (`flottille_core::bot::face_expression`): `awake` at rest, `busy` in a turn or while a session
+  it launched works (its own agent or a sub-agent, on any machine), `thinking` while its turn
+  streams a thought, `asking` while something of its tree waits for the user (a question, a
+  request held for them, a vault entry asked, as the bell counts them), `offline`; `loading` for a
+  state not read. The one answer every client shows, and computes none. A bot of another machine
+  has the one its machine says; `null` for one of a machine of before, which says none: a client
+  gives it by its state and what its bell counts of it. Given
+  whatever its look; `bot.state` says each change of it. The face's other expressions (`asleep`, `done`,
+  `error`, `blocked`) are said by no state of a bot today (`docs/reference/face.md`).
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.

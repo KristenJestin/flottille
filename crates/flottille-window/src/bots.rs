@@ -88,11 +88,21 @@ pub fn page_face_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-page-face-{id}").into())
 }
 
-/// What a bot's face says for its state, and whether a question of its waits: the core's mapping
-/// (`flottille_core::bot::face_expression`), which the daemon says to every client too.
-pub fn face_expression(state: &str, waiting: bool) -> Expression {
-    Expression::named(flottille_core::bot::face_expression(state, waiting))
-        .unwrap_or(Expression::Loading)
+/// The expression named `said`; loading for a name the window does not know.
+pub fn face_expression(said: &str) -> Expression {
+    Expression::named(said).unwrap_or(Expression::Loading)
+}
+
+/// What a bot's face shows: the expression its daemon says (`expression` of a bot), the one
+/// answer of every client. A bot of a machine of before is said none: its state gives it, asking
+/// while the bell counts something of it waiting for the user (`waiting`).
+pub fn face_of(bot: &Bot, waiting: bool) -> Expression {
+    match &bot.expression {
+        Some(said) => face_expression(said),
+        None => face_expression(flottille_core::bot::face_expression(
+            &bot.state, waiting, false, false,
+        )),
+    }
 }
 
 /// The head named `name`, a squircle for a name it does not know.
@@ -115,7 +125,8 @@ pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
 
 /// The bot's face, when its look is one: `id` its element. Still, with its events, wherever it
 /// is (`docs/bots.md`, "Its face"); a view of its own, so that what it moves redraws it alone
-/// where GPUI can ([`Face::view`]).
+/// where GPUI can ([`Face::view`]). Its expression is the one its daemon says, wherever it is
+/// ([`face_of`], `waiting` the bell's count for a bot of a machine of before).
 pub fn face(
     bot: &Bot,
     id: ElementId,
@@ -136,7 +147,7 @@ pub fn face(
         id,
         face_head(head),
         face_shade(colour),
-        face_expression(&bot.state, waiting),
+        face_of(bot, waiting),
     )
     .size(size)
     .mouth(*mouth)
@@ -318,7 +329,7 @@ pub fn same_pictures(
 }
 
 /// The bot's avatar, `size` px round: its colour, its icon, its picture, or its face, still, at
-/// the avatar's size, asking while a request of the bot's waits for the user (`waiting`).
+/// the avatar's size, in the expression its daemon says ([`face_of`], `waiting` the bell's count).
 pub fn avatar(
     bot: &Bot,
     size: f32,

@@ -5,7 +5,8 @@ A bot's face (`docs/bots.md`, "Its face") is drawn by the window's code alone
 cheapest:
 
 - **As data**: `flottille bot list --json` and `bot show --json` give each bot's `appearance` (its
-  kind, head, colour and mouth) and its `expression` now, by the window's own mapping;
+  kind, head, colour and mouth) and its `expression` now, the daemon's one answer, which the
+  window and the phone show too and no client computes;
   `flottille watch` says each change of it as `bot.state` (`docs/protocol.md`, "The bot methods";
   `docs/events.md`).
 - **As a still**: `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`

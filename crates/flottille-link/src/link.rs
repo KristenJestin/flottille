@@ -145,6 +145,11 @@ pub enum MachineMessage {
     /// with its own and says them `offline` while the sender is off. A message of its own for the
     /// reason of `projects`. Answered `{}`, or refused.
     Bots(crate::BotList),
+    /// What the face of each of the sender's bots shows now, as its daemon says it (`docs/bots.md`,
+    /// "Its face"): sent by a runner after its bots and again when one changes, kept by the
+    /// receiver beside them. A message of its own for the reason of `projects`: a machine of
+    /// before refuses it alone and still takes the bots. Answered `{}`, or refused.
+    Faces(crate::FaceList),
     /// What the sender's routines hold for the user: the sessions of its list that are routines'
     /// runs, and each project's runs under way and results not opened (#1893). Sent by a runner
     /// after its sessions and again when they change, kept by the receiver beside them. A message
@@ -1243,6 +1248,9 @@ impl Link {
             }
             _ => {}
         }
+        if refused_as_before(&frame) {
+            return Err(UNKNOWN_MESSAGE.to_owned());
+        }
         serde_json::from_value::<Message>(Value::Object(frame))
             .map_err(|_| UNKNOWN_MESSAGE.to_owned())
     }
@@ -1494,6 +1502,23 @@ fn answer(answered: Result<Value, String>) -> Vec<u8> {
         Err(reason) => Answered::Refused(reason),
     };
     serde_json::to_vec(&answered).expect("an answer is JSON")
+}
+
+/// Whether a test makes this machine one of before for the machine messages it names: in a test
+/// build only, the kinds `FLOTTILLE_TEST_UNKNOWN_MESSAGES` lists (`faces,routines`) are refused as
+/// a machine that does not know them refuses them.
+fn refused_as_before(frame: &serde_json::Map<String, Value>) -> bool {
+    if !cfg!(debug_assertions) {
+        return false;
+    }
+    let Some(kinds) = std::env::var_os("FLOTTILLE_TEST_UNKNOWN_MESSAGES") else {
+        return false;
+    };
+    let kinds = kinds.to_string_lossy().into_owned();
+    frame["machine"]
+        .as_object()
+        .and_then(|message| message.keys().next())
+        .is_some_and(|kind| kinds.split(',').any(|refused| refused == kind))
 }
 
 #[cfg(test)]
