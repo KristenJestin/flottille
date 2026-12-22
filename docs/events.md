@@ -663,10 +663,12 @@ one. `{"machine"}`: another machine's list of bots changed.
 
 ### `bot.state`
 
-`{"bot", "state", "expression", "thinking"}`: `working`, `at_rest` or `offline`, the expression
-its face shows and whether its turn streams a thought (`docs/protocol.md`, "The bot methods").
-Said when the state or the expression changes: a question of the bot's that comes or is answered,
-or a thought that starts or ends in its turn, changes the expression alone. Its conversation's events are an agent's
+`{"bot", "state", "expression"}`, and `machine` for a bot of another machine: `working`,
+`at_rest` or `offline`, and the expression its face shows (`docs/protocol.md`, "The bot
+methods"). Said when either changes: a question of the bot's that comes or is answered, a thought
+that starts or ends in its turn (held about a second, the last change winning), a session it
+launched that starts or stops working, changes the expression alone. A client that holds the bot
+in the same state changes its face alone. Its conversation's events are an agent's
 (`agent.message`, `agent.turn_ended`…), their `agent` the bot's id.
 
 ### `bot_task.changed`

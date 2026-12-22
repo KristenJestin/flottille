@@ -86,22 +86,11 @@ private fun lookColour(colour: String): Color? =
     colour.removePrefix("#").takeIf { it.length == 6 }?.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
 
 /**
- * What a bot's face says, the core's mapping (`flottille_core::bot::face_expression`, held to the
- * face's fixture, `FaceFixtureTest`): awake at rest, busy while it works (in its turn, or while a
- * session it launched works), thinking while its turn streams a thought, asking while a question
- * of its waits for the user, offline; loading while its state is not read. Its compaction is not
- * seen.
+ * What a bot's face shows: the expression its machine says (`expression` of a bot, `docs/bots.md`,
+ * "Its face"), the one answer of every client; loading for a name the phone does not know.
  */
-internal fun faceExpression(state: String, waiting: Boolean, thinking: Boolean, launchedWorking: Boolean): Expression =
-    when {
-        state == "offline" -> Expression.Offline
-        waiting -> Expression.Asking
-        state == "working" && thinking -> Expression.Thinking
-        state == "working" -> Expression.Busy
-        state == "at_rest" && launchedWorking -> Expression.Busy
-        state == "at_rest" -> Expression.Awake
-        else -> Expression.Loading
-    }
+internal fun faceExpression(said: String): Expression =
+    Expression.entries.firstOrNull { it.name.lowercase() == said } ?: Expression.Loading
 
 /**
  * A bot's avatar: its face when its look is one, else its picture or its colour. A face is still
@@ -116,8 +105,7 @@ internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modi
                 id = "bot-${if (alive) "page" else "row"}-face-${bot.machine}-${bot.bot}",
                 head = Head.of(bot.faceHead),
                 colour = faceShadeOf(bot.faceColour),
-                // The phone counts no session a bot launched: its state is its own turn's.
-                expression = faceExpression(bot.state, bot.waiting > 0, bot.thinking, launchedWorking = false),
+                expression = faceExpression(bot.expression),
                 modifier = Modifier.testTag("bot-face:${bot.bot}"),
                 size = FaceSize.of(size.value),
                 side = size,

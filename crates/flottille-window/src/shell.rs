@@ -4638,6 +4638,19 @@ impl Shell {
             Update::Link(link) => self.linked(link, cx),
             Update::Rang(rang) => self.rang(rang, window, cx),
             Update::Prompted(agent) => self.spoke(&agent),
+            // A bot's face alone: that bot's face changes, nothing is read again.
+            Update::BotFace(face) => {
+                if let Some(bot) = self
+                    .snapshot
+                    .bots
+                    .iter_mut()
+                    .find(|bot| bot.id == face.bot && bot.machine == face.machine)
+                    && bot.expression != face.expression
+                {
+                    bot.expression = face.expression;
+                    self.sync_bots(window, cx);
+                }
+            }
             Update::Routines { project } => {
                 if let Some(routines) = self.project_routines_of(&project, cx) {
                     routines.update(cx, |routines, cx| routines.changed(cx));

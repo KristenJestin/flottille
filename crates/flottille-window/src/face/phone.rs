@@ -578,23 +578,6 @@ fn made() -> String {
         write!(out, " {hex}:{r},{g},{b}").unwrap();
     }
     out.push('\n');
-    // What a bot's face shows (`flottille_core::bot::face_expression`), for each of its inputs:
-    // its state (`-` for one not read), whether a question waits, whether its turn streams a
-    // thought and whether a session it launched works.
-    for state in ["working", "at_rest", "offline", ""] {
-        for inputs in 0..8 {
-            let [waiting, thinking, launched] = [1, 2, 4].map(|bit| inputs & bit != 0);
-            let expression =
-                flottille_core::bot::face_expression(state, waiting, thinking, launched);
-            let state = if state.is_empty() { "-" } else { state };
-            let [waiting, thinking, launched] = [waiting, thinking, launched].map(u8::from);
-            writeln!(
-                out,
-                "e {state} {waiting} {thinking} {launched} {expression}"
-            )
-            .unwrap();
-        }
-    }
     numbers(&mut out);
     for line in SCENARIOS {
         out.push_str(line);

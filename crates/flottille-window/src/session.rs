@@ -4328,7 +4328,6 @@ impl Render for SessionPage {
                     self.shell.clone(),
                     &head.bot,
                     head.picture,
-                    head.waiting,
                     &head.status,
                     Some(head.menu),
                     window,

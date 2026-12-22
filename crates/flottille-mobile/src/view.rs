@@ -228,8 +228,9 @@ pub struct BotView {
     pub default: bool,
     /// Its questions that wait for the user.
     pub waiting: u32,
-    /// Its turn streams a thought: its face thinks (`docs/bots.md`, "Its face").
-    pub thinking: bool,
+    /// What its face shows, as its machine says it (`expression`, `docs/bots.md`, "Its face"):
+    /// `offline` while its machine is not linked.
+    pub expression: String,
     /// Its page shows its work beside what it tells the user (`docs/bots.md`, "What the user
     /// sees"): its ⋯'s switch, remembered per bot.
     pub show_work: bool,
@@ -538,12 +539,18 @@ struct Followed {
     tasks_read: bool,
 }
 
+/// What a bot's face shows, as its machine says it (`expression` of `bot.list` and `bot.state`,
+/// which every daemon with bots says); `loading` while none is said.
+fn expression_of(bot: &Value) -> String {
+    bot["expression"].as_str().unwrap_or("loading").to_owned()
+}
+
 /// A bot as a machine listed it (`bot.list`) or its events said it since.
 struct BotHeld {
     name: String,
     look: Value,
     state: String,
-    thinking: bool,
+    expression: String,
     default: bool,
     show_work: bool,
     created: u64,
@@ -557,7 +564,7 @@ impl BotHeld {
             name: text(&bot["name"]),
             look: bot["look"].clone(),
             state: bot["state"].as_str().unwrap_or("at_rest").to_owned(),
-            thinking: bot["thinking"] == true,
+            expression: expression_of(bot),
             default: bot["default"] == true,
             show_work: bot["show_work"] == true,
             created: bot["created_at"].as_u64().unwrap_or_default(),
@@ -1162,7 +1169,7 @@ impl View {
                     .and_then(|id| self.bots.get_mut(&(machine.to_owned(), id.to_owned())))
                 {
                     held.state = text(&data["state"]);
-                    held.thinking = data["thinking"] == true;
+                    held.expression = expression_of(data);
                 }
                 if let Some(followed) = &mut self.followed
                     && followed.machine == machine
@@ -1737,7 +1744,11 @@ impl View {
                         .iter()
                         .filter(|((of, _), ask)| of == machine && ask.agent == *id)
                         .count() as u32,
-                    thinking: linked && held.thinking,
+                    expression: if linked {
+                        held.expression.clone()
+                    } else {
+                        "offline".to_owned()
+                    },
                 }
             })
             .collect()
@@ -3872,27 +3883,37 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_s_thought_is_carried_until_it_acts() {
+    fn a_bot_s_face_is_the_one_its_machine_says() {
         let mut view = linked_to(&["server"]);
+        let mut said = bot("b1", "Ada", "at_rest", 10);
+        said["expression"] = serde_json::json!("busy");
         view.bots(
             "server",
-            &serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+            &serde_json::json!({"bots": [said, bot("b2", "Bea", "working", 20)]}),
         );
-        assert!(!view.state().bots[0].thinking);
+        let faces = |view: &View| {
+            view.state()
+                .bots
+                .iter()
+                .map(|bot| bot.expression.clone())
+                .collect::<Vec<_>>()
+        };
+        // At rest while a session it launched works: busy, as its machine says; none said yet:
+        // loading.
+        assert_eq!(faces(&view), ["busy", "loading"]);
 
         view.apply(
             "server",
             &serde_json::json!({"name": "bot.state", "at": 30, "data": {"bot": "b1",
-                "state": "working", "expression": "thinking", "thinking": true}}),
+                "state": "working", "expression": "thinking"}}),
         );
-        assert!(view.state().bots[0].thinking, "its turn streams a thought");
-
+        assert_eq!(faces(&view)[0], "thinking");
         view.apply(
             "server",
             &serde_json::json!({"name": "bot.state", "at": 31, "data": {"bot": "b1",
-                "state": "working", "expression": "busy", "thinking": false}}),
+                "state": "at_rest", "expression": "awake"}}),
         );
-        assert!(!view.state().bots[0].thinking, "it acts again");
+        assert_eq!(faces(&view)[0], "awake");
     }
 
     /// A bot's page, followed, with `events` as its machine gives them.

@@ -18,9 +18,26 @@ fn user() -> User {
         {"when": "hello", "do": [{"say": "Hello from the bot."}]},
         {"when": "hold on", "do": [{"hold": "release"}, {"say": "Released."}]},
         {"when": "ponder", "do": [{"think": "Which file first?"}, {"hold": "thought"},
-            {"say": "Reading the export."}, {"hold": "release"}, {"say": "Done."}]}
+            {"say": "Reading the export."}, {"hold": "release"}, {"say": "Done."}]},
+        {"when": "fifty", "do": fifty_steps()},
+        {"when": "Fix the login.", "do": [{"hold": "release"}, {"say": "Fixed."}]}
     ]}));
     user
+}
+
+/// A turn that thinks and acts fifty times, then holds until `release`.
+fn fifty_steps() -> Value {
+    let mut steps: Vec<Value> = (0..50)
+        .flat_map(|step| {
+            [
+                json!({"think": format!("Step {step}?")}),
+                json!({"say": format!("Step {step}.")}),
+            ]
+        })
+        .collect();
+    steps.push(json!({"hold": "release"}));
+    steps.push(json!({"say": "Done."}));
+    Value::Array(steps)
 }
 
 fn project(user: &User) {
@@ -184,7 +201,6 @@ fn a_bot_in_a_turn_shows_busy() {
         listed(&user, &id)["state"] == "working"
     });
     assert_eq!(expression(&user, &id), "busy");
-    assert_eq!(listed(&user, &id)["thinking"], false);
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
     eventually("the bot back at rest, awake", || {
@@ -203,7 +219,6 @@ fn a_bot_streaming_a_thought_shows_thinking_then_busy_when_it_acts() {
     eventually("the bot thinking in its turn", || {
         expression(&user, &id) == "thinking"
     });
-    assert_eq!(listed(&user, &id)["thinking"], true);
     let shown = user.call("bot.show", json!({"bot": id})).unwrap();
     assert_eq!(shown["bot"]["expression"], "thinking");
 
@@ -212,7 +227,6 @@ fn a_bot_streaming_a_thought_shows_thinking_then_busy_when_it_acts() {
     eventually("the bot busy once it speaks", || {
         expression(&user, &id) == "busy"
     });
-    assert_eq!(listed(&user, &id)["thinking"], false);
     // From the first event: each change is a `bot.state` that says it.
     let watch = user.watch(&["--after", "0"]);
     let thought = std::cell::Cell::new(false);
@@ -231,15 +245,88 @@ fn a_bot_streaming_a_thought_shows_thinking_then_busy_when_it_acts() {
     let [.., thought, acted] = &said[..] else {
         panic!("{said:?}")
     };
-    assert_eq!(
-        (&thought["expression"], &thought["thinking"]),
-        (&json!("thinking"), &json!(true)),
-        "{said:?}"
-    );
+    assert_eq!(thought["expression"], "thinking", "{said:?}");
     assert_eq!(acted["state"], "working", "{said:?}");
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
     eventually("the bot back at rest, awake", || {
+        expression(&user, &id) == "awake"
+    });
+}
+
+#[test]
+fn a_turn_that_thinks_and_acts_fifty_times_says_its_face_a_few_times() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+
+    user.call("bot.send", json!({"bot": id, "message": "fifty"}))
+        .unwrap();
+    eventually("its fifty steps", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["data"]["text"] == "Step 49.")
+    });
+    // Each change held about a second, the last winning: what is said settles.
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("the bot back at rest", || expression(&user, &id) == "awake");
+    let watch = user.watch(&["--after", "0"]);
+    // Every event stored since the daemon started, the turn's included.
+    let said: Vec<Value> = watch
+        .within(Duration::from_secs(3))
+        .into_iter()
+        .filter(|event| event["name"] == "bot.state" && event["data"]["bot"] == id)
+        .collect();
+    // From its first turn: awake, busy, awake; this one: busy, maybe a thought or two, awake.
+    assert!(
+        said.len() <= 10,
+        "a turn of fifty thoughts says its face {} times: {said:?}",
+        said.len()
+    );
+}
+
+#[test]
+fn a_bot_at_rest_while_a_session_it_launched_works_shows_busy() {
+    let user = user();
+    project(&user);
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "teal"}},
+                "mode": "full"}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let mcp = talked_to(&user, &id);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
+    );
+    assert!(!answer.error, "{}", answer.text);
+
+    // Its session works, the bot at rest: busy, as the daemon says it to every client.
+    eventually("the bot busy while its session works", || {
+        expression(&user, &id) == "busy"
+    });
+    assert_eq!(listed(&user, &id)["state"], "at_rest");
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("the bot awake once its session rests", || {
         expression(&user, &id) == "awake"
     });
 }

@@ -454,3 +454,98 @@ fn a_face_look_is_the_same_on_another_machine() {
         listed(&pc, &id).is_some_and(|bot| bot["look"] == face("bean", "green"))
     });
 }
+
+/// A server whose bots ponder: a thought held until `thought`, then a message held until
+/// `release`.
+fn pondering_user() -> User {
+    let user = User::with_fake_agent();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hello from the server's bot."}]},
+        {"when": "ponder", "do": [{"think": "Which export first?"}, {"hold": "thought"},
+            {"say": "Reading the export."}, {"hold": "release"}, {"say": "Done."}]}
+    ]}));
+    user
+}
+
+/// The server's bot Ada with a face, listed on the pc: its id.
+fn face_bot(pc: &Machine, server: &Machine) -> String {
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "teal"}}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("pc lists the server's bot", || listed(pc, &id).is_some());
+    id
+}
+
+#[test]
+fn a_bot_s_face_is_the_one_its_machine_says_on_another_machine() {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(agent_user()), pondering_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let id = face_bot(&pc, &server);
+    let face_on = |machine: &Machine| {
+        listed(machine, &id).map(|bot| bot["expression"].as_str().unwrap_or_default().to_owned())
+    };
+    eventually("awake on the pc", || {
+        face_on(&pc).as_deref() == Some("awake")
+    });
+
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "ponder"}))
+        .unwrap();
+    eventually("thinking on the server and on the pc", || {
+        face_on(&server).as_deref() == Some("thinking")
+            && face_on(&pc).as_deref() == Some("thinking")
+    });
+    std::fs::write(server.user.path("fake").join("thought"), "").unwrap();
+    eventually("busy on the pc once it acts", || {
+        face_on(&pc).as_deref() == Some("busy")
+    });
+    std::fs::write(server.user.path("fake").join("release"), "").unwrap();
+    eventually("awake on the pc after its turn", || {
+        face_on(&pc).as_deref() == Some("awake")
+    });
+}
+
+#[test]
+fn a_machine_of_before_still_lists_the_bots_of_another_while_one_thinks() {
+    // The pc refuses the faces as a machine that does not know them does.
+    let before = agent_user().with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", "faces");
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(before), pondering_user());
+    add_app(&pc.user);
+    add_app(&server.user);
+    let id = face_bot(&pc, &server);
+
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "ponder"}))
+        .unwrap();
+    eventually("thinking on the server", || {
+        listed(&server, &id).is_some_and(|bot| bot["expression"] == "thinking")
+    });
+    // Its list still comes while the bot thinks: its state, its face by its state alone.
+    eventually("the pc lists it working", || {
+        listed(&pc, &id).is_some_and(|bot| bot["state"] == "working" && bot["expression"] == "busy")
+    });
+    std::fs::write(server.user.path("fake").join("thought"), "").unwrap();
+    std::fs::write(server.user.path("fake").join("release"), "").unwrap();
+    eventually("the pc lists it at rest again", || {
+        listed(&pc, &id)
+            .is_some_and(|bot| bot["state"] == "at_rest" && bot["expression"] == "awake")
+    });
+    // A bot made after it is listed too: the list was never refused.
+    let made = server
+        .user
+        .call(
+            "bot.create",
+            json!({"name": "Bea", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let bea = made["bot"]["id"].as_str().unwrap().to_owned();
+    eventually("the pc lists the new bot", || listed(&pc, &bea).is_some());
+}

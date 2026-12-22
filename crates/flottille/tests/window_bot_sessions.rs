@@ -227,34 +227,38 @@ fn a_bot_at_rest_while_a_session_it_launched_works_shows_busy(cx: &mut TestAppCo
     let (bot, mcp) = bot(&user);
     user.call(
         "bot.set",
-        json!({"bot": bot, "look": {"face": {"head": "dome", "colour": "teal"}}}),
+        json!({"bot": bot, "look": {"face": {"head": "dome", "colour": "teal"}},
+            "default": true}),
     )
     .unwrap();
     let session = launched(&user, &mcp);
     let (shell, cx) = window(&user, cx);
-    let face = flottille_window::bots::row_face_id(&bot);
-    until(&shell, cx, "its face awake", |cx| {
-        label(cx, face.clone()).as_deref() == Some("Awake")
-    });
+    // Its row's face and its page's, which opens at start.
+    let faces = [
+        flottille_window::bots::row_face_id(&bot),
+        flottille_window::bots::page_face_id(&bot),
+    ];
+    let both = |cx: &mut VisualTestContext, said: &str| {
+        faces
+            .iter()
+            .all(|face| label(cx, face.clone()).as_deref() == Some(said))
+    };
+    until(&shell, cx, "its faces awake", |cx| both(cx, "Awake"));
 
-    // The session it launched works, the bot at rest: its face is busy, as its row says working.
+    // The session it launched works, the bot at rest: its faces are busy, as its row says
+    // working, and as the daemon says it to every client.
     user.call(
         "agent.send",
         json!({"agent": session, "message": "Keep at it."}),
     )
     .unwrap();
-    until(&shell, cx, "its face busy", |cx| {
-        label(cx, face.clone()).as_deref() == Some("Busy")
-    });
-    assert_eq!(
-        user.call("bot.show", json!({"bot": bot})).unwrap()["bot"]["state"],
-        "at_rest"
-    );
+    until(&shell, cx, "its faces busy", |cx| both(cx, "Busy"));
+    let shown = user.call("bot.show", json!({"bot": bot})).unwrap();
+    assert_eq!(shown["bot"]["state"], "at_rest");
+    assert_eq!(shown["bot"]["expression"], "busy");
 
     std::fs::write(user.path("fake").join("release"), "").unwrap();
-    until(&shell, cx, "its face awake again", |cx| {
-        label(cx, face.clone()).as_deref() == Some("Awake")
-    });
+    until(&shell, cx, "its faces awake again", |cx| both(cx, "Awake"));
 }
 
 #[gpui_kit::test]

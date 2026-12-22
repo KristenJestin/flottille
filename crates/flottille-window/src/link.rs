@@ -83,6 +83,9 @@ pub enum Update {
         agent: String,
         refused: Option<String>,
     },
+    /// The face of a bot changed alone, with no other change to read (`bot.state` in the state the
+    /// bot was in).
+    BotFace(BotFace),
     /// A fresh read of everything the shell shows, with the generation of the machine shown its
     /// connection was made for ([`crate::machines::Aim::generation`]).
     Snapshot(Snapshot, u64),
@@ -368,6 +371,47 @@ pub struct Seen {
     wanted: Mutex<HashSet<String>>,
     /// Starts a read of the shell now, once the link follows the events.
     reread: Reread,
+    /// The state of each bot, by its machine (none for this one) and its id, as the last read and
+    /// the `bot.state` events since said it: one that says the same state changed a face alone.
+    bot_states: Mutex<HashMap<(Option<String>, String), String>>,
+}
+
+impl Seen {
+    /// Takes the bots a read listed, with their states.
+    fn bots_read(&self, bots: &[model::Bot]) {
+        *self.bot_states.lock().unwrap() = bots
+            .iter()
+            .map(|bot| ((bot.machine.clone(), bot.id.clone()), bot.state.clone()))
+            .collect();
+    }
+
+    /// The face a `bot.state` event says, when the bot is in the state it was already: the shell
+    /// changes that face alone, with no read. `None` when its state changed, which a read shows.
+    fn face_alone(&self, event: &Event) -> Option<BotFace> {
+        let machine = event.data["machine"].as_str().map(str::to_owned);
+        let bot = event.data["bot"].as_str()?.to_owned();
+        let state = event.data["state"].as_str()?.to_owned();
+        let expression = event.data["expression"].as_str()?.to_owned();
+        let was = self
+            .bot_states
+            .lock()
+            .unwrap()
+            .insert((machine.clone(), bot.clone()), state.clone());
+        (was.as_deref() == Some(state.as_str())).then_some(BotFace {
+            machine,
+            bot,
+            expression,
+        })
+    }
+}
+
+/// The face of a bot that changed alone: its machine (none for this one), its id and the
+/// expression its daemon says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotFace {
+    pub machine: Option<String>,
+    pub bot: String,
+    pub expression: String,
 }
 
 impl Seen {
@@ -647,6 +691,17 @@ fn follow(
         note(seen, event);
         if matters(event) {
             stale.get_or_insert_with(Instant::now);
+        }
+        // A bot's face that changed alone changes that face, with no read of the shell.
+        if event.name == "bot.state" {
+            match seen.face_alone(event) {
+                Some(face) => {
+                    let _ = updates.unbounded_send(Update::BotFace(face));
+                }
+                None => {
+                    stale.get_or_insert_with(Instant::now);
+                }
+            }
         }
         if about_providers(event) {
             providers.get_or_insert_with(Instant::now);
@@ -1028,8 +1083,8 @@ pub(crate) fn matters(event: &Event) -> bool {
     match name.split_once('.').map(|(subject, _)| subject) {
         // A workspace's preparation shows in its place, step by step.
         Some("project" | "approval" | "daemon" | "workspace") => true,
-        // A bot made, changed, removed, or its state.
-        Some("bot") => true,
+        // A bot made, changed, removed; its state is judged apart (`Seen::face_alone`).
+        Some("bot") => name != "bot.state",
         // Another machine linked or left: its bots are `offline` while it is off, and back with it.
         Some("remote") => matches!(name, "remote.connected" | "remote.disconnected"),
         // A run that starts, ends or whose result is opened: its project's Routines group.
@@ -1235,6 +1290,7 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
     let bots = part(conn, &mut unread, "bot.list", json!({}))?;
     if !bots.is_null() {
         snapshot.set_bots(&bots);
+        seen.bots_read(&snapshot.bots);
     }
     // A daemon of before has no routines: no group says any.
     let routines = part(conn, &mut unread, "routine.list", json!({}))?;

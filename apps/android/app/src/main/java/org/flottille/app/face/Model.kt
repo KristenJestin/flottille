@@ -532,7 +532,7 @@ internal fun expressionDef(expression: Expression): ExpressionDef =
         )
         Expression.Busy -> ExpressionDef(
             eye = Eye.Focus, look = Look(pitch = 0.18, gy = 0.5),
-            idle = Idle.Scan, blink = Blinks(doubleArrayOf(1.8, 4.8), 0.2),
+            idle = Idle.Scan, blink = Blinks(doubleArrayOf(2.4, 6.5), 0.15),
         )
         Expression.Asking -> ExpressionDef(
             eye = Eye.Wide, look = Look(pitch = -0.15, roll = -8.0, bob = -0.4),

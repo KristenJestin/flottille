@@ -266,7 +266,7 @@ fn its_expression_follows_its_state(cx: &mut TestAppContext) {
 
     // A state not read yet: loading.
     assert_eq!(
-        flottille_window::bots::face_expression("", false, false, false),
+        flottille_window::bots::face_expression(""),
         Expression::Loading
     );
 }
@@ -280,7 +280,7 @@ fn an_at_rest_bots_face_is_the_awake_expression(cx: &mut TestAppContext) {
     assert_eq!(bots(&user)[0]["state"], "at_rest");
     assert_eq!(label(cx, row_face_id(&id)).as_deref(), Some("Awake"));
     assert_eq!(
-        flottille_window::bots::face_expression("at_rest", false, false, false),
+        flottille_window::bots::face_expression("awake"),
         Expression::Awake
     );
 }
@@ -605,23 +605,24 @@ fn renders(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (usize, usize) 
     })
 }
 
-#[gpui_kit::test]
-fn a_sidebar_of_faces_that_blink_and_glance_redraws_them_alone(cx: &mut TestAppContext) {
+/// Three bots in a turn that holds, each sent `message`, their faces saying `said`: ten seconds of
+/// faces that blink and glance ask frames for them alone, and no more than 468 of 625.
+fn sidebar_redraws_its_faces_alone(cx: &mut TestAppContext, message: &str, said: &str) {
     let user = user();
     let ids = [
         made(&user, "Ada", "dome", "blue", false),
         made(&user, "Grace", "cloud", "teal", false),
         made(&user, "Linus", "tv", "orange", false),
     ];
-    // Each in a turn that holds on a thought: thinking, with their blinks and glances.
+    // Each in a turn that holds, with their blinks and glances.
     for id in &ids {
-        user.call("bot.send", json!({"bot": id, "message": "ponder"}))
+        user.call("bot.send", json!({"bot": id, "message": message}))
             .unwrap();
     }
     let (shell, cx) = window(&user, cx);
     for id in &ids {
-        until(&shell, cx, "thinking", |cx| {
-            label(cx, row_face_id(id)).as_deref() == Some("Thinking")
+        until(&shell, cx, said, |cx| {
+            label(cx, row_face_id(id)).as_deref() == Some(said)
         });
     }
     for _ in 0..4 {
@@ -658,6 +659,16 @@ fn a_sidebar_of_faces_that_blink_and_glance_redraws_them_alone(cx: &mut TestAppC
         before,
         "(shell, Bots section) not rendered again for a face"
     );
+}
+
+#[gpui_kit::test]
+fn a_sidebar_of_faces_that_blink_and_glance_redraws_them_alone(cx: &mut TestAppContext) {
+    sidebar_redraws_its_faces_alone(cx, "ponder", "Thinking");
+}
+
+#[gpui_kit::test]
+fn a_sidebar_of_busy_faces_redraws_them_alone_within_the_same_frames(cx: &mut TestAppContext) {
+    sidebar_redraws_its_faces_alone(cx, "hello", "Busy");
 }
 
 /// Types `hex` in the custom swatch's picker of `scope`, opening it first.

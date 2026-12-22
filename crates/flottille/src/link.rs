@@ -201,6 +201,9 @@ pub struct Remote {
     pilots: tokio::sync::watch::Sender<Option<flottille_link::PilotList>>,
     /// This machine's bots, light, while its member is a runner (`docs/bots.md`).
     bots: tokio::sync::watch::Sender<Option<flottille_link::BotList>>,
+    /// What the face of each of this machine's bots shows, while its member is a runner: a message
+    /// of its own, which changes in a turn where the bots do not (`docs/bots.md`, "Its face").
+    faces: tokio::sync::watch::Sender<Option<flottille_link::FaceList>>,
     /// What this machine's routines hold for the user, while its member is a runner: sent as a
     /// message of its own, as the projects are (#1893).
     routines: tokio::sync::watch::Sender<Option<flottille_link::RoutineList>>,
@@ -418,6 +421,7 @@ impl Remote {
             projects: tokio::sync::watch::Sender::new(None),
             pilots: tokio::sync::watch::Sender::new(None),
             bots: tokio::sync::watch::Sender::new(None),
+            faces: tokio::sync::watch::Sender::new(None),
             routines: tokio::sync::watch::Sender::new(None),
             words: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
@@ -788,6 +792,16 @@ impl Remote {
         ));
         tokio::spawn(offer(
             link.clone(),
+            self.faces.subscribe(),
+            MachineMessage::Faces,
+            Some((
+                name.to_owned(),
+                "the faces of this machine's bots: its bots are listed there, their faces as their \
+                 state says",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
             self.routines.subscribe(),
             MachineMessage::Routines,
             Some((
@@ -1025,7 +1039,7 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let (offers, sessions, projects, pilots, routines, words, bots) =
+        let (offers, sessions, projects, pilots, routines, words, (bots, faces)) =
             crate::timings::spawn_blocking(move || {
                 let listed = remote.listed().ok();
                 // A store that cannot be read says nothing this round: the sessions and their pilots
@@ -1056,7 +1070,10 @@ impl Remote {
                     pilots,
                     routines,
                     remote.words_here(listed.as_ref()),
-                    remote.daemon().and_then(|daemon| bots_of(&daemon)),
+                    remote
+                        .daemon()
+                        .map(|daemon| (bots_of(&daemon), faces_of(&daemon)))
+                        .unwrap_or_default(),
                 )
             })
             .await
@@ -1104,6 +1121,28 @@ impl Remote {
                 changed
             });
         }
+        self.offer_faces(faces);
+    }
+
+    /// Offers `faces`, the faces of this machine's bots, when they changed.
+    fn offer_faces(&self, faces: Option<flottille_link::FaceList>) {
+        if let Some(faces) = faces.filter(|_| !holding_bots_offer()) {
+            self.faces.send_if_modified(|current| {
+                let changed = current.as_ref() != Some(&faces);
+                *current = Some(faces);
+                changed
+            });
+        }
+    }
+
+    /// Whether the bot `id` of this machine is said in `state` already in the list of bots offered:
+    /// a `bot.state` that says the same state changed its face alone.
+    fn offered_in(&self, id: &str, state: &str) -> bool {
+        self.bots.borrow().as_ref().is_some_and(|list| {
+            list.bots
+                .iter()
+                .any(|bot| bot.id == id && bot.state == state)
+        })
     }
 
     /// Whether the machine of `key` (hexadecimal) is linked to this one now.
@@ -1151,6 +1190,66 @@ impl Remote {
             })
             .map_err(|error| error.to_string())?;
         let _ = daemon.emit("bot.updated", json!({"machine": member.name}));
+        Ok(json!({}))
+    }
+
+    /// The faces of the bots of the machine of key `key`, said over its link: kept beside its bots
+    /// under the same conditions as them (`took_bots`), each one that changed said as its
+    /// `bot.state`, with that machine's name, so that a client changes that face alone.
+    fn took_faces(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::FaceList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner lists faces",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let machine = hex_of(key);
+        let kept = daemon
+            .read(|store| store.machine_sessions())
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(kept, ..)| *kept == machine)
+            .map(|(_, _, list, _)| list)
+            .unwrap_or_default();
+        let before: Vec<flottille_link::LightFace> =
+            serde_json::from_value(kept["faces"].clone()).unwrap_or_default();
+        let bots: Vec<flottille_link::LightBot> =
+            serde_json::from_value(kept["bots"].clone()).unwrap_or_default();
+        let faces = serde_json::to_value(&list.faces).map_err(|error| error.to_string())?;
+        daemon
+            .write(|store| {
+                store.keep_machine_part(&machine, &member.name, "faces", &faces, now())?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            })
+            .map_err(|error| error.to_string())?;
+        for face in list.faces.iter().filter(|face| !before.contains(face)) {
+            let state = bots
+                .iter()
+                .find(|bot| bot.id == face.bot)
+                .map_or("at_rest", |bot| bot.state.as_str());
+            let _ = daemon.emit(
+                "bot.state",
+                json!({"bot": face.bot, "machine": member.name, "state": state,
+                    "expression": face.expression}),
+            );
+        }
         Ok(json!({}))
     }
 
@@ -1289,7 +1388,18 @@ async fn keep_offering(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Re
         tokio::select! {
             _ = remote.offer_now.notified() => {}
             _ = poll.tick() => {}
-            moved = moved(&mut live) => if !moved { continue },
+            moved = moved(&remote, &mut live) => match moved {
+                Moved::Nothing => continue,
+                // A face alone: its own message, the lists not read again.
+                Moved::Face => {
+                    if remote.linked_to_any() {
+                        let faces = remote.daemon().and_then(|daemon| faces_of(&daemon));
+                        remote.offer_faces(faces);
+                    }
+                    continue;
+                }
+                Moved::Offer => {}
+            },
             _ = stopping.wait_for(|stopping| *stopping) => return,
         }
         if remote.linked_to_any() {
@@ -1298,20 +1408,45 @@ async fn keep_offering(remote: Arc<Remote>, mut stopping: tokio::sync::watch::Re
     }
 }
 
-/// The next event of the daemon's: whether it may change what this machine offers. Events
-/// missed say yes; once the daemon stops, no event comes.
+/// What an event of the daemon's changes of what this machine offers.
+enum Moved {
+    Nothing,
+    /// The face of one of its bots, alone.
+    Face,
+    /// What it offers or one of its lists, maybe.
+    Offer,
+}
+
+/// The next event of the daemon's: what it may change of what this machine offers. Events missed
+/// may change anything; once the daemon stops, no event comes.
 async fn moved(
+    remote: &Remote,
     live: &mut Option<tokio::sync::broadcast::Receiver<flottille_protocol::Event>>,
-) -> bool {
+) -> Moved {
     let Some(events) = live else {
         return std::future::pending().await;
     };
     match events.recv().await {
-        Ok(event) => moves_offer(&event.name),
-        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+        // A bot of another machine moves nothing here; one of this machine in the state it is
+        // listed in changed its face alone.
+        Ok(event) if event.name == "bot.state" => {
+            if !event.data["machine"].is_null() {
+                Moved::Nothing
+            } else if remote.offered_in(
+                event.data["bot"].as_str().unwrap_or_default(),
+                event.data["state"].as_str().unwrap_or_default(),
+            ) {
+                Moved::Face
+            } else {
+                Moved::Offer
+            }
+        }
+        Ok(event) if moves_offer(&event.name) => Moved::Offer,
+        Ok(_) => Moved::Nothing,
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Moved::Offer,
         Err(tokio::sync::broadcast::error::RecvError::Closed) => {
             *live = None;
-            false
+            Moved::Nothing
         }
     }
 }
@@ -1657,23 +1792,69 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
     Some(flottille_link::BotList {
         bots: bots
             .iter()
-            .map(|bot| {
-                let state = crate::bots::state(daemon, &bot.id);
-                flottille_link::LightBot {
-                    id: bot.id.clone(),
-                    name: bot.name.clone(),
-                    look: serde_json::to_string(&bot.look).unwrap_or_default(),
-                    state: state.as_str().to_owned(),
-                    home_of_before: crate::bots::said_to_before(daemon, &bot.scope),
-                    mode: bot.mode.as_str().to_owned(),
-                    default: bot.default,
-                    show_work: bot.show_work,
-                    thinking: crate::bots::thinking(daemon, &bot.id, state),
-                }
+            .map(|bot| flottille_link::LightBot {
+                id: bot.id.clone(),
+                name: bot.name.clone(),
+                look: serde_json::to_string(&bot.look).unwrap_or_default(),
+                state: crate::bots::state(daemon, &bot.id).as_str().to_owned(),
+                home_of_before: crate::bots::said_to_before(daemon, &bot.scope),
+                mode: bot.mode.as_str().to_owned(),
+                default: bot.default,
+                show_work: bot.show_work,
             })
             .take(flottille_link::MOST_BOTS)
             .collect(),
     })
+}
+
+/// What the face of each of this machine's bots shows, as its daemon says it (`bot.list`'s
+/// `expression`); `None` when the store cannot be read.
+pub(crate) fn faces_of(daemon: &Daemon) -> Option<flottille_link::FaceList> {
+    let bots = daemon.read(|store| store.bots()).ok()?;
+    Some(flottille_link::FaceList {
+        faces: bots
+            .iter()
+            .map(|bot| flottille_link::LightFace {
+                bot: bot.id.clone(),
+                expression: crate::bots::expression_of(daemon, &bot.id).to_owned(),
+            })
+            .take(flottille_link::MOST_BOTS)
+            .collect(),
+    })
+}
+
+/// Whether a session the bot `bot` of this machine leads on another machine works, as that
+/// machine's lists last said it: one of its sessions `running`, whose pilot is the bot on this
+/// machine. A machine not linked says nothing of it.
+pub(crate) fn led_running_elsewhere(daemon: &Daemon, bot: &str) -> bool {
+    let Ok(remote) = remote_of(daemon) else {
+        return false;
+    };
+    let Some(this) = crate::across::own_name(daemon) else {
+        return false;
+    };
+    let peers = remote.peers().machines;
+    daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(machine, ..)| {
+            peers.iter().any(|peer| hex_of(&peer.key) == *machine) && remote.linked_now(machine)
+        })
+        .any(|(_, _, list, _)| {
+            let sessions: Vec<flottille_link::LightSession> =
+                serde_json::from_value(list["sessions"].clone()).unwrap_or_default();
+            let pilots: Vec<flottille_link::LightPilot> =
+                serde_json::from_value(list["pilots"].clone()).unwrap_or_default();
+            pilots
+                .iter()
+                .filter(|pilot| pilot.machine == this && pilot.pilot == bot)
+                .any(|pilot| {
+                    sessions
+                        .iter()
+                        .any(|session| session.id == pilot.session && session.state == "running")
+                })
+        })
 }
 
 /// The bots other machines listed, as `bot.list` shows them: each with its machine's name, and
@@ -1708,18 +1889,35 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
         let linked = remote.linked_now(&machine);
         let listed: Vec<flottille_link::LightBot> =
             serde_json::from_value(list["bots"].clone()).unwrap_or_default();
+        let faces: Vec<flottille_link::LightFace> =
+            serde_json::from_value(list["faces"].clone()).unwrap_or_default();
         for bot in listed {
             let look: Value = serde_json::from_str(&bot.look).unwrap_or_default();
+            let state = if linked {
+                bot.state.as_str()
+            } else {
+                "offline"
+            };
+            // What its machine says its face shows; a machine of before says no face, and its
+            // state alone gives one.
+            let expression = faces
+                .iter()
+                .find(|face| face.bot == bot.id)
+                .map(|face| face.expression.as_str())
+                .filter(|_| linked)
+                .unwrap_or_else(|| {
+                    flottille_core::bot::face_expression(state, false, false, false)
+                });
             bots.push(json!({
                 "id": bot.id,
                 "name": bot.name,
                 "look": look,
-                "state": if linked { bot.state.as_str() } else { "offline" },
+                "state": state,
+                "expression": expression,
                 "mode": bot.mode,
                 "machine": name,
                 "default": bot.default,
                 "show_work": bot.show_work,
-                "thinking": linked && bot.thinking,
             }));
         }
     }
@@ -2175,6 +2373,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            Message::Machine(MachineMessage::Faces(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_faces(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the faces could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: the faces {name} lists were not kept: {why}");
+                }
+                received.answer(answer);
+            }
             Message::Machine(MachineMessage::Routines(list)) => {
                 let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
                 let answer = crate::timings::spawn_blocking(move || {
@@ -2377,6 +2587,8 @@ impl Remote {
             .map_err(|error| error.to_string())?;
         self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
+        // A session one of this machine's bots leads there may have started or stopped working.
+        crate::bots::say_states(&daemon);
         Ok(json!({}))
     }
 
@@ -2497,6 +2709,8 @@ impl Remote {
             .map_err(|error| error.to_string())?;
         self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
+        // One of this machine's bots may lead a session of that list.
+        crate::bots::say_states(&daemon);
         Ok(json!({}))
     }
 
@@ -4278,6 +4492,56 @@ mod tests {
             Remote::new(endpoint, folder.to_owned(), Arc::new(|_: &str, _| {})),
             keys,
         )
+    }
+
+    #[tokio::test]
+    async fn a_bots_face_alone_moves_its_faces_and_no_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (remote, _) = remote_in(dir.path(), 1);
+        remote.bots.send_replace(Some(flottille_link::BotList {
+            bots: vec![flottille_link::LightBot {
+                id: "b1".into(),
+                name: "Ada".into(),
+                look: "{\"colour\":\"#4f8cf7\"}".into(),
+                state: "working".into(),
+                home_of_before: String::new(),
+                mode: "ask".into(),
+                default: false,
+                show_work: false,
+            }],
+        }));
+        let (sender, receiver) = tokio::sync::broadcast::channel(8);
+        let mut live = Some(receiver);
+        let event = |name: &str, data: Value| flottille_protocol::Event {
+            seq: 1,
+            at: 1,
+            name: name.into(),
+            data,
+        };
+        let state = |state: &str| {
+            event(
+                "bot.state",
+                json!({"bot": "b1", "state": state, "expression": "thinking"}),
+            )
+        };
+        // In the state it is listed in: its face alone.
+        sender.send(state("working")).unwrap();
+        assert!(matches!(moved(&remote, &mut live).await, Moved::Face));
+        // Its state changed: the lists are looked at.
+        sender.send(state("at_rest")).unwrap();
+        assert!(matches!(moved(&remote, &mut live).await, Moved::Offer));
+        // A bot of another machine, a thought, a tool call: nothing of this machine's.
+        sender
+            .send(event(
+                "bot.state",
+                json!({"bot": "b9", "machine": "laptop", "state": "working", "expression": "busy"}),
+            ))
+            .unwrap();
+        assert!(matches!(moved(&remote, &mut live).await, Moved::Nothing));
+        for name in ["agent.thought", "agent.tool_call", "agent.message"] {
+            sender.send(event(name, json!({"agent": "b1"}))).unwrap();
+            assert!(matches!(moved(&remote, &mut live).await, Moved::Nothing));
+        }
     }
 
     #[test]

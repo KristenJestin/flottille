@@ -559,12 +559,19 @@ expression follows the bot's state:
 | its state not read yet | loading |
 
 Working is the busy face, whatever makes it working: the bot's own turn, or a session it launched
-that works while the bot rests, as its row and its header say Working (#2042). It thinks only
-while its turn streams a thought, and is busy again once it acts (a message, a tool call, a plan).
-The mapping is one, `flottille_core::bot::face_expression`: the window draws it, the daemon says it
-(`expression`), and the phone ports it, held to the fixture's table of it (its `e` lines,
-`docs/reference/face.md`). The daemon and the phone count no session the bot launched: the
-expression they say is the bot's own turn's.
+that works while the bot rests, on its machine or on another as that machine's lists say it, as
+its row and its header say Working (#2042). It thinks only while its turn streams a thought (as
+its process says it, before what records it holds a short piece back), and is busy again once it
+acts (a message, a tool call, a plan); a change between the two is said once it held about a
+second, the last one winning, so that a turn that thinks and acts many times a second says its
+face about once a second.
+
+The expression is one answer, the daemon's (`expression` of a bot, `bot.state`, by the mapping
+`flottille_core::bot::face_expression`): the window, its bell, the phone and `flottille bot face`
+show it and compute none. Another machine shows the one the bot's machine says, sent over the
+link in a message of its own (`faces`, `docs/remote.md`), which a machine of before refuses alone
+and then shows the face its state gives. A change of the face alone is said to the other machines
+by that message alone, and a window changes that face alone, with no read of the rest.
 
 A bot is always on and at rest most of the time, so at rest its face is awake: its eyes open on
 the resting look, blinking calmly and glancing now and then, its head following (an expression of

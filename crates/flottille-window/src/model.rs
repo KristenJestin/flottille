@@ -69,8 +69,8 @@ pub struct Bot {
     pub look: BotLook,
     /// `working`, `at_rest` or `offline`.
     pub state: String,
-    /// Whether its turn streams a thought: its face thinks.
-    pub thinking: bool,
+    /// What its face shows, as its daemon says it (`expression`): the one answer of every client.
+    pub expression: String,
     pub mode: String,
     /// Its scope (`docs/bots.md`, "Its scope"): `None` for all projects, else the projects it
     /// covers. A light list of another machine says none, read with `bot.show` when its settings
@@ -153,7 +153,16 @@ impl Bot {
             role: text("role").unwrap_or_default(),
             look,
             state: text("state").unwrap_or_else(|| "at_rest".to_owned()),
-            thinking: value["thinking"] == true,
+            // A daemon that says none: its state alone gives the face.
+            expression: text("expression").unwrap_or_else(|| {
+                flottille_core::bot::face_expression(
+                    value["state"].as_str().unwrap_or("at_rest"),
+                    false,
+                    false,
+                    false,
+                )
+                .to_owned()
+            }),
             mode: text("mode").unwrap_or_default(),
             scope: match &value["scope"] {
                 Value::String(all) if all == "all" => None,

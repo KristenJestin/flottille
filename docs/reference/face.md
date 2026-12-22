@@ -5,7 +5,8 @@ A bot's face (`docs/bots.md`, "Its face") is drawn by the window's code alone
 cheapest:
 
 - **As data**: `flottille bot list --json` and `bot show --json` give each bot's `appearance` (its
-  kind, head, colour and mouth) and its `expression` now, by the window's own mapping;
+  kind, head, colour and mouth) and its `expression` now, the daemon's one answer, which the
+  window and the phone show too and no client computes;
   `flottille watch` says each change of it as `bot.state` (`docs/protocol.md`, "The bot methods";
   `docs/events.md`).
 - **As a still**: `flottille bot face <bot> [--size <px>] [--expression <e>] [--svg | --png]`
@@ -30,7 +31,6 @@ port.
 | `h` | The heads a bot's look names, in order: `h squircle dome pill …`. Their place in this list is a head's number. |
 | `c` | The palette a face's colour is taken from, each as `<name>:<rrggbb>`, the window's shade of it: `c grey:8b8f98 red:e5534b …`. |
 | `f` | A few free colours and the shade the rule gives each (below), as `<rrggbb>:<r>,<g>,<b>`: `f 7b4fd6:123,79,214 12ab34:21.857…,207.642…,63.142… …` (a colour inside the band is its own shade). |
-| `e` | What a bot's face shows for its state, one line for each of its inputs: `e <state> <waiting> <thinking> <launched> <expression>`, `<state>` `working`, `at_rest`, `offline` or `-` (not read yet), then `1` or `0` for a question of its waiting for the user, its turn streaming a thought and a session it launched working (`flottille_core::bot::face_expression`, `docs/bots.md`, "Its face"). |
 | `n` | One number or table of the model, by name: `n <key> <value>…`. |
 | `s` | A scenario: `s <name> <field>=<value>…`, followed by its frames. |
 | `d` | One frame of the scenario above: `d <scenario> <k> <value>…`, `k` counting from 0. |

@@ -216,6 +216,33 @@ fn a_session_a_bot_launches_on_another_machine_is_attached_to_its_task_with_its_
 }
 
 #[test]
+fn a_bot_at_rest_while_its_session_on_another_machine_works_shows_busy() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"hold": "release"}, {"say": "Working on it."}]}]),
+    );
+
+    let (bot, session) = launched_by_bot(&pc, &server, "Finish the export.");
+
+    // Its session works on the server, the bot rests on the pc: busy, as its machine says it.
+    let shown =
+        |pc: &Machine| pc.user.call("bot.show", json!({"bot": bot})).unwrap()["bot"].clone();
+    eventually("the bot busy while its session works there", || {
+        let shown = shown(&pc);
+        shown["state"] == "at_rest" && shown["expression"] == "busy"
+    });
+    std::fs::write(server.user.path("fake").join("release"), "").unwrap();
+    eventually("its session at rest there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+    eventually("the bot awake again", || {
+        shown(&pc)["expression"] == "awake"
+    });
+}
+
+#[test]
 fn a_plain_turn_of_a_bot_s_session_on_another_machine_does_not_wake_it() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     script(
