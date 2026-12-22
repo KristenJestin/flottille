@@ -46,7 +46,9 @@ class BotRailTest {
         3, "Add the export", "in_progress", "In progress", open = true,
         sessions = listOf(TaskSession("server", "s1", "Export", "working", "working · pull request #7 open")),
         line = "Sessions · 1 launched · 1 running",
-        ticket = "ABC-12",
+        tickets = listOf("ABC-12"),
+        pulls = listOf("#409"),
+        watches = listOf("ticket ABC-12 of api"),
     )
     private val colours = Task(4, "Pick the colours", "waiting_for_you", "Waiting for you", open = true)
     private val docs = Task(5, "Write the docs", "to_do", "To do", open = true, stuckDays = 3)
@@ -121,11 +123,14 @@ class BotRailTest {
         tap("rail-tasks")
         rule.onNodeWithTag("task:3").assertIsDisplayed()
         rule.onNodeWithTag("task-state:3", useUnmergedTree = true).assertTextContains("In progress")
-        rule.onNodeWithText("ABC-12", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("ABC-12, #409", useUnmergedTree = true).assertIsDisplayed()
         // Its sessions are folded under it.
         rule.onNodeWithTag("task-sessions:3").assertDoesNotExist()
         tap("task:3")
         rule.onNodeWithTag("task-session:3:s1").assertIsDisplayed()
+        // What it watches, under its sessions.
+        rule.onNodeWithTag("task-watch:3:ticket ABC-12 of api", useUnmergedTree = true)
+            .assertTextContains("Watching ticket ABC-12 of api")
 
         tap("task-session:3:s1")
         assertEquals("server" to "s1", phone.follows.last())
@@ -155,5 +160,25 @@ class BotRailTest {
         tap("open-bot-menu")
         rule.onNodeWithTag("bot-menu:notebook").assertIsDisplayed()
         rule.onNodeWithTag("bot-menu:tasks").assertDoesNotExist()
+    }
+
+    @Test
+    fun the_rail_button_says_its_counts_beside_its_icon() {
+        start(phone(page(listOf(export, login), listOf(reader))))
+        rule.onNodeWithTag("open-rail-counts", useUnmergedTree = true).assertTextContains("2 tasks · 1 agent")
+    }
+
+    @Test
+    fun a_session_the_bot_leads_and_its_sub_agents_are_none_of_its_agents() {
+        val led = Child("s1", "Login", "working", "worker", 1, led = true)
+        val under = Child("s2", "Its tests", "working", "worker", 2)
+        start(phone(page(listOf(export), listOf(reader, led, under))))
+        rule.onNodeWithTag("open-rail-counts", useUnmergedTree = true).assertTextContains("1 task · 1 agent")
+        tap("open-rail")
+        rule.onNodeWithTag("rail-agents-count", useUnmergedTree = true).assertTextContains("1")
+        tap("rail-agents")
+        rule.onNodeWithTag("rail-agent:c1").assertIsDisplayed()
+        rule.onNodeWithTag("rail-agent:s1").assertDoesNotExist()
+        rule.onNodeWithTag("rail-agent:s2").assertDoesNotExist()
     }
 }

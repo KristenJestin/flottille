@@ -788,7 +788,24 @@ private fun Header(
             enter = fadeIn(Motion.spec(Motion.ENTER)) + scaleIn(Motion.spec(Motion.ENTER), initialScale = 0.8f),
             exit = fadeOut(Motion.spec(Motion.HOVER)) + scaleOut(Motion.spec(Motion.HOVER), targetScale = 0.8f),
         ) {
-            IconButton(Icons.Panel, "Show the rail: $railCounts", { onRail?.invoke() }, modifier = Modifier.testTag("open-rail"))
+            // Its counts beside its icon, as the window's toggle says them while the rail is closed.
+            val source = remember { MutableInteractionSource() }
+            Row(
+                Modifier
+                    .heightIn(min = 40.dp)
+                    .background(pressedFill(source), RoundedCornerShape(8.dp))
+                    .testTag("open-rail")
+                    .semantics(mergeDescendants = true) { contentDescription = "Show the rail: $railCounts" }
+                    .clickable(interactionSource = source, indication = null, role = Role.Button) { onRail?.invoke() }
+                    .padding(horizontal = Space.Sm),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Glyph(Icons.Panel, palette.mute, size = 18.dp)
+                Crossfade(railCounts, animationSpec = Motion.spec(Motion.HOVER), label = "rail counts") {
+                    Label(it, Modifier.testTag("open-rail-counts"), style = Type.Small, color = palette.mute)
+                }
+            }
         }
         AnimatedVisibility(
             visible = onMenu != null,
@@ -1466,7 +1483,7 @@ private fun ComposerStatus(working: Boolean, waiting: Int) {
 
 /** A small ring that turns while the agent works. */
 @Composable
-private fun Spinner() {
+internal fun Spinner() {
     val palette = LocalPalette.current
     val turn by rememberInfiniteTransition(label = "spinner").animateFloat(
         0f,

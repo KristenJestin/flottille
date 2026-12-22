@@ -234,7 +234,7 @@ pub struct BotView {
 }
 
 /// A task of a bot's (`docs/bots.md`, "Its tasks"), as `bot.tasks` and `bot_task.changed` give it
-/// now: what its line in the light list and its card in the conversation say.
+/// now: what its line in the bot's rail and its card in the conversation say.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TaskView {
     pub id: u64,
@@ -243,19 +243,22 @@ pub struct TaskView {
     pub state: String,
     /// The state as the window says it (`In progress`).
     pub said: String,
-    /// Not done nor dropped: in the light list.
+    /// Not done nor dropped: in the bot's rail.
     pub open: bool,
     pub sessions: Vec<TaskSessionView>,
     /// The card's count of its sessions: `Sessions · 2 launched · 2 running`.
     pub line: String,
-    pub pull: String,
-    pub ticket: String,
+    /// Its tickets and its pull requests, as the bot gave them (#2126).
+    pub tickets: Vec<String>,
+    pub pulls: Vec<String>,
+    /// What it watches, each as the daemon names it (`ticket #5 of api`).
+    pub watches: Vec<String>,
     /// The link that proves it done; empty until it is.
     pub proof: String,
     /// Why it was dropped; empty unless it was.
     pub reason: String,
     /// How many days it had not moved when its bot was last woken for it, while it still has
-    /// not: its line says `stuck for 4 days`. `None` once it moved.
+    /// not: its line in the rail says `Stuck 4 days`. `None` once it moved.
     pub stuck_days: Option<u64>,
 }
 
@@ -365,6 +368,8 @@ pub struct ChildView {
     pub doing: String,
     pub role: String,
     pub depth: u32,
+    /// A session one of the tree leads (`led_by`), not one of its own agents.
+    pub led: bool,
 }
 
 /// A request of an agent's that waits for the user's Allow or Deny. What the card says is the
@@ -1039,6 +1044,7 @@ impl View {
                 doing: text(&entry["doing"]),
                 role: text(&entry["agent"]["role"]),
                 depth: entry["agent"]["depth"].as_u64().unwrap_or(1) as u32,
+                led: !entry["agent"]["led_by"].is_null(),
             })
             .collect();
         for entry in tree["agents"].as_array().into_iter().flatten() {
@@ -1928,8 +1934,15 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         state,
         line: words::task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
         sessions,
-        pull: text(&task["pull"]),
-        ticket: text(&task["ticket"]),
+        tickets: texts(&task["tickets"]),
+        pulls: texts(&task["pulls"]),
+        watches: task["watches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|watch| text(&watch["named"]))
+            .filter(|named| !named.is_empty())
+            .collect(),
         proof: text(&task["proof"]),
         reason: text(&task["reason"]),
         stuck_days: task["stuck_days"].as_u64(),
@@ -2356,6 +2369,17 @@ fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
+/// The texts of an array, the empty ones left out.
+fn texts(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(text)
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
 /// Whether an agent of `agent.list` or `agent.created` is a session, the root of a tree: never a
 /// child, here or one an agent of another machine launched, which has no parent there and is at
 /// depth 1 all the same. A machine of before says no depth.
@@ -2556,6 +2580,7 @@ mod tests {
             doing: "ended: it reported".into(),
             role: String::new(),
             depth: 1,
+            led: false,
         };
         let events = [
             prompted(
@@ -3727,9 +3752,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_task_reads_its_tickets_pull_requests_and_watches_as_the_daemon_sends_them() {
+        // `bot.tasks`'s task as the daemon sends it since #2134.
+        let task = serde_json::json!({"id": 3, "bot": "b1", "title": "Admin dashboards",
+            "state": "in_progress", "sessions": [], "pulls": ["#7", "#9"],
+            "tickets": ["ABC-12"], "watches": [{"id": "sub-1", "source": "tickets",
+                "named": "ticket ABC-12 of api"}],
+            "proof": null, "reason": null, "handoff": null, "stuck_days": null,
+            "created_at": 1, "updated_at": 1});
+        let view = task_view("server", &task);
+        assert_eq!(view.tickets, ["ABC-12"]);
+        assert_eq!(view.pulls, ["#7", "#9"]);
+        assert_eq!(view.watches, ["ticket ABC-12 of api"]);
+    }
+
+    #[test]
+    fn a_session_the_bot_leads_is_none_of_its_own_agents() {
+        let mut view = linked_to(&["server"]);
+        view.follow("server", "b1");
+        view.tree(
+            "server",
+            "b1",
+            &serde_json::json!({"agents": [
+                {"agent": {"id": "b1", "parent": null, "depth": 0}},
+                {"agent": {"id": "c1", "parent": "b1", "depth": 1, "title": "Read the PRs"}},
+                {"agent": {"id": "s1", "parent": "b1", "depth": 1, "title": "Login",
+                    "led_by": "b1"}},
+                {"agent": {"id": "s2", "parent": "s1", "depth": 2, "title": "Its tests"}}
+            ]}),
+        );
+        let led: Vec<(String, bool)> = view
+            .followed
+            .as_ref()
+            .unwrap()
+            .children
+            .iter()
+            .map(|child| (child.agent.clone(), child.led))
+            .collect();
+        assert_eq!(
+            led,
+            [
+                ("c1".to_owned(), false),
+                ("s1".to_owned(), true),
+                ("s2".to_owned(), false)
+            ]
+        );
+    }
+
     fn task(id: u64, title: &str, state: &str, sessions: Value) -> Value {
         serde_json::json!({"id": id, "bot": "b1", "title": title, "state": state,
-            "sessions": sessions, "pull": null, "ticket": null, "proof": null, "reason": null,
+            "sessions": sessions, "pulls": [], "tickets": [], "watches": [], "proof": null,
+            "reason": null,
             "created_at": id, "updated_at": id})
     }
 

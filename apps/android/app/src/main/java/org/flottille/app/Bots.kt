@@ -231,9 +231,9 @@ internal fun railCounts(tasks: Int, agents: Int): String {
     return if (agents == 0) said else "$said · ${counted(agents, "agent")}"
 }
 
-/** The bot's agents its rail lists: its children that still run. */
+/** The bot's agents its rail lists: its own children that still run, never a session it leads nor what is under one. */
 internal fun runningAgents(children: List<org.flottille.core.Child>): List<org.flottille.core.Child> =
-    children.filter { !it.doing.startsWith("ended") && !it.doing.startsWith("failed") }
+    children.filter { it.depth == 1 && !it.led && !it.doing.startsWith("ended") && !it.doing.startsWith("failed") }
 
 /**
  * A bot's rail, the window's, as a sheet from its page's header (`docs/bots.md`, "Its rail"): its
@@ -325,13 +325,12 @@ private fun AgentLine(agent: org.flottille.core.Child) {
 
 /**
  * Rows that unfold and fade in as they come, and fold away and fade out as they leave, a row leaving
- * drawn as it last was until its fold ends. Those there when it is first drawn are simply there,
- * unless [animateFirst].
+ * drawn as it last was until its fold ends. Those there when it is first drawn are simply there.
  */
 @Composable
-private fun <T> Unfolding(items: List<T>, id: (T) -> String, animateFirst: Boolean = false, row: @Composable (T) -> Unit) {
+private fun <T> Unfolding(items: List<T>, id: (T) -> String, row: @Composable (T) -> Unit) {
     val ids = items.map(id).toSet()
-    val first = remember { if (animateFirst) emptySet() else ids }
+    val first = remember { ids }
     // What each row last was and the order the rows came in.
     val last = remember { mutableMapOf<String, T>() }
     val order = remember { mutableListOf<String>() }
@@ -366,7 +365,7 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
     val source = remember { MutableInteractionSource() }
     val ink by animateColorAsState(railInk(task, palette), Motion.spec(Motion.PANEL), label = "task state ink")
     val turn by animateFloatAsState(if (unfolded) 90f else 0f, Motion.spec(Motion.PANEL), label = "task chevron")
-    val refs = listOf(task.ticket, task.pull).filter { it.isNotEmpty() }.joinToString(", ")
+    val refs = (task.tickets + task.pulls).joinToString(", ")
     Column(Modifier.fillMaxWidth().testTag("task:${task.id}")) {
         Row(
             Modifier
@@ -378,7 +377,10 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(7.dp).background(ink, CircleShape))
+            // Its state's mark: the spinner while it is in progress, a dot in its state's ink else.
+            Crossfade(railRank(task) == 2, animationSpec = Motion.spec(Motion.HOVER), label = "task mark") { running ->
+                if (running) Spinner() else Box(Modifier.size(7.dp).background(ink, CircleShape))
+            }
             Column(Modifier.weight(1f)) {
                 Crossfade(task.title, animationSpec = Motion.spec(Motion.HOVER), label = "task title") {
                     BasicText(it, style = Type.Label.copy(color = palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -401,13 +403,16 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
         ) {
             Column(Modifier.padding(start = 26.dp).testTag("task-sessions:${task.id}")) {
                 AnimatedVisibility(
-                    visible = task.sessions.isEmpty(),
+                    visible = task.sessions.isEmpty() && task.watches.isEmpty(),
                     enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
                     exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
                 ) {
                     Label("No session yet.", Modifier.padding(vertical = Space.Xs), style = Type.Small, color = palette.faint)
                 }
                 Unfolding(task.sessions, id = { "${it.machine}:${it.agent}" }) { SessionOfTask(task.id, it, onOpen, tag = "task-session") }
+                Unfolding(task.watches, id = { it }) { watch ->
+                    Label("Watching $watch", Modifier.padding(horizontal = Space.Xs, vertical = 4.dp).testTag("task-watch:${task.id}:$watch"), style = Type.Small, color = palette.mute)
+                }
             }
         }
     }

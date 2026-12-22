@@ -109,7 +109,7 @@ data class Bot(
 )
 
 /**
- * A task of a bot's, as it is now: [said] its state in words, [open] while it is in the light list,
+ * A task of a bot's, as it is now: [said] its state in words, [open] while it is in the bot's rail,
  * [line] the card's count of its sessions (`Sessions · 2 launched · 2 running`).
  */
 data class Task(
@@ -120,8 +120,10 @@ data class Task(
     val open: Boolean,
     val sessions: List<TaskSession> = emptyList(),
     val line: String = "",
-    val pull: String = "",
-    val ticket: String = "",
+    /** Its tickets and its pull requests, as the bot gave them; what it watches, each as the daemon names it. */
+    val tickets: List<String> = emptyList(),
+    val pulls: List<String> = emptyList(),
+    val watches: List<String> = emptyList(),
     val proof: String = "",
     val reason: String = "",
     /** How many days it had not moved when its bot was last woken for it, while it still has not; none once it moved. */
@@ -168,8 +170,8 @@ data class MemoryEntry(val id: String, val kind: String, val title: String, val 
 /** A session attached to a task: its page opens on [machine]; [facts] says its state, machine and pull request. */
 data class TaskSession(val machine: String, val agent: String, val title: String, val state: String, val facts: String)
 
-/** An agent of the session's tree, read only. */
-data class Child(val agent: String, val title: String, val doing: String, val role: String, val depth: Int)
+/** An agent of the session's tree, read only; [led] a session one of the tree leads, none of its own agents. */
+data class Child(val agent: String, val title: String, val doing: String, val role: String, val depth: Int, val led: Boolean = false)
 
 /** The conversation a session page follows, and what its controls depend on. */
 data class Conversation(
