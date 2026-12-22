@@ -606,7 +606,8 @@ pending requests.
     tree; its id while it has none). A time is the daemon's machine's, with its day once it is a
     day old.
   - A task running now in another workspace than the agent's says it before them: `It runs now in
-    workspace fix-142-login: what it changes may change under you until it ends.`
+    workspace fix-142-login too, apart from any run of yours in main: what it changes there may
+    change under you until it ends.` (`main`, or the agent's own workspace).
   - `tasks` `list` adds to a task's line only what runs now in another workspace: `; running now
     in workspace fix-142-login for session "Login retries" since 14:02` (`for the user`).
   - `run` of a task says that line before `run <id>: …` (after what it says of the services it

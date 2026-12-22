@@ -3434,7 +3434,13 @@ fn elsewhere(place: &Place, runs: &[Told], ended: bool) -> Option<String> {
     let places = and(&parts);
     Some(match ended {
         false => {
-            format!("It runs now {places}: what it changes may change under you until it ends.")
+            // Said beside the agent's own run: never to be read as where that one went. The
+            // window knows the line by its first words (`said_elsewhere`).
+            let yours = workspace_said(place.workspace.as_deref());
+            format!(
+                "It runs now {places} too, apart from any run of yours in {yours}: what it \
+                 changes there may change under you until it ends."
+            )
         }
         true => format!("It ran {places}: what it changed may have changed under you."),
     })
