@@ -572,7 +572,7 @@ fn quoting(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Option<(us
 }
 
 /// The chip `n` (from 0) of the message shown in row `at`.
-fn message_chip(at: usize, n: usize) -> gpui_kit::ElementId {
+fn message_chip(at: usize, n: u64) -> gpui_kit::ElementId {
     gpui_kit::ElementId::NamedInteger(format!("row-{at}-message-tokens-token").into(), n)
 }
 
