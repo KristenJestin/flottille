@@ -4999,6 +4999,52 @@ async fn on_ada_s_page(place: &Place) -> (Arc<Core>, Arc<Taken>) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_bot_s_agents_on_another_machine_follow_their_news() {
+    let place = Place::new().await;
+    place
+        .runner
+        .answer("remote.launches", json!({"launches": []}));
+    let (phone, _taken) = on_ada_s_page(&place).await;
+    // It launches an agent on the laptop: the runner says so, and its rail lists it.
+    place.runner.answer(
+        "remote.launches",
+        json!({"launches": [{"machine": "laptop", "launch": "l1", "caller": "b1",
+            "kind": "child", "title": "Read the logs", "state": "started", "heard": null}]}),
+    );
+    place.runner.emit(
+        "agent.tool_served",
+        json!({"agent": "b1", "tool": "agent_launch"}),
+    );
+    let view = until(&phone, "its agent on the laptop", |view| {
+        view.conversation
+            .as_ref()
+            .is_some_and(|page| page.children.iter().any(|child| child.agent == "l1"))
+    })
+    .await;
+    let child = &the_page(&view).children[0];
+    assert_eq!(child.doing, "running · on laptop");
+
+    // It reports to the bot: a delivery to it, and it leaves the rail.
+    place.runner.answer(
+        "remote.launches",
+        json!({"launches": [{"machine": "laptop", "launch": "l1", "caller": "b1",
+            "kind": "child", "title": "Read the logs", "state": "started",
+            "heard": "child-report"}]}),
+    );
+    place.runner.emit(
+        "delivery.queued",
+        json!({"agent": "b1", "kind": "child-report"}),
+    );
+    until(&phone, "its agent gone from the rail", |view| {
+        view.conversation
+            .as_ref()
+            .is_some_and(|page| page.children.is_empty())
+    })
+    .await;
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_view_state_lists_the_bots_and_marks_the_default() {
     let place = Place::new().await;
     place
