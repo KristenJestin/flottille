@@ -912,7 +912,8 @@ const SERVED: [Definition; 42] = [
         description: "Says you are done: your report goes at once to your parent (to the user for \
             a root), and a child's session ends with this turn. Give the result, each point done \
             or skipped and why, what was not verified, open questions. Call it once, as your last \
-            action. What you need answered goes through ask.",
+            action. A question left in it is a follow-up, not a wait: what you need answered goes \
+            through ask.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -1116,7 +1117,7 @@ const SERVED: [Definition; 42] = [
             a session you did not start asks the user's leave, in every mode, once for that \
             session. A session of another project: {\"project\": \"kit\", \"session\": \"Release \
             the fonts\", \"text\": \"...\"}. A question goes through ask, which says where it goes \
-            for you.",
+            for you; one left in a last message is a follow-up, not a wait.",
         read_only: false,
         idempotent: false,
         destructive: false,
