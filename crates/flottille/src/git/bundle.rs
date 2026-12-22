@@ -178,6 +178,13 @@ async fn linked(repository: &Path, env: &[(&str, &OsStr)]) -> Result<Vec<String>
         .filter_map(|entry| entry.strip_prefix("160000 ")?.split_once('\t'))
         .map(|(_, path)| path.to_owned())
         .filter(|path| std::fs::symlink_metadata(repository.join(path).join(".git")).is_ok())
+        // One below a symbolic link is no longer there to git, which does not go through it.
+        .filter(|path| {
+            let mut way = Path::new(path)
+                .ancestors()
+                .filter(|at| *at != Path::new(""));
+            !way.any(|at| repository.join(at).is_symlink())
+        })
         .collect())
 }
 
@@ -759,6 +766,26 @@ mod tests {
             "changed"
         );
         assert_eq!(git(&repo, &["ls-files", "--stage"]), before);
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_goes_through_no_symbolic_link_to_a_linked_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(dir.path());
+        let kit = repo.join("d/kit");
+        std::fs::create_dir_all(&kit).unwrap();
+        git(&kit, &["init", "--quiet", "--initial-branch=main"]);
+        commit(&kit, "k.txt", "k\n");
+        git(&repo, &["add", "--", "d/kit"]);
+        git(&repo, &["commit", "--quiet", "-m", "link the kit"]);
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::rename(repo.join("d"), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, repo.join("d")).unwrap();
+
+        let made = snapshot(&repo, "l1").await.unwrap();
+
+        let tree = git(&repo, &["ls-tree", &made.commit, "d"]);
+        assert!(tree.starts_with("120000 blob"), "{tree}");
     }
 
     #[tokio::test]
