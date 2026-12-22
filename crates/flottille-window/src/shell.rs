@@ -8971,6 +8971,13 @@ impl Shell {
 
     /// Opens a project's page or a session's: a choice made in a drawer closes it.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        // Another page: an item its project's lists waited to open is no longer asked for.
+        if let Some(page) = self.main.read(cx).project_page().cloned() {
+            page.read(cx)
+                .items()
+                .clone()
+                .update(cx, |items, _| items.forget_wanted());
+        }
         // Another page opened: the one the window was started again on is no longer waited for.
         if self
             .reopen

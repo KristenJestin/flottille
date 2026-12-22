@@ -1225,6 +1225,136 @@ fn a_task_s_ticket_in_the_rail_opens_it_in_its_project(cx: &mut TestAppContext) 
     });
 }
 
+/// Gives task `id` its project, as a watch of its ticket #5 does: a ticket or a pull request of a
+/// task is a link into the project its watches or its sessions are in.
+fn watching_its_ticket(mcp: &Mcp, id: u64) {
+    update(mcp, id, json!({"ticket": "#5"}));
+    let watched = mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "ticket": "#5", "events": ["commented"], "task": id}),
+    );
+    assert!(!watched.error, "{}", watched.text);
+}
+
+/// What the fake `gh` answers of a pull request `number` of `acme/api` by `author`, on the branch
+/// `feature-<number>`.
+fn a_colleague_s_pull(number: u64, state: &str, author: &str) -> serde_json::Value {
+    json!({
+        "number": number, "title": "Their work", "state": state, "isDraft": false,
+        "headRefName": format!("feature-{number}"), "headRefOid": "aaaaaaa2", "baseRefName": "main",
+        "url": format!("https://github.com/acme/api/pull/{number}"), "statusCheckRollup": [],
+        "author": {"login": author}, "assignees": [], "labels": [],
+        "comments": [], "reviews": [], "updatedAt": "2999-01-01T00:00:02Z"
+    })
+}
+
+/// What the fake `gh` answers of the issue #5 of `acme/api`, open.
+fn a_ticket() -> serde_json::Value {
+    json!({
+        "number": 5, "title": "The login fails", "state": "OPEN", "body": "What it is.",
+        "url": "https://github.com/acme/api/issues/5", "author": {"login": "other"},
+        "assignees": [], "labels": [],
+        "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+        "comments": []
+    })
+}
+
+/// The key of the item whose detail the project's page shows.
+fn item_shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |s, cx| {
+        s.main().read(cx).project_page().and_then(|page| {
+            page.read(cx)
+                .items()
+                .read(cx)
+                .detail()
+                .map(|detail| detail.row.key.clone())
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn a_colleague_s_merged_pull_request_opens_whatever_the_filters(cx: &mut TestAppContext) {
+    let user = with_a_forge();
+    // Merged and someone else's: "Open" and "Mine only", the list's defaults, both hide it.
+    user.gh_script(json!({
+        "user": {"login": "someone"},
+        "issues": {"acme/api": {"5": a_ticket()}},
+        "pulls": {"acme/api": {"feature-30": a_colleague_s_pull(30, "MERGED", "other")}}
+    }));
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Review their work");
+    watching_its_ticket(&mcp, id);
+    update(&mcp, id, json!({"pull": "#30"}));
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let pull = flottille_window::bot_tasks::task_ref_id(id, "#30");
+    until(&shell, cx, "its pull request", |cx| {
+        present(cx, pull.clone())
+    });
+    settle(&shell, cx);
+    click(&shell, cx, pull);
+    until(&shell, cx, "their pull request open in its project", |cx| {
+        item_shown(&shell, cx).as_deref() == Some("30")
+    });
+}
+
+#[gpui_kit::test]
+fn an_item_not_read_yet_is_no_longer_opened_once_the_user_clicked_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let user = with_a_forge();
+    user.gh_script(json!({
+        "user": {"login": "someone"},
+        "issues": {"acme/api": {"5": a_ticket()}},
+        "pulls": {}
+    }));
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Open the export");
+    watching_its_ticket(&mcp, id);
+    update(&mcp, id, json!({"pull": "#31"}));
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let pull = flottille_window::bot_tasks::task_ref_id(id, "#31");
+    until(&shell, cx, "its pull request", |cx| {
+        present(cx, pull.clone())
+    });
+    settle(&shell, cx);
+    // Asked, not listed yet: it waits for its project's lists.
+    click(&shell, cx, pull);
+    until(&shell, cx, "its project's page", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).project_page().is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(item_shown(&shell, cx), None);
+    // The user goes to the tickets: the pull request is no longer asked for.
+    click(&shell, cx, "project-tabs-tickets");
+    settle(&shell, cx);
+
+    user.gh_script(json!({
+        "user": {"login": "someone"},
+        "issues": {"acme/api": {"5": a_ticket()}},
+        "pulls": {"acme/api": {"feature-31": a_colleague_s_pull(31, "OPEN", "someone")}}
+    }));
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    until(&shell, cx, "the pull request read in its list", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .project_page()
+                .is_some_and(|page| page.read(cx).items().read(cx).counts()[0] == 1)
+        })
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        item_shown(&shell, cx),
+        None,
+        "it opened after the user left it"
+    );
+}
+
 #[gpui_kit::test]
 fn a_done_task_s_card_opens_its_last_session(cx: &mut TestAppContext) {
     let user = user();

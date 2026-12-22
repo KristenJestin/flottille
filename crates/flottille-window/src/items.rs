@@ -711,14 +711,24 @@ impl ProjectItems {
             return;
         };
         let number = key.rsplit('#').next().unwrap_or(&key).to_owned();
-        let found = self
-            .rows()
-            .into_iter()
-            .find(|row| row.kind == word && (row.key == number || row.label() == key));
+        // Among all that was read, whatever the filters and the search hide: the user asked for
+        // this one.
+        let found = match &self.read {
+            Some(Ok(read)) => read
+                .items
+                .iter()
+                .find(|row| row.kind == word && (row.key == number || row.label() == key))
+                .cloned(),
+            _ => None,
+        };
         if let Some(row) = found {
-            self.wanted = None;
             self.open_detail(row, cx);
         }
+    }
+
+    /// The item asked by `open_when_listed` is no longer waited for: the user went elsewhere.
+    pub fn forget_wanted(&mut self) {
+        self.wanted = None;
     }
 
     pub fn tab(&self) -> Kind {
@@ -731,6 +741,7 @@ impl ProjectItems {
     }
 
     pub fn choose(&mut self, tab: Kind, cx: &mut Context<Self>) {
+        self.wanted = None;
         self.tab = tab;
         self.specs_chosen = false;
         self.to_the_top();
@@ -774,6 +785,7 @@ impl ProjectItems {
 
     /// Chooses the Specs tab.
     pub fn choose_specs(&mut self, cx: &mut Context<Self>) {
+        self.wanted = None;
         self.specs_chosen = true;
         cx.notify();
     }
@@ -911,6 +923,7 @@ impl ProjectItems {
 
     /// Opens the detail of `row`, and asks the daemon for the rest of it.
     pub fn open_detail(&mut self, row: ItemRow, cx: &mut Context<Self>) {
+        self.wanted = None;
         self.detail = Some(Detail {
             row,
             full: None,
@@ -951,6 +964,7 @@ impl ProjectItems {
     }
 
     pub fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.wanted = None;
         self.detail_open = false;
         cx.notify();
     }
