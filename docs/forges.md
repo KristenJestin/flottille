@@ -917,7 +917,9 @@ that branch is merged and deleted, so the base moves, and only with what the for
   "found" for where it went, moves nothing. A `merge` then accepts the pull request into that
   base with nothing asked (GitHub retargets a pull request there itself when its base branch is
   deleted); into any other branch, it is a base changed on the forge.
-- Nothing else: not text an agent gives, not a `forge create` with a `base`.
+- Nothing else: not text an agent gives, not a `forge create` with a `base` by itself. The pull
+  request it opens goes into another base than the workspace's, so its next `merge` takes the
+  workspace's base there, as for a base changed on the forge.
 
 **A merge always says into which branch it goes**, on the card, to the judge and in the answer: `It
 merges #12 into main`, and when the workspace's base moves, both: `It merges #12 into main, which
@@ -932,11 +934,13 @@ another base that none of the above lets through (an exception asked with it, se
 requests of the branch) is refused so too, and the refusal names the way: `call forge edit with
 number 12 and base release from the workspace, then merge`. On Bitbucket, a pull request older than
 the newest 50 `bkt` lists is read by its number, on its own page: `edit` and `close` name it, and
-`merge` does with `number`.
+`merge` does with `number`. A `merge` that names a `number` takes that pull request alone, one of
+several of the branch included: one that is not an open pull request of the branch is refused.
 
 `create` takes an optional `base`, the branch the pull request goes into in place of the
 workspace's (`gh pr create --base`, `bkt pr create --target`), refused before anything is opened
-when the forge has no such branch, and it does not change the workspace's base. Without it, a
+when the forge has no such branch, and it does not change the workspace's base (a later `merge`
+does, above). Without it, a
 workspace whose base branch is gone from the forge opens the pull request into where that branch
 went, else into the project's base branch, as above, and says so in the answer.
 

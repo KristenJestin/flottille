@@ -845,6 +845,112 @@ fn what_cannot_succeed_is_refused_before_the_user_is_asked() {
     refused(edit("release"), "is merged, not open");
 }
 
+/// The forge says the branch of the workspace has two open pull requests, #12 into `release` and
+/// #13 into `next`.
+fn two_pulls(user: &User) {
+    let mut second = cloud_pull(13, "app/login", "OPEN", "next");
+    second["title"] = "Login, next".into();
+    let mut script = cloud(
+        "release",
+        vec![second],
+        &["main", "release", "next", STACKED],
+    );
+    script["checks"]["acme/app"]["13"] = json!([{"state": "SUCCESSFUL", "name": "build"}]);
+    script["api"]["/repositories/acme/app/pullrequests/13"] =
+        json!({"id": 13, "state": "OPEN", "participants": []});
+    user.bkt_script(script);
+}
+
+#[test]
+fn the_refusal_of_two_pull_requests_never_names_the_workspace_s_base() {
+    let user = judged_on(On::Cloud);
+    two_pulls(&user);
+    let (_, mcp) = agent(&user);
+    let refused = mcp.call("forge", json!({"action": "merge", "repository": "."}));
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused
+            .text
+            .contains("call forge edit with number 12 and base release from"),
+        "{}",
+        refused.text
+    );
+    assert!(nothing_waits(&user));
+
+    // The one it names is the one the user is asked for, and merged.
+    let answer = mcp.call(
+        "forge",
+        json!({"action": "merge", "repository": ".", "number": 13}),
+    );
+    let request = waiting(&user, &answer);
+    assert!(
+        request["says"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("It merges #13 into next, "),
+        "{request}"
+    );
+    let merged = allowed(&user, answer);
+    assert!(!merged.error, "{}", merged.text);
+    assert!(
+        bkt_starting(&user, "pr merge")[0].starts_with("pr merge 13 "),
+        "{}",
+        merged.text
+    );
+    assert_eq!(base_of(&user), "next");
+}
+
+#[test]
+fn a_merge_of_a_number_that_is_not_the_branch_s_is_refused() {
+    for on in [On::GitHub, On::Cloud] {
+        let user = judged_on(on);
+        goes_into(&user, on, STACKED);
+        let (_, mcp) = agent(&user);
+        let refused = mcp.call(
+            "forge",
+            json!({"action": "merge", "repository": ".", "number": 15}),
+        );
+        assert!(refused.error, "{on:?}: {}", refused.text);
+        assert!(
+            refused.text.contains(
+                "#15 is not an open pull request of app/login in acme/app, which has #12"
+            ),
+            "{on:?}: {}",
+            refused.text
+        );
+        assert_eq!(merges_and_moves(&user, on), (0, 0), "{on:?}");
+    }
+}
+
+#[test]
+fn an_exception_s_refusal_names_where_a_gone_base_went() {
+    // Bitbucket leaves a pull request on a branch that was deleted: the way is where it went.
+    for on in [On::GitHub, On::Cloud] {
+        let user = judged_on(on);
+        match on {
+            On::GitHub => user.gh_script(github(STACKED, &["main"], merged_parent("main"))),
+            On::Cloud | On::DataCenter => user.bkt_script(cloud(
+                STACKED,
+                vec![cloud_pull(9, STACKED, "MERGED", "main")],
+                &["main"],
+            )),
+        }
+        let (_, mcp) = agent(&user);
+        let refused = mcp.call(
+            "forge",
+            json!({"action": "merge", "repository": ".", "exception": "the check is broken"}),
+        );
+        assert!(refused.error, "{on:?}: {}", refused.text);
+        assert!(
+            refused
+                .text
+                .contains("call forge edit with number 12 and base main from"),
+            "{on:?}: {}",
+            refused.text
+        );
+    }
+}
+
 #[test]
 fn a_bitbucket_pull_request_older_than_the_list_is_read_by_its_number() {
     let user = judged_on(On::Cloud);

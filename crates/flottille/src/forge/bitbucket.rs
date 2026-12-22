@@ -1872,7 +1872,7 @@ pub(super) async fn merged_into(forge: &Forge, branch: &str) -> Result<Option<St
 }
 
 /// The open pull requests of `branch`, a fork's too, among the newest `LISTED`, and whether there
-/// may be older ones. When they hold none, the one numbered `number` is read by its own page.
+/// may be older ones. The one numbered `number`, when they do not hold it, is read by its own page.
 async fn open_of(
     forge: &Forge,
     context: &str,
@@ -1882,15 +1882,12 @@ async fn open_of(
     let open = pulls(forge, context, "OPEN").await?;
     let cut = open.len() >= LISTED;
     let mut found: Vec<Listed> = open.into_iter().filter(|p| p.branch == branch).collect();
-    if found.is_empty()
-        && cut
+    if cut
         && let Some(number) = number
+        && !found.iter().any(|pull| pull.id == number)
     {
-        found = by_page(forge, context, number)
-            .await?
-            .filter(|pull| pull.state == "open" && pull.branch == branch)
-            .into_iter()
-            .collect();
+        let older = by_page(forge, context, number).await?;
+        found.extend(older.filter(|pull| pull.state == "open" && pull.branch == branch));
     }
     Ok((found, cut))
 }
@@ -1906,18 +1903,13 @@ async fn by_page(forge: &Forge, context: &str, number: u64) -> Result<Option<Lis
 }
 
 /// `open_of` as a merge picks from them.
-fn opened(open: &[Listed], cut: bool) -> OpenPulls {
-    OpenPulls {
-        pulls: open
-            .iter()
-            .map(|pull| OpenPull {
-                number: pull.id,
-                base: pull.base.clone(),
-                own: pull.own,
-            })
-            .collect(),
-        cut,
-    }
+fn opened(open: &[Listed], cut: bool, number: Option<u64>) -> OpenPulls {
+    let pulls = open.iter().map(|pull| OpenPull {
+        number: pull.id,
+        base: pull.base.clone(),
+        own: pull.own,
+    });
+    OpenPulls::of(pulls, cut, number)
 }
 
 /// The open pull requests of `branch`, for `stacked::open_pulls`.
@@ -1928,16 +1920,18 @@ pub(super) async fn open_pulls(
 ) -> Result<OpenPulls, String> {
     let context = Contexts::default().of(forge).await?;
     let (open, cut) = open_of(forge, &context, branch, number).await?;
-    Ok(opened(&open, cut))
+    Ok(opened(&open, cut, number))
 }
 
 /// `forge` `create`, `merge` and `checks` for a Bitbucket repository, once the gate let it
 /// through and the remote was found where the workspace was created: the same actions and the
-/// same checks as for GitHub, through `bkt`.
+/// same checks as for GitHub, through `bkt`. `gone` is a stacked base gone from the forge, and
+/// where it went.
 pub(super) async fn write(
     (daemon, project, path): (&Daemon, &str, &str),
     forge: &Forge,
     (branch, base): (&str, &str),
+    gone: Option<(&str, &str)>,
     reviewers: &[String],
     deletion: &Deletion,
     asked: ForgeCall,
@@ -2034,9 +2028,12 @@ pub(super) async fn write(
                 Err(why) => return Outcome::Failed(why),
             };
             // The branch's name is also that of a branch in any fork of the repository.
-            let ours = |pull: &&Listed| pull.own && pull.base == base;
+            let named = asked.number;
+            let ours = |pull: &&Listed| {
+                pull.own && pull.base == base && named.is_none_or(|number| pull.id == number)
+            };
             let Some(pull) = on_branch.iter().find(ours) else {
-                return opened(&on_branch, cut).refusal(&slug, branch, base, None);
+                return opened(&on_branch, cut, named).refusal(&slug, branch, base, gone);
             };
             let number = pull.id.to_string();
             // Bitbucket has no bypass of its own: an exception lifts Flottille's refusal for the

@@ -193,13 +193,17 @@ pub(super) struct OpenPull {
 
 /// The open pull requests of a branch.
 pub(super) struct OpenPulls {
-    pub pulls: Vec<OpenPull>,
+    /// Those a merge may take: the one the call names, when it names one.
+    pulls: Vec<OpenPull>,
     /// The forge may hold older ones that were not read (Bitbucket's list).
-    pub cut: bool,
+    cut: bool,
+    /// The one the call names, and the others of the branch.
+    number: Option<u64>,
+    others: Vec<u64>,
 }
 
-/// The open pull requests of `branch` in the repository or in any fork of it. `number` names one
-/// too old for what Bitbucket lists.
+/// The open pull requests of `branch` in the repository or in any fork of it. `number` names the
+/// one a merge takes, which may be too old for what Bitbucket lists.
 pub(super) async fn open_pulls(
     forge: &Forge,
     branch: &str,
@@ -222,22 +226,32 @@ pub(super) async fn open_pulls(
         "number,isCrossRepository,baseRefName",
     ])
     .await?;
-    let pulls = listed.as_array().into_iter().flatten();
-    Ok(OpenPulls {
-        pulls: pulls
-            .filter_map(|pull| {
-                Some(OpenPull {
-                    number: pull["number"].as_u64()?,
-                    base: pull["baseRefName"].as_str().unwrap_or_default().to_owned(),
-                    own: pull["isCrossRepository"] == false,
-                })
-            })
-            .collect(),
-        cut: false,
-    })
+    let pulls = listed.as_array().into_iter().flatten().filter_map(|pull| {
+        Some(OpenPull {
+            number: pull["number"].as_u64()?,
+            base: pull["baseRefName"].as_str().unwrap_or_default().to_owned(),
+            own: pull["isCrossRepository"] == false,
+        })
+    });
+    Ok(OpenPulls::of(pulls, false, number))
 }
 
 impl OpenPulls {
+    pub(super) fn of(
+        pulls: impl Iterator<Item = OpenPull>,
+        cut: bool,
+        number: Option<u64>,
+    ) -> OpenPulls {
+        let (pulls, others): (Vec<_>, Vec<_>) =
+            pulls.partition(|pull| number.is_none_or(|number| pull.number == number));
+        OpenPulls {
+            pulls,
+            cut,
+            number,
+            others: others.iter().map(|pull| pull.number).collect(),
+        }
+    }
+
     /// The repository's own pull request that goes into `base`.
     pub(super) fn going_into(&self, base: &str) -> Option<&OpenPull> {
         self.pulls.iter().find(|pull| pull.own && pull.base == base)
@@ -250,19 +264,28 @@ impl OpenPulls {
     }
 
     /// Why none of them is merged into `base`, the workspace's, and how the base follows the pull
-    /// request: onto `onto`, else onto the branch it goes into.
+    /// request: onto the branch it goes into, or, when that one is the stacked base gone from the
+    /// forge, where it went (`gone`: the base, and where).
     pub(super) fn refusal(
         &self,
         slug: &str,
         branch: &str,
         base: &str,
-        onto: Option<&str>,
+        gone: Option<(&str, &str)>,
     ) -> Outcome {
         let mut way = String::new();
         let first = self.pulls.iter().find(|pull| pull.own);
         let why = match first.or(self.pulls.first()) {
+            None if !self.others.is_empty() => {
+                let others: Vec<String> = self.others.iter().map(|n| format!("#{n}")).collect();
+                format!(
+                    "#{} is not an open pull request of {branch} in {slug}, which has {}",
+                    self.number.unwrap_or_default(),
+                    others.join(", ")
+                )
+            }
             None => {
-                if self.cut {
+                if self.cut && self.number.is_none() {
                     way = "; only the newest 50 open ones are read: name number for an older one"
                         .to_owned();
                 }
@@ -275,7 +298,10 @@ impl OpenPulls {
             ),
             Some(pull) => {
                 let into = masked(&pull.base);
-                let onto = onto.map_or(into.clone(), masked);
+                let onto = match gone {
+                    Some((base, went)) if pull.base == base => masked(went),
+                    _ => into.clone(),
+                };
                 way = format!(
                     "; to have the workspace's base follow it, call forge edit with number {} and \
                      base {onto} from the workspace, then merge: the user is asked once when \
@@ -399,7 +425,8 @@ async fn before_merge(
     let own = went.map_or(on.base.clone(), |moved| moved.to);
     let moved_by_hand = || open.only().filter(|pull| pull.base != on.base);
     let Some(pull) = open.going_into(&own).or_else(moved_by_hand) else {
-        return Err(open.refusal(&forge.slug(), &on.branch, &own, Some(&own)));
+        let gone = (own != on.base).then_some((on.base.as_str(), own.as_str()));
+        return Err(open.refusal(&forge.slug(), &on.branch, &own, gone));
     };
     let mut said = format!("It merges #{} into {}", pull.number, masked(&pull.base));
     if pull.base != on.base {

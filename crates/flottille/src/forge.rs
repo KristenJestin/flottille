@@ -3962,6 +3962,10 @@ async fn forge_written(
         }
         _ => {}
     }
+    // The stacked base gone from the forge, and where it went.
+    let gone = followed
+        .as_ref()
+        .map(|moved| (recorded.as_str(), moved.to.as_str()));
     let settle = |forge_said: &str| -> String {
         let Some(followed) = &followed else {
             return forge_said.to_owned();
@@ -4006,6 +4010,7 @@ async fn forge_written(
             on,
             &forge,
             (branch, base.as_str()),
+            gone,
             &reviewers,
             &deletion,
             asked,
@@ -4092,7 +4097,7 @@ async fn forge_written(
                 Err(why) => return Outcome::Failed(why),
             };
             let Some(number) = open.going_into(&base).map(|pull| pull.number) else {
-                return open.refusal(&slug, branch, &base, None);
+                return open.refusal(&slug, branch, &base, gone);
             };
             // The session's exception is for one pull request: any other is merged as before.
             let held = asked.excepted.covers(&checkout.path, branch, number);
