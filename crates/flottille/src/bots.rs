@@ -313,13 +313,13 @@ pub fn heard(daemon: &Arc<Daemon>, agent: &str, name: &str) {
         _ => false,
     };
     if changed && is_bot(daemon, agent) {
-        settle(daemon, agent);
+        settle_thinking(daemon, agent);
     }
 }
 
 /// Says the bot `id`'s thinking once it held for [`SETTLE`]: one wait at a time, which says what
 /// the bot does at its end, and nothing when it came back to what was said.
-fn settle(daemon: &Arc<Daemon>, id: &str) {
+fn settle_thinking(daemon: &Arc<Daemon>, id: &str) {
     if !daemon.bots.settling.lock().unwrap().insert(id.to_owned()) {
         return;
     }
