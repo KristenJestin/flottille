@@ -791,7 +791,9 @@ fn session_messages(daemon: &Daemon, place: &Place, agent: &str) -> Vec<(String,
                 .and_then(|rest| rest.split_once('-'))
                 .map_or("unknown", |(by, _)| by)
                 .to_owned();
-            (by, mcp::masked_cut(&delivery.body, place, MESSAGE_CHARS))
+            // The line that says once who a bot is is Flottille's, not the writer's.
+            let body = flottille_protocol::words::session_message(&delivery.body);
+            (by, mcp::masked_cut(&body, place, MESSAGE_CHARS))
         })
         .collect();
     messages.reverse();

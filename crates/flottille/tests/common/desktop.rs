@@ -303,7 +303,7 @@ impl Notifications {
 }
 
 /// The sounds this user's daemon plays are written to a file, one name a line, rather than
-/// played: `needs-you` or `tell`. The daemon's configuration says so, in a test build only.
+/// played: `soft-chime`, `bell`…. The daemon's configuration says so, in a test build only.
 pub fn with_fake_audio(user: &User) -> std::path::PathBuf {
     let played = user.path("played.txt");
     std::fs::write(

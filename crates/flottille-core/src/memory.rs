@@ -183,12 +183,8 @@ pub struct Note {
     pub batch: Option<u64>,
 }
 
-/// What a note counts against, each up to the cap: its agent and its session; a bot's, which
-/// lives for months, the day it is taken (`bot_day`, `2026-12-18`).
-pub fn note_keys(note: &Note, bot_day: Option<&str>) -> Vec<String> {
-    if let Some(day) = bot_day {
-        return vec![format!("bot:{}:{day}", note.agent)];
-    }
+/// What a session's note counts against, each up to the cap: its agent and its session.
+pub fn note_keys(note: &Note) -> Vec<String> {
     let session = note.noted_by["session"].as_str().unwrap_or(&note.agent);
     vec![
         format!("agent:{}", note.agent),

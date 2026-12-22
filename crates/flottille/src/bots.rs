@@ -698,6 +698,12 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
     {
         return Some(why);
     }
+    // A bot's watch belongs to one of its open tasks (#2126).
+    if !crate::across::is_stand_in(caller)
+        && let Some(why) = crate::bot_tasks::watch_refusal(daemon, caller, tool, args)
+    {
+        return Some(why);
+    }
     // A call of a project names it when its scope has more than one: no hidden default.
     if TAKE_A_PROJECT.contains(&tool) && project_named(tool, args).is_none() {
         return Some(match projects_in(daemon, &scope).as_slice() {

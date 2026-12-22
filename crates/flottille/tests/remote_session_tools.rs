@@ -206,11 +206,13 @@ fn an_agent_writes_to_it_with_the_same_leave_as_on_one_machine() {
         .into_iter()
         .find(|prompt| prompt.contains("The CSV export is merged."))
         .unwrap();
+    // Named as a session, as on one machine.
     assert!(
-        written.contains(&format!("agent {root} of pc")),
+        written.contains(&format!(
+            "the session (agent {root} of pc) wrote to this session"
+        )),
         "{written}"
     );
-    assert!(written.contains("wrote to this session"), "{written}");
     prompted(&pc, "was approved by the user");
 
     // Allowed once for the pair: the next one passes without asking.

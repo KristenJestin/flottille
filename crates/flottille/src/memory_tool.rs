@@ -37,6 +37,7 @@ struct Asked {
     text: Option<String>,
     why: Option<String>,
     sources: Option<Vec<SourceAsked>>,
+    asked_by_user: Option<String>,
     scope: Option<String>,
     words: Option<String>,
     since: Option<String>,
@@ -267,11 +268,25 @@ fn read_outside(daemon: &Daemon, agent: &str) -> bool {
         })
 }
 
-/// The day a note is taken on, in UTC: a bot's cap counts per day.
-fn today() -> String {
-    Timestamp::from_millisecond(now_ms() as i64)
-        .map(|at| at.strftime("%Y-%m-%d").to_string())
+/// The user's messages of one turn a quote is looked for in, at most, newest first.
+const TURN_MESSAGES: usize = 50;
+
+/// Whether `said` is words of a message of the user's that the turn `agent` is in answers. An
+/// earlier message asks nothing of this turn: its words would lift the cap for good.
+fn asked_by_user(daemon: &Daemon, agent: &str, said: &str) -> bool {
+    let ended_at = daemon
+        .read(|store| store.last_agent_events(agent, "agent.turn_ended", 1))
+        .ok()
+        .and_then(|events| events.first().map(|event| event.at))
+        .unwrap_or(0);
+    daemon
+        .read(|store| store.last_deliveries_of(agent, "user", TURN_MESSAGES))
         .unwrap_or_default()
+        .iter()
+        .filter(|message| {
+            message.state == "sending" || message.sent_at.is_some_and(|at| at >= ended_at)
+        })
+        .any(|message| crate::memory_writer::quotes(&message.body, said))
 }
 
 fn note(
@@ -313,9 +328,16 @@ fn note(
     let cap = crate::memory::retention(&daemon.paths)
         .unwrap_or_default()
         .notes;
-    // A bot lives for months: its cap counts per day, not per session.
-    let day = bot.map(|_| today());
-    let keys = flottille_core::memory::note_keys(&note, day.as_deref());
+    // What the user asked to be kept is never refused, and a bot is one conversation that lasts
+    // for months: neither counts.
+    let uncounted = bot.is_some()
+        || asked
+            .asked_by_user
+            .is_some_and(|said| asked_by_user(daemon, &grant.agent, &said));
+    let keys = match uncounted {
+        true => Vec::new(),
+        false => flottille_core::memory::note_keys(&note),
+    };
     // Kept before it is answered: a note is never lost.
     let kept = daemon.write(|store| {
         let kept = store.add_memory_note(&note, cap, &keys)?;
@@ -332,13 +354,10 @@ fn note(
                 note.name()
             ))
         }
-        Ok(None) if bot.is_some() => Outcome::Refused(format!(
-            "refused: you have noted {cap} things today: keep what is left in your notebook, \
-             and note it tomorrow"
-        )),
         Ok(None) => Outcome::Refused(format!(
             "refused: you have noted {cap} things in this session: put what is left in your \
-             report"
+             report. What the user asks you to keep in the message you answer still passes: quote \
+             their words exactly, three at least, in asked_by_user"
         )),
         Err(error) => Outcome::Failed(format!("the note could not be kept: {error}")),
     }
