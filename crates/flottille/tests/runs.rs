@@ -1138,6 +1138,50 @@ fn notify_ready_tells_the_agent_when_ready() {
 }
 
 #[test]
+fn a_served_task_called_twice_is_answered_with_its_run() {
+    let user = User::with_fake_agent();
+    let (agent, mcp, workspace) = session(&user);
+    with_tasks(
+        &user,
+        &workspace,
+        "\n[tasks.web]\nline = \"./gated.sh\"\nserve = true\nready = { line = \"ready in\" }\n",
+        &[(
+            "gated.sh",
+            "#!/bin/sh\necho booting\nwhile [ ! -f go ]; do sleep 0.1; done\n\
+             echo 'ready in 12 ms'\nexec sleep 300\n",
+        )],
+    );
+    let run = run_id(&ok(mcp.call("run", json!({"task": "web"}))));
+
+    // Each call has a limit of its own: a daemon that waits on itself never answers it.
+    let mcp = std::sync::Arc::new(mcp);
+    for arguments in [
+        json!({"task": "web"}),
+        json!({"task": "web", "notify": "ready"}),
+    ] {
+        let (answers, answered) = std::sync::mpsc::channel();
+        let (caller, given) = (mcp.clone(), arguments.clone());
+        std::thread::spawn(move || {
+            let _ = answers.send(caller.call("run", given));
+        });
+        let answer = answered
+            .recv_timeout(Duration::from_secs(15))
+            .unwrap_or_else(|_| panic!("the daemon never answered run {arguments}"));
+        assert_eq!(run_id(&ok(answer)), run);
+    }
+
+    // The daemon still answers, and the server was not started again.
+    let web: Vec<_> = listed(&user, &agent)
+        .into_iter()
+        .filter(|c| c["name"] == "web")
+        .collect();
+    assert_eq!(web.len(), 1, "{web:?}");
+    assert_eq!(web[0]["run"], run.as_str());
+    std::fs::write(workspace.join("go"), "").unwrap();
+    prompted(&user, &["[flottille:command-ready]", &run]);
+}
+
+#[test]
 fn notify_on_a_task_without_ready_is_refused() {
     let user = User::with_fake_agent();
     let (_, mcp, _) = session(&user);
