@@ -54,7 +54,7 @@ pub const NO_BOT_YET: &str = "No bot yet.";
 /// What the Bots section says when this machine hides every bot.
 pub const ALL_HIDDEN: &str = "Every bot is hidden on this machine";
 /// The side of a bot's avatar on its row, and in its page's header (#2042).
-pub const ROW_AVATAR: f32 = 28.;
+pub const ROW_AVATAR: f32 = 36.;
 pub const PAGE_AVATAR: f32 = 40.;
 
 /// The ⋯ menu's entry of a bot's routines: how many it owns.
@@ -881,12 +881,13 @@ impl Render for BotsSection {
                 cx,
             )
             .unwrap_or_else(|| avatar(&bot, ROW_AVATAR, picture, waiting > 0, window, cx));
-            // 4 px inside the chosen fill, as the prototype's bot row: the row's own inset less
-            // a step.
+            // As far from the left of the chosen fill as from its top and its bottom: what the
+            // row's height leaves around it, in place of the row's own inset.
+            let inset = px((gpui_design_system::rows::TWO_LINES - ROW_AVATAR) / 2.);
             let leading = div()
                 .id(bot_row_avatar_id(&bot.id))
                 .flex_none()
-                .ml(-space::XS)
+                .ml(inset - space::SM)
                 .size(px(ROW_AVATAR))
                 .flex()
                 .items_center()

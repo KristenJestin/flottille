@@ -521,8 +521,14 @@ fn keep(daemon: &Daemon, mut task: BotTask, was: Option<&BotTask>) -> Result<Bot
     }
     // A task that ends ends its watches (#2126).
     if !task.state.is_open() && was.is_none_or(|was| was.state.is_open()) {
-        for watch in watches(daemon, &task) {
-            crate::subscriptions::end(daemon, &watch, "task-ended");
+        end_watches_of(daemon, &task.bot, task.id);
+        let mut machines: Vec<String> = Vec::new();
+        for watch in elsewhere(daemon, &task) {
+            forget_watch(daemon, &watch.machine, &watch.id);
+            if !machines.contains(&watch.machine) {
+                crate::across::end_watches(daemon, &watch.machine, &task.bot, task.id);
+                machines.push(watch.machine);
+            }
         }
     }
     changed(daemon, &task);
@@ -583,12 +589,80 @@ pub fn watch_label(args: &Value) -> Value {
     }
 }
 
-/// The bot's subscriptions that belong to the task.
-fn watches(daemon: &Daemon, task: &BotTask) -> Vec<flottille_core::subscription::Subscription> {
-    crate::subscriptions::of(daemon, &task.bot)
+/// The subscriptions of `bot`, a bot of this machine or the stand-in of one of another, that
+/// belong to its task `task`.
+fn watches(
+    daemon: &Daemon,
+    bot: &str,
+    task: u64,
+) -> Vec<flottille_core::subscription::Subscription> {
+    crate::subscriptions::of(daemon, bot)
         .into_iter()
-        .filter(|watch| watch.seen[WATCH_TASK].as_u64() == Some(task.id))
+        .filter(|watch| watch.seen[WATCH_TASK].as_u64() == Some(task))
         .collect()
+}
+
+/// Ends the watches `bot` holds here for its task `task`.
+pub fn end_watches_of(daemon: &Daemon, bot: &str, task: u64) {
+    for watch in watches(daemon, bot, task) {
+        crate::subscriptions::end(daemon, &watch, "task-ended");
+    }
+}
+
+/// The watches of the task other machines hold, as they said them.
+fn elsewhere(daemon: &Daemon, task: &BotTask) -> Vec<flottille_core::store::WatchElsewhere> {
+    daemon
+        .read(|store| store.task_watches(&task.bot, task.id))
+        .unwrap_or_default()
+}
+
+fn forget_watch(daemon: &Daemon, machine: &str, id: &str) {
+    let _ = daemon.write(|store| {
+        store.forget_task_watch(machine, id)?;
+        Ok(((), None::<flottille_core::protocol::Event>))
+    });
+}
+
+/// What the machine of key `machine` tells the bot `bot` of this one of a watch it holds for one
+/// of its tasks (`across::tell_watch`): listed by the task while it is open, and ended there when
+/// the task ended meanwhile. Anything else is ignored.
+pub fn watch_told(daemon: &Daemon, bot: &str, machine: &str, body: &str) {
+    let Ok(told) = serde_json::from_str::<Value>(body) else {
+        return;
+    };
+    let text = |key: &str| {
+        let text = told[key].as_str()?.replace(char::is_control, " ");
+        Some(crate::mcp::cut(&text, TITLE_MAX))
+    };
+    let (Some(id), Some(task)) = (text("id"), told["task"].as_u64()) else {
+        return;
+    };
+    let Ok(Some(task)) = daemon.read(|store| store.bot_task(task)) else {
+        return;
+    };
+    if task.bot != bot {
+        return;
+    }
+    if told["open"] != true {
+        forget_watch(daemon, machine, &id);
+    } else if !task.state.is_open() {
+        crate::across::end_watches(daemon, machine, bot, task.id);
+        return;
+    } else {
+        let watch = flottille_core::store::WatchElsewhere {
+            machine: machine.to_owned(),
+            id,
+            bot: bot.to_owned(),
+            task: task.id,
+            source: text("source").unwrap_or_default(),
+            named: text("named").unwrap_or_default(),
+        };
+        let _ = daemon.write(|store| {
+            store.keep_task_watch(&watch)?;
+            Ok(((), None::<flottille_core::protocol::Event>))
+        });
+    }
+    changed(daemon, &task);
 }
 
 /// A subscription opened or ended: the task it belongs to, if any, tells it changed.
@@ -596,6 +670,11 @@ pub fn watch_changed(daemon: &Daemon, subscription: &flottille_core::subscriptio
     let Some(id) = subscription.seen[WATCH_TASK].as_u64() else {
         return;
     };
+    // A bot of another machine keeps its tasks there.
+    if crate::across::is_stand_in(&subscription.agent) {
+        crate::across::tell_watch(daemon, subscription, id);
+        return;
+    }
     if let Ok(Some(task)) = daemon.read(|store| store.bot_task(id))
         && task.bot == subscription.agent
     {
@@ -775,7 +854,7 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
         "sessions": sessions,
         "pulls": task.pulls,
         "tickets": task.tickets,
-        "watches": watches(daemon, task)
+        "watches": watches(daemon, &task.bot, task.id)
             .iter()
             .map(|watch| {
                 let mut said = json!({"id": watch.id, "source": watch.source,
@@ -788,6 +867,10 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
                 }
                 said
             })
+            // A watch held on another machine for it says what it follows by its words alone.
+            .chain(elsewhere(daemon, task).iter().map(|watch| {
+                json!({"id": watch.id, "source": watch.source, "named": watch.named})
+            }))
             .collect::<Vec<Value>>(),
         "proof": task.proof,
         "reason": task.reason,
