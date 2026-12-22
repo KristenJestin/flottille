@@ -441,8 +441,9 @@ The decisions waiting for the user are the bot's own questions: its `ask`, as an
 entry of the inbox, a row of the notification centre that needs the user (`notifications.list`),
 the phone told of it by its kind and ids only (`docs/remote.md`, "Notifications"). It is answered
 with `agent.answer` naming the bot's id, as any ask, and the answer is the bot's next prompt, each
-question quoted with its answer. A message the user writes to the bot answers every ask open, as
-for a session. The reminder of what is unanswered reaches it once after its delay
+question quoted with its answer. A message the user writes to the bot answers none, whatever was in
+front of them: its conversation goes on while its questions wait, each closed by its card or by the
+card's cross, and the bot reads beside the message that they still wait (#2219). The reminder of what is unanswered reaches it once after its delay
 (`docs/design.md` §5.2).
 
 ## Its notebook
@@ -875,8 +876,18 @@ what waits for it waits there; it comes back by itself with its machine.
   of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
   fails, open by default; until the window read it, the column is not drawn. In a narrower window
-  the toggle opens the drawer. Two sections, **everything folded at first**, each heading saying its
-  count (the maintainer: so that it does not take a mile):
+  the toggle opens the drawer. Two sections, **open at first, what they
+  hold folded** (#2251), each heading saying its count, folded or not. **All are in sight at once**,
+  whatever they hold and however low the window is: a section scrolls inside past its share of the
+  rail, fading at an edge that hides something, a shorter one takes its own height and leaves the
+  rest to the others, and alone in having something, one may take the whole rail. The heights follow
+  what the sections hold and the window in one movement, in the same frame (`rail_layout.rs`). An
+  empty section says so in one quiet line. A click on a heading folds its section or gives it back,
+  **kept for the bot** in the window's state, beside the rail's own open or closed
+  (`rail-section:<bot>:tasks`, a key for each section, gone with the bot): it holds after Flottille starts again, for a bot of
+  another machine too, and another bot has its own. What is unfolded inside a section is kept while
+  the page lives. The drawer and the phone's sheet follow the same rule, the phone keeping its own
+  folds:
   - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
     progress, what is to do (the oldest first among equals): its line says its state's mark (the
     spinner while it is in progress, the pulsing dot while it waits for the user, a filled dot when
@@ -918,8 +929,8 @@ what waits for it waits there; it comes back by itself with its machine.
   watches (`Watching ticket #5: commented`), each unfolding as it comes and folding away as it
   leaves, its proof or its reason; it updates in place; until the task is read, its state and its
   count are skeletons. The card's changed lines cross-fade. While its task is open its header says
-  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks unfold, the
-  rail scrolls to the task, unfolds it and rings its line. A task done or dropped is no longer in
+  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks unfold and
+  scroll to the task, which unfolds and rings its line. A task done or dropped is no longer in
   the rail: a click on its card opens its last session.
 - **A bot another bot created** says it once, at the top of its conversation, in the quiet ink:
   `Created by Ada`; the line unfolds and fades in with the conversation, as every line of it does.

@@ -3168,12 +3168,10 @@ fn a_bot_s_task_opens_its_session_on_another_machine_from_its_line_and_its_card(
     let session = answer.text[at + 7..at + 19].to_owned();
     let row = elsewhere_id("server", &session);
     let (shell, cx) = window(&pc, cx);
-    // Its line is in the Tasks section of the bot's rail, folded at first (#2124).
+    // Its line is in the Tasks section of the bot's rail.
     until(&shell, cx, "the bot's rail", |cx| {
         present(cx, flottille_window::bot_tasks::TASKS_HEADING.into())
     });
-    settle(&shell, cx);
-    cx.update(|window, cx| window.click(flottille_window::bot_tasks::TASKS_HEADING, cx));
     until(&shell, cx, "the bot's task", |cx| {
         present(cx, task_line_id(task))
     });
@@ -3242,8 +3240,6 @@ fn a_bot_s_agent_on_another_machine_is_in_its_rail(cx: &mut TestAppContext) {
     // its "⋯" (#2124). Machines are one.
     cx.update(|window, cx| window.click(toggle.clone(), cx));
     settle(&shell, cx);
-    cx.update(|window, cx| window.click(flottille_window::bot_tasks::AGENTS_HEADING, cx));
-    settle(&shell, cx);
     let key = cx.update(|_, cx| {
         cx.try_global::<flottille_window::model::RemoteAgents>()
             .and_then(|found| found.0.first().map(|agent| agent.key.clone()))
@@ -3283,7 +3279,7 @@ fn a_bot_s_agent_on_another_machine_is_in_its_rail(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_bot_of_another_machine_has_its_rail(cx: &mut TestAppContext) {
+fn a_bot_of_another_machine_has_its_rail(first: &mut TestAppContext, second: &mut TestAppContext) {
     use flottille_window::bot_tasks::{TASKS_HEADING, task_line_id};
     let (_hub, pc, server) = pc_and_server();
     let (bot, mcp) = bot_on(&server);
@@ -3298,25 +3294,39 @@ fn a_bot_of_another_machine_has_its_rail(cx: &mut TestAppContext) {
         .unwrap()
         .parse()
         .unwrap();
-    let (shell, cx) = window(&pc, cx);
-    until(&shell, cx, "the server's bot", |cx| {
-        shell.read_with(cx, |shell, _| {
-            shell
-                .snapshot()
-                .bots
-                .iter()
-                .any(|b| b.id == bot && b.machine.as_deref() == Some("server"))
-        })
-    });
-    shell.update_in(cx, |shell, window, cx| shell.open_bot(&bot, window, cx));
-    until(&shell, cx, "its rail's tasks counted", |cx| {
-        label(cx, format!("{TASKS_HEADING}-count").into()).as_deref() == Some("1")
-    });
-    settle(&shell, cx);
-    cx.update(|window, cx| window.click(TASKS_HEADING, cx));
+    let on_its_page = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        until(shell, cx, "the server's bot", |cx| {
+            shell.read_with(cx, |shell, _| {
+                shell
+                    .snapshot()
+                    .bots
+                    .iter()
+                    .any(|b| b.id == bot && b.machine.as_deref() == Some("server"))
+            })
+        });
+        shell.update_in(cx, |shell, window, cx| shell.open_bot(&bot, window, cx));
+        until(shell, cx, "its rail's tasks counted", |cx| {
+            label(cx, format!("{TASKS_HEADING}-count").into()).as_deref() == Some("1")
+        });
+        settle(shell, cx);
+    };
+    let (shell, cx) = window(&pc, first);
+    on_its_page(&shell, cx);
     until(&shell, cx, "its task", |cx| present(cx, task_line_id(task)));
     assert_eq!(
         label(cx, task_line_id(task)).as_deref(),
         Some("Tidy the logs · To do")
     );
+
+    // Folded, it is kept for that bot by this machine's window, as for a bot of its own (#2251).
+    cx.update(|window, cx| window.click(TASKS_HEADING, cx));
+    settle(&shell, cx);
+    assert!(!present(cx, task_line_id(task)));
+    eventually("the fold kept", || {
+        pc.user.call("window.get", json!({})).unwrap()["state"][format!("rail-section:{bot}:tasks")]
+            == false
+    });
+    let (shell, cx) = window(&pc, second);
+    on_its_page(&shell, cx);
+    assert!(!present(cx, task_line_id(task)));
 }

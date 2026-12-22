@@ -98,7 +98,14 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override fun unfollow() = Unit
 
-    override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
+    override suspend fun send(
+        machine: String,
+        agent: String,
+        text: String,
+        pictures: List<Picture>,
+        quotes: List<Quote>,
+        seen: List<Long>,
+    ) = Unit
 
     override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
 
@@ -118,9 +125,13 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override suspend fun answerAsk(machine: String, agent: String, asked: Long, replies: List<Reply>) = Unit
 
-    override suspend fun answer(machine: String, number: Long, allow: Boolean) {
+    override suspend fun answer(machine: String, number: Long, allow: Boolean, words: String?) {
         answers += Answered(machine, number, allow, holds)
     }
+
+    override suspend fun allowDiscarding(machine: String, number: Long, words: String) = Unit
+
+    override suspend fun wholeRequest(machine: String, number: Long, words: String): String = ""
 
     override suspend fun setMode(machine: String, agent: String, mode: String) = Unit
 

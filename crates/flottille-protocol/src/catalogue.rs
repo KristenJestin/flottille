@@ -294,6 +294,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("bot.send", Drive),
     ("bot.remove", Drive),
     ("approval.list", Read),
+    ("approval.show", Read),
     ("approval.approve", Drive),
     ("approval.deny", Drive),
     ("subscription.list", Read),

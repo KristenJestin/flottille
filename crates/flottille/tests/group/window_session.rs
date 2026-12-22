@@ -79,6 +79,8 @@ mod window_page_follow;
 mod window_pilot_leads;
 #[path = "../window_pinned_session.rs"]
 mod window_pinned_session;
+#[path = "../window_question_layout.rs"]
+mod window_question_layout;
 #[path = "../window_questions.rs"]
 mod window_questions;
 #[path = "../window_quotes.rs"]

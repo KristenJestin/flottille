@@ -416,7 +416,10 @@ fn root_in_login(user: &User) -> Mcp {
 /// delivery.
 fn approve(user: &User, number: u64, args: &[&str]) -> Delivery {
     let number_text = number.to_string();
-    let output = user.run(&[&["approve", number_text.as_str()][..], args].concat());
+    let output = match args {
+        ["--discard"] => user.discard(number),
+        args => user.run(&[&["approve", number_text.as_str()][..], args].concat()),
+    };
     assert!(
         output.status.success(),
         "{}",

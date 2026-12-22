@@ -381,6 +381,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.unhide` | local |
 | `bot.hidden` | local |
 | `approval.list` | read |
+| `approval.show` | read |
 | `approval.approve` | drive |
 | `approval.deny` | drive |
 | `subscription.list` | read |
@@ -1712,7 +1713,9 @@ pictures decoded and written off the runtime's threads.
   "ended": <unfolded>}`, each node as the user left it; one that is not in it keeps its default
   (a project unfolded, the "Ended" group folded). Apart from them, a key per bot,
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
-  `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it. Beside
+  `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
+  `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`): whether that section of the rail
+  is unfolded, as it is when there is none. `bot.remove` forgets a bot's. Beside
   them, `"starts": {<project>: <machine>}`: the machine the user chose a shared project's sessions
   start on, this machine by its own name (#1266; `docs/design.md` §10, the project page). The user's
   arrangement of the projects (#1229) is under its own key, `arrangement`, which only an
@@ -2779,7 +2782,7 @@ A message `/name rest`, where name is one of the project's commands, is sent as 
 
 #### `agent.send`
 
-`{"agent", "message", "images"?, "texts"?, "files"?, "compact"?, "quotes"?, "delivery"?}`. Gives the agent a message (a `user` delivery), played after the turn that
+`{"agent", "message", "images"?, "texts"?, "files"?, "compact"?, "quotes"?, "delivery"?, "seen"?}`. Gives the agent a message (a `user` delivery), played after the turn that
 runs if one does, starting its process again when it was released: `{"agent", "after",
 "delivery"}`. `delivery` is the id of the delivery stored for the message: its `delivery.queued`
 event (numbered after `after`), then `delivery.sent` when a prompt takes it (`docs/events.md`), name
@@ -2815,6 +2818,13 @@ same id is stored once. The window names each message it sends, so that one writ
 that is off, which waits on the window's machine and is answered `{"waits": "<machine> is offline
 since 22:14"}` (`docs/remote.md`, "Machines are one"), is known when its record comes (#2043).
 `bot.send` takes it too.
+
+`seen` is the asks (the numbers of their `agent.asked` events) whose card was in front of the user as
+they sent the message: it answers those once the agent took it, and leaves every other open
+(`docs/tools.md`, "Answering an ask"). Left out, what was in front is not known: it answers none by itself, and the agent says whether it
+does. A number that is no open ask of the
+agent to the user is nothing, and `bot.send` takes the list and answers none. A machine of before it
+refuses the field: the window sends the message again without it.
 
 `compact` is the composer's **Compact** chip (compact before sending): when the agent's prompt cache expired
 (`agent.cache_expired`), `true` compacts it before the turn the message starts and `false` sends it
@@ -3816,7 +3826,7 @@ bot's conversation.
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
-| `question` | `Asks you a question` | the first question, as plain text | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
+| `question` | `Asks you a question` | the first question, as plain text | the root took its answer: the card's, a message written with the card in front, or what a bot passed on (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
 | `report` | `Reported` | the start of its report, as plain text | never: it tells |
 | `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window that had an input in the last two minutes | never: it tells |
@@ -4349,7 +4359,7 @@ user (`global`). Recorded, always of the project the event happened in:
 | `pull` | `item.opened`, `item.merged`, `item.closed` of a pull request | `Opened #212 "<title>"`, `Merged #212 "<title>" into <base>`, `Closed #212 "<title>" unmerged` (`api#212` in a project of several repositories); its body the base, the branch, the head commit, the merge commit and the link. A merge the forge names the commit of gives the entry that commit and the files it changed against its first parent, read from the repository: at the record when the repository has the commit, else at the first `memory.list` or `memory.show` after it was fetched, then kept (no event: what the commit changed is no change of what the entry says). 20 files at most; when the merge changed more, a line of its body says how many (`Files changed: 34, the first 20 kept`). A rebase merge's commit is the last one it replayed: its files are that commit's alone. One first seen merged or closed is recorded so. The sessions that worked in a workspace of that branch are among its sources. |
 | `ticket` | `item.closed` of a ticket, and its reopening (`item.changed`, `state` from `closed` to `open`) | `Closed #208 "<title>"`, `Reopened …` (a Jira key for a Jira work item) |
 | `request` | `approval.decided` by the user: a denial, or an allowed request of the class `base` | `Denied: <what it asked>`, `Allowed against the strong warning: <what it asked>`; its body why it was held |
-| `answer` | `agent.answered`: the answers given from the ask's card, or a message of the user that answered the questions waiting | The first line of its first question; its body each question with its answer |
+| `answer` | `agent.answered`: the answers given from the ask's card, or a message of the user written with its card in front of them | The first line of its first question; its body each question with its answer |
 
 One entry per session, pull request, ticket, request and ask, updated as it goes. A pull request's
 or a ticket's title is text from outside Flottille: the entry's `outside` names `title`. Every text
@@ -4610,20 +4620,36 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 included: the pending requests the user holds, oldest first, the
 first that fit in one answer ("What one answer holds"). A request
 held by an agent is not there. Each is bounded, whatever it holds and whoever wrote it: a text of its
-`call`, `says`, `reasons`, `judgement` or `forwards` is given up to 8,000 characters
-(`‹+N chars›` says how many more), a list up to 100 items (`‹+N more›`, its last line when it is
-one of sentences), and each field within 64 KiB, its keys counted. `cut` is `null`, or `{"chars", "items"}`: how
-much of it is left out (#2217). With `tree`, an agent's id: every request an agent of its root's
+`says`, `reasons`, `judgement` or `forwards` is given up to 8,000 characters, one of its `call` up to
+500 (8,000 for a `set_about`, which the window signs) (`‹+N chars›` says how many more), a list up to
+100 items (`‹+N more›`, its last line when it is one of sentences), and each field within 64 KiB, its
+keys counted. `cut` is `null`, or `{"chars", "items"}`: how
+much of it is left out (#2217). `words` names all it says, whole, by a hash: an answer gives it back
+(`approval.approve`). With `tree`, an agent's id: every request an agent of its root's
 tree asked that reached the user: those that wait first, oldest first, then the decided and the
 cancelled ones, the latest that fit after them, oldest first (`not-found` when there is no such
 agent). The tree is the one `agent.tree` shows: the sessions an agent of it
 launched to last (a led session), at any depth, are of it (#1696).
 
+#### `approval.show`
+
+`{"number", "from"?}`. `{"number", "text", "next", "bytes", "words"}`: the request whole, as text, by parts
+that each fit a frame of the link: what it does, its call one argument after the other, why it was
+held, what the judge and the agents that forwarded it said. Secrets are masked as in `approval.list`.
+`from` is where the part starts, the `next` of the one before (its start when left out); `next` is
+`null` on the last, `bytes` the whole text's. `not-found` for a request that never reached the user.
+A request made before #2217 keeps its call cut as it was. Every client says on a card what is
+missing from it, with Show all, which reads this.
+
 #### `approval.approve`
 
-`{"number", "discard"?, "steps"?}`. Allows the request, once: nothing it answers allows a later call.
+`{"number", "discard"?, "steps"?, "words"?}`. Allows the request, once: nothing it answers allows a later call.
 `discard`, `true` for a workspace's removal only (`refused` for any other request), removes it
-even with what would be lost (`docs/workspaces.md`, "Removal"). `steps`, for a workspace's removal,
+even with what would be lost (`docs/workspaces.md`, "Removal"). Without it, the removal of a
+workspace whose card says something would be lost is `refused`, saying so, and the request still
+waits: allowed so, it would remove nothing and be asked again (#2217). `words` are those of the request
+as the user read it: once it says something else, the answer is `refused` with what it says now, and it
+still waits. A client that gives none (one of before) may allow, never discard. `steps`, for a workspace's removal,
 the labels of the teardown steps to run in place of those its card checked, and for a workspace's
 creation (`workspace` `create`, `agent_launch` with `new_workspace`), of its setup steps; a label
 with no step is `refused` and the request still waits; `refused` for any other request. Answered `{"request"}` once it

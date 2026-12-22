@@ -1,8 +1,8 @@
 //! A bot's questions (#1961, `docs/bots.md`, "Its questions"): its `ask` goes to the user as any
 //! root's does, the real ask card with its options, several questions and a free answer; it is in
 //! the inbox and the notification centre, answered with `agent.answer` taking the bot's id, and
-//! the answer is the bot's next prompt. A message the user writes to the bot answers every ask
-//! open; the reminder of what is unanswered reaches it once. The agents are fake ACP agents, in
+//! the answer is the bot's next prompt. A message the user writes to the bot answers none (#2219);
+//! the reminder of what is unanswered reaches it once. The agents are fake ACP agents, in
 //! throwaway repositories and temporary XDG folders, the clock the one the daemon's tests move.
 
 use crate::common;
@@ -219,14 +219,34 @@ fn answering_the_bots_card_gives_it_one_message_quoting_each_question_and_its_an
 }
 
 #[test]
-fn a_message_in_the_bots_composer_answers_every_open_ask() {
+fn a_message_to_a_bot_closes_no_question() {
     let user = user();
     let id = bot(&user);
     asked(&user, &id, "ask twice", 2);
+    let seqs: Vec<Value> = open(&user, &id)
+        .iter()
+        .map(|ask| ask["seq"].clone())
+        .collect();
 
-    send(&user, &id, "Bars, blue");
+    // Even with their cards in front: its conversation goes on while they wait.
+    user.call(
+        "bot.send",
+        json!({"bot": id, "message": "Bars, blue", "seen": seqs}),
+    )
+    .unwrap();
 
-    eventually("none open", || open(&user, &id).is_empty());
+    let read = || {
+        prompts(&user)
+            .into_iter()
+            .find(|p| p.contains("Bars, blue"))
+    };
+    eventually("the message read", || read().is_some());
+    eventually("its turn's end", || state(&user, &id) == "idle");
+    assert_eq!(open(&user, &id).len(), 2);
+    let read = read().unwrap();
+    assert!(read.contains("Your question still waits"), "{read}");
+    assert!(read.contains("Q1: which chart?"), "{read}");
+    assert!(read.contains("and 1 more"), "{read}");
 }
 
 #[test]

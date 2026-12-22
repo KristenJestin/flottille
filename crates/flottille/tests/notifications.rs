@@ -237,8 +237,14 @@ fn a_question_answered_is_resolved_and_read() {
     assert_eq!(row["excerpt"], "Which database?", "{row}");
     assert_eq!(row["resolved"], false, "{row}");
 
-    user.call("agent.send", json!({"agent": id, "message": "Postgres."}))
-        .unwrap();
+    let asked = user.call("agent.tree", json!({"agent": id})).unwrap()["agents"][0]["questions"][0]
+        ["seq"]
+        .clone();
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": asked, "answers": [{"text": "Postgres."}]}),
+    )
+    .unwrap();
 
     eventually("the question resolved", || {
         rows(&user, json!({}))
@@ -372,7 +378,17 @@ fn notifications_older_than_thirty_days_are_dropped() {
     user.call("test.advance", json!({"ms": 29 * DAY})).unwrap();
     assert_eq!(rows(&user, json!({})).len(), 1, "29 days old is kept");
 
+    // One that still waits is kept, whatever its age (#2217); answered, it goes.
     user.call("test.advance", json!({"ms": 2 * DAY})).unwrap();
+    assert_eq!(rows(&user, json!({})).len(), 1, "it still waits");
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+    eventually("it is answered", || {
+        rows(&user, json!({}))
+            .iter()
+            .all(|row| row["resolved"] == true)
+    });
+    user.call("test.advance", json!({"ms": DAY})).unwrap();
     assert!(rows(&user, json!({})).is_empty());
 }
 

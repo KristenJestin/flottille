@@ -275,6 +275,43 @@ fn the_pilot_back_is_told_what_was_asked_and_answered() {
 }
 
 #[test]
+fn the_pilot_back_is_not_told_a_message_that_answered_nothing_as_the_answer() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [
+            {"hold": "release"},
+            {"mcp": {"tool": "ask", "arguments": {"question": QUESTION}}}
+        ]}]),
+    );
+    let (session, _mcp) = led_on_server(&pc, &server, "Finish the export.", "auto");
+    off(&pc);
+    offline(&server, "pc");
+    release(&server);
+    tool_answer(&server, "given to the user");
+    eventually("the question in server's inbox", || {
+        !questions(&server).is_empty()
+    });
+    // Written with no card in front of the user (#2219).
+    server
+        .user
+        .call(
+            "agent.send",
+            json!({"agent": session, "message": "Check the logs too."}),
+        )
+        .unwrap();
+    let read = prompt_with(&server, "Check the logs too.");
+    assert!(read.contains("while your question waits"), "{read}");
+
+    on(&pc);
+    pc.wait_for("server");
+
+    let told = prompt_with(&pc, "[flottille:session-meanwhile]");
+    assert!(told.contains("The user has not answered yet."), "{told}");
+    assert!(!told.contains("Check the logs too."), "{told}");
+}
+
+#[test]
 fn a_child_s_held_request_goes_to_the_user_when_its_parent_s_machine_is_off() {
     let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
     script(

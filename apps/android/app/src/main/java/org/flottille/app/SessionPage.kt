@@ -311,6 +311,7 @@ fun SessionPage(
         refusedAsks.values.map { it.first }.filter { a -> view.asks.none { it.asked == a.asked && it.machine == a.machine } })
         .filter { "ask:${it.asked}" !in folded }
         .sortedBy { it.asked }
+    val docked = rememberLazyListState()
 
     // Full lets the agents act without asking: on the phone one tap is not enough to give it, so
     // the one confirmation dialog asks first (Ask and Auto are one tap).
@@ -431,35 +432,40 @@ fun SessionPage(
     // What the user answered here: once the core drops the request, its card folds into one line.
     val answered = remember(key) { mutableStateMapOf<Long, Pair<Request, Boolean>>() }
     val records = answered.values.filter { (r, _) -> requests.none { it.number == r.number } }.sortedBy { it.first.number }
+    // The removal whose confirmation is open, as its card was when it was tapped.
+    var removing by remember(key) { mutableStateOf<Request?>(null) }
+    fun answerRequest(request: Request, allow: Boolean) {
+        answering += "request:${request.number}"
+        scope.launch {
+            try {
+                phone.answerRequest(request, allow)
+                answered[request.number] = request to allow
+            } catch (refused: PhoneException) {
+                if (refused.gone) {
+                    // Decided already or gone: said on its card, which then folds.
+                    refusedRequests[request.number] = request to refused.why
+                    delay(REFUSED_MILLIS)
+                    folded += "request:${request.number}"
+                    refusedRequests.remove(request.number)
+                } else {
+                    // A link that ended, a time out: the request still waits, so does its card, and
+                    // the user can answer again.
+                    onToast(refused.why)
+                }
+            } finally {
+                answering -= "request:${request.number}"
+            }
+        }
+    }
     val requestCard: @Composable (Request, Modifier) -> Unit = { request, modifier ->
         RequestCard(
             request = request,
             readOnly = readOnly,
             answering = "request:${request.number}" in answering,
             refusal = refusedRequests[request.number]?.second,
-            onAnswer = { allow ->
-                answering += "request:${request.number}"
-                scope.launch {
-                    try {
-                        phone.answer(request.machine, request.number, allow)
-                        answered[request.number] = request to allow
-                    } catch (refused: PhoneException) {
-                        if (refused.gone) {
-                            // Decided already or gone: said on its card, which then folds.
-                            refusedRequests[request.number] = request to refused.why
-                            delay(REFUSED_MILLIS)
-                            folded += "request:${request.number}"
-                            refusedRequests.remove(request.number)
-                        } else {
-                            // A link that ended, a time out: the request still waits, so
-                            // does its card, and the user can answer again.
-                            onToast(refused.why)
-                        }
-                    } finally {
-                        answering -= "request:${request.number}"
-                    }
-                }
-            },
+            whole = { phone.wholeRequest(request.machine, request.number, request.words) },
+            onRemove = { removing = request },
+            onAnswer = { allow -> answerRequest(request, allow) },
             modifier = modifier,
         )
     }
@@ -530,7 +536,7 @@ fun SessionPage(
             }
             // The asks wait docked above the composer, never scrolled away with the conversation: each
             // unfolds in, and folds away once answered. A request is in the conversation, where it was asked.
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp).padding(horizontal = Space.Lg)) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp).padding(horizontal = Space.Lg), state = docked) {
                 items(asks, key = { "ask:${it.asked}" }) { ask ->
                     AskCard(
                         ask = ask,
@@ -587,6 +593,11 @@ fun SessionPage(
                     onToast = onToast,
                     waiting = requests.size + asks.size,
                     toBot = bot != null,
+                    // The asks whose card is in sight as the message is sent, which it answers (#2219).
+                    inSight = {
+                        val drawn = docked.layoutInfo.visibleItemsInfo.map { it.key }
+                        asks.map { it.asked }.filter { "ask:$it" in drawn }
+                    },
                     onSent = { text -> sending += Sending(sent++, text, page.entries.maxOfOrNull { it.seq } ?: 0L) },
                 )
             }
@@ -639,6 +650,13 @@ fun SessionPage(
                 }
             }
         }
+        RemovalConfirm(
+            asked = removing,
+            now = removing?.let { asked -> view.requests.find { it.machine == asked.machine && it.number == asked.number } },
+            whole = { phone.wholeRequest(it.machine, it.number, it.words) },
+            onAsk = { removing = it },
+            onConfirm = { answerRequest(it, true) },
+        )
         Confirm(
             visible = askingFull,
             title = "Switch to Full mode?",
@@ -1414,6 +1432,7 @@ private fun Composer(
     onToast: (String) -> Unit,
     waiting: Int,
     toBot: Boolean = false,
+    inSight: () -> List<Long> = { emptyList() },
     onSent: (String) -> Unit = {},
 ) {
     val palette = LocalPalette.current
@@ -1441,13 +1460,14 @@ private fun Composer(
         sending = true
         // What this message holds: a picture attached while it goes is the next one's.
         val going = attached.toList()
+        val seen = inSight()
         scope.launch {
             try {
                 if (toBot) {
                     phone.sendBot(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
                     onSent(readAs(text, kept))
                 } else {
-                    phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() })
+                    phone.send(key.machine, key.agent, written(text, kept), going.map { it.picture }, kept.map { it.quote() }, seen)
                 }
                 text = ""
                 attached.removeAll(going)
