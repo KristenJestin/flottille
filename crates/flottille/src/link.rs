@@ -845,6 +845,8 @@ impl Remote {
         if let Some(daemon) = self.daemon() {
             let machine: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
             crate::across::send_kept(&daemon, &machine);
+            // And what became of the calls it did not answer.
+            crate::across::ask_about(&daemon, &machine);
             // What its led sessions asked the user while it was off, told once.
             crate::across::relinked(&daemon, &machine);
         }
@@ -1211,6 +1213,7 @@ impl Remote {
                 Ok(((), None::<flottille_core::protocol::Event>))
             })
             .map_err(|error| error.to_string())?;
+        crate::across::bots_listed(&daemon, &hex_of(key), &list.bots);
         let _ = daemon.emit("bot.updated", json!({"machine": member.name}));
         Ok(json!({}))
     }
@@ -2686,6 +2689,8 @@ impl Remote {
                     .map(|()| ((), None))
             })
             .map_err(|error| error.to_string())?;
+        // A bot whose scope covers one of them may gain or lose the forge and the tracker.
+        crate::mcp::projects_elsewhere_changed(&daemon);
         self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
         Ok(json!({}))
@@ -3163,6 +3168,31 @@ impl Remote {
         kept.into_iter()
             .filter(|(machine, _, _, _)| peers.iter().any(|peer| hex_of(&peer.key) == *machine))
             .map(|(_, _, list, _)| list)
+            .collect()
+    }
+
+    /// The other machines whose list holds a project named `project`.
+    pub(crate) fn holders_of(&self, daemon: &Daemon, project: &str) -> Vec<Holder> {
+        let kept = daemon
+            .read(|store| store.machine_sessions())
+            .unwrap_or_default();
+        self.peers()
+            .machines
+            .into_iter()
+            .filter_map(|peer| {
+                let key = hex_of(&peer.key);
+                let (_, _, list, _) = kept.iter().find(|(machine, ..)| *machine == key)?;
+                let listed = list["projects"]
+                    .as_array()?
+                    .iter()
+                    .find(|listed| listed["name"] == project)?;
+                Some(Holder {
+                    linked: self.link_to(&peer.name).is_ok(),
+                    key,
+                    name: peer.name,
+                    remotes: serde_json::from_value(listed["remotes"].clone()).unwrap_or_default(),
+                })
+            })
             .collect()
     }
 
@@ -4467,6 +4497,24 @@ fn control_of(remote: &Remote) -> Result<Arc<crate::hub_session::Control>, Failu
 pub(crate) fn lists_elsewhere(daemon: &Daemon) -> Vec<Value> {
     remote_of(daemon)
         .map(|remote| remote.lists_elsewhere(daemon))
+        .unwrap_or_default()
+}
+
+/// A machine whose list holds a project of a given name.
+pub(crate) struct Holder {
+    /// Its key, as hex.
+    pub(crate) key: String,
+    pub(crate) name: String,
+    /// The remotes the project is told apart by ([`flottille_link::LightProject`]).
+    pub(crate) remotes: Vec<String>,
+    pub(crate) linked: bool,
+}
+
+/// The other machines whose list holds a project named `project`; none while remote is off or its
+/// link is not up.
+pub(crate) fn holders_of(daemon: &Daemon, project: &str) -> Vec<Holder> {
+    remote_of(daemon)
+        .map(|remote| remote.holders_of(daemon, project))
         .unwrap_or_default()
 }
 

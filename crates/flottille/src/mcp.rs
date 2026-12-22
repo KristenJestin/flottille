@@ -1661,11 +1661,35 @@ fn on_demand_for(daemon: &Daemon, agent: &str, name: &str) -> Option<&'static st
 
 /// The tool `definition` as a bot is listed it: short when it reads it on demand.
 pub fn bot_tool(definition: &Definition) -> Tool {
-    match bot_on_demand(definition.name) {
+    let mut tool = match bot_on_demand(definition.name) {
         Some((_, short)) => tool_with(definition, Some(short), true),
         None if definition.name == BOT_PROJECT.name => tool_with(definition, None, true),
         None => tool_of(definition, true),
+    };
+    // The project it names may be another one of the same name on another machine.
+    if crate::bots::in_a_project(definition.name) {
+        let mut schema = Value::Object((*tool.input_schema).clone());
+        if let Some(fields) = schema
+            .pointer_mut("/properties")
+            .and_then(Value::as_object_mut)
+        {
+            let said = match definition.name {
+                "workspace" => {
+                    "With project: its machine. remove: that \
+                     of a session you started."
+                }
+                _ => "With project: its machine.",
+            };
+            fields.insert(
+                "machine".into(),
+                json!({"type": "string", "description": said}),
+            );
+        }
+        if let Value::Object(schema) = schema {
+            tool.input_schema = Arc::new(schema);
+        }
     }
+    tool
 }
 
 /// The guide `whole` of `definition`, then a line for each argument that has a sentence.
@@ -2780,6 +2804,22 @@ pub fn project_changed(daemon: &Daemon, project: &Project) {
     }
 }
 
+/// The projects another machine lists changed: this machine's bots get the tools their scopes
+/// have now (`bots::bot_tools`).
+pub fn projects_elsewhere_changed(daemon: &Daemon) {
+    let _projects = daemon.projects.lock().unwrap();
+    for bot in daemon
+        .read(|store| store.bot_records())
+        .unwrap_or_default()
+        .iter()
+        .filter(|bot| !bot.state.is_final())
+    {
+        if let Some(own) = crate::bots::place_of_record(daemon, bot) {
+            with_tools_now(daemon, bot, &own);
+        }
+    }
+}
+
 /// Says that the agent's session runs an older list of tools than its role has, or no longer.
 fn say_outdated(daemon: &Daemon, agent: &str, outdated: bool) {
     let data = json!({"agent": agent, "outdated": outdated});
@@ -3375,6 +3415,8 @@ pub(crate) struct Played {
     pub(crate) error: bool,
     pub(crate) word: &'static str,
     pub(crate) request: Option<u64>,
+    /// The id its whole result is kept under, when it was cut.
+    pub(crate) result: Option<String>,
 }
 
 /// A call of an agent of another machine, stood in for by `grant` (`across::session_call`),
@@ -3435,6 +3477,7 @@ async fn played_whole(
         error: true,
         word: "failed",
         request: None,
+        result: None,
     })
 }
 
@@ -3465,8 +3508,12 @@ async fn played_through(
         .contains(&tool)
         .then(|| crate::bots::refusal(daemon, &grant.agent, tool, &args))
         .flatten();
-    let (placed, args) = match scoped_out
-        .is_none()
+    // One that names a project of another machine is played there, by the same code.
+    let holder =
+        (grant.tools.contains(&tool) && !replaced && removed.is_none() && scoped_out.is_none())
+            .then(|| crate::bots::placed_there(daemon, &grant.agent, tool, &args))
+            .flatten();
+    let (placed, args) = match (scoped_out.is_none() && holder.is_none())
         .then(|| crate::bots::placed(daemon, grant, tool, &args))
         .flatten()
     {
@@ -3494,7 +3541,7 @@ async fn played_through(
     let reads = Reads::default();
     // A run that names no branch says the one it will run on, to the card and the judge.
     let (args, branch_refused) = match tool {
-        "forge" if !replaced && removed.is_none() => {
+        "forge" if !replaced && removed.is_none() && holder.is_none() => {
             crate::forge::with_branch(daemon, &grant.agent, &grant.place, args).await
         }
         _ => (args, None),
@@ -3507,6 +3554,7 @@ async fn played_through(
         && !replaced
         && removed.is_none()
         && scoped_out.is_none()
+        && holder.is_none()
         && crate::across::aimed(daemon, &grant.agent, tool, &args).is_none()
     {
         match crate::session_name::resolve(daemon, grant, tool, args.clone()) {
@@ -3533,12 +3581,14 @@ async fn played_through(
         _ => None,
     };
     // The removal of the workspace of a session or child this agent started there: done there.
-    let removal_there = match grant.tools.contains(&tool) && !replaced && removed.is_none() {
-        true => crate::across::removal_aimed(daemon, &grant.agent, tool, &args),
-        false => None,
-    };
+    let removal_there =
+        match grant.tools.contains(&tool) && !replaced && removed.is_none() && holder.is_none() {
+            true => crate::across::removal_aimed(daemon, &grant.agent, tool, &args),
+            false => None,
+        };
     // Its answer comes as that machine shaped it: masked, escaped and cut there; masked here too.
-    let shaped = away.is_some() || launch_read.is_some() || removal_there.is_some();
+    let shaped =
+        away.is_some() || launch_read.is_some() || removal_there.is_some() || holder.is_some();
     let recorded = record_of(&args, &grant.place);
     let reads_a_result = reads_a_result(tool, &args);
     let mut verdict = None;
@@ -3576,6 +3626,9 @@ async fn played_through(
     } else if let Some(away) = &away {
         // Judged by the machine it runs on, as a call of its own agents is: nothing of it here.
         crate::across::forward(daemon, grant, tool, &args, away).await
+    } else if let Some(holder) = &holder {
+        // Judged by the machine the project is on, as its own bots' calls are.
+        crate::across::forward_in_project(daemon, grant, tool, &args, holder).await
     } else if let Some(launch) = &launch_read {
         crate::across::read_launch(daemon, grant, tool, &args, launch).await
     } else if let Some(removal) = removal_there {
@@ -3796,7 +3849,8 @@ async fn played_through(
         (Outcome::Done(text), Some(said)) => Outcome::Done(format!("{said}\n{text}")),
         (outcome, _) => outcome,
     };
-    let (outcome, cut) = match shaped {
+    // That of a call in a project is cut here too when that machine's limit let through more.
+    let (outcome, cut) = match shaped && holder.is_none() {
         true => (outcome, None),
         false => cut_long(daemon, grant, tool, reads_a_result, outcome),
     };
@@ -3853,6 +3907,7 @@ async fn played_through(
         error,
         word,
         request,
+        result: cut.map(|cut| cut.id),
     }
 }
 
@@ -4773,6 +4828,11 @@ pub async fn performed(
         Some(request),
         cut.as_ref(),
     );
+    if let Some(cut) = &cut
+        && let Err(error) = daemon.read(|store| store.result_for(&cut.id, request))
+    {
+        eprintln!("flottille daemon: request #{request}: its result: {error}");
+    }
     outcome
 }
 
