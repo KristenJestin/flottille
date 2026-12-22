@@ -82,7 +82,10 @@ impl LineRead {
             }
             (Some(project), None) => format!("in the folder of {project} ({folder})"),
         };
-        format!("On {machine}, {place}. It runs as you. The agent sees its output.")
+        match self.refused.is_some() {
+            true => format!("On {machine}, {place}."),
+            false => format!("On {machine}, {place}. It runs as you. The agent sees its output."),
+        }
     }
 }
 
@@ -361,6 +364,14 @@ mod tests {
                 .starts_with("On server, in the workspace w of app (~/work/app).")
         );
         assert!(read.place(None).ends_with("The agent sees its output."));
+        let refused = LineRead {
+            refused: Some("no".into()),
+            ..read
+        };
+        assert!(
+            refused.place(None).ends_with("(~/work/app)."),
+            "nothing runs"
+        );
         let home = LineRead {
             folder: "~".into(),
             ..LineRead::default()
