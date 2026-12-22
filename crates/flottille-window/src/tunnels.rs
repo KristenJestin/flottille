@@ -219,13 +219,44 @@ pub fn open_address_on(machine: Option<String>, url: &str, cx: &mut App) {
 
 /// Opens a link written in a Markdown text (a reply, a description): only a web address whose
 /// authority names no user (`flottille_core::address::web_authority`) opens, through
-/// [`open_address`] so another machine's `localhost` goes through its tunnel. Any other scheme, or
-/// an address that reads as another place than it goes to, opens nothing.
+/// [`open_address`] so another machine's `localhost` goes through its tunnel. A link to a path the
+/// agent's message was checked for is drawn by `crate::inline_paths`, never here. Anything else
+/// opens nothing, and a toast says why: a click is never dead.
 pub fn open_markdown_link(url: &str, cx: &mut App) {
     if flottille_core::address::web_authority(url).is_none() {
+        failed(&not_opened(url), cx);
         return;
     }
     open_address(None, url, cx);
+}
+
+/// Why a link of a Markdown text that is no web address opens nothing.
+fn not_opened(url: &str) -> String {
+    if url == "#" {
+        // The end of a link still arriving (`stream_markdown`).
+        return "the agent is still writing this link".into();
+    }
+    let local = url.starts_with('/') || url.starts_with("~/") || url.starts_with("file:");
+    match local {
+        true => format!("{url} is no file this agent showed"),
+        false if url.contains("://") || url.starts_with("mailto:") => {
+            format!("{url} is no web address this window opens")
+        }
+        false => format!("{url} is no web address nor a file this agent showed"),
+    }
+}
+
+/// [`open_shown`], an HTML file at the anchor a link of a message named.
+fn open_shown_at(target: &str, fragment: Option<&str>, machine: Option<String>, cx: &mut App) {
+    let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
+        return;
+    };
+    let (target, fragment) = (target.to_owned(), fragment.map(str::to_owned));
+    shell
+        .update(cx, |shell, cx| {
+            shell.open_shown_at(&target, fragment.as_deref(), machine, cx)
+        })
+        .ok();
 }
 
 /// Opens what an agent showed, after the checks Open makes (`Shell::open_shown`).
@@ -239,22 +270,39 @@ pub fn open_shown(target: &str, cx: &mut App) {
         .ok();
 }
 
-/// Opens a folder of this machine an agent wrote in its message, in the file manager, once it is
-/// still a folder (`crate::inline_paths`).
-pub fn open_folder(target: &str, cx: &mut App) {
-    let Some(shell) = cx.try_global::<Tunnels>().map(|held| held.shell.clone()) else {
-        return;
-    };
-    let is_folder = std::fs::symlink_metadata(target).is_ok_and(|meta| meta.is_dir());
-    if !is_folder {
-        failed(&format!("{target} is no longer a folder"), cx);
-        return;
+/// Opens what an agent showed (a line of a card of links, its toast, a path of its message),
+/// whichever machine it is of, by one route (`docs/remote.md`, "Machines are one"): of this
+/// machine after the checks Open makes (a folder in the file manager, a program shown in its
+/// folder); of another, an address through [`Shell::open_shown`], a folder in that machine's
+/// folder picker, a program's folder there, and any other file through the copy that machine
+/// sends. `opened` runs once the handler was given it, or it failed.
+pub fn open_link_then(
+    link: &crate::conversation::ShownLink,
+    machine: Option<String>,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+    opened: impl FnOnce(&mut App) + 'static,
+) {
+    let address = link.target.starts_with("http://") || link.target.starts_with("https://");
+    match machine {
+        Some(machine) if !address && link.folder => {
+            browse_folder(&machine, &link.target, window, cx);
+            opened(cx);
+        }
+        Some(machine) if !address && link.program => {
+            let folder = std::path::Path::new(&link.target)
+                .parent()
+                .map(|parent| parent.display().to_string())
+                .unwrap_or_default();
+            browse_folder(&machine, &folder, window, cx);
+            opened(cx);
+        }
+        Some(_) if !address => crate::shown_files::open_then(link, cx, opened),
+        machine => {
+            open_shown_at(&link.target, link.fragment.as_deref(), machine, cx);
+            opened(cx);
+        }
     }
-    shell
-        .update(cx, |shell, _| {
-            shell.open_local(std::path::Path::new(target))
-        })
-        .ok();
 }
 
 /// Opens a folder of another machine a message wrote in that machine's folder picker
