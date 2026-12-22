@@ -14,10 +14,11 @@ use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bot_tasks::{
     card_handoff_id, card_handoff_text_id, card_held_id, card_id, card_launched_by_id,
-    card_pull_id, card_session_id, card_session_link_id, card_session_mark_id,
+    card_proof_id, card_pull_id, card_session_id, card_session_link_id, card_session_mark_id,
     card_session_pill_id, card_session_runs_id, card_sessions_id, card_state_id,
     card_state_pending_id, card_ticket_id, card_title_fade_id, card_title_id, card_watch_id,
-    task_line_id, task_session_id, task_state_fade_id, task_state_id, task_title_fade_id,
+    task_line_id, task_proof_id, task_session_id, task_state_fade_id, task_state_id,
+    task_title_fade_id,
 };
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
@@ -28,7 +29,11 @@ fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     user.fake_script(json!({"turns": [
         {"when": "Write your handoff", "do": [{"say": "Done: the form. Left: the message."}]},
-        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+        {"when": "Fix the login.", "do": [{"say": "On it."}]},
+        {"when": "Say how it went.", "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "The login works."}}},
+            {"say": "Reported."}
+        ]}
     ]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let folder = user.path("work/app");
@@ -1376,4 +1381,169 @@ fn a_done_task_s_card_opens_its_last_session(cx: &mut TestAppContext) {
                 .is_some_and(|page| page.read(cx).id() == session)
         })
     });
+}
+
+/// A task per kind of proof, each with it given: the proof's words, and what is read in the file
+/// it opens (`None` for a link, which opens its page).
+fn proved(user: &User, mcp: &Mcp, state: &str) -> Vec<(u64, &'static str, Option<&'static str>)> {
+    std::fs::write(user.path("work/app/logo.svg"), "<svg/>").unwrap();
+    let ran = mcp.call("run", json!({"line": "echo every row is there"}));
+    let run = ran
+        .text
+        .strip_prefix("run ")
+        .and_then(|rest| rest.split(':').next())
+        .unwrap_or_else(|| panic!("no run in {}", ran.text))
+        .to_owned();
+    let asked = add(mcp, "Fix the login");
+    let session = launched(user, mcp, asked);
+    let told = json!({"agent": session, "message": "Say how it went."});
+    user.call("agent.send", told).unwrap();
+    eventually("its report", || {
+        user.call("agent.show", json!({"agent": session})).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["name"] == "agent.reported")
+    });
+    let link = "https://forge.example/app/pull/7";
+    let logo = user.path("work/app/logo.svg");
+    [
+        ("Merge the form", link.to_owned(), link, None),
+        (
+            "Draw the logo",
+            logo.to_str().unwrap().to_owned(),
+            "logo.svg",
+            Some("<svg/>"),
+        ),
+        (
+            "Check the login",
+            session,
+            "Report of «Login»",
+            Some("The login works."),
+        ),
+        (
+            "Check the export",
+            run,
+            "Run of «echo every row is there», exit code 0",
+            Some("every row is there"),
+        ),
+    ]
+    .into_iter()
+    .map(|(title, proof, said, holds)| {
+        let id = add(mcp, title);
+        update(mcp, id, json!({"state": state, "proof": proof}));
+        (id, said, holds)
+    })
+    .collect()
+}
+
+/// A click on `row` gives the system's handler what the proof opens.
+fn opens(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    opened: &Arc<std::sync::Mutex<Vec<String>>>,
+    row: gpui_kit::ElementId,
+    (said, holds): (&str, Option<&str>),
+) {
+    until(shell, cx, said, |cx| {
+        label(cx, row.clone()).as_deref() == Some(said)
+    });
+    settle(shell, cx);
+    opened.lock().unwrap().clear();
+    click(shell, cx, row);
+    until(shell, cx, "what it opens", |_| {
+        !opened.lock().unwrap().is_empty()
+    });
+    let given = opened.lock().unwrap().remove(0);
+    match holds {
+        None => assert_eq!(given, said),
+        Some(text) => {
+            let read = std::fs::read_to_string(&given).unwrap();
+            assert!(read.contains(text), "{given}: {read}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn each_kind_of_proof_opens_from_the_card_of_a_task_done(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let proved = proved(&user, &mcp, "done");
+    let (shell, cx) = window(&user, cx);
+    let opened = opener(&shell, cx);
+    on_its_page(&shell, cx);
+
+    for (id, said, holds) in &proved {
+        opens(&shell, cx, &opened, card_proof_id(*id), (said, *holds));
+        assert!(!present(cx, task_line_id(*id)), "done, out of the rail");
+    }
+
+    // In a narrow window each stays in its card.
+    cx.simulate_resize(size(px(360.), px(1600.)));
+    settle(&shell, cx);
+    for (id, said, _) in &proved {
+        if present(cx, card_proof_id(*id)) {
+            let (proof, card) = (bounds(cx, card_proof_id(*id)), bounds(cx, card_id(*id)));
+            assert!(inside(proof, card), "{said}: {proof:?} outside {card:?}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn each_kind_of_proof_opens_from_the_rail_once_its_task_is_unfolded(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    // Given while the user is asked: the task is still open, so in the rail.
+    let proved = proved(&user, &mcp, "waiting_for_you");
+    let (shell, cx) = window(&user, cx);
+    let opened = opener(&shell, cx);
+    on_its_page(&shell, cx);
+
+    for (id, said, holds) in &proved {
+        until(&shell, cx, "its line", |cx| present(cx, task_line_id(*id)));
+        settle(&shell, cx);
+        assert!(!present(cx, task_proof_id(*id)), "folded under its line");
+        click(&shell, cx, task_line_id(*id));
+        let before = height(cx, flottille_window::bot_tasks::task_body_id(*id));
+        assert!(before > 0.);
+        opens(&shell, cx, &opened, task_proof_id(*id), (said, *holds));
+        click(&shell, cx, task_line_id(*id));
+    }
+}
+
+#[gpui_kit::test]
+fn a_proof_given_unfolds_on_the_card(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Merge the form");
+    update(&mcp, id, json!({"state": "in_progress"}));
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "its card", |cx| present(cx, card_id(id)));
+    settle(&shell, cx);
+    let before = height(cx, card_id(id));
+
+    update(
+        &mcp,
+        id,
+        json!({"proof": "https://forge.example/app/pull/7"}),
+    );
+    let heights = std::cell::RefCell::new(Vec::new());
+    until(&shell, cx, "its proof", |cx| {
+        heights.borrow_mut().push(height(cx, card_id(id)));
+        present(cx, card_proof_id(id))
+    });
+    let mut heights = heights.into_inner();
+    for _ in 0..40 {
+        step(&shell, cx);
+        heights.push(height(cx, card_id(id)));
+    }
+    let after = height(cx, card_id(id));
+    assert!(after > before, "{before} then {after}");
+    assert!(
+        heights
+            .iter()
+            .any(|h| *h > before + 0.5 && *h < after - 0.5),
+        "it jumped: {heights:?}"
+    );
 }

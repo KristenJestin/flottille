@@ -317,7 +317,7 @@ task, but a note, a memory or a routine.
 
 - **Kept in the store with the bot** (`bot_tasks`): its title, its state (`to do`, `in progress`,
   `waiting for you`, `done`, `dropped`), the sessions attached, its pull requests, its tickets, its
-  proof (a link), its reason when dropped, its times. Removing the bot removes them.
+  proof, its reason when dropped, its times. Removing the bot removes them.
 - **Few tasks, one per subject the user would name** (#2126): a task holds one or more tickets and
   pull requests (`bot_task` `pull` and `ticket` add one, `remove` takes one off), and its watches.
   **A ticket or a pull request is in one open task at most**: adding it to a second is refused,
@@ -333,6 +333,22 @@ task, but a note, a memory or a routine.
   tree's tools"), answered at once: `done` is refused without its `proof`, `dropped` without its
   `reason`, another bot's task always. A task done or dropped changes only with `reopen`, which
   puts it back in the list.
+- **Its proof** (#2224) is one of four, given as `proof`: **a link** (a merged pull request, a green
+  run, a closed ticket); **a file** by its full path, checked as a path of the bot's message is
+  (`docs/tools.md`, "A path in the message"): in the main checkout or any workspace of a project of
+  its scope, as for a session of that project; anywhere else by the very check its reads go through,
+  what a read would be asked for being refused, since a proof asks nobody, and passing in Full; **the report of a
+  session** of its scope or of an agent of its, by the session's id, the last one it made; or **a
+  run that ended with exit code 0**, by its id, its own, its agents' or that of a session of its
+  scope. What is no link is **kept as it was** when it was given, 20 MiB at most, as a file of the
+  bot's folder (the file, the report's text, the run's line and what Flottille keeps of its output),
+  a text masked as all that is stored is, which goes with the bot, or once the proof is replaced or
+  the task reopened: it opens whatever became of the file or the session since. It is said by
+  `bot.task_proof` and served by `agent.file`, on every device by the one way. **Machines are one**:
+  a file the bot read on another machine is copied from there, and a report or a run is asked of
+  the machine that has it, which checks the bot's scope by the same code (`docs/remote.md`).
+  The task's card says it (`Proof: logo.svg`, `Proof: Report of «Login»`), and so does its line in the
+  rail once unfolded when it was given before the task is done: a click opens it.
 - **Its state is the bot's judgement**, no copy of its sessions': a session that ends changes
   nothing of it. Flottille draws each attached session's state and pull request from what it
   knows of it now, on this machine or another (its ghost there), and reads them again as they

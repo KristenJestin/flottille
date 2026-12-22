@@ -1960,6 +1960,14 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
         AND json_extract(asked, '$.asked.bot') IS NOT NULL);
 "#,
     ),
+    (
+        "bot_task_proof",
+        r#"
+    -- The file kept of a task's proof that is no link (#2224): a JSON object, the number of the
+    -- event that keeps it and its name; `proof` says it in words, which a former build shows.
+    ALTER TABLE bot_tasks ADD COLUMN proof_file TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
