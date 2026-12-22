@@ -147,6 +147,7 @@ fn set_default(daemon: &Daemon, word: Option<String>, path: Option<String>) -> R
             return Err(Failure::new("invalid-params", "place: data, beside or own"));
         }
     };
+    crate::turn::still_asked()?;
     let paths = &daemon.paths;
     std::fs::create_dir_all(&paths.config)
         .map_err(|e| Failure::new("unavailable", format!("{}: {e}", paths.config.display())))?;
@@ -185,6 +186,11 @@ fn set_project(daemon: &Daemon, name: &str, own: Option<String>) -> Result<(), F
 /// permissions: a mount, a read-only file system or an ACL says no all the same. The reason is
 /// the sentence a refusal gives: `/srv/nowhere/app: permission denied`.
 pub fn usable(folder: &Path) -> Result<(), String> {
+    crate::turn::outside(|| probed(folder))
+}
+
+fn probed(folder: &Path) -> Result<(), String> {
+    crate::test_time::may_hang(folder);
     static PROBES: AtomicU64 = AtomicU64::new(0);
     let mut made: Vec<&Path> = Vec::new();
     for ancestor in folder.ancestors() {

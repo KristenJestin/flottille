@@ -19,12 +19,21 @@ checks) and the watchdog.
 A file, a folder, a program or a lookup of the system may never answer (a disk that hangs, a network
 folder after a wake). A request that reads or writes files is therefore answered on a thread of the
 blocking pool (`daemon::aside`), 20 s at most: past it its client is told (`unavailable`, `… did not
-answer within …`), and only that thread still waits. The changes among them are played one at a
-time, as when the runtime's thread answered them all; a method that already holds 16 threads is
-refused at once. `provider.*` and the `project.*` methods that also run git or a provider are played
+answer within …`), and only that thread still waits. The changes among them take turns (`turn`), one at a time, as when
+the runtime's thread answered them all; what only reads takes none, whatever its class
+(`daemon::only_reads`). A user's folder is read with the turn let go (`turn::outside`), so one that
+never answers holds no other change. A change held by a file of Flottille's own keeps its turn: those
+that wait for it past their limit are told which method holds it and that nothing was changed, and
+the log says so too. A change of a project, of `providers.toml` or of the workspaces' folder whose
+client was told it did not answer writes nothing afterwards (`turn::still_asked`). A method that
+already holds 16 threads is refused at once. `provider.*` and the `project.*` methods that also run git or a provider are played
 there whole, 120 s at most. `daemon.status` always answers: the sandbox's state, read there too, is the
-last one known when it does not come in 3 s, with a warning that says so. No lock of the daemon is held
-while a user's folder is read (`projects::call`).
+last one known when it does not come in 3 s, with a warning that says so. The
+projects' lock is not held while these requests read a user's folder: `projects::call` and
+`projects::rewrite_checked` look at it first, then take the lock and write only if the project's file
+is still the one they read, else the change is refused and asked again. What confines each git the
+daemon runs reads the user's `ssh` configuration, off the thread too: within the limit of the git
+call, on 16 threads at most.
 
 What stays on the runtime's thread (`daemon::on_the_runtime`, and the methods answered by a task of
 their own that act on sessions: `agent.*`, `workspace.*`, `run.*`…) changes the sessions between two
@@ -87,7 +96,9 @@ one (#2102).
 
 A runtime that did not run for two minutes (`FROZEN`) is not waited for any more: the watchdog says
 so, with what it served, and ends the daemon in the same way. The two minutes are counted by the
-watchdog's own looks, so the time the machine sleeps is not in them.
+watchdog's own looks, so the time the machine sleeps is not in them. The watchdog writes to the log
+from a thread of its own, waited for 1 s: a log whose disk hangs does not keep the daemon from its
+end.
 
 The gate's verdict on an agent's call (`mcp::judged_off`) is made on the blocking pool, off the
 runtime's thread: it reads the file system (a folder walked for a secret, paths resolved), and

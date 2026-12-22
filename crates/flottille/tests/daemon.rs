@@ -638,6 +638,181 @@ fn a_handler_that_waits_for_a_file_leaves_the_others_answered() {
     user.call("about.show", json!({})).unwrap();
 }
 
+/// A user whose folder `work/far` can be made to never answer (`goes_away`), as one of a network
+/// that is gone: what reads it is told after `wait` ms.
+fn user_with_a_far_folder(wait: u64) -> User {
+    let user = User::with_fake_agent();
+    let far = user.path("work/far");
+    std::fs::create_dir_all(&far).unwrap();
+    user.with_env("FLOTTILLE_TEST_HUNG_FOLDER", far.to_str().unwrap())
+        .with_env("FLOTTILLE_TEST_SYSTEM_WAIT_MS", &wait.to_string())
+}
+
+fn goes_away(user: &User) {
+    never_answers(&user.path("work/far/.hangs"));
+}
+
+/// The folder answers again: what waited for it goes on.
+fn comes_back(user: &User) {
+    let hangs = user.path("work/far/.hangs");
+    drop(std::fs::OpenOptions::new().write(true).open(&hangs));
+    std::fs::remove_file(&hangs).unwrap();
+}
+
+/// The projects are read on the runtime's thread too: a project's folder that never answers,
+/// checked before its file is written, holds neither them nor the other changes.
+#[test]
+fn a_project_s_folder_that_never_answers_holds_no_other_project_nor_change() {
+    let user = user_with_a_far_folder(4000);
+    app(&user);
+    user.status();
+    goes_away(&user);
+
+    let far = user.path("work/far/workspaces");
+    let held = ask_with(
+        &user,
+        "workspaces_folder.set",
+        json!({"project": "app", "own": far}),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+
+    let asked = std::time::Instant::now();
+    let removal = user.call("project.removal", json!({"name": "app"}));
+    assert!(removal.is_ok(), "{removal:?}");
+    user.call("about.set", json!({"name": "Alix"})).unwrap();
+    user.call(
+        "task.add",
+        json!({"project": "app", "name": "hello", "line": "echo hello"}),
+    )
+    .unwrap();
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "the others waited {:?}",
+        asked.elapsed()
+    );
+    let answer = answer_on(&held);
+    assert_eq!(answer["error"]["code"], "unavailable", "{answer}");
+    comes_back(&user);
+    // Nobody waits for it any more: it changes nothing.
+    std::thread::sleep(Duration::from_millis(500));
+    let file = std::fs::read_to_string(user.path("config/flottille/projects/app.toml")).unwrap();
+    assert!(!file.contains("workspaces_root"), "{file}");
+    assert!(file.contains("echo hello"), "{file}");
+}
+
+#[test]
+fn a_folder_picker_that_waits_for_a_folder_holds_no_change() {
+    let user = user_with_a_far_folder(4000);
+    user.status();
+    goes_away(&user);
+
+    let far = user.path("work/far");
+    let _picking = ask_with(&user, "project.folders", json!({"path": far}));
+    std::thread::sleep(Duration::from_millis(300));
+
+    let asked = std::time::Instant::now();
+    user.call("about.set", json!({"name": "Alix"})).unwrap();
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "the change waited {:?}",
+        asked.elapsed()
+    );
+    comes_back(&user);
+}
+
+#[test]
+fn a_change_that_never_got_its_turn_says_which_one_holds_it() {
+    let user = User::new().with_env("FLOTTILLE_TEST_SYSTEM_WAIT_MS", "1500");
+    user.status();
+    let about = user.path("config/flottille/about.toml");
+    never_answers(&about);
+    let held = ask_with(&user, "about.set", json!({"name": "Alix"}));
+    std::thread::sleep(Duration::from_millis(300));
+
+    let refused = ask_with(&user, "appearance.set", json!({"theme": "flottille"}));
+
+    let answer = answer_on(&refused);
+    assert_eq!(answer["error"]["code"], "unavailable", "{answer}");
+    let why = answer["error"]["message"].as_str().unwrap();
+    assert!(
+        why.contains("appearance.set did not get its turn")
+            && why.contains("about.set is still being done")
+            && why.contains("Nothing was changed"),
+        "{why}"
+    );
+    assert!(log_of(&user).contains("about.set is still being done"));
+    assert!(!user.path("config/flottille/appearance.toml").exists());
+    answer_on(&held);
+    drop(std::fs::OpenOptions::new().write(true).open(&about));
+}
+
+/// The user asked again meanwhile: the first one, when it can go on, does not undo the second.
+#[test]
+fn a_change_whose_client_was_told_it_did_not_answer_does_nothing_afterwards() {
+    let user = user_with_a_far_folder(1500);
+    let far = user.path("work/far");
+    for repository in ["api", "web"] {
+        let folder = far.join(repository);
+        user.git_init(&folder);
+        std::fs::write(folder.join("README.md"), "far\n").unwrap();
+        user.git(&folder, &["add", "."]);
+        user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    }
+    user.call("project.add", json!({"folder": far, "name": "far"}))
+        .unwrap();
+    let web = json!({"name": "far", "path": "web"});
+    user.call("project.remove_repository", web.clone()).unwrap();
+    let file = user.path("config/flottille/projects/far.toml");
+    let before = std::fs::read_to_string(&file).unwrap();
+    goes_away(&user);
+
+    let failed = user.call("project.add_repository", web).unwrap_err();
+
+    assert!(
+        format!("{failed:?}").contains("did not answer"),
+        "{failed:?}"
+    );
+    comes_back(&user);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}
+
+#[test]
+fn a_project_added_while_others_are_listed_is_said_once() {
+    let user = User::new();
+    user.status();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    let watch = user.watch(&["--after", "0"]);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    user.call("project.list", json!({})).unwrap();
+                }
+            });
+        }
+        for n in 0..10 {
+            let name = format!("app{n}");
+            user.call("project.add", json!({"folder": folder, "name": name}))
+                .unwrap();
+            user.call("project.remove", json!({"name": name})).unwrap();
+        }
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let mut added: Vec<String> = watch
+        .within(Duration::from_secs(2))
+        .iter()
+        .filter(|event| event["name"] == "project.added")
+        .map(|event| event["data"]["name"].as_str().unwrap().to_owned())
+        .collect();
+    let said = added.len();
+    added.sort();
+    added.dedup();
+    assert_eq!((said, added.len()), (10, 10), "{added:?}");
+}
+
 #[test]
 fn daemon_status_answers_while_the_system_does_not() {
     let user = User::new();

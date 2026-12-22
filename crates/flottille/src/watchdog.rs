@@ -380,7 +380,7 @@ pub fn start(watch: &Arc<Watch>, sessions: PathBuf) -> std::io::Result<()> {
                 if let Some(unread) = unread {
                     for (number, why) in &unread {
                         if !unread_said.contains(number) {
-                            eprintln!("flottille daemon: watchdog: {why}");
+                            say(format!("flottille daemon: watchdog: {why}"));
                         }
                     }
                     unread_said = unread.into_iter().map(|(number, _)| number).collect();
@@ -388,22 +388,23 @@ pub fn start(watch: &Arc<Watch>, sessions: PathBuf) -> std::io::Result<()> {
                 match watch.stuck(limit) {
                     Some(why) if !said => {
                         said = true;
-                        eprint!("{}", report(&why, &runtime, thread));
+                        say(report(&why, &runtime, thread));
                     }
                     Some(_) => {}
                     None if said => {
                         said = false;
-                        eprintln!("flottille daemon: watchdog: the daemon answers again");
+                        say("flottille daemon: watchdog: the daemon answers again".into());
                     }
                     None => {}
                 }
                 // Nothing frees a lock its holder waits for: the daemon is ended, so that the
                 // next command starts a new one.
                 if said && locks::waits_for_itself() {
-                    eprintln!(
+                    say(
                         "flottille daemon: watchdog: a thread waits for a lock it holds: the \
                          daemon is ended, with the processes it ran, so that it can be started \
                          again"
+                            .into(),
                     );
                     crate::client::end_itself(sessions.clone());
                     std::process::exit(1);
@@ -411,18 +412,39 @@ pub fn start(watch: &Arc<Watch>, sessions: PathBuf) -> std::io::Result<()> {
                 // What the runtime waits for did not end: frozen, the daemon serves no one.
                 if frozen >= frozen_limit {
                     let why = watch.stuck(Duration::ZERO).unwrap_or_default();
-                    eprintln!(
+                    say(format!(
                         "flottille daemon: watchdog: the runtime's thread did not run for {}: the \
                          daemon is ended, with the processes it ran, so that it can be started \
                          again ({why})",
                         locks::seconds(frozen_limit)
-                    );
+                    ));
                     crate::client::end_itself(sessions.clone());
                     std::process::exit(1);
                 }
             }
         })
         .map(drop)
+}
+
+/// How long the watchdog waits for its words to be written.
+const SAID_WITHIN: Duration = Duration::from_secs(1);
+
+/// Writes to the daemon's log from a thread of its own: a disk that hangs keeps neither the
+/// watchdog from its next look nor the daemon from its end.
+fn say(text: String) {
+    within(SAID_WITHIN, move || eprintln!("{}", text.trim_end()));
+}
+
+/// `write` on a thread of its own, waited for `wait` at most. Whether it ended.
+fn within(wait: Duration, write: impl FnOnce() + Send + 'static) -> bool {
+    let (done, written) = std::sync::mpsc::channel();
+    let writing = std::thread::Builder::new()
+        .name("flottille-said".into())
+        .spawn(move || {
+            write();
+            let _ = done.send(());
+        });
+    writing.is_ok() && written.recv_timeout(wait).is_ok()
 }
 
 fn report(why: &str, runtime: &tokio::runtime::Handle, thread: libc::pid_t) -> String {
@@ -536,6 +558,17 @@ mod tests {
         release.send(()).unwrap();
         serving.join().unwrap();
         assert_eq!(watch.look(&runtime, limit), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_log_that_never_takes_the_words_does_not_hold_the_watchdog() {
+        let (_kept, never) = std::sync::mpsc::channel::<()>();
+        let began = Instant::now();
+        assert!(!within(Duration::from_millis(100), move || {
+            let _ = never.recv();
+        }));
+        assert!(began.elapsed() < Duration::from_secs(5));
+        assert!(within(Duration::from_secs(5), || {}));
     }
 
     /// The machine asleep runs no look: the time it slept is none of the runtime's.

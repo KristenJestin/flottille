@@ -145,7 +145,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
         "project.add" => {
             let asked: ProjectFolder = serde_json::from_value(params)?;
             let confirmed = asked.repositories.clone();
-            let plan = plan(projects, asked)?;
+            let plan = crate::turn::outside(|| plan(projects, asked))?;
             if let Some(confirmed) = confirmed
                 && confirmed != plan.repositories
             {
@@ -155,10 +155,25 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
                 )));
             }
             let project = Project::new(&plan.name, plan.folder, plan.repositories, &projects.data);
+            // Looked at again, the lock kept until the project is known: one added meanwhile is
+            // there, and no other request sees this one's file before it is said.
+            let mut held = daemon.projects.lock().unwrap();
+            announce_edits(daemon, &mut held)?;
+            if let Some(there) = held
+                .known
+                .values()
+                .find(|known| known.folder == project.folder)
+            {
+                return Err(Failure::refused(format!(
+                    "{} is already registered as {}",
+                    project.folder.display(),
+                    there.name
+                )));
+            }
+            crate::turn::still_asked()?;
             projects.registry.create(&project)?;
             // The file names no folder for the workspaces: the project is what reads back.
             let project = load(projects, &project.name)?;
-            let mut held = daemon.projects.lock().unwrap();
             held.known.insert(project.name.clone(), project.clone());
             emit(
                 daemon,
@@ -1271,6 +1286,7 @@ pub async fn add_repository(
         )));
     }
     // A link leading elsewhere would make a repository of the project out of someone else's.
+    crate::test_time::may_hang(&project.folder);
     let stays = std::fs::canonicalize(project.folder.join(&path))
         .and_then(|folder| Ok(folder.starts_with(std::fs::canonicalize(&project.folder)?)))
         .unwrap_or(false);
@@ -1405,38 +1421,50 @@ pub fn rewrite(
 }
 
 /// As [`rewrite`], with `check` given the edited project before anything is written: a refusal
-/// from it leaves the file as it was.
+/// from it leaves the file as it was. Both are played with no lock held, since they may read the
+/// user's folders; a file changed meanwhile is left as it is, and the change refused.
 pub fn rewrite_checked(
     daemon: &Daemon,
     name: &str,
     edit: impl FnOnce(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
     check: impl FnOnce(&Project) -> std::result::Result<(), Failure>,
 ) -> std::result::Result<Project, Failure> {
-    let mut projects = daemon.projects.lock().unwrap();
-    let projects = &mut *projects;
-    let project = load(projects, name)?;
+    let registry = registry(daemon);
+    if registry.load(name)?.is_none() {
+        return Err(not_found(name));
+    }
     refuse_removing(daemon, name)?;
-    let file = projects.registry.file(name);
+    let file = registry.file(name);
     let unavailable = |error: std::io::Error| {
         Failure::new("unavailable", format!("projects/{name}.toml: {error}"))
     };
-    let text = std::fs::read_to_string(&file).map_err(unavailable)?;
+    let before = std::fs::read_to_string(&file).map_err(unavailable)?;
     let mut document: toml_edit::DocumentMut =
-        text.parse().map_err(|error: toml_edit::TomlError| {
+        before.parse().map_err(|error: toml_edit::TomlError| {
             Failure::new(
                 "invalid-config",
                 format!("projects/{name}.toml: {}", error.message()),
             )
         })?;
+    let project = registry
+        .parse(name, &before)
+        .map_err(|error| Failure::new("invalid-config", error.to_string()))?;
     edit(&project, &mut document)?;
     let text = document.to_string();
-    let edited = projects
-        .registry
+    let edited = registry
         .parse(name, &text)
         .map_err(|error| Failure::new("invalid-config", error.to_string()))?;
     check(&edited)?;
+    let mut projects = daemon.projects.lock().unwrap();
+    refuse_removing(daemon, name)?;
+    crate::turn::still_asked()?;
+    if std::fs::read_to_string(&file).map_err(unavailable)? != before {
+        return Err(Failure::refused(format!(
+            "projects/{name}.toml changed meanwhile: nothing was saved, ask again"
+        )));
+    }
     crate::providers::write_in_place(&file, &text).map_err(unavailable)?;
-    announce_edits(daemon, projects)?;
+    announce_edits(daemon, &mut projects)?;
     Ok(edited)
 }
 
@@ -2188,6 +2216,7 @@ fn folders(projects: &Projects, path: Option<&str>) -> std::result::Result<Value
             folder.display()
         )));
     }
+    crate::test_time::may_hang(&folder);
     let names = detect::folders(&folder).map_err(|error| {
         Failure::refused(format!("{} cannot be read: {error}", folder.display()))
     })?;

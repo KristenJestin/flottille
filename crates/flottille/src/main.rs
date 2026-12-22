@@ -154,6 +154,7 @@ mod travelled_folder;
 mod tree;
 mod tunnel;
 mod tunnel_command;
+mod turn;
 mod turn_failures;
 mod unanswered;
 mod update;

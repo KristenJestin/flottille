@@ -501,9 +501,8 @@ pub struct Daemon {
     pub extensions: extensions::Live,
     /// What the watchdog reads: the requests that wait, and whether the runtime runs.
     pub watch: Arc<watchdog::Watch>,
-    /// Held by each change answered off the runtime's thread: they never overlap, as when that
-    /// thread answered them all.
-    changing: Arc<tokio::sync::Mutex<()>>,
+    /// The turn of each change answered off the runtime's thread.
+    turns: crate::turn::Turns,
     /// How many threads each method holds (`aside`).
     aside: Arc<std::sync::Mutex<HashMap<String, usize>>>,
     /// The sandbox's state as last read.
@@ -694,7 +693,7 @@ impl Daemon {
             vault: crate::vault::Keyring::open(paths),
             extensions: extensions::Live::default(),
             watch: Arc::default(),
-            changing: Arc::default(),
+            turns: Default::default(),
             aside: Arc::default(),
             sandbox: std::sync::Mutex::default(),
             remote: std::sync::RwLock::new(None),
@@ -1721,6 +1720,15 @@ fn settings_with_programs(method: &str) -> bool {
         )
 }
 
+/// Whether `method` changes nothing though a viewer may not ask it: it takes no turn.
+fn only_reads(method: &str) -> bool {
+    flottille_protocol::class(method) == Some(flottille_protocol::Class::Read)
+        || matches!(
+            method,
+            "project.folders" | "project.detect" | "project.hidden" | "window.get"
+        )
+}
+
 /// A thread a method holds, let go with it.
 struct Held {
     held: Arc<std::sync::Mutex<HashMap<String, usize>>>,
@@ -1758,7 +1766,7 @@ impl Drop for Held {
 
 /// `serve` on a blocking thread, given `wait`: a file or a program that does not answer leaves
 /// that thread waiting, never the daemon. `Err(None)` when it panicked, else why there is no
-/// answer. `in_turn`, a change waits for the one before it (`Daemon::changing`), also after its
+/// answer. `in_turn`, it waits for the change before it (`turn`), which may go on after its own
 /// client was told it did not answer.
 async fn off_the_runtime<T: Send + 'static>(
     daemon: &Daemon,
@@ -1767,41 +1775,55 @@ async fn off_the_runtime<T: Send + 'static>(
     in_turn: bool,
     serve: impl FnOnce() -> T + Send + 'static,
 ) -> std::result::Result<T, Option<String>> {
-    let changes = flottille_protocol::class(method) != Some(flottille_protocol::Class::Read);
-    let late = || {
-        let changed = if changes {
-            ": it may still be done"
-        } else {
-            ""
-        };
-        Some(format!(
+    let late = |after: &str| {
+        format!(
             "{method} did not answer within {}: a file or a program of the system it waits for \
-             does not answer{changed}",
+             does not answer{after}",
             crate::locks::seconds(wait)
-        ))
+        )
     };
     let Some(held) = Held::take(daemon, method) else {
-        return Err(late());
+        return Err(Some(late(
+            ", and neither did those asked before it: it was not tried",
+        )));
     };
+    let asking = Arc::new(crate::turn::Asking::default());
     let answering = async {
-        let changing = match in_turn && changes {
-            true => Some(daemon.changing.clone().lock_owned().await),
+        let turn = match in_turn {
+            true => Some(daemon.turns.take(method, &asking).await),
             false => None,
         };
+        let asking = asking.clone();
         crate::timings::spawn_blocking(move || {
-            let _held = (held, changing);
-            serve()
+            let _held = held;
+            crate::turn::played(asking, turn, serve)
         })
         .await
     };
     match tokio::time::timeout(wait, answering).await {
         Ok(answer) => answer.map_err(|_| None),
         Err(_) => {
+            asking.lost.store(true, Ordering::SeqCst);
+            // It never had its turn, or lost it to another while it read a folder.
+            if asking.waits.load(Ordering::SeqCst) {
+                let holder = daemon.turns.holder();
+                let holder = holder.as_deref().unwrap_or("another change");
+                let why = format!(
+                    "{method} did not get its turn within {}: {holder} is still being done, and \
+                     what it waits for does not answer. Nothing was changed",
+                    crate::locks::seconds(wait)
+                );
+                eprintln!("flottille daemon: {why}");
+                return Err(Some(why));
+            }
             eprintln!(
                 "flottille daemon: {method} did not answer within {}: its client is told",
                 crate::locks::seconds(wait)
             );
-            Err(late())
+            Err(Some(late(match only_reads(method) {
+                true => "",
+                false => ". It may have been done: look before you ask it again",
+            })))
         }
     }
 }
@@ -1818,7 +1840,7 @@ async fn aside(daemon: &Arc<Daemon>, request: Request, asked_by: Option<Arc<Aske
             None => handle(),
         }
     };
-    match off_the_runtime(daemon, &method, wait, true, serve).await {
+    match off_the_runtime(daemon, &method, wait, !only_reads(&method), serve).await {
         Ok(answer) => answer,
         Err(Some(why)) => Message::error(Some(id), "unavailable", why),
         Err(None) => {
@@ -1841,7 +1863,8 @@ async fn programs_aside<T: Send + 'static>(
     serving: impl std::future::Future<Output = T> + Send + 'static,
 ) -> std::result::Result<T, Option<String>> {
     let runtime = tokio::runtime::Handle::current();
-    off_the_runtime(daemon, method, PROGRAMS_WAIT, false, move || {
+    let wait = crate::test_time::tuned("FLOTTILLE_TEST_SYSTEM_WAIT_MS", PROGRAMS_WAIT);
+    off_the_runtime(daemon, method, wait, false, move || {
         let serve = || runtime.block_on(serving);
         match asked_by {
             Some(asked) => ASKED_BY.sync_scope(asked, serve),

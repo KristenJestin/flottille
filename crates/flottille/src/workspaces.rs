@@ -2314,29 +2314,47 @@ fn copy(source: &Path, target: &Path, globs: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes what `reader` gives into `to`, unless something is there already (`create_new`: a file
-/// that appeared meanwhile is kept, never written over). Failing halfway, it removes what it
-/// wrote, so that resuming copies the file again instead of taking it as done.
+/// Writes what `reader` gives into `to`, unless something is there already (a file that appeared
+/// meanwhile is kept, never written over). Written beside, then given its name: one cut halfway,
+/// by a failure or by the end of the daemon, is not there, so that resuming copies the file again
+/// instead of taking it as done.
 fn write_new(
     to: &Path,
     reader: &mut impl std::io::Read,
     permissions: std::fs::Permissions,
 ) -> std::io::Result<()> {
-    let mut writer = match std::fs::OpenOptions::new()
+    let beside = to.with_file_name(COPYING);
+    // What a copy cut by the end of the daemon left.
+    match std::fs::remove_file(&beside) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut writer = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(to)
-    {
-        Ok(writer) => writer,
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let written =
-        std::io::copy(reader, &mut writer).and_then(|_| writer.set_permissions(permissions));
+        .open(&beside)?;
+    let written = std::io::copy(reader, &mut writer)
+        .and_then(|_| writer.set_permissions(permissions))
+        .and_then(|()| named_new(&beside, to));
     if written.is_err() {
-        let _ = std::fs::remove_file(to);
+        let _ = std::fs::remove_file(&beside);
     }
     written
+}
+
+/// The name of a file being copied, in the folder it goes in.
+const COPYING: &str = ".flottille-copying";
+
+/// Gives the file `beside` the name `to`, unless something has it already: then `beside` goes.
+fn named_new(beside: &Path, to: &Path) -> std::io::Result<()> {
+    // A link, not a rename: it fails when the file exists instead of replacing it.
+    match std::fs::hard_link(beside, to) {
+        Ok(()) => std::fs::remove_file(beside),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => std::fs::remove_file(beside),
+        // A file system with no hard links.
+        Err(_) if std::fs::symlink_metadata(to).is_err() => std::fs::rename(beside, to),
+        Err(_) => std::fs::remove_file(beside),
+    }
 }
 
 /// Links `from` at `to`, unless something is there already.
@@ -4486,6 +4504,37 @@ mod tests {
         // What the user approved to lose goes, whatever was laid.
         assert!(forced(true, &laid, "web"));
         assert!(forced(true, &[], "web"));
+    }
+
+    /// The daemon may end at any moment of a copy: until it is whole, nothing has its name.
+    #[test]
+    fn a_file_being_copied_has_its_name_once_it_is_whole() {
+        struct Watching<'a>(&'a Path, u8);
+        impl std::io::Read for Watching<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                assert!(std::fs::symlink_metadata(self.0).is_err(), "half a file");
+                if self.1 == 0 {
+                    return Ok(0);
+                }
+                self.1 -= 1;
+                buffer[0] = b'x';
+                Ok(1)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("large.bin");
+        // What a copy cut before left beside it.
+        std::fs::write(dir.path().join(COPYING), "cut").unwrap();
+        let permissions = std::fs::metadata(dir.path()).unwrap().permissions();
+
+        write_new(&to, &mut Watching(&to, 3), permissions.clone()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "xxx");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // One there already is kept.
+        write_new(&to, &mut "other".as_bytes(), permissions).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "xxx");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

@@ -56,17 +56,17 @@ pub async fn run_with<S: AsRef<OsStr>>(
 ) -> Result<Output, String> {
     let mut command = command(dir, args);
     command.envs(env.iter().copied());
-    let command = confined_aside(command, false).await?;
+    let command = confined_aside(command, false, class.limit()).await?;
     bounded(command, dir, args, class.limit(), OUTPUT_LIMIT, None).await
 }
 
-/// `command` confined, the user's SSH agent `lent` to it or not, off the runtime's thread: what
-/// confines it reads the user's `ssh` configuration.
+/// `command` confined, the user's SSH agent `lent` to it or not.
 async fn confined_aside(
     mut command: tokio::process::Command,
     lent: bool,
+    limit: Duration,
 ) -> Result<tokio::process::Command, String> {
-    crate::timings::spawn_blocking(move || {
+    of_ssh(&CONFINING, limit, move || {
         match lent {
             true => crate::landlock::confined_lent(&mut command),
             false => crate::landlock::confined(&mut command),
@@ -74,7 +74,35 @@ async fn confined_aside(
         command
     })
     .await
-    .map_err(|error| format!("git was not confined, so it did not run: {error}"))
+}
+
+/// The threads that read the user's `ssh` configuration for git at once: one it includes from a
+/// folder that never answers holds these, never every thread the daemon may have.
+static CONFINING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+
+/// `read`, which reads the user's `ssh` configuration, off the runtime's thread, on one of the
+/// `threads` there are for it, given `limit` in all.
+async fn of_ssh<T: Send + 'static>(
+    threads: &'static tokio::sync::Semaphore,
+    limit: Duration,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let reading = async {
+        let thread = threads.acquire().await.map_err(|error| error.to_string())?;
+        crate::timings::spawn_blocking(move || {
+            let _thread = thread;
+            read()
+        })
+        .await
+        .map_err(|error| error.to_string())
+    };
+    match tokio::time::timeout(limit, reading).await {
+        Ok(read) => read.map_err(|why| format!("git was not confined, so it did not run: {why}")),
+        Err(_) => Err(format!(
+            "git did not run: a file of the user's ssh configuration did not answer within {} s",
+            limit.as_secs()
+        )),
+    }
 }
 
 /// [`output`] of `git <subcommand> <args>` that reaches `remote` (`ls-remote`, `fetch`): only the
@@ -119,9 +147,10 @@ pub async fn output_remote(
     // Not lent while what its `ssh` reads could have been written by a confined command, and
     // only to the `git` found at the start, never one a run put first in the `PATH`.
     let lendable = protocol == "ssh"
-        && crate::timings::spawn_blocking(|| crate::pushed::ssh_unlent().is_none())
-            .await
-            .unwrap_or(false);
+        && of_ssh(&CONFINING, class.limit(), || {
+            crate::pushed::ssh_unlent().is_none()
+        })
+        .await?;
     let lent = crate::ssh_agent::socket()
         .filter(|_| lendable)
         .zip(program());
@@ -134,7 +163,7 @@ pub async fn output_remote(
     if let Some(socket) = lent {
         git.env(crate::ssh_agent::VARIABLE, socket);
     }
-    let git = confined_aside(git, lent.is_some()).await?;
+    let git = confined_aside(git, lent.is_some(), class.limit()).await?;
     said(bounded(git, dir, &args, class.limit(), OUTPUT_LIMIT, None).await?)
 }
 
@@ -939,5 +968,40 @@ pub(crate) mod tests {
             message.ends_with("it wrote more than 1024 bytes"),
             "{message}"
         );
+    }
+
+    /// A configuration that never answers holds the threads there are for it, and no more: each
+    /// call is told after its own limit, and one that finds no thread starts none.
+    #[tokio::test]
+    async fn a_ssh_configuration_that_never_answers_holds_a_few_threads_and_no_call_past_its_limit()
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static THREADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        static READING: AtomicUsize = AtomicUsize::new(0);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+        let limit = Duration::from_millis(300);
+        let calls = (0..6).map(|_| {
+            let held = held.clone();
+            of_ssh(&THREADS, limit, move || {
+                READING.fetch_add(1, Ordering::SeqCst);
+                let _ = held.lock().unwrap().recv();
+            })
+        });
+
+        let told = futures::future::join_all(calls).await;
+
+        assert!(
+            told.iter().all(|told| told
+                .as_ref()
+                .is_err_and(|why| why.contains("did not answer"))),
+            "{told:?}"
+        );
+        assert_eq!(READING.load(Ordering::SeqCst), 2);
+        // It answers: the threads come back.
+        drop(release);
+        of_ssh(&THREADS, Duration::from_secs(10), || {})
+            .await
+            .unwrap();
     }
 }

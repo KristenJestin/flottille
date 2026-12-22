@@ -256,7 +256,7 @@ pub fn import(daemon: &Daemon, kind: Kind, params: Value) -> Result<Value, Failu
     let asked: Import = serde_json::from_value(params)?;
     let names = asked.names.as_deref();
     let known = projects::load_project(daemon, &asked.project)?;
-    let first = plan(kind, &known, names)?;
+    let first = crate::turn::outside(|| plan(kind, &known, names))?;
     if first.import.is_empty() {
         return Ok(answer(&known.name, &[], first.skipped));
     }
@@ -264,7 +264,7 @@ pub fn import(daemon: &Daemon, kind: Kind, params: Value) -> Result<Value, Failu
     let mut skipped = Vec::new();
     projects::rewrite(daemon, &asked.project, |project, document| {
         // The project may have changed since it was read: the plan is made again on it.
-        let plan = plan(kind, project, names)?;
+        let plan = crate::turn::outside(|| plan(kind, project, names))?;
         for entry in &plan.import {
             let name = entry.name.as_deref().unwrap_or_default();
             let description = entry.description.clone().unwrap_or_default();
