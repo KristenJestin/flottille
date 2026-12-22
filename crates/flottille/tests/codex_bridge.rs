@@ -929,6 +929,38 @@ fn a_model_without_efforts_gets_its_turns_without_one() {
 }
 
 #[test]
+fn an_effort_flottille_does_not_know_is_not_offered() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"models": [
+        {"id": "gpt-long", "model": "gpt-long", "displayName": "GPT Long", "description": "",
+            "hidden": false, "isDefault": true, "defaultReasoningEffort": "persistent",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low", "description": ""},
+                {"reasoningEffort": "high", "description": ""},
+                {"reasoningEffort": "ultra", "description": ""},
+                {"reasoningEffort": "persistent", "description": ""},
+                {"reasoningEffort": "invented", "description": ""}]}]}));
+    let mut bridge = Bridge::start(&user);
+    let (session, opened) = bridge.open(&user, &[]);
+
+    assert_eq!(
+        offered(&opened, "effort").unwrap(),
+        ["low", "high", "ultra"]
+    );
+    // The model's own default is not offered either: the middle of those that are.
+    assert_eq!(current(&opened, "effort"), "high");
+    for effort in ["persistent", "invented"] {
+        let (set, _) = bridge.request(
+            "session/set_config_option",
+            json!({"sessionId": session, "configId": "effort", "value": effort}),
+        );
+        assert!(set.is_err(), "{effort}");
+    }
+    bridge.prompt(&session, "hello").0.unwrap();
+    assert_eq!(sent(&user, "turn/start")[0]["params"]["effort"], "high");
+}
+
+#[test]
 fn a_question_codex_asks_without_waiting_reaches_the_conversation_and_holds_nothing() {
     // `request_user_input_async`: Codex answers the model `{"accepted":true}` at once and only
     // reports the question as a reply of its own, never streamed.

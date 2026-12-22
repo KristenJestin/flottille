@@ -971,7 +971,10 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
 - **A cancel** (`session/cancel`) is a `turn/interrupt`.
 - **The model** is an option (`model`) whose values are the models `model/list` gave, hidden ones
   left out, the thread's own first set; **the effort** an option (`effort`, category
-  `thought_level`) of the model's `supportedReasoningEfforts`, its default first set. Both go with
+  `thought_level`) of the model's `supportedReasoningEfforts`, its default first set (the middle of those offered
+  when that one is not). Only the efforts Flottille knows are offered (`none`, `minimal`, `low`,
+  `medium`, `high`, `xhigh`, `max`, `ultra`), here and in the listing of the models: not
+  `persistent`, which tells the model it has a day's budget, nor one Codex adds later. Both go with
   the next `turn/start`, which Codex keeps for the turns after; a model without the effort set
   takes its own default. There is no mode option.
 - **A death**: once the session is open, the end of `codex` ends the bridge with its exit code

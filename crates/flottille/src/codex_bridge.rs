@@ -18,6 +18,7 @@ use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use flottille_core::paths::Paths;
+use flottille_core::provider::middle_effort;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -47,6 +48,12 @@ const BARE_ITEMS: [&str; 5] = [
     "reasoning",
     "mcpToolCall",
     "contextCompaction",
+];
+
+/// The reasoning efforts Flottille offers, of those Codex lists. `persistent` is not one: it tells the
+/// model it has a day's budget. Nor is one Codex adds later, until what it does is known.
+const EFFORTS: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
 
 /// Codex's tools that read the resources of its MCP servers, here Flottille's alone; it reports
@@ -1314,7 +1321,7 @@ fn model_values(models: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The reasoning efforts a model offers.
+/// The reasoning efforts a model offers, those Flottille knows.
 fn efforts(models: &[Value], model: &str) -> Vec<String> {
     models
         .iter()
@@ -1322,15 +1329,22 @@ fn efforts(models: &[Value], model: &str) -> Vec<String> {
         .and_then(|m| m["supportedReasoningEfforts"].as_array())
         .into_iter()
         .flatten()
-        .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned))
+        .filter_map(|e| e["reasoningEffort"].as_str())
+        .filter(|effort| EFFORTS.contains(effort))
+        .map(str::to_owned)
         .collect()
 }
 
+/// The effort a model starts with: its own default, else, when that one is not offered, the middle
+/// of those that are. Empty when it offers none.
 fn default_effort(models: &[Value], model: &str) -> String {
+    let offered = efforts(models, model);
     models
         .iter()
         .find(|m| m["model"] == model)
         .and_then(|m| m["defaultReasoningEffort"].as_str())
+        .filter(|own| offered.iter().any(|effort| effort == own))
+        .or(middle_effort(&offered).map(String::as_str))
         .unwrap_or_default()
         .to_owned()
 }
