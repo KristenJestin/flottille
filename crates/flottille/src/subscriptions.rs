@@ -90,6 +90,7 @@ pub fn subscribe(daemon: &Daemon, subscription: &Subscription) -> Result<(), Str
             "source": subscription.source, "named": named(subscription),
             "events": subscription.events}),
     );
+    crate::bot_tasks::watch_changed(daemon, subscription);
     Ok(())
 }
 
@@ -1037,6 +1038,7 @@ pub fn end(daemon: &Daemon, subscription: &Subscription, why: &str) -> bool {
             "subscription.ended",
             json!({"agent": subscription.agent, "subscription": subscription.id, "why": why}),
         );
+        crate::bot_tasks::watch_changed(daemon, subscription);
     }
     was_open
 }

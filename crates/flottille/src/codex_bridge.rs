@@ -18,6 +18,7 @@ use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use flottille_core::paths::Paths;
+use flottille_core::provider::middle_effort;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -49,6 +50,12 @@ const BARE_ITEMS: [&str; 5] = [
     "contextCompaction",
 ];
 
+/// The reasoning efforts Flottille offers, of those Codex lists. `persistent` is not one: it tells the
+/// model it has a day's budget. Nor is one Codex adds later, until what it does is known.
+const EFFORTS: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
 /// Codex's tools that read the resources of its MCP servers, here Flottille's alone; it reports
 /// the two lists as calls of the server `codex` when the model names none
 /// (`core/src/tools/handlers/mcp_resource/list_mcp_resources.rs:79`).
@@ -66,12 +73,14 @@ pub fn run(paths: &Paths) -> Result<ExitCode, Box<dyn std::error::Error>> {
         paths: paths.clone(),
         out: tokio::io::stdout(),
         codex: None,
+        preparing: None,
         from_codex: None,
         waiting: HashMap::new(),
         next: 0,
         turn: None,
         breach: None,
         streamed: HashSet::new(),
+        calls: Vec::new(),
     };
     let code = runtime.block_on(bridge.serve())?;
     // The standard input is read on a thread of the runtime that a dead `codex` leaves blocked.
@@ -83,6 +92,8 @@ struct Bridge {
     paths: Paths,
     out: tokio::io::Stdout,
     codex: Option<Codex>,
+    /// The session whose `codex` starts once its configuration and catalogue are ready.
+    preparing: Option<Preparing>,
     from_codex: Option<mpsc::UnboundedReceiver<Value>>,
     /// What waits for the answer to one of the bridge's requests to `codex`, by its id.
     waiting: HashMap<u64, Waiting>,
@@ -92,10 +103,15 @@ struct Bridge {
     breach: Option<String>,
     /// The replies under way whose text came as deltas, by item id.
     streamed: HashSet<String>,
+    /// The tool calls started and not ended, by item id.
+    calls: Vec<Value>,
 }
 
 /// The user's `codex`, running one thread.
 struct Codex {
+    program: PathBuf,
+    /// The switches of its bare mode it said it ignores.
+    ignored: codex::Ignored,
     child: Child,
     stdin: Option<ChildStdin>,
     /// Its thread, the ACP session, once started or resumed.
@@ -124,6 +140,14 @@ struct Turn {
     total: Value,
 }
 
+/// A session whose `codex` is not started yet: reading its catalogue can take seconds.
+struct Preparing {
+    ready: tokio::task::JoinHandle<Result<(), String>>,
+    program: PathBuf,
+    cwd: String,
+    opening: Opening,
+}
+
 /// A session being opened, from one answer of `codex` to the next request.
 struct Opening {
     id: Value,
@@ -140,6 +164,19 @@ enum Waiting {
     /// The answer to the `turn/start` of the prompt of that id.
     Turn(Value),
     Nothing,
+}
+
+impl Waiting {
+    /// The request of the session being opened, when that is what waits.
+    fn opening(&self) -> Option<&Value> {
+        match self {
+            Waiting::Initialize(o)
+            | Waiting::Account(o)
+            | Waiting::Models(o)
+            | Waiting::Thread(o) => Some(&o.id),
+            _ => None,
+        }
+    }
 }
 
 type Failure = (i64, String);
@@ -166,6 +203,7 @@ impl Bridge {
                         }
                     }
                 },
+                ready = prepared(&mut self.preparing) => self.start(ready).await,
                 _ = terminate.recv() => break,
             }
         }
@@ -255,7 +293,8 @@ impl Bridge {
         }
     }
 
-    /// Starts `codex` on the session: a new thread, or a resumed one.
+    /// Opens the session, a new thread or a resumed one: its `codex` starts once what it reads is
+    /// ready, off the loop, which hears a stop meanwhile.
     async fn open(
         &mut self,
         id: &Value,
@@ -263,7 +302,7 @@ impl Bridge {
         params: &Value,
     ) -> Result<Option<Value>, Failure> {
         let invalid = |message: String| (INVALID, message);
-        if self.codex.is_some() {
+        if self.codex.is_some() || self.preparing.is_some() {
             return Err(invalid("this bridge runs a session already".into()));
         }
         let (instructions, tools) = bare_options(&params["_meta"]).map_err(invalid)?;
@@ -290,8 +329,44 @@ impl Bridge {
                 "`codex` is not on PATH: install Codex and sign in with it first".into(),
             )
         })?;
+        let (paths, codex) = (self.paths.clone(), program.clone());
+        self.preparing = Some(Preparing {
+            ready: crate::timings::spawn_blocking(move || codex::prepare(&paths, &codex)),
+            program,
+            cwd: cwd.to_owned(),
+            opening: Opening {
+                id: id.clone(),
+                resume,
+                params: codex::thread(cwd, &instructions, server),
+            },
+        });
+        Ok(None)
+    }
+
+    /// Starts `codex` on the session that was being prepared.
+    async fn start(&mut self, ready: Result<(), String>) {
+        let Some(preparing) = self.preparing.take() else {
+            return;
+        };
+        let id = preparing.opening.id.clone();
+        let started = match ready {
+            Ok(()) => self.start_codex(preparing).await,
+            Err(error) => Err((INTERNAL, error)),
+        };
+        if let Err(failure) = started {
+            self.fail(id, failure).await;
+        }
+    }
+
+    async fn start_codex(&mut self, preparing: Preparing) -> Result<(), Failure> {
+        let Preparing {
+            program,
+            cwd,
+            opening,
+            ..
+        } = preparing;
         let mut child = Command::new(&program)
-            .args(codex::arguments())
+            .args(codex::ARGUMENTS)
             .envs(codex::environment(&self.paths))
             .current_dir(cwd)
             .stdin(Stdio::piped())
@@ -320,6 +395,8 @@ impl Bridge {
             }
         });
         self.codex = Some(Codex {
+            program,
+            ignored: codex::Ignored::default(),
             child,
             stdin: Some(stdin),
             thread: String::new(),
@@ -330,11 +407,6 @@ impl Bridge {
             total: Value::Null,
         });
         self.from_codex = Some(receiver);
-        let opening = Opening {
-            id: id.clone(),
-            resume,
-            params: codex::thread(cwd, &instructions, server),
-        };
         self.request(
             "initialize",
             json!({"clientInfo": {"name": "flottille", "title": "Flottille", "version": VERSION},
@@ -342,7 +414,7 @@ impl Bridge {
             Waiting::Initialize(opening),
         )
         .await;
-        Ok(None)
+        Ok(())
     }
 
     fn set_option(&mut self, params: &Value) -> Result<Option<Value>, Failure> {
@@ -384,10 +456,30 @@ impl Bridge {
         if let Some(breach) = &self.breach {
             return Err((INTERNAL, breach.clone()));
         }
-        let mut texts = Vec::new();
+        // Text and images, as `initialize` said, each picture where the user put it. Texts that
+        // follow each other are one.
+        let mut input: Vec<Value> = Vec::new();
         for block in params["prompt"].as_array().into_iter().flatten() {
             match block["type"].as_str() {
-                Some("text") => texts.push(block["text"].as_str().unwrap_or_default()),
+                Some("text") => {
+                    let text = block["text"].as_str().unwrap_or_default();
+                    match input.last_mut().filter(|last| last["type"] == "text") {
+                        Some(last) => {
+                            let before = last["text"].as_str().unwrap_or_default();
+                            last["text"] = format!("{before}\n\n{text}").into();
+                        }
+                        None => {
+                            input.push(json!({"type": "text", "text": text, "text_elements": []}));
+                        }
+                    }
+                }
+                Some("image") => {
+                    let mime = block["mimeType"].as_str().unwrap_or_default();
+                    let data = block["data"].as_str().unwrap_or_default();
+                    input.push(
+                        json!({"type": "image", "url": format!("data:{mime};base64,{data}")}),
+                    );
+                }
                 other => {
                     return Err((
                         INVALID,
@@ -398,7 +490,7 @@ impl Bridge {
         }
         let mut turn = json!({
             "threadId": codex.thread,
-            "input": [{"type": "text", "text": texts.join("\n\n"), "text_elements": []}],
+            "input": input,
             "model": codex.model,
             // Every turn again: no environment, so no command, file or image tool.
             "environments": [],
@@ -459,13 +551,7 @@ impl Bridge {
         let opening: Vec<Value> = self
             .waiting
             .drain()
-            .filter_map(|(_, waiting)| match waiting {
-                Waiting::Initialize(o)
-                | Waiting::Account(o)
-                | Waiting::Models(o)
-                | Waiting::Thread(o) => Some(o.id),
-                _ => None,
-            })
+            .filter_map(|(_, waiting)| waiting.opening().cloned())
             .collect();
         for id in opening {
             self.fail(id, (INTERNAL, ended.clone())).await;
@@ -554,7 +640,27 @@ impl Bridge {
                 )
                 .await;
             }
-            "turn/completed" => self.turn_completed(&params["turn"]).await,
+            "turn/completed" => {
+                self.end_calls().await;
+                self.turn_completed(&params["turn"]).await;
+            }
+            "configWarning" => {
+                let ignored = codex::Ignored::of(params);
+                let Some(codex) = self.codex.as_mut().filter(|_| !ignored.is_empty()) else {
+                    return;
+                };
+                codex.ignored.add(ignored);
+                codex::keep_ignored(&self.paths, &codex.program, &codex.ignored);
+                let Some(why) = codex.ignored.refusal() else {
+                    return;
+                };
+                let opening = self.waiting.values().find_map(Waiting::opening).cloned();
+                match opening {
+                    Some(id) => self.refuse_open(id, (INTERNAL, why)).await,
+                    // Said once the session is open: its next prompt fails.
+                    None => self.breach = Some(why),
+                }
+            }
             _ => {}
         }
     }
@@ -572,6 +678,7 @@ impl Bridge {
 
     async fn item_started(&mut self, item: &Value) {
         if item["type"] == "mcpToolCall" {
+            self.calls.push(item["id"].clone());
             let tool = item["tool"].as_str().unwrap_or_default();
             let tool = if RESOURCE_TOOLS.contains(&tool) {
                 tool.to_owned()
@@ -633,6 +740,7 @@ impl Bridge {
     async fn item_completed(&mut self, item: &Value) {
         match item["type"].as_str() {
             Some("mcpToolCall") => {
+                self.calls.retain(|id| *id != item["id"]);
                 let failed = item["status"] == "failed";
                 let output = if failed {
                     item["error"].clone()
@@ -667,6 +775,18 @@ impl Bridge {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A turn ended: Codex says no end for a call it was interrupted in, so the bridge does.
+    async fn end_calls(&mut self) {
+        for id in std::mem::take(&mut self.calls) {
+            self.update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                "status": "failed",
+                "rawOutput": "the turn ended before the call did"}),
+            )
+            .await;
         }
     }
 
@@ -810,6 +930,10 @@ impl Bridge {
                     .await;
             }
             Waiting::Account(opening) => {
+                // Codex says what it ignores as it starts: this one ignores nothing.
+                if let Some(codex) = self.codex.as_ref().filter(|c| c.ignored.is_empty()) {
+                    codex::keep_ignored(&self.paths, &codex.program, &codex.ignored);
+                }
                 let account = &result["account"];
                 if account.is_null() && result["requiresOpenaiAuth"] == true {
                     // Tagged as a turn's login gone is: the daemon reads the code, never the text.
@@ -946,6 +1070,10 @@ pub fn list_models(
         server.request(1, "initialize", initialize_params())?;
         server.write(json!({"method": "initialized"}))?;
         let read = server.request(2, "account/read", json!({}))?;
+        codex::keep_ignored(paths, program, &server.ignored);
+        if let Some(why) = server.ignored.refusal() {
+            return Err(why);
+        }
         if read["account"].is_null() && read["requiresOpenaiAuth"] == true {
             // What a session's refused login says, not the bridge's own words.
             return Err(crate::turn_failures::CODEX_LOGIN.to_owned());
@@ -979,20 +1107,19 @@ struct Server {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
     answers: std::sync::mpsc::Receiver<Value>,
+    /// The switches of its bare mode it said it ignores.
+    ignored: codex::Ignored,
     deadline: std::time::Instant,
 }
 
 impl Server {
     fn start(program: &std::path::Path, paths: &Paths, limit: Duration) -> Result<Server, String> {
         use std::io::BufRead;
+        codex::prepare(paths, program)?;
         let mut command = std::process::Command::new(program);
-        for (name, _) in std::env::vars_os() {
-            if name.to_str().is_some_and(codex::withheld) {
-                command.env_remove(name);
-            }
-        }
+        codex::withhold(&mut command);
         let mut child = command
-            .args(codex::arguments())
+            .args(codex::ARGUMENTS)
             .envs(codex::environment(paths))
             .current_dir(codex::folder(paths).join("home"))
             .stdin(Stdio::piped())
@@ -1017,6 +1144,7 @@ impl Server {
             child,
             stdin: Some(stdin),
             answers,
+            ignored: codex::Ignored::default(),
             deadline: std::time::Instant::now() + limit,
         })
     }
@@ -1040,6 +1168,9 @@ impl Server {
                 .answers
                 .recv_timeout(left)
                 .map_err(|_| "codex did not answer in time".to_owned())?;
+            if message["method"] == "configWarning" {
+                self.ignored.add(codex::Ignored::of(&message["params"]));
+            }
             if message["id"] == id && message.get("method").is_none() {
                 return match message["error"]["message"].as_str() {
                     Some(error) => Err(error.to_owned()),
@@ -1085,13 +1216,23 @@ fn initialize() -> Value {
         "protocolVersion": 1,
         "agentCapabilities": {
             "loadSession": false,
-            "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false},
+            "promptCapabilities": {"image": true, "audio": false, "embeddedContext": false},
             "mcpCapabilities": {"http": true, "sse": false},
             "sessionCapabilities": {"resume": {}},
         },
         "agentInfo": {"name": "flottille-codex-bridge", "version": VERSION},
         "authMethods": [],
     })
+}
+
+/// Whether the session being prepared is ready; never, when none is.
+async fn prepared(preparing: &mut Option<Preparing>) -> Result<(), String> {
+    match preparing {
+        Some(preparing) => (&mut preparing.ready)
+            .await
+            .unwrap_or_else(|error| Err(error.to_string())),
+        None => std::future::pending().await,
+    }
 }
 
 async fn next(receiver: &mut Option<mpsc::UnboundedReceiver<Value>>) -> Option<Value> {
@@ -1200,7 +1341,7 @@ fn model_values(models: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The reasoning efforts a model offers.
+/// The reasoning efforts a model offers, those Flottille knows.
 fn efforts(models: &[Value], model: &str) -> Vec<String> {
     models
         .iter()
@@ -1208,15 +1349,22 @@ fn efforts(models: &[Value], model: &str) -> Vec<String> {
         .and_then(|m| m["supportedReasoningEfforts"].as_array())
         .into_iter()
         .flatten()
-        .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned))
+        .filter_map(|e| e["reasoningEffort"].as_str())
+        .filter(|effort| EFFORTS.contains(effort))
+        .map(str::to_owned)
         .collect()
 }
 
+/// The effort a model starts with: its own default, else, when that one is not offered, the middle
+/// of those that are. Empty when it offers none.
 fn default_effort(models: &[Value], model: &str) -> String {
+    let offered = efforts(models, model);
     models
         .iter()
         .find(|m| m["model"] == model)
         .and_then(|m| m["defaultReasoningEffort"].as_str())
+        .filter(|own| offered.iter().any(|effort| effort == own))
+        .or(middle_effort(&offered).map(String::as_str))
         .unwrap_or_default()
         .to_owned()
 }

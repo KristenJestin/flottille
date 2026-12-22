@@ -328,7 +328,9 @@ fn the_starter_answers_a_followed_session_with_session_send() {
     });
     let body = delivered(&user, &session, "session").remove(0);
     assert!(
-        body.starts_with(&format!("agent {lead} wrote to this session:")),
+        body.starts_with(&format!(
+            "the session (agent {lead}) wrote to this session:"
+        )),
         "{body}"
     );
     // The turn the answer started is followed too.

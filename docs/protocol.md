@@ -3375,10 +3375,12 @@ sure: a version other than the one Flottille was checked against, no sign-in it 
 sign-in line of the provider (`Codex's login expired: sign in again (run codex login)`) when its
 agent refused to list its models for no login: it stays while its program, its API keys and its
 sign-in file are those the listing was refused in, and goes once a listing is read (`models`
-stays `null` until then).
+stays `null` until then). For Codex, also the switches of its bare mode it said it ignores at its
+last start.
 `warning_kinds` is an array as long as `warnings`, in the same order, that tells what each
-warning is about: `version` (a version other than the one Flottille was checked against) or
-`sign_in` (no sign-in it can see, or the sign-in line of a refused listing). The kind is told
+warning is about: `version` (a version other than the one Flottille was checked against),
+`sign_in` (no sign-in it can see, or the sign-in line of a refused listing) or `switches` (the
+switches of its bare mode that Codex ignores). The kind is told
 by the daemon, never read from the text; `warnings` stays an array of strings, so a client that
 knows no kinds keeps working. The window says the `sign_in` warnings under the composer's
 pickers, and the others only where the providers are looked at (Settings, `flottille providers`).
@@ -3725,7 +3727,8 @@ the configuration folder says it, the defaults for what it does not:
 {"kinds": {"request": "ring", "question": "ring", "report": "ring", "failure": "ring",
            "pull_request": "centre", "ticket": "centre", "paused": "centre", "vault": "centre",
            "daemon": "centre", "routine": "centre", "incident": "centre"},
- "sound": {"on": true, "volume": 100, "kinds": {"request": true, "report": false}},
+ "sound": {"on": true, "volume": 100, "choice": "soft-chime", "own": {"request": "bell"},
+           "kinds": {"request": true, "report": false}, "desktop": true},
  "quiet": {"on": false, "from": "22:00", "to": "08:00",
            "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
  "do_not_disturb": {"on": false, "until": null},
@@ -3738,7 +3741,12 @@ toast, and a sound), **`centre`** (kept in the centre, nothing more) or **`off`*
 all). The kinds are the notification centre's, `daemon` being what the daemon says of a run's
 agent folders and of a dropped message. A kind that waits for the user (`request`, `question`,
 `vault`) is never `off`: only its ringing can be lowered to `centre`. `sound.kinds` says for every
-kind whether it rings with its sound; `sound.volume` is from 0 to 100. `quiet` is a daily range on
+kind whether it rings with its sound; `sound.volume` is from 0 to 100. `sound.choice` is the sound
+of every kind: `soft-chime`, `glass`, `pop`, `bell`, `tick`, `desktop` (the desktop's own) or
+`none`; `sound.own` holds only the kinds that have another (never `none`: `sound.kinds` says it),
+`told`, a bot's message, being one there. `sound.desktop` says whether the desktop has a sound of
+its own to play (its server says `sound`). These two are kept in `notification-sounds.toml`, where a
+sound this version does not know is the default. `quiet` is a daily range on
 the user's clock, `days` the days it starts on (Friday's `22:00`–`08:00` ends on Saturday
 morning). `do_not_disturb.on` is `true` while it holds: until turned off, or until `until`
 (milliseconds since the epoch), after which it is `false` with nobody turning it off. `projects`
@@ -3754,17 +3762,19 @@ the daemon restarting forgets none of it.
 
 ### `notifications.set_settings`
 
-What changes, each key optional, at least one given: `{"kinds": {"<kind>": "ring" | "centre" |
-"off" | "default"}, "sound": {"on", "volume", "kinds": {"<kind>": true | false}}, "quiet": {"on",
-"from", "to", "days"}, "do_not_disturb": {"on", "until"}}`, and `"project": "<name>"` with `kinds`
-alone to set that project's own levels (`default` removes its own, so that it follows the defaults
-again). `do_not_disturb` with `on: true` holds until turned off, or until `until`; with `on:
-false` it ends. Everything is checked before anything is written: an unknown kind, a level, a
-volume past 100, a time that is not `HH:MM`, a range from and to the same time, a day that is not
-`mon` … `sun`, an unknown project, and `off` for a request, a question or a vault ask are
-`invalid-params` and nothing is kept. Answers what `notifications.settings` answers, and says
-`notifications.settings_changed` (`docs/events.md`). No tool of an agent reaches these methods, and
-no proposal path: what rings is the user's alone.
+What changes, each key optional, at least one given: `{"kinds": {"<kind>": "ring" | "centre" | "off"
+| "default"}, "sound": {"on", "volume", "choice", "kinds": {"<kind>": true | false}, "own":
+{"<kind>": "<sound>" | "default"}, "preview"}, "quiet": {"on", "from", "to", "days"},
+"do_not_disturb": {"on", "until"}}`, and `"project": "<name>"` with `kinds` alone to set that
+project's own levels (`default` removes its own, so that it follows the defaults again).
+`sound.preview: true` plays once, at the volume set, what the request chose (a kind's own, else
+`choice`), even while nothing rings. `do_not_disturb` with `on: true` holds until turned off, or
+until `until`; with `on: false` it ends. Everything is checked before anything is written: an
+unknown kind, a level, a sound, a volume past 100, a time that is not `HH:MM`, a range from and to
+the same time, a day that is not `mon` … `sun`, an unknown project, and `off` for a request, a
+question or a vault ask are `invalid-params` and nothing is kept. Answers what
+`notifications.settings` answers, and says `notifications.settings_changed` (`docs/events.md`). No
+tool of an agent reaches these methods, and no proposal path: what rings is the user's alone.
 
 ### `notifications.unshown`
 
@@ -3873,7 +3883,10 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pull", "ticket", "proof", "reason", "handoff", "stuck_days", "created_at", "updated_at"}`;
+"pulls", "tickets", "watches", "proof", "reason", "handoff", "stuck_days", "created_at",
+"updated_at"}`; `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
+them, in that order, and `watches` the bot's subscriptions that belong to it (`{"id", "source",
+"named"}`, `named` as `subscriptions` says it; `docs/bots.md`, "Its tasks");
 `handoff` is what the last session its bot stopped before its work was done left it, `null` when
 none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
 "at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is

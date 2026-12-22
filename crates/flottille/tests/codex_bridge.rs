@@ -17,6 +17,8 @@ struct Bridge {
     stdin: Option<ChildStdin>,
     lines: mpsc::Receiver<Value>,
     next: u64,
+    /// What `initialize` said it takes.
+    capabilities: Value,
 }
 
 impl Bridge {
@@ -44,6 +46,7 @@ impl Bridge {
             stdin,
             lines,
             next: 0,
+            capabilities: Value::Null,
         };
         let (initialized, _) = bridge.request(
             "initialize",
@@ -56,6 +59,7 @@ impl Bridge {
             initialized["agentCapabilities"]["sessionCapabilities"],
             json!({"resume": {}})
         );
+        bridge.capabilities = initialized["agentCapabilities"].clone();
         bridge
     }
 
@@ -202,19 +206,22 @@ fn the_bridge_starts_codex_bare_and_its_thread_with_no_environment_and_flottille
     );
 
     let started = &starts(&user)[0];
-    let argv: Vec<&str> = started["argv"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a.as_str().unwrap())
-        .collect();
-    assert_eq!(argv[..2], ["-c", "approval_policy=\"never\""]);
+    // No switch on the command line: one Codex does not know would stop it there.
     assert_eq!(
-        argv[argv.len() - 3..],
-        ["app-server", "--listen", "stdio://"]
+        started["argv"],
+        json!(["app-server", "--listen", "stdio://"])
     );
-    assert!(argv.contains(&"features.shell_tool=false"));
-    assert!(argv.contains(&"agents.enabled=false"));
+    let configuration =
+        std::fs::read_to_string(user.path("data/flottille/agents/codex/codex/config.toml"))
+            .unwrap();
+    for switch in [
+        "approval_policy=\"never\"",
+        "sandbox_mode=\"read-only\"",
+        "features.shell_tool=false",
+        "agents.enabled=false",
+    ] {
+        assert!(configuration.lines().any(|l| l == switch), "{switch}");
+    }
     assert_eq!(started["cwd"], user.path("work").to_str().unwrap());
     let data = user.path("data/flottille/agents/codex");
     let env = &started["env"];
@@ -354,6 +361,67 @@ fn a_prompt_streams_text_thoughts_and_tool_calls_then_the_usage_and_its_stop_rea
     );
 }
 
+/// The input of the one turn the fake `codex` was given for this prompt, on a bridge that says it
+/// takes images.
+fn input_of(blocks: Value) -> Value {
+    let user = User::with_fake_codex();
+    let mut bridge = Bridge::start(&user);
+    assert_eq!(
+        bridge.capabilities["promptCapabilities"],
+        json!({"image": true, "audio": false, "embeddedContext": false})
+    );
+    let (session, _) = bridge.open(&user, &[]);
+
+    let (answer, _) = bridge.request(
+        "session/prompt",
+        json!({"sessionId": session, "prompt": blocks}),
+    );
+
+    assert_eq!(answer.unwrap()["stopReason"], "end_turn");
+    let turns = sent(&user, "turn/start");
+    assert_eq!(turns.len(), 1);
+    turns[0]["params"]["input"].clone()
+}
+
+#[test]
+fn an_image_reaches_codex() {
+    let input = input_of(json!([
+        {"type": "text", "text": "what is this?"},
+        {"type": "image", "mimeType": "image/png", "data": "aW52ZW50ZWQ="},
+    ]));
+
+    assert_eq!(
+        input,
+        json!([
+            {"type": "text", "text": "what is this?", "text_elements": []},
+            {"type": "image", "url": "data:image/png;base64,aW52ZW50ZWQ="},
+        ])
+    );
+}
+
+#[test]
+fn several_images_keep_their_order_in_the_message() {
+    let input = input_of(json!([
+        {"type": "image", "mimeType": "image/png", "data": "b25l"},
+        {"type": "text", "text": "before"},
+        {"type": "text", "text": "and between"},
+        {"type": "image", "mimeType": "image/jpeg", "data": "dHdv"},
+        {"type": "image", "mimeType": "image/webp", "data": "dGhyZWU="},
+        {"type": "text", "text": "after"},
+    ]));
+
+    assert_eq!(
+        input,
+        json!([
+            {"type": "image", "url": "data:image/png;base64,b25l"},
+            {"type": "text", "text": "before\n\nand between", "text_elements": []},
+            {"type": "image", "url": "data:image/jpeg;base64,dHdv"},
+            {"type": "image", "url": "data:image/webp;base64,dGhyZWU="},
+            {"type": "text", "text": "after", "text_elements": []},
+        ])
+    );
+}
+
 #[test]
 fn a_cancel_interrupts_codex_and_the_turn_ends_cancelled() {
     let user = User::with_fake_codex();
@@ -374,6 +442,84 @@ fn a_cancel_interrupts_codex_and_the_turn_ends_cancelled() {
     assert_eq!(interrupts.len(), 1);
     assert_eq!(interrupts[0]["params"]["threadId"], session.as_str());
     assert_eq!(interrupts[0]["params"]["turnId"], "turn-1");
+}
+
+/// A call of Flottille's `fs_read` that starts, and that Codex never says the end of.
+fn slow_call(id: &str) -> Value {
+    json!({"item": {"type": "mcpToolCall", "id": id, "server": "flottille", "tool": "fs_read",
+        "status": "inProgress", "arguments": {}}})
+}
+
+/// The updates of the tool calls, as their id and status.
+fn call_ends(seen: &[Value]) -> Vec<(String, String)> {
+    updates(seen)
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "tool_call_update")
+        .map(|u| {
+            let text = |key: &str| u[key].as_str().unwrap_or_default().to_owned();
+            (text("toolCallId"), text("status"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_codex_tool_call_cancelled_midway_is_ended() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"turns": [{"when": "long", "do": [
+        {"tool": {"id": "call-done", "tool": "fs_read", "arguments": {}, "result": []}},
+        slow_call("call-slow"),
+        {"hang": true},
+    ]}]}));
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &["mcp__flottille__fs_read"]);
+    let id = bridge.prompt_later(&session, "a long task");
+    let mut seen = Vec::new();
+    while seen
+        .last()
+        .is_none_or(|m: &Value| m["params"]["update"]["toolCallId"] != "call-slow")
+    {
+        seen.push(bridge.next());
+    }
+
+    bridge.send(
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    );
+
+    // Its end comes before the prompt's answer, and the call that had one gets no other.
+    while seen.last().is_none_or(|m| m["id"] != id) {
+        seen.push(bridge.next());
+    }
+    assert_eq!(
+        seen.last().unwrap()["result"]["stopReason"],
+        "cancelled",
+        "{seen:?}"
+    );
+    assert_eq!(
+        call_ends(&seen),
+        [
+            ("call-done".to_owned(), "completed".to_owned()),
+            ("call-slow".to_owned(), "failed".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_codex_tool_call_open_when_its_turn_fails_is_ended() {
+    let user = User::with_fake_codex();
+    user.codex_script(
+        json!({"turns": [{"when": "long", "do": [slow_call("call-slow")],
+        "error": {"message": "the server is down", "codexErrorInfo": "serverOverloaded"}}]}),
+    );
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &["mcp__flottille__fs_read"]);
+
+    let (answer, seen) = bridge.prompt(&session, "a long task");
+
+    answer.unwrap();
+    assert_eq!(
+        call_ends(&seen),
+        [("call-slow".to_owned(), "failed".to_owned())]
+    );
 }
 
 #[test]
@@ -848,6 +994,38 @@ fn a_model_without_efforts_gets_its_turns_without_one() {
 }
 
 #[test]
+fn an_effort_flottille_does_not_know_is_not_offered() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"models": [
+        {"id": "gpt-long", "model": "gpt-long", "displayName": "GPT Long", "description": "",
+            "hidden": false, "isDefault": true, "defaultReasoningEffort": "persistent",
+            "supportedReasoningEfforts": [
+                {"reasoningEffort": "low", "description": ""},
+                {"reasoningEffort": "high", "description": ""},
+                {"reasoningEffort": "ultra", "description": ""},
+                {"reasoningEffort": "persistent", "description": ""},
+                {"reasoningEffort": "invented", "description": ""}]}]}));
+    let mut bridge = Bridge::start(&user);
+    let (session, opened) = bridge.open(&user, &[]);
+
+    assert_eq!(
+        offered(&opened, "effort").unwrap(),
+        ["low", "high", "ultra"]
+    );
+    // The model's own default is not offered either: the middle of those that are.
+    assert_eq!(current(&opened, "effort"), "high");
+    for effort in ["persistent", "invented"] {
+        let (set, _) = bridge.request(
+            "session/set_config_option",
+            json!({"sessionId": session, "configId": "effort", "value": effort}),
+        );
+        assert!(set.is_err(), "{effort}");
+    }
+    bridge.prompt(&session, "hello").0.unwrap();
+    assert_eq!(sent(&user, "turn/start")[0]["params"]["effort"], "high");
+}
+
+#[test]
 fn a_question_codex_asks_without_waiting_reaches_the_conversation_and_holds_nothing() {
     // `request_user_input_async`: Codex answers the model `{"accepted":true}` at once and only
     // reports the question as a reply of its own, never streamed.
@@ -908,4 +1086,310 @@ fn a_prompt_says_the_context_in_use_while_the_turn_runs_at_most_once_a_second() 
         json!({"sessionUpdate": "usage_update", "used": 45000, "size": 272000})
     );
     assert_eq!(updates[3]["used"], 1300);
+}
+
+/// The requests the model got: each its model and the tools it was offered.
+fn requests(user: &User) -> Vec<(String, Vec<String>)> {
+    user.codex_received()
+        .into_iter()
+        .filter_map(|e| e.get("request").cloned())
+        .map(|r| {
+            let tools = serde_json::from_value(r["tools"].clone()).unwrap();
+            (r["model"].as_str().unwrap().to_owned(), tools)
+        })
+        .collect()
+}
+
+/// Flottille's tools given to the session, and the three Codex adds for any MCP server.
+const BARE_TOOLS: [&str; 5] = [
+    "mcp__flottille__fs_read",
+    "mcp__flottille__report",
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "read_mcp_resource",
+];
+
+/// How often `codex debug models` was asked for the server's catalogue.
+fn catalogue_reads(user: &User) -> usize {
+    user.codex_received()
+        .iter()
+        .filter(|e| e["debug"]["argv"] == json!(["debug", "models"]))
+        .count()
+}
+
+/// The models of the catalogue Codex runs on.
+fn catalogue(user: &User) -> Vec<String> {
+    let file = user.path("data/flottille/agents/codex/models.json");
+    let read: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let models = read["models"].as_array().unwrap();
+    models
+        .iter()
+        .map(|m| m["slug"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A catalogue of that one model, as OpenAI's server gives it, with tools of Codex's own.
+fn served(model: &str) -> Value {
+    json!({"models": [{"slug": model, "visibility": "list", "tool_mode": "code_mode_only",
+        "apply_patch_tool_type": "freeform", "supports_search_tool": true,
+        "experimental_supported_tools": ["clock", "send_message_to_user_async"]}]})
+}
+
+/// The catalogue was last read a day ago.
+fn a_day_later(user: &User) {
+    let file = user.path("data/flottille/agents/codex/models-read.json");
+    let mut stamp: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    stamp["at"] = (stamp["at"].as_u64().unwrap() - 24 * 60 * 60).into();
+    std::fs::write(file, stamp.to_string()).unwrap();
+}
+
+fn open_and_close(user: &User) {
+    let mut bridge = Bridge::start(user);
+    bridge.open(user, &["mcp__flottille__report"]);
+    assert_eq!(bridge.close(), Some(0));
+}
+
+#[test]
+fn a_codex_request_holds_only_flottilles_tools() {
+    let user = User::with_fake_codex();
+    let mut bridge = Bridge::start(&user);
+    let (session, opened) = bridge.open(&user, &BARE_TOOLS[..2]);
+    let models = offered(&opened, "model").unwrap();
+    assert!(models.len() > 1, "{models:?}");
+
+    for model in &models {
+        let option = json!({"sessionId": session, "configId": "model", "value": model});
+        bridge
+            .request("session/set_config_option", option)
+            .0
+            .unwrap();
+        bridge.prompt(&session, "hello").0.unwrap();
+    }
+
+    let requests = requests(&user);
+    assert_eq!(requests.len(), models.len());
+    for ((asked, tools), model) in requests.iter().zip(&models) {
+        assert_eq!(asked, model);
+        assert_eq!(tools, &BARE_TOOLS, "{model}");
+    }
+}
+
+#[test]
+fn a_resumed_codex_session_keeps_the_edited_catalogue() {
+    let user = User::with_fake_codex();
+    let mut first = Bridge::start(&user);
+    let (session, _) = first.open(&user, &BARE_TOOLS[..2]);
+    first.prompt(&session, "hello").0.unwrap();
+    assert_eq!(first.close(), Some(0));
+
+    let mut second = Bridge::start(&user);
+    let mut params = new_session(&user, &BARE_TOOLS[..2]);
+    params["sessionId"] = session.clone().into();
+    second.request("session/resume", params).0.unwrap();
+    second.prompt(&session, "hello").0.unwrap();
+
+    let requests = requests(&user);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].1, BARE_TOOLS);
+    assert_eq!(requests[0], requests[1]);
+}
+
+#[test]
+fn a_switch_codex_does_not_know_does_not_stop_it() {
+    let user = User::with_fake_codex();
+    user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
+    let warned = || {
+        let output = user.command(&["doctor", "--json"]).output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let warnings = report["warnings"].as_array().unwrap().clone();
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|w| w.starts_with("Codex ignores"))
+            .map(str::to_owned)
+    };
+    user.codex_script(json!({"unknown": ["features.goals"]}));
+
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &BARE_TOOLS[..2]);
+    bridge.prompt(&session, "hello").0.unwrap();
+    assert_eq!(bridge.close(), Some(0));
+
+    // Named, and nothing else is.
+    let warning = warned().expect("doctor names the switch");
+    assert!(warning.ends_with(": features.goals"), "{warning}");
+
+    // A Codex that knows them all takes the warning away.
+    user.codex_script(json!({}));
+    open_and_close(&user);
+    assert_eq!(warned(), None);
+}
+
+#[test]
+fn a_catalogue_refresh_that_fails_keeps_the_last_one() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"catalogue": served("gpt-served")}));
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-served"]);
+
+    // `codex debug models` fails.
+    a_day_later(&user);
+    user.codex_script(json!({"catalogue": "broken"}));
+    open_and_close(&user);
+    assert_eq!(catalogue_reads(&user), 2);
+    assert_eq!(catalogue(&user), ["gpt-served"]);
+
+    // The server is not reached: Codex says nothing of it and gives the catalogue it ships.
+    a_day_later(&user);
+    user.codex_script(json!({}));
+    open_and_close(&user);
+    assert_eq!(catalogue_reads(&user), 3);
+    assert_eq!(catalogue(&user), ["gpt-served"]);
+}
+
+#[test]
+fn a_catalogue_is_read_again_when_codex_changes_and_regularly() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"catalogue": served("gpt-one")}));
+    open_and_close(&user);
+    user.codex_script(json!({"catalogue": served("gpt-two")}));
+    open_and_close(&user);
+    assert_eq!(catalogue_reads(&user), 1, "the copy is recent");
+    assert_eq!(catalogue(&user), ["gpt-one"]);
+
+    a_day_later(&user);
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-two"]);
+
+    user.codex_script(json!({"catalogue": served("gpt-three")}));
+    user.codex_of_version("0.162.1");
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-three"]);
+
+    // It is asked for apart from the agents' folder, whose catalogue is the edited copy.
+    let apart = user.path("data/flottille/agents/codex/catalogue");
+    for entry in user.codex_received() {
+        if let Some(debug) = entry.get("debug") {
+            assert_eq!(debug["codex_home"], apart.to_str().unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_codex_whose_catalogue_was_never_read_opens_no_session() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"catalogue": "broken"}));
+    let mut bridge = Bridge::start(&user);
+
+    let (refused, _) = bridge.request(
+        "session/new",
+        new_session(&user, &["mcp__flottille__report"]),
+    );
+
+    let why = refused.unwrap_err()["message"].as_str().unwrap().to_owned();
+    assert!(why.contains("cannot read Codex's model catalogue"), "{why}");
+    assert!(starts(&user).is_empty());
+}
+
+/// The answer to a session opened by a bridge of its own.
+fn opened(user: &User) -> Result<Value, Value> {
+    let mut bridge = Bridge::start(user);
+    bridge
+        .request(
+            "session/new",
+            new_session(user, &["mcp__flottille__report"]),
+        )
+        .0
+}
+
+#[test]
+fn a_catalogue_read_signed_out_is_read_again_once_a_login_appears_or_changes() {
+    let user = User::with_fake_codex();
+    let login = user.path("data/flottille/agents/codex/codex/auth.json");
+    open_and_close(&user);
+    assert!(catalogue(&user).contains(&"gpt-fake".to_owned()));
+
+    // Signed in: the server's catalogue is there to be read. The login is never opened, only
+    // looked at: this one cannot be.
+    user.codex_script(json!({"catalogue": served("gpt-first-account")}));
+    std::fs::write(&login, "invented").unwrap();
+    std::fs::set_permissions(&login, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-first-account"]);
+    open_and_close(&user);
+    assert_eq!(catalogue_reads(&user), 2, "the login is the same");
+
+    // Another account.
+    user.codex_script(json!({"catalogue": served("gpt-second-account")}));
+    std::fs::remove_file(&login).unwrap();
+    std::fs::write(&login, "invented too").unwrap();
+    open_and_close(&user);
+    assert_eq!(catalogue(&user), ["gpt-second-account"]);
+}
+
+#[test]
+fn a_session_is_refused_when_codex_ignores_its_catalogue_or_does_not_name_what_it_ignores() {
+    for (unknown, said) in [
+        (json!(["model_catalog_json"]), "model_catalog_json"),
+        (
+            json!([
+                "features.goals",
+                "features.apps",
+                "features.hooks",
+                "features.memories",
+                "model_catalog_json"
+            ]),
+            "and 2 more it does not name",
+        ),
+    ] {
+        let user = User::with_fake_codex();
+        user.codex_script(json!({"unknown": unknown}));
+
+        let why = opened(&user).unwrap_err()["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        assert!(why.contains(said), "{why}");
+        assert!(why.contains("its sessions are refused"), "{why}");
+        assert!(sent(&user, "thread/start").is_empty());
+    }
+}
+
+#[test]
+fn two_sessions_opened_at_once_read_the_catalogue_once() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"catalogue": served("gpt-served"), "catalogue_ms": 500}));
+
+    std::thread::scope(|scope| {
+        let both = [(); 2].map(|()| scope.spawn(|| opened(&user)));
+        for session in both {
+            session.join().unwrap().unwrap();
+        }
+    });
+
+    assert_eq!(starts(&user).len(), 2);
+    assert_eq!(catalogue_reads(&user), 1);
+}
+
+#[test]
+fn a_bridge_stopped_while_it_reads_the_catalogue_ends_at_once() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"catalogue_ms": 8000}));
+    let mut bridge = Bridge::start(&user);
+    bridge.send(json!({"jsonrpc": "2.0", "id": 99, "method": "session/new",
+        "params": new_session(&user, &["mcp__flottille__report"])}));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while catalogue_reads(&user) == 0 {
+        assert!(std::time::Instant::now() < deadline, "no catalogue read");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let stopped = std::time::Instant::now();
+    // SAFETY: a signal to the test's own child, not waited for yet.
+    unsafe { libc::kill(bridge.child.id() as i32, libc::SIGTERM) };
+
+    assert_eq!(bridge.child.wait().unwrap().code(), Some(0));
+    assert!(stopped.elapsed() < Duration::from_secs(3));
+    assert!(starts(&user).is_empty());
 }
