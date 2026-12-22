@@ -73,6 +73,7 @@ pub fn run(paths: &Paths) -> Result<ExitCode, Box<dyn std::error::Error>> {
         turn: None,
         breach: None,
         streamed: HashSet::new(),
+        calls: Vec::new(),
     };
     let code = runtime.block_on(bridge.serve())?;
     // The standard input is read on a thread of the runtime that a dead `codex` leaves blocked.
@@ -95,6 +96,8 @@ struct Bridge {
     breach: Option<String>,
     /// The replies under way whose text came as deltas, by item id.
     streamed: HashSet<String>,
+    /// The tool calls started and not ended, by item id.
+    calls: Vec<Value>,
 }
 
 /// The user's `codex`, running one thread.
@@ -610,7 +613,10 @@ impl Bridge {
                 )
                 .await;
             }
-            "turn/completed" => self.turn_completed(&params["turn"]).await,
+            "turn/completed" => {
+                self.end_calls().await;
+                self.turn_completed(&params["turn"]).await;
+            }
             "configWarning" => {
                 let ignored = codex::Ignored::of(params);
                 let Some(codex) = self.codex.as_mut().filter(|_| !ignored.is_empty()) else {
@@ -645,6 +651,7 @@ impl Bridge {
 
     async fn item_started(&mut self, item: &Value) {
         if item["type"] == "mcpToolCall" {
+            self.calls.push(item["id"].clone());
             let tool = item["tool"].as_str().unwrap_or_default();
             let tool = if RESOURCE_TOOLS.contains(&tool) {
                 tool.to_owned()
@@ -706,6 +713,7 @@ impl Bridge {
     async fn item_completed(&mut self, item: &Value) {
         match item["type"].as_str() {
             Some("mcpToolCall") => {
+                self.calls.retain(|id| *id != item["id"]);
                 let failed = item["status"] == "failed";
                 let output = if failed {
                     item["error"].clone()
@@ -740,6 +748,18 @@ impl Bridge {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A turn ended: Codex says no end for a call it was interrupted in, so the bridge does.
+    async fn end_calls(&mut self) {
+        for id in std::mem::take(&mut self.calls) {
+            self.update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                "status": "failed",
+                "rawOutput": "the turn ended before the call did"}),
+            )
+            .await;
         }
     }
 

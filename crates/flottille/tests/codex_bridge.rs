@@ -379,6 +379,84 @@ fn a_cancel_interrupts_codex_and_the_turn_ends_cancelled() {
     assert_eq!(interrupts[0]["params"]["turnId"], "turn-1");
 }
 
+/// A call of Flottille's `fs_read` that starts, and that Codex never says the end of.
+fn slow_call(id: &str) -> Value {
+    json!({"item": {"type": "mcpToolCall", "id": id, "server": "flottille", "tool": "fs_read",
+        "status": "inProgress", "arguments": {}}})
+}
+
+/// The updates of the tool calls, as their id and status.
+fn call_ends(seen: &[Value]) -> Vec<(String, String)> {
+    updates(seen)
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "tool_call_update")
+        .map(|u| {
+            let text = |key: &str| u[key].as_str().unwrap_or_default().to_owned();
+            (text("toolCallId"), text("status"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_codex_tool_call_cancelled_midway_is_ended() {
+    let user = User::with_fake_codex();
+    user.codex_script(json!({"turns": [{"when": "long", "do": [
+        {"tool": {"id": "call-done", "tool": "fs_read", "arguments": {}, "result": []}},
+        slow_call("call-slow"),
+        {"hang": true},
+    ]}]}));
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &["mcp__flottille__fs_read"]);
+    let id = bridge.prompt_later(&session, "a long task");
+    let mut seen = Vec::new();
+    while seen
+        .last()
+        .is_none_or(|m: &Value| m["params"]["update"]["toolCallId"] != "call-slow")
+    {
+        seen.push(bridge.next());
+    }
+
+    bridge.send(
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    );
+
+    // Its end comes before the prompt's answer, and the call that had one gets no other.
+    while seen.last().is_none_or(|m| m["id"] != id) {
+        seen.push(bridge.next());
+    }
+    assert_eq!(
+        seen.last().unwrap()["result"]["stopReason"],
+        "cancelled",
+        "{seen:?}"
+    );
+    assert_eq!(
+        call_ends(&seen),
+        [
+            ("call-done".to_owned(), "completed".to_owned()),
+            ("call-slow".to_owned(), "failed".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_codex_tool_call_open_when_its_turn_fails_is_ended() {
+    let user = User::with_fake_codex();
+    user.codex_script(
+        json!({"turns": [{"when": "long", "do": [slow_call("call-slow")],
+        "error": {"message": "the server is down", "codexErrorInfo": "serverOverloaded"}}]}),
+    );
+    let mut bridge = Bridge::start(&user);
+    let (session, _) = bridge.open(&user, &["mcp__flottille__fs_read"]);
+
+    let (answer, seen) = bridge.prompt(&session, "a long task");
+
+    answer.unwrap();
+    assert_eq!(
+        call_ends(&seen),
+        [("call-slow".to_owned(), "failed".to_owned())]
+    );
+}
+
 #[test]
 fn a_tool_of_codex_s_own_interrupts_the_turn_and_fails_the_prompt() {
     let user = User::with_fake_codex();

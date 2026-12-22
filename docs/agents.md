@@ -952,7 +952,8 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
   `mcp__flottille__<tool>` as its title, or the resource tool's own name, its arguments as
   `rawInput`) whose id is Codex's item id,
   and its end a `tool_call_update` (`completed` with the result's content, or `failed` with its
-  error); a `contextCompaction` a completed `tool_call` with `_meta.contextCompaction`; an `error`
+  error); a call still open when its turn ends, which Codex says nothing more of once it is
+  cancelled, a `tool_call_update` `failed`, before the prompt's answer; a `contextCompaction` a completed `tool_call` with `_meta.contextCompaction`; an `error`
   Codex retries a `session_info_update` with a `jetbrains.air` `sessionFailure` of severity
   `warning`. Any other item is a breach of bare mode (above).
 - **Usage during a turn**: each `thread/tokenUsage/updated` is a `usage_update` at once, at most
