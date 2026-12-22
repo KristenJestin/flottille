@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use flottille_core::question;
 use flottille_protocol::Event;
+use flottille_protocol::talk::{self, Talk};
 use flottille_protocol::work::{self, Row};
 use serde_json::Value;
 
@@ -812,6 +813,8 @@ pub fn in_sight(block: &Block) -> bool {
                     | TASK_KIND
                     // The bot that created this one, said once at its top.
                     | CREATED_KIND
+                    // Its exchange with another bot.
+                    | TALK_KIND
                     // What woke a bot, and what its routine said.
                     | WAKE_KIND
                     | ROUTINE_KIND
@@ -826,6 +829,10 @@ pub const TASK_KIND: &str = work::TASK;
 
 /// The kind of the line that says, once, which bot created this one: `Created by Ada`.
 pub const CREATED_KIND: &str = work::CREATED;
+
+/// The kind of the line of an exchange between two bots, the whole of it folded under it:
+/// `Ada → Grace · 3 messages`.
+pub const TALK_KIND: &str = work::TALK;
 
 /// The kind of the line that says a call was refused for want of the project's Jira API vault entry,
 /// with the button that opens its Settings at Tracker.
@@ -1144,6 +1151,8 @@ struct Found {
     asked: HashMap<String, Vec<usize>>,
     /// The compactions that run, the oldest first.
     compacting: Vec<usize>,
+    /// The exchanges between bots, by their id, each with its messages.
+    talks: HashMap<String, (usize, Talk)>,
 }
 
 impl Found {
@@ -1179,6 +1188,7 @@ impl Found {
         self.cards.values_mut().flatten().for_each(one);
         self.asked.values_mut().flatten().for_each(one);
         self.compacting.iter_mut().for_each(one);
+        self.talks.values_mut().for_each(|(at, _)| *at += 1);
     }
 }
 
@@ -1838,6 +1848,33 @@ impl Conversation {
                 }));
                 changes
             }
+            // A message between this bot and another: its exchange is one row, which grows in place.
+            talk::TALKED => {
+                let known = self.found.talks.remove(talk::exchange(data));
+                let (at, mut talk) =
+                    known.map_or((None, Talk::default()), |(at, talk)| (Some(at), talk));
+                talk.add(data);
+                let row = Block::Notice {
+                    kind: TALK_KIND.into(),
+                    text: format!("{}\n\n{}", talk.line(), talk.whole()),
+                };
+                let changes = match at {
+                    Some(at) => {
+                        self.blocks[at] = row;
+                        vec![Change::Changed(at)]
+                    }
+                    None => {
+                        let mut changes = self.close(Some(event.at));
+                        changes.extend(self.push(row));
+                        changes
+                    }
+                };
+                let at = at.unwrap_or(self.blocks.len() - 1);
+                self.found
+                    .talks
+                    .insert(talk::exchange(data).to_owned(), (at, talk));
+                changes
+            }
             // A task dropped; a bot that leads this session now, attached to its task, or gave
             // it back (#2127).
             "bot.task_dropped" | "bot.took" | "bot.gave_back" => {
@@ -2394,6 +2431,8 @@ impl Conversation {
     /// the end of a command and the answer to a request, which are a card's business.
     fn deliver(&mut self, kind: &str, body: String) -> Vec<Change> {
         match kind {
+            // Another bot's message: its exchange's row says it (`bot.talked`).
+            "bot" => return Vec::new(),
             "command-ended" => {
                 if let Some(ended) = command_ended(&body) {
                     return self.command_ended(ended);

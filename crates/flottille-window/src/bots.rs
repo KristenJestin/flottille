@@ -2335,6 +2335,8 @@ pub struct BotSettings {
     stale_days: u32,
     /// The size of its context, in tokens, past which it compacts at rest.
     ceiling: u64,
+    /// It is set apart from the user's other bots.
+    apart: bool,
     /// "All projects" is ticked: the scope follows the projects as they are registered.
     scope_all: bool,
     /// The projects of its scope while it is not all.
@@ -2419,6 +2421,7 @@ impl BotSettings {
             mode: 1,
             stale_days: flottille_core::bot::STALE_DAYS,
             ceiling: flottille_core::bot::CEILING,
+            apart: false,
             scope_all: false,
             scope: Vec::new(),
             scope_projects: Vec::new(),
@@ -2595,6 +2598,7 @@ impl BotSettings {
         self.look = LookChoice::of(&bot.look);
         self.stale_days = bot.stale_days;
         self.ceiling = bot.ceiling;
+        self.apart = bot.apart;
         self.scope_all = bot.scope.is_none();
         self.scope = bot.scope.clone().unwrap_or_default();
         self.scope_projects = projects.clone();
@@ -2667,6 +2671,9 @@ impl BotSettings {
         }
         if self.ceiling != bot.ceiling {
             changes.insert("ceiling".into(), self.ceiling.into());
+        }
+        if self.apart != bot.apart {
+            changes.insert("apart".into(), self.apart.into());
         }
         // The scope, as a set: the order of its projects changes nothing.
         let scope = self.chosen_scope();
@@ -2899,6 +2906,20 @@ impl Render for BotSettings {
                 })
                 .ok();
         });
+        let talks_of = cx.entity().downgrade();
+        let talks = Switch::new(
+            "bot-settings-talks",
+            !self.apart,
+            "Talks with your other bots",
+        )
+        .on_click(move |_, _, cx| {
+            talks_of
+                .update(cx, |this, cx| {
+                    this.apart = !this.apart;
+                    cx.notify();
+                })
+                .ok();
+        });
         let scope = scope_fields(
             "bot-settings",
             self.scope_all,
@@ -3064,6 +3085,13 @@ impl Render for BotSettings {
                     Field::new("bot-settings-ceiling-field", "Compacts past", ceiling)
                         .into_any_element(),
                 ],
+                cx,
+            ),
+            section(
+                "bot-settings-others-section".into(),
+                "Other bots",
+                "Off, it writes to none of them and takes no message of theirs.",
+                vec![talks.into_any_element()],
                 cx,
             ),
             section(
