@@ -2057,11 +2057,21 @@ fn a_page_of_another_machine_hears_what_its_bell_hears_there(cx: &mut TestAppCon
         .update_in(cx, |s, _, _| s.reach_of(Some("pc".into())).1.heard)
         .expect("what the window hears of pc");
     let before = heard.last_seq.load(std::sync::atomic::Ordering::Relaxed);
-    pc.user
-        .call("agent.mode", json!({"agent": pilot, "mode": "ask"}))
-        .unwrap();
+    // pc keeps saying something until its bell hears it: what pc said before the bell followed
+    // it is not heard, only what the bell receives (#2143).
+    let turn = std::cell::Cell::new(0usize);
     until(&shell, cx, "pc's event heard", |_| {
-        heard.last_seq.load(std::sync::atomic::Ordering::Relaxed) > before
+        if heard.last_seq.load(std::sync::atomic::Ordering::Relaxed) > before {
+            return true;
+        }
+        let n = turn.replace(turn.get() + 1);
+        if n % 20 == 0 {
+            let mode = ["ask", "full"][(n / 20) % 2];
+            pc.user
+                .call("agent.mode", json!({"agent": pilot, "mode": mode}))
+                .unwrap();
+        }
+        false
     });
 }
 
