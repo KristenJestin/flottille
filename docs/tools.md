@@ -2961,7 +2961,9 @@ agent never drives the user's desktop through a program (`run` has no graphical 
   link: <title or host>` with an **Open** button when it holds one, `The agent shares 3 links`
   with **Show** (it goes to the conversation) when it holds more, and only while the
   conversation of the agent that shared them is not on screen (a sub-agent's link, while its
-  parent's conversation is shown, is a toast). A link shown while that toast is still on screen
+  parent's conversation is shown, is a toast), whichever machine its session runs on: a link
+  of another machine's session whose pages the window reads is a toast too, opening by the route
+  its card takes (#2137). A link shown while that toast is still on screen
   updates it; it never adds a second one. The agent's words, or the user's message to it, end
   the row: the next link is a toast of its own.
 - **A picture is a thumbnail**: a shown file that is a picture (`.png`, `.jpg`, `.jpeg`, `.gif`,
