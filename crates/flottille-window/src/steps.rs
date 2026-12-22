@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use crate::a11y::Told as _;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{Type, changed, hoverable, palette, tint, tipped_when_cut};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -120,7 +121,7 @@ impl RenderOnce for StepRow {
         let time = self.time.map(|time| {
             div()
                 .id(self.time_id)
-                .aria_label(time.clone())
+                .reads(time.clone())
                 .flex_none()
                 .mono(11.)
                 .text_color(p.faint)
@@ -134,7 +135,7 @@ impl RenderOnce for StepRow {
         let verb = self.verb.clone();
         let mut row = div()
             .id(self.id)
-            .aria_label(SharedString::from(said))
+            .reads(SharedString::from(said))
             .min_h(px(30.))
             .px(px(14.))
             .when(wrapped, |d| d.py(px(4.)))
@@ -199,7 +200,7 @@ impl RenderOnce for StepRow {
         if let Some(on_click) = self.on_click {
             row = row
                 .cursor_pointer()
-                .on_click(move |event, window, cx| on_click(event, window, cx));
+                .presses(move |event, window, cx| on_click(event, window, cx));
         }
         hoverable(row, move |d, t| {
             let t = if clickable { t } else { 0.0 };

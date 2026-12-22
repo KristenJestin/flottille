@@ -19,10 +19,10 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, TestSupportExt as _,
-    WeakEntity, Window, div, px,
+    SharedString, Styled, StyledImage as _, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::session::{NOT_SENT_LINE, Pending, RETRY, Reply, SENDING};
 use crate::session_link::Queued;
@@ -381,7 +381,7 @@ impl Render for QueuedMessages {
                         .gap(space::XS)
                         .text_size(px(11.5))
                         .text_color(ink)
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .child(icon(glyph).size(px(11.)).flex_none().text_color(ink))
                         .child(div().min_w_0().child(said))
                 };
@@ -454,7 +454,7 @@ impl Render for QueuedMessages {
                     .rounded_br(px(4.))
                     .px(space::MD)
                     .py(space::SM)
-                    .aria_label(SharedString::from(said_whole))
+                    .reads(SharedString::from(said_whole))
                     .children(thumbs)
                     .children(quoted)
                     .when(!text.is_empty(), |d| {

@@ -14,6 +14,7 @@ use gpui_kit::{
     Task, TestSupportExt, Window, canvas, div, point, px, relative,
 };
 
+use crate::a11y::Told as _;
 use gpui_design_system::motion::{Motion, PANEL, SWAP_FROM};
 use gpui_design_system::theme::{Palette, palette, radius};
 use gpui_design_system::{Icon, Type};
@@ -429,7 +430,7 @@ impl Render for StateIcon {
         div()
             .id(icon_id(state))
             .test_support()
-            .aria_label(state.label().to_lowercase())
+            .reads(state.label().to_lowercase())
             .size(px(16.))
             .flex_none()
             .flex()

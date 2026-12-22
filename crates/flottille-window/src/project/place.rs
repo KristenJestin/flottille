@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::a11y::Told as _;
 use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use crate::steps::{StepRow, StepTone};
@@ -936,7 +937,7 @@ impl PlaceBlock {
                         .border_1()
                         .border_color(p.line)
                         .text_color(p.mute)
-                        .on_click(move |_, _, cx| {
+                        .presses(move |_, _, cx| {
                             shell.update(cx, |shell, _| shell.open_link(&url)).ok();
                         });
                         crate::session::pull_hover(row, cx)

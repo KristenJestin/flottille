@@ -15,11 +15,12 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement as _, Styled,
     TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::shell::Shell;
 use crate::state::{AgentState, Pill, StateIcon, Status};
 
@@ -360,7 +361,7 @@ fn session_link(
                     .into_any_element()
             },
         ))
-        .on_click(move |_, window, cx| {
+        .presses(move |_, window, cx| {
             shell
                 .update(cx, |shell, cx| {
                     shell.show_session_on(&opens, machine.as_deref(), window, cx)
@@ -455,7 +456,7 @@ fn link(
             .id(id)
             .flex_none()
             .whitespace_nowrap()
-            .aria_label(said.clone())
+            .reads(said.clone())
             .child(said)
             .test_support()
             .into_any_element();
@@ -468,7 +469,7 @@ fn link(
         .border_b_1()
         .aria_label(said.clone())
         .child(said)
-        .on_click(move |_, _, cx| {
+        .presses(move |_, _, cx| {
             cx.stop_propagation();
             if let Some(shell) = shell.upgrade() {
                 shell.read(cx).open_link(&url);
@@ -610,7 +611,7 @@ fn card_session_row(
                     },
                 )),
         )
-        .on_click(move |_, window, cx| {
+        .presses(move |_, window, cx| {
             opener
                 .update(cx, |shell, cx| {
                     shell.show_session_on(&opens, machine.as_deref(), window, cx)
@@ -780,7 +781,7 @@ impl Render for TaskList {
                         .test_support()
                         .into_any_element()
                 }))
-                .on_click(move |_, _, cx| {
+                .presses(move |_, _, cx| {
                     if foldable {
                         toggles.update(cx, |list, cx| list.toggle(id, cx)).ok();
                     }
@@ -803,7 +804,7 @@ impl Render for TaskList {
                             .id(task_stuck_id(id))
                             .text_size(px(12.))
                             .text_color(p.faint)
-                            .aria_label(stuck.clone())
+                            .reads(stuck.clone())
                             .child(stuck)
                             .test_support()
                             .into_any_element()
@@ -935,7 +936,7 @@ pub fn card(
                     .pt(space::XS)
                     .text_size(px(12.5))
                     .text_color(p.mute)
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .child(said)
                     .test_support()
                     .into_any_element()
@@ -980,7 +981,7 @@ pub fn card(
                         .pt(space::XS)
                         .text_size(px(12.5))
                         .text_color(p.mute)
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .child(said)
                         .test_support()
                         .into_any_element()
@@ -1005,7 +1006,7 @@ pub fn card(
                 .border_color(p.line)
                 .text_size(px(12.5))
                 .text_color(p.mute)
-                .aria_label(text.clone())
+                .reads(text.clone())
                 .child(text)
                 .test_support()
                 .into_any_element()
@@ -1022,6 +1023,7 @@ pub fn card(
         .border_1()
         .border_color(p.line)
         .bg(p.card)
+        .role(Role::Group)
         .aria_label(SharedString::from(format!("Task {}", task.title)))
         .child(
             div()
@@ -1064,7 +1066,7 @@ pub fn card(
                                         .whitespace_nowrap()
                                         .text_size(px(12.))
                                         .text_color(colour)
-                                        .aria_label(state.clone())
+                                        .reads(state.clone())
                                         .child(state)
                                         .test_support(),
                                 )
@@ -1100,7 +1102,7 @@ pub fn card(
                                     .id(card_sessions_id(id))
                                     .text_size(px(12.))
                                     .text_color(p.faint)
-                                    .aria_label(counted.clone())
+                                    .reads(counted.clone())
                                     .child(counted)
                                     .test_support()
                                     .into_any_element()
@@ -1115,7 +1117,7 @@ pub fn card(
                         .whitespace_nowrap()
                         .mono(11.5)
                         .text_color(p.faint)
-                        .aria_label(said.clone())
+                        .reads(said.clone())
                         .child(said)
                         .test_support()
                 })),
@@ -1230,7 +1232,7 @@ impl Render for TaskHistory {
                         .py(space::SM)
                         .border_b_1()
                         .border_color(p.line)
-                        .aria_label(label)
+                        .reads(label)
                         .child(
                             div()
                                 .text_size(px(13.))

@@ -24,6 +24,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
+use crate::a11y::Told as _;
 use crate::commands::{boxed, line_field, problem_line, spaced, stack};
 use crate::face::{Expression, Face, FaceSize, Head};
 use crate::machines::{COLOURS, shade};
@@ -433,7 +434,7 @@ pub fn status_mark(
         .when(new > 0.0, |d| {
             d.child(
                 slot(format!("{scope}-unread"), new)
-                    .aria_label(SharedString::from(UNREAD))
+                    .reads(SharedString::from(UNREAD))
                     .child(crate::tree::unread_dot(cx))
                     .test_support(),
             )
@@ -467,7 +468,7 @@ fn off_words(bot: &Bot, status: &BotStatus, window: &mut Window, cx: &mut App) -
         .text_size(px(12.5))
         .text_color(palette(cx).faint)
         .opacity(t)
-        .aria_label(word.clone())
+        .reads(word.clone())
         .child(word)
         .test_support()
         .into_any_element()
@@ -668,7 +669,7 @@ impl Render for BotsSection {
                             .whitespace_nowrap()
                             .mono(12.)
                             .text_color(ink)
-                            .aria_label(count.clone())
+                            .reads(count.clone())
                             .child(count)
                             .test_support()
                             .into_any_element()
@@ -712,7 +713,7 @@ impl Render for BotsSection {
             .pb(space::XS)
             .text_size(px(12.5))
             .text_color(p.faint)
-            .aria_label(NO_BOT_YET)
+            .reads(NO_BOT_YET)
             .child(NO_BOT_YET)
             .test_support();
         let empty = self.read && self.bots.is_empty() && self.list.rows().next().is_none();
@@ -3237,7 +3238,7 @@ pub fn header(
                 .text_size(px(14.))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .opacity(fade)
-                .aria_label(name.clone())
+                .reads(name.clone())
                 .child(name)
                 .test_support(),
         )

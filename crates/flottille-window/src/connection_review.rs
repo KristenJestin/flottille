@@ -7,10 +7,11 @@
 
 use gpui_design_system::{Button, Card, palette, presence, space};
 use gpui_kit::{
-    AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, div, px,
+    AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    TestSupportExt as _, WeakEntity, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::conversation::ConnectionReview;
 use crate::shell::Shell;
 
@@ -32,7 +33,7 @@ pub fn card(
         .px(space::LG)
         .pt(space::MD)
         .text_size(px(13.))
-        .aria_label(SharedString::from(said.clone()))
+        .reads(SharedString::from(said.clone()))
         .child(SharedString::from(said))
         .test_support();
     let actions = (!review.actions.is_empty()).then(|| {
@@ -43,7 +44,7 @@ pub fn card(
             .pt(space::XS)
             .text_size(px(13.))
             .text_color(p.mute)
-            .aria_label(SharedString::from(which.clone()))
+            .reads(SharedString::from(which.clone()))
             .child(SharedString::from(which))
             .test_support()
     });

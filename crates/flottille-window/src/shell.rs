@@ -2,6 +2,7 @@
 //! showing the open page. It follows the daemon through the [`link`](crate::link) and draws
 //! again only the parts a change touches.
 
+use crate::a11y::Told as _;
 use crate::glyphs;
 use crate::state::{AgentState, Status};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -970,6 +971,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // For the desktop as for an accessibility client, which finds the window by it.
+        window.set_window_title(crate::TITLE);
         let (sender, updates) = unbounded();
         // Every connection the window dials says it is this window's (`timings::dialling`).
         let connect = crate::timings::dialling(connect, crate::timings::window(cx));
@@ -8061,7 +8064,7 @@ impl Shell {
             .child(
                 div()
                     .id(part("-text"))
-                    .aria_label(SharedString::from(text.clone()))
+                    .reads(SharedString::from(text.clone()))
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(SharedString::from(text))
@@ -9770,7 +9773,7 @@ impl Render for TopBar {
                     changing("offline-change", said, move |said| {
                         div()
                             .id("offline")
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .mono(11.)
                             .text_color(p.faint)
                             .child(said)
@@ -9796,7 +9799,7 @@ impl Render for TopBar {
                     .child(icon(Icon::Search).size(px(13.)))
                     .child("Search")
                     .child(div().mono(11.).child("Ctrl K"))
-                    .on_click(move |_, window, cx| {
+                    .presses(move |_, window, cx| {
                         search_shell
                             .update(cx, |shell, cx| shell.toggle_switcher(window, cx))
                             .ok();
@@ -10206,7 +10209,7 @@ impl Render for BellList {
             .child(
                 div()
                     .id("bell-counts")
-                    .aria_label(counts_said(self.counts, "Nothing unread"))
+                    .reads(counts_said(self.counts, "Nothing unread"))
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(counts_said(self.counts, "Nothing unread"))
@@ -10272,7 +10275,7 @@ impl Render for BellList {
                                     .text_size(px(12.5))
                                     .font_weight(gpui_kit::FontWeight::MEDIUM)
                                     .text_color(mix(p.mute, p.text, faded))
-                                    .aria_label(SharedString::from(title.clone()))
+                                    .reads(SharedString::from(title.clone()))
                                     .child(SharedString::from(title.clone()))
                                     .test_support(),
                             )
@@ -10316,7 +10319,7 @@ impl Render for BellList {
                                             .text_ellipsis()
                                             .text_size(px(12.))
                                             .text_color(p.mute)
-                                            .aria_label(SharedString::from(words.clone()))
+                                            .reads(SharedString::from(words.clone()))
                                             .child(SharedString::from(words.clone()))
                                             .test_support(),
                                     )
@@ -10338,7 +10341,7 @@ impl Render for BellList {
                                 .id(ElementId::Name(format!("{key}-time").into()))
                                 .text_size(px(11.))
                                 .text_color(p.faint)
-                                .aria_label(SharedString::from(when.clone()))
+                                .reads(SharedString::from(when.clone()))
                                 .child(SharedString::from(when))
                                 .test_support(),
                         )
@@ -10394,7 +10397,7 @@ impl Render for BellList {
                                 .text_ellipsis()
                                 .text_size(px(12.))
                                 .text_color(ink)
-                                .aria_label(SharedString::from(text.to_owned()))
+                                .reads(SharedString::from(text.to_owned()))
                                 .child(SharedString::from(text.to_owned()))
                                 .test_support()
                         };
@@ -10417,7 +10420,7 @@ impl Render for BellList {
                                 .id(ElementId::Name(format!("bell-{}-time", item.key).into()))
                                 .text_size(px(11.))
                                 .text_color(p.faint)
-                                .aria_label(SharedString::from(when.clone()))
+                                .reads(SharedString::from(when.clone()))
                                 .child(SharedString::from(when))
                                 .test_support(),
                         )

@@ -21,6 +21,7 @@ use gpui_kit::{
     Styled, Window, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::conversation::ShownPath;
 
 /// The name of the Markdown node of a path made a link.
@@ -212,7 +213,7 @@ fn link(
                 fetching,
                 move |d, _, fetched| d.opacity(1.0 - 0.5 * fetched),
             ))
-            .on_click(move |_, window, cx| open(&paths, &path, window, cx)),
+            .presses(move |_, window, cx| open(&paths, &path, window, cx)),
         move |d, hover, press| {
             let ink = mix(p.acc, p.text, hover);
             d.text_color(ink)

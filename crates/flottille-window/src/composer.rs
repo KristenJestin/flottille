@@ -17,6 +17,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::actions::{Command, Pick, Target};
 use crate::attachments::{Attachments, STILL_SCALING};
 use crate::kept::{Draft, DraftKey, Keeping, Written};
@@ -249,7 +250,7 @@ impl Composer {
     ) -> Self {
         let machine = shell.machine().map(str::to_owned);
         // The text holds the pictures' chips where they were put (#773).
-        let tokens = cx.new(|cx| TokenField::new("composer-text", window, cx));
+        let tokens = cx.new(|cx| TokenField::new("composer-text", window, cx).label("Message"));
         let field = tokens.read(cx).input().clone();
         field.update(cx, |field, cx| {
             field.set_auto_grow(MIN_ROWS, MAX_ROWS, cx);
@@ -1031,7 +1032,7 @@ impl Composer {
         Some(
             div()
                 .id("composer-not-ready")
-                .aria_label(SharedString::from(why.join(" ")))
+                .reads(SharedString::from(why.join(" ")))
                 .px(space::MD)
                 .pt(space::SM)
                 .pb(space::XS)
@@ -1044,11 +1045,12 @@ impl Composer {
                 .child(hoverable(
                     div()
                         .id("open-settings")
+                        .aria_label("Open Settings")
                         .cursor_pointer()
                         .medium()
                         .text_color(p.text)
                         .child("Open Settings")
-                        .on_click(move |_, window, cx| {
+                        .presses(move |_, window, cx| {
                             shell
                                 .update(cx, |shell, cx| {
                                     shell.open_settings_at(Reveal::Providers, window, cx)
@@ -1337,7 +1339,7 @@ impl Render for Composer {
             move |warning| {
                 div()
                     .id("composer-provider-warning")
-                    .aria_label(warning.clone())
+                    .reads(warning.clone())
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XS)
@@ -1354,7 +1356,7 @@ impl Render for Composer {
             move |why| {
                 div()
                     .id("composer-machine-off")
-                    .aria_label(why.clone())
+                    .reads(why.clone())
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XS)
@@ -1371,7 +1373,7 @@ impl Render for Composer {
             move |asked| {
                 div()
                     .id("composer-ask")
-                    .aria_label(asked.clone())
+                    .reads(asked.clone())
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XS)

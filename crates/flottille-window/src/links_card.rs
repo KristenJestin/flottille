@@ -22,6 +22,7 @@ use gpui_kit::{
     TestSupportExt as _, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::conversation::ShownLink;
 
 /// Where a card finds its row.
@@ -256,7 +257,7 @@ impl LinksCard {
                                         .object_fit(gpui_kit::ObjectFit::Cover),
                                 )
                             })
-                            .on_click(move |_, _, cx| opens(&target, cx)),
+                            .presses(move |_, _, cx| opens(&target, cx)),
                         move |d, hover, press| {
                             d.border_color(mix(p.line2, p.acc, hover))
                                 .opacity(1.0 - 0.2 * press)
@@ -294,7 +295,7 @@ impl LinksCard {
                 };
                 let line = div()
                     .id(card(&format!("link-{n}")))
-                    .aria_label(SharedString::from(said))
+                    .reads(SharedString::from(said))
                     .flex()
                     .items_center()
                     .px(space::LG)
@@ -333,7 +334,7 @@ impl LinksCard {
             .pb(space::XS)
             .mono(12.)
             .text_color(p.faint)
-            .aria_label(SharedString::from(format!("{count} links")))
+            .reads(SharedString::from(format!("{count} links")))
             .child(SharedString::from(format!("{count} links")))
             .test_support();
         let body = div()
