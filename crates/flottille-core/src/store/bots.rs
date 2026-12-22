@@ -449,8 +449,12 @@ impl Store {
         let removed = transaction.execute("DELETE FROM bots WHERE id = ?1", params![id])?;
         transaction.execute("DELETE FROM bot_tasks WHERE bot = ?1", params![id])?;
         transaction.execute("DELETE FROM task_watches WHERE bot = ?1", params![id])?;
-        // Nobody waits for what became of its calls.
-        transaction.execute("DELETE FROM asked_calls WHERE agent = ?1", params![id])?;
+        // Nobody waits for what became of its calls, but a session it was starting on another
+        // machine is let go there once it is known.
+        transaction.execute(
+            "DELETE FROM asked_calls WHERE agent = ?1 AND tool != 'agent_launch'",
+            params![id],
+        )?;
         // Its own memory, which nobody else reads; what it noted in a project's stays there.
         transaction.execute("DELETE FROM memory_entries WHERE bot = ?1", params![id])?;
         // Its helpers, its agent record's children, go with it, before it.

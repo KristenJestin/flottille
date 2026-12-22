@@ -1295,9 +1295,13 @@ pub(crate) fn prepared(
         tools: allowed.clone(),
         ..as_agent(folder, instructions)
     };
-    let meta = (provider.session_meta)(instructions, &allowed)
+    let mut meta = (provider.session_meta)(instructions, &allowed)
         .as_object()
         .cloned();
+    // Flottille's own bridges read of its provider only what the question needs.
+    if let Some(meta) = &mut meta {
+        meta.insert("flottille".into(), json!({"one_question": true}));
+    }
     (agent, meta, allowed)
 }
 
@@ -1532,6 +1536,8 @@ mod tests {
             let tool = format!("{}memory", provider.tool_prefix);
             assert_eq!(allowed, std::slice::from_ref(&tool), "{}", provider.name);
             let meta = Value::Object(meta.unwrap_or_default());
+            // It is a session of one question: the bridges read no usage limits for it.
+            assert_eq!(meta["flottille"], json!({"one_question": true}), "{meta}");
             let env: Vec<(String, String)> = (provider.env)(&paths, &agent)
                 .unwrap()
                 .into_iter()

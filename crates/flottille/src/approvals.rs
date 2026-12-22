@@ -108,6 +108,12 @@ pub fn ask(
         tool: tool.to_owned(),
         shown: {
             let mut shown = mcp::record_of(&arguments, &grant.place);
+            // How another machine's daemon names its launch is no word of its bot's.
+            if tool == "agent_launch"
+                && let Some(shown) = shown.as_object_mut()
+            {
+                shown.remove("launch");
+            }
             // What the window signs on Allow is the card's, whole.
             if actions::sets_about_for_all(tool, args) {
                 for (key, text) in actions::about_fields(args) {
@@ -603,6 +609,7 @@ async fn performed(
     if !grant.tools.contains(&tool) {
         return not_executed(format!("the agent has no tool {tool}."));
     }
+    crate::across::bot_again(daemon, &agent.id, tool, &request.arguments);
     // A bot's call in a project of its scope is played there, as it was held: its project's
     // main checkout and its arguments without the project (`bots::placed`).
     let (grant, arguments) = match crate::bots::placed(daemon, &grant, tool, &request.arguments) {

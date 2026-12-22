@@ -52,6 +52,17 @@ pub struct StartAgent {
     /// What the user can act on before a session starts on it (`Codex's login expired: sign in
     /// again…`), as the window says it under its pickers.
     pub warnings: Vec<String>,
+    /// The usage limits of its account on that machine; empty for one that gives none.
+    pub limits: Vec<StartLimit>,
+}
+
+/// One window of the usage limits of an agent's account.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct StartLimit {
+    /// How much of it is used, in the window's words: `5-hour limit: 67% used`.
+    pub said: String,
+    /// When it resets, in milliseconds since the epoch, when the agent says it.
+    pub resets_at: Option<u64>,
 }
 
 /// A workspace of the project, and whether a session can start there now.
@@ -127,6 +138,17 @@ pub(crate) fn choices(
                 model,
                 effort,
                 warnings,
+                limits: provider["limits"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|window| {
+                        Some(StartLimit {
+                            said: flottille_protocol::words::limit_said(window)?,
+                            resets_at: window["resets_at"].as_u64(),
+                        })
+                    })
+                    .collect(),
             }
         })
         .collect();

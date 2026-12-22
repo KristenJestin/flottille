@@ -2932,14 +2932,23 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.left.update(cx, |drawer, cx| drawer.close(cx));
-        self.add_project.update(cx, |form, cx| {
-            form.open(false, Some(machine.clone()), window, cx)
-        });
-        self.perform_on(
-            Some(&machine),
-            Command::ProjectFolders {
-                machine: Some(machine.clone()),
-                path: Some(path),
+        // A bot's conversation of this machine names a folder of one never shown yet: reached first.
+        self.reach_then(
+            Some(machine.clone()),
+            window,
+            cx,
+            move |shell, window, cx| {
+                shell.ensure_pages(Some(&machine), window, cx);
+                shell.add_project.update(cx, |form, cx| {
+                    form.open(false, Some(machine.clone()), window, cx)
+                });
+                shell.perform_on(
+                    Some(&machine),
+                    Command::ProjectFolders {
+                        machine: Some(machine.clone()),
+                        path: Some(path),
+                    },
+                );
             },
         );
     }

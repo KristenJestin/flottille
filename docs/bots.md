@@ -170,10 +170,13 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   covers a project of another machine: whether that project declares a forge or a tracker, its
   machine alone knows, and answers. A routine it makes there is its own and wakes it, and a watch
   made there for one of its tasks is listed by the task and ends with it.
-  **A session or an agent of the bot in such a project is not started from here yet** (#2185): the refusal
-  says what does it today (`refused: site is on server, and a bot starts a session only in a
-  project of its own machine: the user starts it there (…), then you write to it with
-  session_send`; an agent of its own: `read it yourself, with fs_read, fs_list and search`).
+  **A session or an agent of the bot in such a project** (#2185) is started there by the same
+  `agent_launch`, every argument of it taken (`workspace`, `new_workspace`, `branch`…): in the
+  project's own checkout, nothing sent, judged by that machine's gate in the bot's scope and mode,
+  on the models of the bot's settings, its brief completed with its task's handoff. It is then the
+  bot's as one launched with `machine` is: attached to its task, in its Agents or its sessions, its
+  report, its question, its end and its failure waking the bot through the link
+  (`docs/remote.md`, "A project of another machine").
 - **The gate's requests stay the user's**: a bot has no `approval_answer`, and what the gate holds
   for the user (a session's own requests, every base call) reaches the user as ever.
 
@@ -240,7 +243,8 @@ launch names a model or a provider.
   shows each the other's message, framed as that bot's (`docs/tools.md`, "Sessions that read each
   other"). Only the bot that launched a session is woken by it.
 - **Machines are one**: with `machine`, it launches on another machine as any root does, in a
-  copy of the main checkout of the project it names (it has no place of its own to copy); the
+  copy of the main checkout of the project it names (it has no place of its own to copy), or, in a
+  project only another machine has, in that project itself ("Its scope"); the
   launch says its caller is a bot, so that the machine the session runs on wakes it through the
   link by the same rules, its reminder included.
 

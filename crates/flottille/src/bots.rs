@@ -911,9 +911,6 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
         Some(Where::There(..)) => return None,
         Some(Where::Here) | None => {}
     }
-    if let Some(why) = starts_elsewhere(daemon, caller, tool, args) {
-        return Some(why);
-    }
     // A `workspace` that names a machine is said what that does (`across::removal_aimed`).
     if in_a_project(tool, args)
         && args["machine"].is_null()
@@ -972,11 +969,15 @@ enum Where {
 /// are the bot's to tell apart: refused, naming them. `None` for any other call, for a project no machine has or
 /// whose file cannot be used, and for a caller of another machine, whose own sends its calls.
 fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<Where> {
-    if !in_a_project(tool, args) || !is_bot(daemon, caller) {
+    let launches = tool == "agent_launch";
+    if !(in_a_project(tool, args) || launches) || !is_bot(daemon, caller) {
         return None;
     }
     let project = project_named(tool, args)?;
     let here = match projects::load_project(daemon, project) {
+        // A launch in a project of this machine is made here, or in a copy of it on the machine
+        // it names (`launches::launch`).
+        Ok(_) if launches => return None,
         Ok(_) => true,
         Err(failure) if failure.code == "not-found" => false,
         Err(_) => return None,
@@ -1046,32 +1047,6 @@ pub fn placed_there(
         Where::There(key, name) => Some((project_named(tool, args)?.to_owned(), (key, name))),
         Where::Here | Where::Refused(_) => None,
     }
-}
-
-/// Why a bot starts no session nor agent of its own in a project only another machine has, and what does it
-/// today: a launch there is not carried yet (#2185).
-fn starts_elsewhere(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
-    if tool != "agent_launch" || !is_bot(daemon, caller) {
-        return None;
-    }
-    let project = project_named(tool, args)?;
-    if projects::exists(daemon, project) {
-        return None;
-    }
-    let holders = crate::link::holders_of(daemon, project);
-    let machine = &holders.first()?.name;
-    Some(match crate::tree::starts_session(args) {
-        false => format!(
-            "refused: {project} is on {machine}, and an agent of yours reads on this machine only: \
-             read it yourself, with fs_read, fs_list and search, project {project}"
-        ),
-        true => format!(
-            "refused: {project} is on {machine}, and a bot starts a session only in a project of \
-             its own machine: the user starts it there (flottille --machine {machine} agent start \
-             {project} \"...\", or a new session in the window), then you write to it with \
-             session_send"
-        ),
-    })
 }
 
 /// The call of a bot's `forge`, `workspace`, `routine` or `tickets`, which names a project of its

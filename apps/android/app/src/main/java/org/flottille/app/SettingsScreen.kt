@@ -1,12 +1,17 @@
 package org.flottille.app
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +31,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -36,6 +44,7 @@ import org.flottille.app.ui.Choice
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.FButton
+import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.IconButton
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
@@ -180,26 +189,64 @@ private fun Notifications(kept: BackgroundState, background: Background) {
     }
 }
 
-/** The sound of what the agents tell, on this phone alone: the one tapped is kept and heard once. */
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * The sound of what the agents tell, on this phone alone: the one tapped is kept and heard once.
+ * The families first, then every sound alone, by group: a group unfolds with a tap, and the one that
+ * holds the sound chosen is unfolded as the page opens.
+ */
 @Composable
 private fun NotificationSound(sounds: NotifySounds) {
     var chosen by remember { mutableStateOf(sounds.chosen) }
+    var open by remember { mutableStateOf(setOfNotNull(chosen.group)) }
+    val choose = { sound: NotifySound ->
+        sounds.choose(sound)
+        chosen = sound
+    }
     Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
         Label("Notification sound", style = Type.Heading, color = LocalPalette.current.mute)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
-            NotifySound.entries.forEach { sound ->
-                Choice(
-                    sound.label,
-                    chosen = sound == chosen,
-                    onChoose = {
-                        sounds.choose(sound)
-                        chosen = sound
-                    },
-                    modifier = Modifier.testTag("sound:${sound.id}"),
-                )
+        SoundChoices(listOf(NotifySound.Phone) + NotifySound.families + NotifySound.None, chosen, choose)
+        // No gap between the groups: the space of a folded one goes with it.
+        Column {
+            NotifySound.singles.groupBy { it.group!! }.forEach { (group, singles) ->
+                SoundGroup(group, singles.size, group in open) { open = if (group in open) open - group else open + group }
+                Shown(group in open) { SoundChoices(singles, chosen, choose, Modifier.padding(bottom = Space.Sm)) }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SoundChoices(sounds: List<NotifySound>, chosen: NotifySound, onChoose: (NotifySound) -> Unit, modifier: Modifier = Modifier) {
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
+        sounds.forEach { sound ->
+            Choice(sound.label, chosen = sound == chosen, onChoose = { onChoose(sound) }, modifier = Modifier.testTag("sound:${sound.id}"))
+        }
+    }
+}
+
+/** A group of sounds: its name, how many it holds, and a chevron that turns as they unfold. */
+@Composable
+private fun SoundGroup(name: String, count: Int, open: Boolean, onToggle: () -> Unit) {
+    val palette = LocalPalette.current
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val fill by animateColorAsState(if (pressed) palette.sel else palette.sel.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "group fill")
+    val turn by animateFloatAsState(if (open) 90f else 0f, Motion.spec(Motion.PANEL), label = "group chevron")
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(fill, RoundedCornerShape(10.dp))
+            .testTag("sounds:$name")
+            .semantics { stateDescription = if (open) "Unfolded" else "Folded" }
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
+            .padding(horizontal = Space.Sm, vertical = Space.Md),
+        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(Icons.Chevron, palette.faint, Modifier.rotate(turn), size = 13.dp)
+        Label(name)
+        Label("$count", style = Type.Label, color = palette.faint)
     }
 }
 

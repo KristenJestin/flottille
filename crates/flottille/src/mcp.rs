@@ -913,7 +913,8 @@ const SERVED: [Definition; 42] = [
         description: "Says you are done: your report goes at once to your parent (to the user for \
             a root), and a child's session ends with this turn. Give the result, each point done \
             or skipped and why, what was not verified, open questions. Call it once, as your last \
-            action. What you need answered goes through ask.",
+            action. A question left in it is a follow-up, not a wait: what you need answered goes \
+            through ask.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -1117,7 +1118,7 @@ const SERVED: [Definition; 42] = [
             a session you did not start asks the user's leave, in every mode, once for that \
             session. A session of another project: {\"project\": \"kit\", \"session\": \"Release \
             the fonts\", \"text\": \"...\"}. A question goes through ask, which says where it goes \
-            for you.",
+            for you; one left in a last message is a follow-up, not a wait.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -1385,7 +1386,8 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
     \"workspace\": \"login\"}; {\"kind\": \"led\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
     \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
-    machines, judged there, in a copy of your place. project: a project of your scope, judged in \
+    machines, judged there, in a copy of your place; in a project only another machine has, the \
+    launch goes there by itself, in that project. project: a project of your scope, judged in \
     your mode, required unless your scope has only one; one out of it is refused. new_workspace: name its branch by \
     the repository's convention; steps chooses its setup steps, as workspace create does. \
     provider and effort are yours when left out, model is your settings' session model, and \

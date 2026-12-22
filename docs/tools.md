@@ -2735,7 +2735,8 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   that machine, in that project's main checkout, and answered as one played here (`docs/bots.md`,
   "Its scope"). `machine`, beside `project`, says which one when several machines have different
   projects of that name. A long result is kept on the bot's own machine too, held call or not,
-  where `run_status` reads the rest, and a picture reaches the bot. `session_read` and `session_send` find a session by its title in such a project too.
+  where `run_status` reads the rest, and a picture reaches the bot. `agent_launch` goes there too
+  (#2185), and starts the session or the agent in that project. `session_read` and `session_send` find a session by its title in such a project too.
 - **Outside the scope, refused before anything is asked**, nothing of that project read or listed
   and no request made: `refused: kit is not in this bot's scope (app, site): the user changes it
   in the bot's settings`.

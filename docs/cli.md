@@ -186,12 +186,14 @@ The window's **Settings › General › Check Flottille** shows the same checks 
 
 Each provider, whether its agents can run, the Auto judge (`docs/design.md` §7.1), said
 picked by Flottille until you saw its notice in the window, and what a new session starts on. `--json` prints `provider.list`'s
-answer, the judge's `"picked": true` while it is so.
+answer, the judge's `"picked": true` while it is so. Under a provider whose account has usage limits
+and says them (Codex, Claude for its active account), what is used of each and when it resets, once a session said them.
 
 ```
 $ flottille provider list
 claude: enabled, its agents can run
-codex: enabled, its agents cannot run: codex is not on PATH
+codex: enabled, its agents can run
+  5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on 28 Dec 2026, 09:00
 opencode: disabled
 Auto judge: claude (haiku), picked by Flottille: change it in Settings, or choose no judge there.
 New session mode: Auto.
@@ -1997,9 +1999,17 @@ print the settings as they are then:
   again. The kinds are `request`, `question`, `report`, `failure`, `pull_request`, `ticket`,
   `paused`, `vault`, `daemon`, `routine`. A request, a question and a vault ask cannot be `off`.
 - `--sound <on|off|SOUND>`, `--volume <0-100>` and `--sound-kind <kind>=<on|off|default|SOUND>`:
-  the sound, for all and for a kind: whether there is one, and which. A sound is `soft-chime` (the
-  default), `glass`, `pop`, `bell`, `tick` or `desktop` (the desktop's own), and for all, `none`; a
-  kind's `default` is the sound of all again. `told`, a bot's message, may have a sound of its own
+  the sound, for all and for a kind: whether there is one, and which. For all,
+  it is a family, `zen` (the default), `minimal` or `cinematic`, with which each kind rings with its
+  own sound of it (`docs/design.md`, §11), or one sound, `desktop` (the desktop's own) or `none`; for
+  a kind, one sound or `desktop`, and `default` is the sound of all again. The sounds are:
+  - `zen-`, `minimal-` and `cinematic-`, each followed by `notification`, `mention`, `receive` (not
+    `cinematic-`), `info`, `success`, `complete`, `reaction`, `warning` or `error`: `zen-mention`;
+  - `kenney-notification-pop`, `kenney-success-chime`, `kenney-confirmation-001` and `-002`,
+    `kenney-drop-002`, `kenney-pep-sound-1` to `-5`, `kenney-question-001` to `-004`,
+    `kenney-select-003` to `-005`.
+
+  `told`, a bot's message, may have a sound of its own
   too; whether it has one at all follows `report`.
 - `--quiet <HH:MM-HH:MM|off>` and `--days <mon,tue,…>`: the quiet hours, and the days they start
   on.
@@ -2016,7 +2026,7 @@ Notifications
   Question      rings
   Report        centre only
   …
-Sound: on, Soft chime, volume 100
+Sound: on, Zen, volume 100
 Quiet hours: 22:00–08:00 on mon, tue, wed, thu, fri, sat, sun
 Do not disturb: off
 ```

@@ -59,44 +59,44 @@ fn created(server: &Machine) -> usize {
 
 /// The link of the server is cut at `point` of the next call there: `before` it is played,
 /// `during` it, or `after`, before it is answered.
-fn cut_the_next_call(server: &Machine, point: &str) {
+pub(crate) fn cut_the_next_call(server: &Machine, point: &str) {
     std::fs::write(server.user.path("cut-answer"), point).unwrap();
 }
 
-fn was_cut(server: &Machine) -> bool {
+pub(crate) fn was_cut(server: &Machine) -> bool {
     !server.user.path("cut-answer").exists()
 }
 
 /// The next call that writes on the server waits, once it runs, until [`release`].
-fn hold_the_next_write(server: &Machine) {
+pub(crate) fn hold_the_next_write(server: &Machine) {
     std::fs::write(server.user.path("held-play"), "").unwrap();
 }
 
-fn is_held(server: &Machine) -> bool {
+pub(crate) fn is_held(server: &Machine) -> bool {
     server.user.path("held-play.reached").exists()
 }
 
-fn release(server: &Machine) {
+pub(crate) fn release(server: &Machine) {
     std::fs::remove_file(server.user.path("held-play")).unwrap();
 }
 
 /// The agents of `pc` wait no time for a machine whose link was cut: what became of their call is
 /// a message.
-fn waiting_no_time(pc: &Machine) {
+pub(crate) fn waiting_no_time(pc: &Machine) {
     std::fs::write(pc.user.path("short-live-wait"), "").unwrap();
 }
 
 /// The calls of `pc`'s agents whose answer was not handed yet.
-fn asked(pc: &Machine) -> usize {
+pub(crate) fn asked(pc: &Machine) -> usize {
     store(pc).asked_calls(None).unwrap().len()
 }
 
-fn store(machine: &Machine) -> Store {
+pub(crate) fn store(machine: &Machine) -> Store {
     Store::open_read_only(&machine.user.path("state/flottille/flottille.db")).unwrap()
 }
 
 /// What the bot of `pc` was handed of a call it no longer waited for, once it was.
-fn handed(pc: &Machine) -> String {
+pub(crate) fn handed(pc: &Machine) -> String {
     prompted(pc, "[flottille:call-answered]");
     a_while();
     assert_eq!(prompts_with(pc, "[flottille:call-answered]"), 1);

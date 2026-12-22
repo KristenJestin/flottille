@@ -119,14 +119,16 @@ class NotificationsOnThePhoneTest {
         assertEquals(1, phone.holds)
     }
 
+    private val chime = NotifySound.of("kenney-success-chime")!!
+
     @Test
     fun a_notification_rings_on_the_channel_of_the_sound_chosen() {
         val sounds = ChannelSounds(context) {}
         try {
-            sounds.choose(NotifySound.Bell)
+            sounds.choose(chime)
             assertEquals(sounds.channel, told(request).channelId)
             val sound = manager.getNotificationChannel(sounds.channel).sound
-            assertEquals("android.resource://${context.packageName}/raw/bell", sound.toString())
+            assertEquals("android.resource://${context.packageName}/raw/kenney_success_chime", sound.toString())
             // Android finds a sound there.
             context.contentResolver.openAssetFileDescriptor(sound, "r")!!.use { assertTrue(it.length > 0) }
         } finally {
@@ -146,16 +148,16 @@ class NotificationsOnThePhoneTest {
         try {
             // Its channel was made at the highest importance, then deleted.
             sounds.ready()
-            sounds.choose(NotifySound.Bell)
+            sounds.choose(chime)
             assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel(sounds.channel).importance)
-            sounds.choose(NotifySound.Glass)
+            sounds.choose(NotifySound.families.first())
             // Lowered since, as the user does in Android's settings (an app may lower its own).
             sounds.ready(NotificationManager.IMPORTANCE_LOW)
             assertEquals(NotificationManager.IMPORTANCE_LOW, manager.getNotificationChannel(sounds.channel).importance)
-            sounds.choose(NotifySound.Bell)
-            val bell = manager.getNotificationChannel(sounds.channel)
-            assertEquals(NotificationManager.IMPORTANCE_LOW, bell.importance)
-            assertEquals("android.resource://${context.packageName}/raw/bell", bell.sound.toString())
+            sounds.choose(chime)
+            val back = manager.getNotificationChannel(sounds.channel)
+            assertEquals(NotificationManager.IMPORTANCE_LOW, back.importance)
+            assertEquals("android.resource://${context.packageName}/raw/kenney_success_chime", back.sound.toString())
         } finally {
             forgetTheSound()
         }
