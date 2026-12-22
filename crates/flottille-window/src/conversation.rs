@@ -416,6 +416,9 @@ impl ShownPicture {
                         target,
                         agent: text("agent")?,
                         seq: event.seq,
+                        folder: false,
+                        program: false,
+                        fragment: None,
                     },
                     size: number("size")?,
                     width: u32::try_from(number("width")?).ok()?,
@@ -440,9 +443,10 @@ impl ShownPicture {
 pub struct ShownPath {
     /// `whence` is its path in the place, `target` where it really is.
     pub link: ShownLink,
-    pub folder: bool,
     /// The line it points at, when it says one.
     pub line: Option<u32>,
+    /// Why a Markdown link to it opens nothing, when it does not: a click says it.
+    pub refused: Option<String>,
 }
 
 impl ShownPath {
@@ -450,10 +454,14 @@ impl ShownPath {
     pub fn of(event: &Event) -> Vec<(String, ShownPath)> {
         let data = &event.data;
         let text = |field: &str| data[field].as_str().map(str::to_owned);
-        let (Some(target), Some(whence), Some(agent)) =
-            (text("target"), text("shown"), text("agent"))
-        else {
+        let refused = text("refused");
+        let Some(agent) = text("agent") else {
             return Vec::new();
+        };
+        let (target, whence) = match (text("target"), text("shown"), &refused) {
+            (Some(target), Some(whence), None) => (target, whence),
+            (_, _, Some(_)) => (String::new(), text("src").unwrap_or_default()),
+            _ => return Vec::new(),
         };
         let path = ShownPath {
             link: ShownLink {
@@ -462,11 +470,14 @@ impl ShownPath {
                 target,
                 agent,
                 seq: event.seq,
+                folder: data["kind"] == "folder",
+                program: data["program"] == true,
+                fragment: text("fragment"),
             },
-            folder: data["kind"] == "folder",
             line: data["line"]
                 .as_u64()
                 .and_then(|line| u32::try_from(line).ok()),
+            refused,
         };
         data["sources"]
             .as_array()
@@ -489,6 +500,13 @@ pub struct ShownLink {
     /// the machine that serves it (`agent.file`).
     pub agent: String,
     pub seq: u64,
+    /// A folder: it opens in the file manager, or in its machine's folder picker.
+    pub folder: bool,
+    /// A file a desktop would run: its folder opens with it, never the file.
+    pub program: bool,
+    /// The anchor a link of a message named after its path (`#screen-2`): an HTML file opens at
+    /// it.
+    pub fragment: Option<String>,
 }
 
 impl ShownLink {
@@ -1766,6 +1784,9 @@ impl Conversation {
                     target: shown.target,
                     agent: shown.agent,
                     seq: event.seq,
+                    folder: shown.folder,
+                    program: shown.program,
+                    fragment: None,
                 };
                 let mut changes = self.close(Some(event.at));
                 // Links shown in a row are one card: only thoughts, and the calls that show them,
@@ -4346,6 +4367,9 @@ mod tests {
             target: target.to_owned(),
             agent: "a1".to_owned(),
             seq,
+            folder: false,
+            program: false,
+            fragment: None,
         }
     }
 

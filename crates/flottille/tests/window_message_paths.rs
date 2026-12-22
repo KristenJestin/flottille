@@ -18,7 +18,7 @@ use flottille_window::link::Connect;
 use flottille_window::session::SessionPage;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
@@ -412,5 +412,232 @@ fn a_reply_with_a_non_breaking_space_before_its_paths_draws_them_as_links(cx: &m
     assert_eq!(
         *opened.lock().unwrap(),
         [std::fs::canonicalize(folder.join("todo.md")).unwrap()]
+    );
+}
+
+fn every_label(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, _| {
+        window
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.label().map(str::to_owned))
+            .collect()
+    })
+}
+
+/// What the window showed in its folder, selected, rather than opened: a program.
+fn faked_reveal(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Opened {
+    let revealed: Opened = Arc::default();
+    let given = revealed.clone();
+    shell.update(cx, |s, _| {
+        s.set_reveal(Arc::new(move |path: &Path| {
+            given.lock().unwrap().push(path.to_owned())
+        }))
+    });
+    revealed
+}
+
+#[gpui_kit::test]
+fn a_markdown_link_to_a_file_of_the_place_opens_it_through_the_handler(cx: &mut TestAppContext) {
+    let (user, text) = user(
+        |folder, _| {
+            format!(
+                "See [the mock-up]({}/design/mock-up.html) now.",
+                folder.display()
+            )
+        },
+        |folder, _| {
+            std::fs::create_dir_all(folder.join("design")).unwrap();
+            std::fs::write(folder.join("design/mock-up.html"), "<p>mock-up</p>").unwrap();
+        },
+    );
+    let folder = user.path("home/work/app");
+    let src = format!("{}/design/mock-up.html", folder.display());
+    let (shell, cx, opened) = said(&user, cx);
+    let link = link_id(&text, "[the mock-up]", &src);
+
+    until(
+        &shell,
+        cx,
+        "the Markdown link is a link of the file",
+        |cx| has(&link, cx),
+    );
+    settle(cx);
+    assert_eq!(
+        label(&link, cx).as_deref(),
+        Some(format!("Open the file {src}").as_str())
+    );
+    assert_eq!(pending_frames(cx), 0, "at rest once the link is drawn");
+
+    cx.update(|window, cx| window.click(link.clone(), cx));
+    settle(cx);
+
+    assert_eq!(
+        *opened.lock().unwrap(),
+        [std::fs::canonicalize(folder.join("design/mock-up.html")).unwrap()]
+    );
+}
+
+#[gpui_kit::test]
+fn a_markdown_link_to_a_refused_path_says_why_in_a_toast(cx: &mut TestAppContext) {
+    let (user, text) = user(
+        |folder, _| {
+            format!(
+                "See [the brief]({}/brief.md) first.",
+                folder.parent().unwrap().display()
+            )
+        },
+        |folder, _| std::fs::write(folder.parent().unwrap().join("brief.md"), "brief").unwrap(),
+    );
+    let src = format!("{}/brief.md", user.path("home/work").display());
+    let (shell, cx, opened) = said(&user, cx);
+    let link = link_id(&text, "[the brief]", &src);
+
+    until(&shell, cx, "the refused link is drawn", |cx| has(&link, cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(link.clone(), cx));
+    settle(cx);
+
+    assert!(opened.lock().unwrap().is_empty());
+    let failures: Vec<String> = every_label(cx)
+        .into_iter()
+        .filter(|label| label.starts_with("Not opened"))
+        .collect();
+    assert!(
+        failures
+            .iter()
+            .any(|label| label.ends_with("brief.md is outside what this agent may show")),
+        "{:?}",
+        every_label(cx)
+    );
+}
+
+#[gpui_kit::test]
+fn a_program_written_in_the_message_opens_its_folder_with_it_selected(cx: &mut TestAppContext) {
+    let (user, text) = user(
+        |folder, _| format!("Run {}/build.sh yourself.", folder.display()),
+        |folder, _| std::fs::write(folder.join("build.sh"), "echo hi\n").unwrap(),
+    );
+    let folder = user.path("home/work/app");
+    let src = format!("{}/build.sh", folder.display());
+    let (shell, cx, opened) = said(&user, cx);
+    let revealed = faked_reveal(&shell, cx);
+    let link = link_id(&text, &src, &src);
+
+    until(&shell, cx, "the program is a link", |cx| has(&link, cx));
+    settle(cx);
+    assert_eq!(
+        label(&link, cx).as_deref(),
+        Some(format!("Show {src} in its folder").as_str())
+    );
+    cx.update(|window, cx| window.click(link.clone(), cx));
+    settle(cx);
+
+    assert!(opened.lock().unwrap().is_empty(), "a program never opens");
+    assert_eq!(
+        *revealed.lock().unwrap(),
+        [std::fs::canonicalize(folder.join("build.sh")).unwrap()]
+    );
+}
+
+/// Clicks the start of the reply that writes `words`, where its first link is.
+fn click_first_link(shell: &Entity<Shell>, words: &str, cx: &mut VisualTestContext) {
+    let page = session_page(shell, cx);
+    let at = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |page, cx| {
+            page.conversation()
+                .read(cx)
+                .blocks()
+                .iter()
+                .position(|block| matches!(block, Block::Text { text } if text.contains(words)))
+        })
+    };
+    until(shell, cx, "the reply is drawn", |cx| at(cx).is_some());
+    settle(cx);
+    let at = at(cx).unwrap();
+    cx.update(|window, cx| {
+        window.click_at(
+            format!("row-{at}-text-region"),
+            gpui_kit::point(px(4.), px(4.)),
+            cx,
+        )
+    });
+    settle(cx);
+}
+
+fn failures(cx: &mut VisualTestContext) -> Vec<String> {
+    every_label(cx)
+        .into_iter()
+        .filter(|label| label.starts_with("Not opened"))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_markdown_link_to_a_path_no_event_said_says_why_in_a_toast(cx: &mut TestAppContext) {
+    let (user, _text) = user(
+        |_, _| "[the notes](docs/notes.md) are ready.".to_owned(),
+        |_, _| {},
+    );
+    let (shell, cx, opened) = said(&user, cx);
+
+    click_first_link(&shell, "are ready", cx);
+
+    assert!(opened.lock().unwrap().is_empty());
+    assert!(
+        failures(cx)
+            .iter()
+            .any(|label| label
+                .contains("docs/notes.md is no web address nor a file this agent showed")),
+        "{:?}",
+        every_label(cx)
+    );
+}
+
+#[gpui_kit::test]
+fn a_markdown_link_of_another_scheme_says_why_in_a_toast(cx: &mut TestAppContext) {
+    let (user, _text) = user(
+        |_, _| "[write to us](mailto:team@example.org) any time.".to_owned(),
+        |_, _| {},
+    );
+    let (shell, cx, opened) = said(&user, cx);
+
+    click_first_link(&shell, "any time", cx);
+
+    assert!(opened.lock().unwrap().is_empty());
+    assert!(
+        failures(cx)
+            .iter()
+            .any(|label| label
+                .contains("mailto:team@example.org is no web address this window opens")),
+        "{:?}",
+        every_label(cx)
+    );
+}
+
+#[gpui_kit::test]
+fn a_markdown_link_to_an_html_file_opens_it_at_its_anchor(cx: &mut TestAppContext) {
+    let (user, text) = user(
+        |folder, _| {
+            format!(
+                "See [the second screen]({}/mock.html#screen-2).",
+                folder.display()
+            )
+        },
+        |folder, _| std::fs::write(folder.join("mock.html"), "<p id=screen-2>").unwrap(),
+    );
+    let folder = user.path("home/work/app");
+    let src = format!("{}/mock.html#screen-2", folder.display());
+    let (shell, cx, opened) = said(&user, cx);
+    let link = link_id(&text, "[the second screen]", &src);
+
+    until(&shell, cx, "the link is drawn", |cx| has(&link, cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(link.clone(), cx));
+    settle(cx);
+
+    let real = std::fs::canonicalize(folder.join("mock.html")).unwrap();
+    assert_eq!(
+        *opened.lock().unwrap(),
+        [PathBuf::from(format!("file://{}#screen-2", real.display()))]
     );
 }

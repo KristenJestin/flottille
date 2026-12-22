@@ -1006,6 +1006,7 @@ impl Shell {
             connect: local.clone(),
             updates: logged,
             opener: crate::open::system(),
+            reveal: crate::open::system_reveal(),
             ghost: None,
             heard: Some(seen.clone()),
         };
@@ -2470,6 +2471,7 @@ impl Shell {
                     connect,
                     updates,
                     opener: self.follow.opener.clone(),
+                    reveal: self.follow.reveal.clone(),
                     ghost: Some(crate::session_link::Ghosted {
                         local: self.local.clone(),
                         machine: name.to_owned(),
@@ -2484,6 +2486,7 @@ impl Shell {
                     connect: self.local.clone(),
                     updates: updates.clone(),
                     opener: self.follow.opener.clone(),
+                    reveal: self.follow.reveal.clone(),
                     ghost: None,
                     heard: Some(self.seen.clone()),
                 };
@@ -3349,10 +3352,27 @@ impl Shell {
     }
 
     /// What opens a folder in the user's editor, for the session pages opened from now on.
+    /// A program is then shown by opening its folder with it (until [`Shell::set_reveal`]), so
+    /// that nothing given an opener of its own reaches the system's file manager.
     pub fn set_opener(&mut self, opener: Opener) {
         self.follow.opener = opener.clone();
         for pages in self.sides.values_mut() {
             pages.follow.opener = opener.clone();
+        }
+        let folder = opener.clone();
+        self.set_reveal(std::sync::Arc::new(move |file: &std::path::Path| {
+            if let Some(parent) = file.parent() {
+                folder(parent)
+            }
+        }));
+    }
+
+    /// What shows a file in its folder, selected, for the session pages opened from now on: a
+    /// program an agent showed, which a click never runs.
+    pub fn set_reveal(&mut self, reveal: Opener) {
+        self.follow.reveal = reveal.clone();
+        for pages in self.sides.values_mut() {
+            pages.follow.reveal = reveal.clone();
         }
     }
 
@@ -3360,6 +3380,15 @@ impl Shell {
     /// machine's file the window wrote (`crate::shown_files`).
     pub fn open_local(&self, path: &std::path::Path) {
         (self.follow.opener)(path);
+    }
+
+    /// [`Shell::open_local`], an HTML file at the anchor a link of a message named
+    /// (`open::at_anchor`).
+    pub fn open_local_at(&self, path: &std::path::Path, fragment: Option<&str>) {
+        match crate::open::at_anchor(path, fragment) {
+            Some(address) => (self.follow.opener)(std::path::Path::new(&address)),
+            None => (self.follow.opener)(path),
+        }
     }
 
     /// Opens a link (a pull request) with the system's default handler.
@@ -3436,9 +3465,27 @@ impl Shell {
     /// Opens what an agent showed (`show_link`) after the checks Open makes: of this machine, as
     /// it is; of another, through [`Shell::open_address`].
     pub fn open_shown(&mut self, target: &str, cx: &mut Context<Self>) {
-        match self.front.clone() {
-            None => crate::open::shown(&self.follow.opener, target, cx),
-            Some(_) => self.open_address(None, target, cx),
+        self.open_shown_at(target, None, self.front.clone(), cx)
+    }
+
+    /// [`Shell::open_shown`] for what a session of `machine` (`None`: this one) showed, an HTML
+    /// file of this machine at the anchor a link of a message named.
+    pub fn open_shown_at(
+        &mut self,
+        target: &str,
+        fragment: Option<&str>,
+        machine: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match machine {
+            None => crate::open::shown(
+                &self.follow.opener,
+                &self.follow.reveal,
+                target,
+                fragment,
+                cx,
+            ),
+            Some(machine) => self.open_address_on(Some(machine), None, target, cx),
         }
     }
 
@@ -4595,6 +4642,8 @@ impl Shell {
                 }
             }
             Update::Session { .. } => self.take(update, window, cx),
+            // A link one of its sessions showed is offered as one of this machine's is.
+            Update::Link(link) => self.linked(link, Some(machine), cx),
             // What fills its pages (its answers, its events) goes to them, wherever they wait.
             update if of_this_machine_s_pages(&update) => {
                 self.on_pages(Some(machine), cx, |shell, cx| {
@@ -4774,7 +4823,7 @@ impl Shell {
             }
             Update::Forged(forged) => self.forged(forged, cx),
             Update::News(news) => self.news(news, cx),
-            Update::Link(link) => self.linked(link, cx),
+            Update::Link(link) => self.linked(link, None, cx),
             Update::Rang(rang) => self.rang(rang, window, cx),
             Update::Prompted(agent) => self.spoke(&agent),
             Update::Routines { project } => {
@@ -7739,12 +7788,14 @@ impl Shell {
 
     /// An agent handed the user a link: a toast offers it with an Open button, unless the session's
     /// conversation is on screen, where its card is. Links shared in a row are one toast, which
-    /// counts them while it is on screen. Nothing opens until the click.
-    fn linked(&mut self, link: LinkShown, cx: &mut Context<Self>) {
+    /// counts them while it is on screen. Nothing opens until the click. `machine` is the one whose
+    /// session showed it (`None`: this one): its toast opens it there, by the route its card takes.
+    fn linked(&mut self, link: LinkShown, machine: Option<String>, cx: &mut Context<Self>) {
         let session = self.snapshot.root_of(&link.agent);
         // On screen is the conversation of the agent itself: a sub-agent's link, while the
         // root's conversation is shown, is not in sight.
-        let on_screen = self.selected == Some(Selection::Session(session.clone()))
+        let on_screen = matches!(self.selected, Some(Selection::Session(_)))
+            && self.pages_machine() == machine
             && self
                 .session_page
                 .as_ref()
@@ -7766,38 +7817,40 @@ impl Shell {
                 let target = only.target.clone();
                 let video = crate::shown_files::is_video(&target);
                 let sent = video || crate::links_card::is_picture(&target);
-                match self.front.clone().filter(|_| !is_address(&target)) {
+                let link = crate::conversation::ShownLink {
+                    title: only.title.clone(),
+                    whence: only.whence.clone(),
+                    target: target.clone(),
+                    agent: only.agent.clone(),
+                    seq: only.seq,
+                    folder: only.folder,
+                    program: only.program,
+                    fragment: None,
+                };
+                let there = machine.clone();
+                let opens = move |window: &mut Window, cx: &mut App| {
+                    crate::tunnels::open_link_then(&link, there.clone(), window, cx, |_| {})
+                };
+                match machine.clone().filter(|_| !is_address(&target)) {
                     // A picture or a video of another machine: that machine sends a copy.
                     Some(machine) if sent => {
-                        let link = crate::conversation::ShownLink {
-                            title: only.title.clone(),
-                            whence: only.whence.clone(),
-                            target: target.clone(),
-                            agent: only.agent.clone(),
-                            seq: only.seq,
-                        };
                         let kind = if video { "video" } else { "picture" };
                         gpui_design_system::Toast::success(format!(
                             "The agent shares a {kind} of {machine}: {}",
                             only.name()
                         ))
-                        .action(if video { "Play" } else { "Open" }, move |_, cx| {
-                            crate::shown_files::open(&link, cx)
-                        })
+                        .action(if video { "Play" } else { "Open" }, opens)
                     }
-                    // A file of another machine is shown where it is, never opened here.
+                    // Any other file of another machine opens as its line of the card does.
                     Some(machine) => gpui_design_system::Toast::success(format!(
                         "The agent shares a file of {machine}: {target}"
-                    )),
+                    ))
+                    .action("Open", opens),
                     None => gpui_design_system::Toast::success(format!(
                         "The agent shares a link: {}",
                         only.name()
                     ))
-                    .action("Open", move |_, cx| {
-                        shell
-                            .update(cx, |shell, cx| shell.open_shown(&target, cx))
-                            .ok();
-                    }),
+                    .action("Open", opens),
                 }
             }
             shared => gpui_design_system::Toast::success(format!(

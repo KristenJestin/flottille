@@ -176,8 +176,8 @@ impl LinksCard {
             .map(|row| {
                 let n: usize = row.key.parse().unwrap_or_default();
                 let link = row.value;
-                // A file of the machine shown is said where it is, and not opened here, but for a
-                // picture or a video, which that machine sends.
+                // A file of the machine shown is said with its machine; a picture or a video of it
+                // gets a thumbnail that machine sends.
                 let elsewhere = machine.as_ref().filter(|_| is_file(&link.target));
                 let video = crate::shown_files::is_video(&link.target);
                 let media = picture_type(&link.target).is_some() || video;
@@ -228,13 +228,27 @@ impl LinksCard {
                         )
                     });
                 let target = link.target.clone();
-                // Open of a picture or a video another machine sends opens a copy of it here.
-                let opens: Open = match sent {
+                // Of this machine, Open makes its checks here; of another, the line opens through
+                // the route every link an agent showed takes (`tunnels::open_link_then`).
+                type Opens = Rc<dyn Fn(&str, &mut gpui_kit::Window, &mut App)>;
+                let opens: Opens = match elsewhere {
                     Some(_) => {
                         let link = link.clone();
-                        Rc::new(move |_: &str, cx: &mut App| crate::shown_files::open(&link, cx))
+                        Rc::new(
+                            move |_: &str, window: &mut gpui_kit::Window, cx: &mut App| {
+                                let machine = crate::machines::shown_machine(cx);
+                                crate::tunnels::open_link_then(&link, machine, window, cx, |_| {})
+                            },
+                        )
                     }
-                    None => open.clone(),
+                    None => {
+                        let open = open.clone();
+                        Rc::new(
+                            move |target: &str, _: &mut gpui_kit::Window, cx: &mut App| {
+                                open(target, cx)
+                            },
+                        )
+                    }
                 };
                 let thumb = {
                     let (target, opens) = (target.clone(), opens.clone());
@@ -257,7 +271,7 @@ impl LinksCard {
                                         .object_fit(gpui_kit::ObjectFit::Cover),
                                 )
                             })
-                            .presses(move |_, _, cx| opens(&target, cx)),
+                            .presses(move |_, window, cx| opens(&target, window, cx)),
                         move |d, hover, press| {
                             d.border_color(mix(p.line2, p.acc, hover))
                                 .opacity(1.0 - 0.2 * press)
@@ -309,17 +323,15 @@ impl LinksCard {
                     )
                     .child(thumb)
                     .child(words)
-                    .when(elsewhere.is_none() || sent.is_some(), |d| {
+                    .child({
                         let words = if video && sent.is_some() {
                             "Play"
                         } else {
                             "Open"
                         };
-                        d.child(
-                            div().flex_none().ml(space::MD).child(
-                                Button::secondary(card(&format!("link-{n}-open")), words)
-                                    .on_click(move |_, _, cx| opens(&target, cx)),
-                            ),
+                        div().flex_none().ml(space::MD).child(
+                            Button::secondary(card(&format!("link-{n}-open")), words)
+                                .on_click(move |_, window, cx| opens(&target, window, cx)),
                         )
                     })
                     .test_support();

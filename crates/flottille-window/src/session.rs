@@ -424,6 +424,8 @@ pub struct Follow {
     pub connect: Connect,
     pub updates: Updates,
     pub opener: Opener,
+    /// What shows a file in its folder, selected, rather than open it: a program an agent showed.
+    pub reveal: Opener,
     /// For a page of another machine: where its sessions' ghosts are read, at once and while
     /// that machine is off (`docs/remote.md`, "Machines are one").
     pub ghost: Option<crate::session_link::Ghosted>,
