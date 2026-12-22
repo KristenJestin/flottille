@@ -244,10 +244,11 @@ impl PushFolder {
         let listed = crate::git::run_in(&self.from, &words, &Default::default(), Some(file)).await;
         let Ok(listed) = listed else { return };
         for (key, value) in listed_settings(&listed.stdout) {
-            let set = crate::git::run(
+            let set = crate::git::run_there(
                 &self.from,
                 &["config", "--replace-all", &key, &value],
                 Class::Read,
+                &[],
             )
             .await;
             if let Err(why) = set.and_then(|set| match set.success {
@@ -405,18 +406,18 @@ pub async fn made(
     user: Vec<(String, String)>,
 ) -> Result<PushFolder, String> {
     let read = |args: &'static [&'static str]| async move {
-        crate::git::output(from, args, Class::Read).await
+        crate::git::output_there(from, args, Class::Read).await
     };
     let common = read(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
     let common = PathBuf::from(common.trim());
-    let head =
-        match crate::git::run(from, &["symbolic-ref", "--quiet", "HEAD"], Class::Read).await? {
-            branch if branch.success => format!("ref: {}\n", branch.stdout.trim()),
-            _ => format!(
-                "{}\n",
-                read(&["rev-parse", "--verify", "HEAD"]).await?.trim()
-            ),
-        };
+    let on = ["symbolic-ref", "--quiet", "HEAD"];
+    let head = match crate::git::run_there(from, &on, Class::Read, &[]).await? {
+        branch if branch.success => format!("ref: {}\n", branch.stdout.trim()),
+        _ => format!(
+            "{}\n",
+            read(&["rev-parse", "--verify", "HEAD"]).await?.trim()
+        ),
+    };
     let listed = read(&["config", "--list", "--show-scope", "--includes", "--null"]).await?;
     // A symbolic one (`refs/remotes/origin/HEAD`) as the ref it leads to: the push moves none.
     let refs: Vec<(String, String)> = read(&["for-each-ref", "--format=%(objectname) %(refname)"])

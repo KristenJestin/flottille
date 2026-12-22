@@ -33,6 +33,7 @@ use tokio::sync::oneshot;
 
 use crate::daemon::Daemon;
 use crate::forge;
+use crate::git::held::Held;
 use crate::git::{self, Class};
 use crate::mcp::{Outcome, workspace_named};
 use crate::place::Place;
@@ -193,6 +194,99 @@ fn find(daemon: &Daemon, asked: &WorkspaceName) -> Result<Workspace, Failure> {
                 ),
             )
         })
+}
+
+/// What the folder `dir` is a copy of, for the daemon's own git (`git::held`): a workspace's
+/// repository, or the place of a pull request's review, which is one of a project's; none for a
+/// folder that is neither.
+pub fn copy_of(daemon: &Daemon, dir: &Path) -> Result<Option<Held>, String> {
+    let reviews = daemon.paths.reviews();
+    let workspaces = daemon
+        .read(|store| store.workspaces(None))
+        .map_err(|error| error.to_string())?;
+    let folders: Vec<&Path> = std::iter::once(reviews.as_path())
+        .chain(
+            workspaces
+                .iter()
+                .map(|workspace| workspace.folder.as_path()),
+        )
+        .collect();
+    let Some((at, rest)) = folder_holding(&folders, dir) else {
+        return Ok(None);
+    };
+    let checkouts = |folder: &Path, project: &Project| -> Vec<PathBuf> {
+        project
+            .repositories
+            .iter()
+            .map(|repository| main_checkout(folder, &repository.path))
+            .collect()
+    };
+    let Some(workspace) = at.checked_sub(1).map(|at| &workspaces[at]) else {
+        return Ok(Some(Held {
+            copy: rest.components().next().map(|name| reviews.join(name)),
+            of: projects::all(daemon)
+                .iter()
+                .flat_map(|project| checkouts(&project.folder, project))
+                .collect(),
+            review: true,
+        }));
+    };
+    let repository = workspace
+        .repositories
+        .iter()
+        .filter(|repository| repository.path == "." || rest.starts_with(&repository.path))
+        .max_by_key(|repository| depth(&repository.path));
+    let Some(repository) = repository else {
+        return Ok(Some(Held {
+            copy: None,
+            of: Vec::new(),
+            review: false,
+        }));
+    };
+    let mut of = vec![main_checkout(&workspace.project_folder, &repository.path)];
+    // The project may have been moved since the workspace was made.
+    if let Ok(project) = projects::load_project(daemon, &workspace.project)
+        && project.folder != workspace.project_folder
+    {
+        of.push(main_checkout(&project.folder, &repository.path));
+    }
+    Ok(Some(Held {
+        copy: Some(workspace.folder_of(&repository.path)),
+        of,
+        review: false,
+    }))
+}
+
+/// Which of `folders` holds `dir`, the deepest, and the path of `dir` in it. As they are written
+/// first; then by where their links lead, of `dir` and of the folders that bear a name on its way
+/// alone: another may be on a disk that no longer answers, which is no matter of `dir`'s.
+fn folder_holding(folders: &[&Path], dir: &Path) -> Option<(usize, PathBuf)> {
+    let deepest = |dir: &Path, real: &dyn Fn(&Path) -> Option<PathBuf>| {
+        folders
+            .iter()
+            .enumerate()
+            .filter_map(|(at, folder)| {
+                let folder = real(folder)?;
+                let rest = dir.strip_prefix(&folder).ok()?.to_owned();
+                Some((folder.components().count(), at, rest))
+            })
+            .max_by_key(|(depth, ..)| *depth)
+            .map(|(_, at, rest)| (at, rest))
+    };
+    let written = |folder: &Path| Some(folder.to_owned());
+    if let Some(found) = deepest(dir, &written) {
+        return Some(found);
+    }
+    let led = dir.canonicalize().ok()?;
+    let named = |folder: &Path| {
+        let name = folder.file_name()?;
+        if !led.components().any(|part| part.as_os_str() == name) {
+            return None;
+        }
+        crate::test_time::may_hang(folder);
+        folder.canonicalize().ok()
+    };
+    deepest(&led, &written).or_else(|| deepest(&led, &named))
 }
 
 /// `workspace.show`: the workspace, and for each of its repositories the lines changed, the
@@ -2314,29 +2408,47 @@ fn copy(source: &Path, target: &Path, globs: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes what `reader` gives into `to`, unless something is there already (`create_new`: a file
-/// that appeared meanwhile is kept, never written over). Failing halfway, it removes what it
-/// wrote, so that resuming copies the file again instead of taking it as done.
+/// Writes what `reader` gives into `to`, unless something is there already (a file that appeared
+/// meanwhile is kept, never written over). Written beside, then given its name: one cut halfway,
+/// by a failure or by the end of the daemon, is not there, so that resuming copies the file again
+/// instead of taking it as done.
 fn write_new(
     to: &Path,
     reader: &mut impl std::io::Read,
     permissions: std::fs::Permissions,
 ) -> std::io::Result<()> {
-    let mut writer = match std::fs::OpenOptions::new()
+    let beside = to.with_file_name(COPYING);
+    // What a copy cut by the end of the daemon left.
+    match std::fs::remove_file(&beside) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut writer = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(to)
-    {
-        Ok(writer) => writer,
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let written =
-        std::io::copy(reader, &mut writer).and_then(|_| writer.set_permissions(permissions));
+        .open(&beside)?;
+    let written = std::io::copy(reader, &mut writer)
+        .and_then(|_| writer.set_permissions(permissions))
+        .and_then(|()| named_new(&beside, to));
     if written.is_err() {
-        let _ = std::fs::remove_file(to);
+        let _ = std::fs::remove_file(&beside);
     }
     written
+}
+
+/// The name of a file being copied, in the folder it goes in.
+const COPYING: &str = ".flottille-copying";
+
+/// Gives the file `beside` the name `to`, unless something has it already: then `beside` goes.
+fn named_new(beside: &Path, to: &Path) -> std::io::Result<()> {
+    // A link, not a rename: it fails when the file exists instead of replacing it.
+    match std::fs::hard_link(beside, to) {
+        Ok(()) => std::fs::remove_file(beside),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => std::fs::remove_file(beside),
+        // A file system with no hard links.
+        Err(_) if std::fs::symlink_metadata(to).is_err() => std::fs::rename(beside, to),
+        Err(_) => std::fs::remove_file(beside),
+    }
 }
 
 /// Links `from` at `to`, unless something is there already.
@@ -2688,7 +2800,10 @@ async fn removed(
         .lock()
         .unwrap()
         .insert(workspace.id);
-    let removed = remove_held(&daemon, &workspace, approved, digest, moving, by, &chosen).await;
+    let removal = remove_held(&daemon, &workspace, approved, digest, moving, by, &chosen);
+    // A look of its own, whatever was looked at before: what runs in the workspace was being
+    // stopped meanwhile, and may have made a repository in it.
+    let removed = LOOK.scope(Default::default(), Box::pin(removal)).await;
     daemon
         .removing_workspaces
         .lock()
@@ -2834,6 +2949,13 @@ pub struct States {
 
 pub async fn states(workspace: &Workspace) -> Result<States, Failure> {
     let (mut read, mut before) = (String::new(), String::new());
+    let standing = standing(workspace).await?;
+    let copies: Vec<PathBuf> = workspace
+        .repositories
+        .iter()
+        .map(|worktree| workspace.folder_of(&worktree.path))
+        .collect();
+    let mut told: Vec<PathBuf> = Vec::new();
     for worktree in &workspace.repositories {
         let dir = workspace.folder_of(&worktree.path);
         if std::fs::symlink_metadata(dir.join(".git")).is_err() {
@@ -2864,25 +2986,31 @@ pub async fn states(workspace: &Workspace) -> Result<States, Failure> {
             }
             files.push(dir.join(path));
         }
+        told.extend(files.iter().map(|file| file.components().collect()));
+        let but = copies.clone();
         let contents = crate::timings::spawn_blocking(move || {
             files
                 .iter()
                 .map(|file| match std::fs::symlink_metadata(file) {
                     // Another repository: its files, and where its commits are.
-                    Ok(meta) if meta.is_dir() => repository_state(file).map(|state| (state, true)),
+                    Ok(meta) if meta.is_dir() => {
+                        repository_state(file, &but).map(|state| (state, true))
+                    }
                     Ok(meta) if meta.is_symlink() => std::fs::read_link(file)
-                        .map(|target| (format!("link {}", target.display()), false)),
+                        .map(|target| (format!("link {}", target.display()), false))
+                        .map_err(|error| error.to_string()),
                     Ok(meta) if meta.is_file() => std::fs::File::open(file)
                         .and_then(|mut file| crate::files::sha256_of(&mut file))
-                        .map(|hash| (hash, false)),
+                        .map(|hash| (hash, false))
+                        .map_err(|error| error.to_string()),
                     // Gone: `git status` said it already.
                     _ => Ok(("-".to_owned(), false)),
                 })
-                .collect::<std::io::Result<Vec<(String, bool)>>>()
+                .collect::<Result<Vec<(String, bool)>, String>>()
         })
         .await
         .map_err(|error| Failure::new("unavailable", error.to_string()))?
-        .map_err(|error| cannot_check(&worktree.path, &error.to_string()))?;
+        .map_err(|error| cannot_check(&worktree.path, &error))?;
         let said = |contents: Vec<&str>| {
             format!(
                 "{}\0{head}\0{status}\0{}\0",
@@ -2899,6 +3027,33 @@ pub async fn states(workspace: &Workspace) -> Result<States, Failure> {
                 .map(|(now, nested)| if *nested { "-" } else { now.as_str() })
                 .collect(),
         ));
+    }
+    // A repository no `git status` says (ignored, or linked and on the commit it is linked at): in
+    // both states, since one named before the card said it is not what is there.
+    let around = standing.around;
+    let untold: Vec<PathBuf> = standing
+        .nested
+        .into_iter()
+        .filter(|path| !told.contains(path))
+        .collect();
+    let untold = crate::timings::spawn_blocking(move || {
+        untold
+            .iter()
+            .map(|path| {
+                let state = repository_state(path, &copies)?;
+                Ok(format!("{}\0{state}\0", path.display()))
+            })
+            .collect::<Result<String, String>>()
+    })
+    .await
+    .map_err(|error| Failure::new("unavailable", error.to_string()))?
+    .map_err(|error| cannot_check(&workspace.name, &error))?;
+    for state in [&mut read, &mut before] {
+        state.push_str(&untold);
+        // Its files are among those in no repository, below.
+        if around {
+            state.push_str("around\0");
+        }
     }
     // What is in no repository is said by folder: another file in the place of one is no longer
     // what was shown (#2217).
@@ -2930,10 +3085,12 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
     // What matters is said first, for all the repositories: the commits that are nowhere else, the
     // tracked files changed, then what git does not track (#2217).
     let (mut commits_alone, mut tracked, mut untracked) = (Vec::new(), Vec::new(), Vec::new());
+    let standing = standing(workspace).await?;
     let outside = {
         let made: Vec<PathBuf> = made.iter().map(|r| workspace.folder_of(&r.path)).collect();
         let workspace = workspace.clone();
-        crate::timings::spawn_blocking(move || outside_worktrees(&workspace, &made))
+        let standing = standing.clone();
+        crate::timings::spawn_blocking(move || outside_worktrees(&workspace, &made, &standing))
             .await
             .map_err(|error| Failure::new("unavailable", error.to_string()))?
             .map_err(Failure::refused)?
@@ -2964,10 +3121,19 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             Head::Detached(hash) => format!("on no branch (detached at {hash})"),
             head => format!("kept on its branch {}", head.branch_or(&workspace.branch)),
         };
-        let (changes, links) = own_changes(workspace, &made, &dir)
+        let (mut changes, links) = own_changes(workspace, &made, &dir)
             .await
             .map_err(|error| cannot_check(&worktree.path, &error))?;
         ours.extend(links);
+        // One standing in the copy goes whole, whatever git says of it: ignored, it says nothing.
+        // One around the copy holds none of its losses: they are its own.
+        let in_it: Vec<PathBuf> = standing
+            .nested
+            .iter()
+            .filter(|path| path.starts_with(&dir))
+            .cloned()
+            .collect();
+        changes.retain(|(_, path)| !inside(&in_it, &dir.join(path)));
         let snapshot = laid_with
             .iter()
             .find(|(path, _)| *path == worktree.path)
@@ -2997,6 +3163,15 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
         };
         for path in nested {
             commits_alone.push(nested_repository(&within, path));
+        }
+        for path in &standing.nested {
+            let copy = made
+                .iter()
+                .filter(|r| path.starts_with(workspace.folder_of(&r.path)))
+                .max_by_key(|r| depth(&r.path));
+            if copy.is_some_and(|copy| copy.path == worktree.path) {
+                commits_alone.push(nested_repository("", &below(workspace, path)));
+            }
         }
         tracked.extend(not_committed(&within, by_folder(&changed)));
         if !new.is_empty() {
@@ -3095,6 +3270,17 @@ async fn checked<'a>(daemon: &Daemon, workspace: &'a Workspace) -> Result<Checke
             }
         }
     }
+    for path in &standing.nested {
+        if !made
+            .iter()
+            .any(|r| path.starts_with(workspace.folder_of(&r.path)))
+        {
+            commits_alone.push(nested_repository("", &below(workspace, path)));
+        }
+    }
+    if standing.around {
+        commits_alone.push(nested_repository("", "./"));
+    }
     let problems = losses_said(commits_alone, [tracked, untracked, outside].concat());
     Ok(Checked {
         made,
@@ -3113,7 +3299,186 @@ const LOSS_COMMITS: usize = 1_000;
 /// Past this many files of a repository, those of a folder are said together.
 const LOSS_NAMES: usize = 20;
 
-/// What a removal says of the repository `path`, untracked in a workspace's copy. No git runs in
+/// The repositories standing in the workspace that it did not make, each of which a removal takes
+/// whole: untracked, ignored by the project or linked by it, in a copy or beside them. Looked for in
+/// the folders themselves, since `git status` says neither an ignored one nor a linked one on its
+/// commit. A folder laid out as a bare repository is one too, unless its files are the project's.
+/// Looked for once in what [`looked_once`] plays.
+async fn standing(workspace: &Workspace) -> Result<Standing, Failure> {
+    let known = LOOK.try_with(|look| look.borrow().get(&workspace.folder).cloned());
+    if let Ok(Some(known)) = known {
+        return Ok(known);
+    }
+    let made: Vec<PathBuf> = workspace
+        .repositories
+        .iter()
+        .map(|worktree| workspace.folder_of(&worktree.path))
+        .filter(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+        .collect();
+    let (top, copies) = (workspace.folder.clone(), made.clone());
+    let found = crate::timings::spawn_blocking(move || standing_in(&top, &copies))
+        .await
+        .map_err(|error| Failure::new("unavailable", error.to_string()))?
+        .map_err(|error| cannot_check(&workspace.name, &error))?;
+    // Around the copies, at the workspace's own folder: it holds them, so it is not among those
+    // they are told apart from.
+    let mut found_all = Standing {
+        around: !made.contains(&workspace.folder) && repository_at(&workspace.folder).is_some(),
+        nested: Vec::new(),
+    };
+    for (path, bare) in found {
+        let copy = made
+            .iter()
+            .filter(|copy| path.starts_with(copy))
+            .max_by_key(|copy| copy.components().count());
+        if let (true, Some(copy)) = (bare, copy) {
+            let head = path.strip_prefix(copy).unwrap_or(&path).join("HEAD");
+            let head = format!(":(literal){}", head.display());
+            let tracked = ["ls-files", "--error-unmatch", "--", &head];
+            let tracked = git::run(copy, &tracked, Class::Read)
+                .await
+                .map_err(|error| cannot_check(&workspace.name, &error))?;
+            if tracked.success {
+                continue;
+            }
+        }
+        found_all.nested.push(path);
+    }
+    let _ = LOOK.try_with(|look| {
+        look.borrow_mut()
+            .insert(workspace.folder.clone(), found_all.clone())
+    });
+    Ok(found_all)
+}
+
+/// The repositories of their own a workspace holds.
+#[derive(Clone)]
+struct Standing {
+    /// One is at the workspace's folder itself, around its copies.
+    around: bool,
+    /// The others, each at its folder; one may hold copies too.
+    nested: Vec<PathBuf>,
+}
+
+tokio::task_local! {
+    /// What each workspace's folder was found to hold, for one request.
+    static LOOK: std::cell::RefCell<HashMap<PathBuf, Standing>>;
+}
+
+/// Forgets what was found: the next look goes through the folders again.
+fn look_again() {
+    let _ = LOOK.try_with(|look| look.borrow_mut().clear());
+}
+
+/// `request`, which looks once for the repositories standing in a workspace, however often it says
+/// what a removal loses: the look goes through every folder.
+pub async fn looked_once<F: Future>(request: F) -> F::Output {
+    let request = Box::pin(request);
+    match LOOK.try_with(|_| ()) {
+        Ok(()) => request.await,
+        Err(_) => LOOK.scope(Default::default(), request).await,
+    }
+}
+
+/// The repositories below `top` but `made`, in order, each with whether it is a bare one. What one
+/// holds is not looked at unless a copy is in it, no link is followed, and nothing of any is read
+/// by git.
+fn standing_in(top: &Path, made: &[PathBuf]) -> Result<Vec<(PathBuf, bool)>, String> {
+    let mut found = Vec::new();
+    // Not a call per depth: an agent makes the folders, as deep as it likes.
+    let mut folders = vec![top.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in entries_of(&folder)? {
+            if entry.file_name() == ".git" || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let path = entry.path();
+            let repository = (!made.contains(&path)).then(|| repository_at(&path));
+            let Some(bare) = repository.flatten() else {
+                folders.push(path);
+                continue;
+            };
+            // It goes whole; what it holds of the workspace's own is looked at all the same.
+            if made.iter().any(|copy| copy.starts_with(&path)) {
+                folders.push(path.clone());
+            }
+            found.push((path, bare));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// What `folder` holds; nothing for one gone meanwhile, as a build's folders are, nor for an empty
+/// one that cannot be read, which git removes all the same.
+fn entries_of(folder: &Path) -> Result<Vec<std::fs::DirEntry>, String> {
+    let read = || std::fs::read_dir(folder)?.collect::<std::io::Result<Vec<_>>>();
+    match read() {
+        Ok(entries) => Ok(entries),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied && empty_unread(folder) => {
+            Ok(Vec::new())
+        }
+        Err(error) => Err(unreadable(folder, &error)),
+    }
+}
+
+fn unreadable(folder: &Path, error: &std::io::Error) -> String {
+    let advice = match error.kind() {
+        ErrorKind::PermissionDenied => {
+            ": what it holds cannot be said, change its owner or its mode first"
+        }
+        _ => "",
+    };
+    format!("cannot read {}: {error}{advice}", folder.display())
+}
+
+/// Whether `folder`, which its mode keeps from being read, is the user's and empty: read with the
+/// mode it needs, given for that moment.
+fn empty_unread(folder: &Path) -> bool {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let Ok(meta) = std::fs::symlink_metadata(folder) else {
+        return false;
+    };
+    // SAFETY: geteuid cannot fail.
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
+        return false;
+    }
+    let lent = std::fs::Permissions::from_mode(meta.permissions().mode() | 0o500);
+    if std::fs::set_permissions(folder, lent).is_err() {
+        return false;
+    }
+    let empty = std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none());
+    let _ = std::fs::set_permissions(folder, meta.permissions());
+    empty
+}
+
+/// Whether a repository is at `folder`, a bare one or not: a `.git` that is not an empty folder,
+/// or what a bare one is made of.
+fn repository_at(folder: &Path) -> Option<bool> {
+    let git = folder.join(".git");
+    if std::fs::symlink_metadata(&git).is_ok() {
+        let empty = std::fs::read_dir(&git).is_ok_and(|mut entries| entries.next().is_none());
+        return (!empty).then_some(false);
+    }
+    let bare = folder.join("HEAD").is_file()
+        && folder.join("objects").is_dir()
+        && folder.join("refs").is_dir();
+    bare.then_some(true)
+}
+
+/// Whether `file` is one of the repositories `nested`, or in one.
+fn inside(nested: &[PathBuf], file: &Path) -> bool {
+    nested.iter().any(|repository| file.starts_with(repository))
+}
+
+/// The folder `path` as a removal names it, below the workspace's folder.
+fn below(workspace: &Workspace, path: &Path) -> String {
+    let path = path.strip_prefix(&workspace.folder).unwrap_or(path);
+    format!("{}/", path.display())
+}
+
+/// What a removal says of the repository `path`, standing in a workspace. No git runs in
 /// it, here nor for the digest: its settings are whatever made it, an agent's as well, and may name
 /// a program (`gpg.program`, `core.fsmonitor`) that would run as the daemon does.
 fn nested_repository(within: &str, path: &str) -> String {
@@ -3211,20 +3576,28 @@ fn grouped(paths: &[&str], folder: impl Fn(&str) -> Option<String>) -> Lost {
     lost
 }
 
-/// A repository standing untracked in another, as `digest` reads it: the path, the size and the
+/// A repository standing in a workspace, as `digest` reads it: the path, the size and the
 /// time of each of its files, and those of the log of its `HEAD`, never opened: it may be anything.
-fn repository_state(dir: &Path) -> std::io::Result<String> {
+/// Not the copies of `but` it holds, which are read by themselves.
+fn repository_state(dir: &Path, but: &[PathBuf]) -> Result<String, String> {
     use std::os::unix::fs::MetadataExt as _;
     let mut read = String::new();
     let mut folders = vec![dir.to_owned()];
     while let Some(folder) = folders.pop() {
-        let mut entries = std::fs::read_dir(&folder)?.collect::<std::io::Result<Vec<_>>>()?;
+        let mut entries = entries_of(&folder)?;
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
-            let (path, meta) = (entry.path(), entry.metadata()?);
+            let path = entry.path();
+            if but.contains(&path) {
+                continue;
+            }
+            let meta = entry
+                .metadata()
+                .map_err(|error| unreadable(&path, &error))?;
             // What git writes of its own as it is read says nothing of the work.
             if entry.file_name() == ".git" {
-                if let Ok(log) = std::fs::symlink_metadata(path.join("logs/HEAD")) {
+                let git = git::held::git_folder(&folder);
+                if let Ok(log) = std::fs::symlink_metadata(git.join("logs/HEAD")) {
                     read.push_str(&format!(
                         "{}.{}.{}\0",
                         log.len(),
@@ -3439,7 +3812,9 @@ async fn remove_held(
             }
         )));
     }
-    // Read after the losses: a file written since the user saw it, even one said the same.
+    // Read after the losses: a file written since the user saw it, even one said the same, or a
+    // repository made since they were read, which is looked for again.
+    look_again();
     if let Some(shown) = shown
         && digest(workspace).await? != shown
     {
@@ -3497,6 +3872,8 @@ async fn taken_apart(
     // is checked as the work was, before any worktree is touched. A removal the user's answer
     // allowed forces every worktree, and takes it.
     if approved.is_none() && teardown.iter().any(|step| step["outcome"] != "skipped") {
+        // The steps may have made one: looked for again.
+        look_again();
         let left = checked(daemon, workspace).await?.problems;
         if !left.is_empty() {
             return Err(Failure::refused(format!(
@@ -4345,7 +4722,7 @@ fn outside_files(workspace: &Workspace, made: &[PathBuf]) -> Result<Vec<PathBuf>
         made: &[PathBuf],
         found: &mut Vec<PathBuf>,
     ) -> Result<(), String> {
-        let cannot = |error: std::io::Error| format!("cannot read {}: {error}", dir.display());
+        let cannot = |error: std::io::Error| unreadable(dir, &error);
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
@@ -4372,11 +4749,19 @@ fn outside_files(workspace: &Workspace, made: &[PathBuf]) -> Result<Vec<PathBuf>
     Ok(found)
 }
 
-/// What removing the workspace would lose outside every repository, each sentence with how many
-/// files it is of.
-fn outside_worktrees(workspace: &Workspace, made: &[PathBuf]) -> Result<Lost, String> {
+/// What removing the workspace would lose outside every repository, those `standing` in it too,
+/// each sentence with how many files it is of.
+fn outside_worktrees(
+    workspace: &Workspace,
+    made: &[PathBuf],
+    standing: &Standing,
+) -> Result<Lost, String> {
+    let git = workspace.folder.join(".git");
     let found: Vec<String> = outside_files(workspace, made)?
         .iter()
+        .filter(|path| !inside(&standing.nested, path))
+        // The repository around the copies is said by a line of its own.
+        .filter(|path| !(standing.around && path.starts_with(&git)))
         .map(|path| {
             let shown = path.strip_prefix(&workspace.folder).unwrap_or(path);
             shown.display().to_string()
@@ -4448,10 +4833,10 @@ mod tests {
     fn a_repository_standing_in_another_is_read_by_its_digest() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();
-        let before = repository_state(dir.path()).unwrap();
-        assert_eq!(repository_state(dir.path()).unwrap(), before);
+        let before = repository_state(dir.path(), &[]).unwrap();
+        assert_eq!(repository_state(dir.path(), &[]).unwrap(), before);
         std::fs::write(dir.path().join("b.txt"), "b").unwrap();
-        assert_ne!(repository_state(dir.path()).unwrap(), before);
+        assert_ne!(repository_state(dir.path(), &[]).unwrap(), before);
     }
 
     #[test]
@@ -4622,6 +5007,37 @@ mod tests {
         // What the user approved to lose goes, whatever was laid.
         assert!(forced(true, &laid, "web"));
         assert!(forced(true, &[], "web"));
+    }
+
+    /// The daemon may end at any moment of a copy: until it is whole, nothing has its name.
+    #[test]
+    fn a_file_being_copied_has_its_name_once_it_is_whole() {
+        struct Watching<'a>(&'a Path, u8);
+        impl std::io::Read for Watching<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                assert!(std::fs::symlink_metadata(self.0).is_err(), "half a file");
+                if self.1 == 0 {
+                    return Ok(0);
+                }
+                self.1 -= 1;
+                buffer[0] = b'x';
+                Ok(1)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("large.bin");
+        // What a copy cut before left beside it.
+        std::fs::write(dir.path().join(COPYING), "cut").unwrap();
+        let permissions = std::fs::metadata(dir.path()).unwrap().permissions();
+
+        write_new(&to, &mut Watching(&to, 3), permissions.clone()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "xxx");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        // One there already is kept.
+        write_new(&to, &mut "other".as_bytes(), permissions).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "xxx");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

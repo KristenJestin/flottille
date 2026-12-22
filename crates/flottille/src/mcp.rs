@@ -859,7 +859,8 @@ const SERVED: [Definition; 42] = [
         description: "How your children are doing. Without agent_id, a line per child: what it \
             does now (thinking, which command runs and for how long, waiting for approval #n, \
             waiting on the provider), the time since its last sign of activity and its context \
-            use; detail full adds their last messages. With agent_id, that child in full. \
+            use; detail full adds their last messages. Then a line per session you lead, which \
+            session_read reads. With agent_id, that child in full. \
             conversation: a page of its conversation, oldest first, ending with the after of the \
             next; read the lines that matter rather than whole transcripts. {\"agent_id\": \
             \"a1b2\", \"action\": \"conversation\"}.",
@@ -966,10 +967,10 @@ const SERVED: [Definition; 42] = [
         title: "Your tasks",
         description: "Your tracking of the work, which the user sees and never manages. add a task \
             per subject the user names (title; to_do). update moves its state and adds a pull or a \
-            ticket (remove takes one off): done only with proof, the link of what proves it (a \
-            merged pull, a green run, a closed ticket); dropped only with reason, one line. attach \
-            adds sessions, which work for you until detach or the task ends; one you launch with \
-            task is attached by itself. reopen puts one done or dropped back.",
+            ticket (remove takes one off). done only with proof: a link, a file's full path, the \
+            id of a session that reported or a run that ended well; dropped only with reason, \
+            one line. attach adds sessions, which work for you until detach or the task ends; \
+            one launched with task is attached. reopen puts one done or dropped back.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -1333,7 +1334,7 @@ pub const BOT_LAUNCH: Definition = Definition {
     description: "kind (required): led, a session of the user's that you pilot, which asks you its \
         questions and wakes you when it reports, asks, ends or fails, or goes idle without \
         reporting, never at each end of its turns; child, an agent of yours for a short read, \
-        which reads only and whose report comes to you as a message. task (required for led): the \
+        which reads and reports to you. task (required for led): the \
         id of the task it serves. title: its short name, one line. Answered at once; never poll. The brief is all \
         it knows. {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
         \"workspace\": \"login\"} machine: one of project machines. project: a project of your \
@@ -1382,10 +1383,10 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     reminded once, then wakes you. It never ends with you. task (required for led): the id of \
     your task it serves (bot_task add makes one), which it is attached to; a launch without one \
     is refused. child: an agent of yours for a short read (a lookup, a summary, many files): a \
-    title, its short name, one line (\"Read the open pull requests\"), and a brief; it reads only \
-    (every write is refused), in main of project, on your helpers' model unless you name model \
-    and effort, counted in the project's children cap; its report comes to you as a message, and \
-    it ends with it; anything long or that writes is a session. A session is judged in your \
+    title, its short name, one line (\"Read the open pull requests\"), and a brief; it reads and \
+    reports, judged in your mode, in main of project, on your helpers' model unless you name model \
+    and effort, counted in the project's children cap; its question comes to you (answer with \
+    agent_send) as its report does, and it ends with its report; anything long or that writes is a session. A session is judged in your \
     mode, in workspace (main is the project \
     folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
     never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
@@ -1584,7 +1585,7 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 6] = [
+const BOT_ON_DEMAND: [(&str, &str); 8] = [
     (
         "run",
         "Runs one line, without a shell: shell syntax is refused. {\"line\": \"git -C <folder> \
@@ -1616,6 +1617,16 @@ const BOT_ON_DEMAND: [(&str, &str); 6] = [
         "history",
         "Searches the exact text of your whole conversation, kept when your context is compacted. \
          {\"action\": \"search\", \"words\": \"csv export\"}.",
+    ),
+    (
+        "agent_send",
+        "Writes to an agent of yours (kind child), to answer its question.",
+    ),
+    (
+        "bot_create",
+        "Creates a bot of the user's: theirs, it does not report to you. Its scope and mode are \
+         at most yours, and yours when left out. look: {\"face\": {\"head\": \"dome\", \
+         \"colour\": \"teal\"}}. machine: one of project machines.",
     ),
 ];
 
@@ -2548,10 +2559,6 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
     if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
         crate::bots::bot_tools(daemon, provider, &bot, &mut tools);
     }
-    // A bot's agent has a worker's tools less its questions: no one answers them.
-    if crate::bots::is_bot_child(daemon, agent) {
-        crate::bots::child_tools(provider, &mut tools);
-    }
     // A routine's session keeps the tool of its result, which its role alone does not give.
     if crate::routines::is_run(daemon, &agent.id) {
         tools.push(format!("{}{}", provider.tool_prefix, crate::routines::TOOL));
@@ -3258,6 +3265,21 @@ async fn call(
         .find_map(|provider| provider.tool_of(name))
         .unwrap_or(name);
     let (tool, args) = current(tool, args);
+    let watch = daemon.watch.clone();
+    let served = crate::watchdog::Served::tool(definition(&tool).map(|known| known.name));
+    watch
+        .serving(served, called(daemon, grant, tool, args, key, cancelled))
+        .await
+}
+
+async fn called(
+    daemon: &Arc<Daemon>,
+    grant: Arc<Grant>,
+    tool: String,
+    args: Value,
+    key: Option<String>,
+    cancelled: CancellationToken,
+) -> Answer {
     let Some(key) = key else {
         if daemon
             .mcp
@@ -3690,13 +3712,18 @@ async fn played_through(
     } else if grant.tools.contains(&tool) {
         // A removal's answer to discard covers the state the user was shown: read before its
         // card, so that anything written since tells.
-        let mut digest = match removes_a_workspace(tool, &args) {
-            true => crate::actions::removal_digest(daemon, grant, &args).await,
-            false => None,
-        };
-        // A write of the project shows what it changes; one that cannot be done is refused
-        // before the user is asked anything.
-        match crate::actions::prepared(daemon, grant, tool, &args).await {
+        let read = crate::workspaces::looked_once(async {
+            let digest = match removes_a_workspace(tool, &args) {
+                true => crate::actions::removal_digest(daemon, grant, &args).await,
+                false => None,
+            };
+            // A write of the project shows what it changes; one that cannot be done is refused
+            // before the user is asked anything.
+            let prepared = crate::actions::prepared(daemon, grant, tool, &args).await;
+            (digest, prepared)
+        });
+        let (mut digest, prepared) = read.await;
+        match prepared {
             Err(refused) => refused,
             Ok(mut card) => {
                 let (decided, first) = judged_off(daemon, grant, tool, &args).await;
@@ -5164,7 +5191,7 @@ async fn performed_once(
         crate::routines::TOOL => crate::routines::result(daemon, grant, args),
         crate::bot_tell::TOOL => crate::bot_tell::tool(daemon, grant, args),
         crate::bots::NOTEBOOK => crate::bots::notebook(daemon, grant, args),
-        crate::bot_tasks::TOOL => crate::bot_tasks::tool(daemon, grant, args),
+        crate::bot_tasks::TOOL => Box::pin(crate::bot_tasks::tool(daemon, grant, args)).await,
         crate::bot_history::TOOL => crate::bot_history::tool(daemon, grant, args),
         crate::bots::CREATE => Box::pin(crate::bots::create_tool(daemon, grant, args)).await,
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args),
@@ -6000,6 +6027,8 @@ mod tests {
 
     #[test]
     fn a_bot_lists_short_what_it_uses_at_the_margin_and_a_session_whole() {
+        let names: HashSet<&str> = BOT_ON_DEMAND.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names.len(), BOT_ON_DEMAND.len(), "a tool is there twice");
         for (name, short) in BOT_ON_DEMAND {
             let definition = definition(name).unwrap();
             let bot = bot_tool(definition);

@@ -17,7 +17,7 @@ use std::time::Duration;
 use flottille_core::agent::Agent;
 use flottille_core::approval::{self, Request};
 use flottille_core::secrets::Secrets;
-use flottille_core::store::{AskedCall, Launch, LaunchFilter, Outgoing, now_ms};
+use flottille_core::store::{AskedCall, Heard, Launch, LaunchFilter, Outgoing, now_ms};
 use flottille_link::{Call, Deliver, LinkError, MachineMessage, Message, PublicKey, Received};
 use serde_json::{Value, json};
 
@@ -344,6 +344,61 @@ pub(crate) fn remote_led(daemon: &Daemon, agent: &Agent) -> bool {
 pub(crate) fn led_by_bot(daemon: &Daemon, agent: &Agent) -> bool {
     launch_here(daemon, &agent.id)
         .is_some_and(|launch| launch.kind == "led" && !launch.asked["asked"]["bot"].is_null())
+}
+
+/// Whether `agent` is an agent of a bot of another machine: its launch, stored, said its caller is
+/// one, which holds after a restart too.
+pub(crate) fn child_of_bot(daemon: &Daemon, agent: &Agent) -> bool {
+    launch_here(daemon, &agent.id)
+        .is_some_and(|launch| launch.kind == "child" && !launch.asked["asked"]["bot"].is_null())
+}
+
+/// The children this machine's agents started on other machines and that have not ended, those of
+/// a machine that is off or no longer the user's left out: nothing can be done of them now.
+pub(crate) fn children_linked(daemon: &Daemon) -> Vec<(Launch, Option<Heard>)> {
+    let mut children = daemon
+        .read(|store| store.children_elsewhere())
+        .unwrap_or_default();
+    children.retain(|(launch, _)| linked_now(daemon, &launch.machine));
+    children
+}
+
+/// One line of each child of `caller` among `children` (`Store::children_elsewhere`): what its
+/// machine last said of it, and when, and whether that machine is off.
+pub(crate) fn children_there(
+    daemon: &Daemon,
+    caller: &str,
+    children: &[(Launch, Option<Heard>)],
+) -> Vec<String> {
+    let now = now_ms();
+    children
+        .iter()
+        .filter(|(launch, _)| launch.caller == caller)
+        .map(|(launch, heard)| {
+            let (said, at, news) = match heard {
+                // A question asked since the caller last wrote to it.
+                Some((kind, at))
+                    if kind == "child-question"
+                        && launch.asked["answered"].as_u64().is_none_or(|to| *at > to) =>
+                {
+                    ("last heard", *at, ", its question to you")
+                }
+                Some((_, at)) => ("last heard", *at, ""),
+                None => ("started", launch.at, ""),
+            };
+            let off = match linked_now(daemon, &launch.machine) {
+                true => "",
+                false => ", which is off",
+            };
+            format!(
+                "\"{}\" (agent {}), on {}{off}: {said} {} ago{news}",
+                launch.asked["title"].as_str().unwrap_or_default(),
+                launch.agent.as_deref().unwrap_or_default(),
+                machine_name(daemon, launch),
+                crate::tree::ago(now.saturating_sub(at))
+            )
+        })
+        .collect()
 }
 
 /// Whether the pilot of another machine of `agent`, a session it leads here, still follows it: not
@@ -2143,7 +2198,9 @@ pub(crate) async fn serve_call(
         Ok(daemon) if call.tool == KEPT => kept_here(&daemon, &from, &call),
         Ok(daemon) if call.tool == FILE => file_here(&daemon, &from, &call).await,
         // Read again whenever it is asked: nothing of it is lost with its answer.
-        Ok(daemon) if call.tool == PATHS => session_call(&daemon, &remote, &from, *call).await,
+        Ok(daemon) if call.tool == PATHS || call.tool == PROOF => {
+            session_call(&daemon, &remote, &from, *call).await
+        }
         Ok(daemon) if call.tool == STATE => states_here(&daemon, &from, &call),
         Ok(daemon) if call.tool == TASK_ENDED => task_ended_there(&daemon, &from, &call),
         Ok(daemon) => {
@@ -2821,6 +2878,15 @@ pub(crate) fn led_elsewhere_by(daemon: &Daemon, pilot: &str) -> Vec<(Launch, Str
         .collect()
 }
 
+/// The children `caller` of this machine started on other machines that have not ended, the
+/// oldest first, each with the name of its machine.
+pub(crate) fn children_elsewhere_of(daemon: &Daemon, caller: &str) -> Vec<(Launch, String)> {
+    started_elsewhere_by(daemon, caller)
+        .into_iter()
+        .filter(|(launch, _)| launch.kind == "child")
+        .collect()
+}
+
 /// The sessions `caller` of this machine leads and the children it started on other machines,
 /// started and not ended, the oldest first, each with the name of its machine. Only launches
 /// this machine made: nothing another machine names.
@@ -3353,6 +3419,8 @@ pub(crate) async fn call(
             if link.is_ok() {
                 ANSWERS.lock().unwrap().insert(id.clone(), None);
             }
+            // Before it is sent: what the child asks once it read this is a question of its own.
+            let sent_at = now_ms();
             let kept = keep(
                 daemon,
                 &launch.machine,
@@ -3379,7 +3447,12 @@ pub(crate) async fn call(
             {
                 return Some(call_answered(Ok(answer.clone()), &name, &agent, place));
             }
-            if !child {
+            if child {
+                let _ = daemon.write(|store| {
+                    store.answered_launch(&launch.machine, &launch.launch, sent_at)?;
+                    Ok(((), None))
+                });
+            } else {
                 crate::subscriptions::exchanged(daemon, &caller.id, &agent);
             }
             // What that machine says after the sentence, which names the agent as this one does.
@@ -3521,13 +3594,16 @@ pub(crate) fn sessions_elsewhere(daemon: &Daemon, project: Option<&str>) -> Vec<
 /// What keeps the machine of `away` from being reached now, in the words of its state
 /// (`offline since 22:14`, `needs an update`); `None` while it is linked.
 pub(crate) fn unreachable(daemon: &Daemon, away: &Away) -> Option<String> {
+    unreachable_named(daemon, &away.name)
+}
+
+/// [`unreachable`], of the machine named `machine`.
+pub(crate) fn unreachable_named(daemon: &Daemon, machine: &str) -> Option<String> {
     let why = crate::link::remote_of(daemon)
         .ok()?
-        .link_to(&away.name)
+        .link_to(machine)
         .err()?;
-    let why = why
-        .strip_prefix(&format!("{} is ", away.name))
-        .unwrap_or(&why);
+    let why = why.strip_prefix(&format!("{machine} is ")).unwrap_or(&why);
     Some(why.split(": ").next().unwrap_or(why).to_owned())
 }
 
@@ -3918,6 +3994,10 @@ async fn session_call(
     };
     if tool == PATHS {
         return paths_here(daemon, &grant, &args).await;
+    }
+    if tool == PROOF {
+        let id = args["id"].as_str().unwrap_or_default();
+        return Ok(crate::bot_proofs::answered(daemon, &grant, id));
     }
     let ((played, pictures), said) = crate::mcp::with_said(crate::mcp::with_pictures(
         crate::mcp::played_for(daemon, &grant, tool, args, &key),
@@ -4847,6 +4927,11 @@ const FILE: &str = "shown-file";
 /// where the bot read them. No agent's tool, its daemon's.
 const PATHS: &str = "written-paths";
 
+/// The tool a machine asks with what a session's report or a run of another proves of a task of one
+/// of its bots, by its id (`bot_proofs`). No agent's tool, its daemon's; a machine of before does
+/// not know it.
+const PROOF: &str = "task-proof";
+
 /// The fields of an event of a file or a folder shown that another machine is told: where it is
 /// there and what it is.
 const SHOWN_FIELDS: [&str; 8] = [
@@ -5008,6 +5093,53 @@ pub(crate) async fn paths_there(
             })
         })
         .collect())
+}
+
+/// What the session or the run `id` of another machine proves for the bot `bot`: each machine of the
+/// user's is asked, and the one that has it answers as this one would.
+pub(crate) async fn proof_there(
+    daemon: &Daemon,
+    bot: &str,
+    id: &str,
+) -> Result<crate::bot_proofs::Evidence, String> {
+    let caller = daemon
+        .read(|store| store.agent(bot))
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("there is no agent {bot}"))?;
+    let machines = crate::link::remote_of(daemon)
+        .map(|remote| remote.runners())
+        .unwrap_or_default();
+    let mut silent = Vec::new();
+    for (_, name) in machines {
+        let call = call_of(
+            daemon,
+            &caller,
+            carried(daemon, &caller),
+            format!(
+                "proof-{}",
+                flottille_core::agent::new_id().unwrap_or_default()
+            ),
+            ("", bot),
+            PROOF,
+            &json!({"id": id}),
+        );
+        match asked_there(daemon, &name, call).await {
+            Ok(answer) if answer["later"].is_string() => silent.push(name),
+            Ok(answer) => {
+                if let Some(found) = crate::bot_proofs::told(&answer) {
+                    return found;
+                }
+            }
+            Err(_) => silent.push(name),
+        }
+    }
+    let silent = match silent.is_empty() {
+        true => String::new(),
+        false => format!(" ({} did not answer)", silent.join(", ")),
+    };
+    Err(format!(
+        "refused: {id} is no session nor run of your scope{silent}: sessions lists its sessions"
+    ))
 }
 
 /// What the paths a bot of another machine wrote lead to in the project it names ([`PATHS`]), the

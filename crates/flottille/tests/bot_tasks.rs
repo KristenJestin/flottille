@@ -299,7 +299,7 @@ fn done_without_proof_is_refused_with_its_sentence_and_with_a_merged_pull_reques
     assert!(
         refused
             .text
-            .contains("a task is done only with the link of what proves it"),
+            .contains("a task is done only with its proof: the link of what proves it"),
         "{}",
         refused.text
     );

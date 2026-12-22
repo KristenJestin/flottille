@@ -43,6 +43,8 @@ mod bot_memory_cli;
 mod bot_no_home;
 #[path = "../bot_notebook.rs"]
 mod bot_notebook;
+#[path = "../bot_proofs.rs"]
+mod bot_proofs;
 #[path = "../bot_questions.rs"]
 mod bot_questions;
 #[path = "../bot_reads.rs"]

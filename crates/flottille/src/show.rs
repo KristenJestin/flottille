@@ -534,6 +534,83 @@ pub fn paths(daemon: &Arc<Daemon>, agent: &str, text: &str) -> Vec<Value> {
     said
 }
 
+/// What the path `named` a bot gives leads to, as the same path of its message is checked and
+/// found (`paths`), on this machine or the one it read it on. It reads the disk: run it off the
+/// async workers.
+pub fn path_given(daemon: &Arc<Daemon>, grant: &Grant, named: &str) -> Result<Value, String> {
+    match elsewhere(daemon, &grant.agent, std::iter::once(named)).remove(named) {
+        Some(found) => found,
+        None => {
+            let full =
+                crate::judge::mode(daemon, &grant.agent) == flottille_core::agent::GateMode::Full;
+            path_of(daemon, grant, &message_roots(daemon, grant), full, named)
+        }
+    }
+}
+
+/// The whole file `found` leads to (`path_given`), of this machine or of another, at most `most`
+/// bytes.
+pub async fn whole(
+    daemon: &Arc<Daemon>,
+    agent: &str,
+    found: &Value,
+    most: u64,
+) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    let shown = found["shown"].as_str().unwrap_or("it");
+    if found["kind"] != "file" {
+        return Err(format!("{shown} is a folder: name a file of it"));
+    }
+    if found["program"] == true {
+        return Err(format!("{shown} is a program, which nothing opens"));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut tries = 0;
+    loop {
+        let offset = bytes.len() as u64;
+        let (size, chunk) = if found["there"].is_object() {
+            let asked = flottille_core::protocol::AgentFile {
+                agent: agent.to_owned(),
+                shown: None,
+                name: None,
+                offset,
+                length: Some(CHUNK),
+            };
+            let answer =
+                match crate::across::file_there(daemon, agent, &found["there"], &asked).await {
+                    Ok(answer) => answer,
+                    // It serves as much as it takes: asked again shortly, as the window does.
+                    Err(why) if why.message.contains("busy:") && tries < BUSY_TRIES => {
+                        tries += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    Err(why) => return Err(why.message),
+                };
+            let chunk = base64::engine::general_purpose::STANDARD
+                .decode(answer["data"].as_str().unwrap_or_default())
+                .map_err(|_| format!("{shown}: its machine sent what is no file"))?;
+            (answer["size"].as_u64().unwrap_or(0), chunk)
+        } else {
+            let target = found["target"].as_str().unwrap_or_default().to_owned();
+            crate::timings::spawn_blocking(move || read_chunk(&target, offset, CHUNK))
+                .await
+                .map_err(|error| error.to_string())??
+        };
+        if size > most {
+            return Err(format!("{shown} is over {} MiB", most >> 20));
+        }
+        let ended = chunk.is_empty();
+        bytes.extend(chunk);
+        if ended || bytes.len() as u64 >= size {
+            return Ok(bytes);
+        }
+    }
+}
+
+/// How many times a chunk is asked again of a machine that is busy.
+const BUSY_TRIES: u32 = 20;
+
 /// What the other machines say of those of the paths `written` in a message of `agent` that it
 /// read there last (`bots::read_of`), by path: the data of its event, or why it opens nothing. What
 /// such a machine refuses is never looked for here: the file of the same path here is another.
@@ -610,18 +687,54 @@ pub fn paths_for(daemon: &Arc<Daemon>, grant: &Grant, named: &[String]) -> Vec<V
         .collect()
 }
 
+/// The main checkout and every workspace of the agent's project, or of each project of a bot's
+/// scope.
+fn project_places(daemon: &Daemon, grant: &Grant) -> Vec<Place> {
+    let mut projects = crate::bots::projects_covered(daemon, &grant.agent);
+    if !projects.iter().any(|p| p.name == grant.place.project)
+        && let Ok(own) = crate::projects::load_project(daemon, &grant.place.project)
+    {
+        projects.push(own);
+    }
+    let mut places = Vec::new();
+    for project in projects {
+        let workspaces = daemon
+            .read(|store| store.workspaces(Some(&project.name)))
+            .unwrap_or_default();
+        places.push(Place::main(&project, project.folder.clone()));
+        places.extend(
+            workspaces
+                .iter()
+                .map(|workspace| Place::of_workspace(workspace, workspace.folder.clone())),
+        );
+    }
+    places
+}
+
+/// The values of the files of secrets of the places of `grant` the file at `target` is in: what a
+/// copy kept of it is masked of.
+pub fn secrets_around(daemon: &Daemon, grant: &Grant, target: &Path) -> Vec<String> {
+    project_places(daemon, grant)
+        .iter()
+        .filter(|place| {
+            target.starts_with(&place.root)
+                || std::fs::canonicalize(&place.root).is_ok_and(|root| target.starts_with(root))
+        })
+        .flat_map(Place::secret_values)
+        .collect()
+}
+
 /// The folders a path written in a message may lead into with no word of the gate, as #1932 set
 /// them: the session's own folder, its project's, and every workspace of the project, each as
-/// written and where it really leads, read once for the whole message.
+/// written and where it really leads, read once for the whole message. A bot has those of each
+/// project of its scope, as a session of that project has them (#2224).
 fn message_roots(daemon: &Daemon, grant: &Grant) -> Vec<PathBuf> {
     let mut roots = vec![grant.place.root.clone()];
-    if let Ok(project) = crate::projects::load_project(daemon, &grant.place.project) {
-        roots.push(project.folder.clone());
-    }
-    let workspaces = daemon
-        .read(|store| store.workspaces(Some(&grant.place.project)))
-        .unwrap_or_default();
-    roots.extend(workspaces.into_iter().map(|workspace| workspace.folder));
+    roots.extend(
+        project_places(daemon, grant)
+            .into_iter()
+            .map(|place| place.root),
+    );
     let real: Vec<PathBuf> = roots
         .iter()
         .filter_map(|root| std::fs::canonicalize(root).ok())
@@ -811,19 +924,7 @@ pub async fn serve_file(
         (Some(shown), None) => shown,
         // A file the user attached to one of the agent's messages (#2132), by the name the
         // daemon gave it: it is in the agent's own folder, which no agent writes in.
-        (None, Some(name)) => {
-            let none = || Failure::new("not-found", format!("{agent} has no attached file {name}"));
-            if !flottille_core::protocol::attached::is_file_name(&name) {
-                return Err(none());
-            }
-            let folder = std::fs::canonicalize(daemon.paths.images(&agent)).map_err(|_| none())?;
-            let path = folder.join(&name);
-            if std::fs::symlink_metadata(&path).is_err() {
-                return Err(none());
-            }
-            let target = path.to_string_lossy().into_owned();
-            return serve(target, "application/octet-stream", page, |_| Ok(())).await;
-        }
+        (None, Some(name)) => return serve_attached(daemon, &agent, &name, page).await,
         _ => {
             return Err(Failure::new(
                 "invalid-params",
@@ -844,11 +945,22 @@ pub async fn serve_file(
         .next()
         .filter(|event| {
             event.seq == shown
-                && [LINK_SHOWN, PICTURE_SHOWN, PATH_SHOWN, SHOWN_ELSEWHERE]
-                    .contains(&event.name.as_str())
+                && [
+                    LINK_SHOWN,
+                    PICTURE_SHOWN,
+                    PATH_SHOWN,
+                    SHOWN_ELSEWHERE,
+                    crate::bot_proofs::KEPT,
+                ]
+                .contains(&event.name.as_str())
                 && event.data["kind"] == "file"
         })
         .ok_or_else(none)?;
+    // The proof of a bot's task is a copy kept in the bot's own folder, as an attached file is.
+    if event.name == crate::bot_proofs::KEPT {
+        let name = event.data["name"].as_str().ok_or_else(none)?;
+        return serve_attached(daemon, &agent, name, page).await;
+    }
     // A file of another machine is served by it, by what it kept of it.
     if event.data["there"].is_object() {
         return crate::across::file_there(daemon, &agent, &event.data["there"], &asked).await;
@@ -877,6 +989,28 @@ pub async fn serve_file(
     .await?;
     SERVED.lock().unwrap().insert(key);
     Ok(served)
+}
+
+/// A chunk of the file the daemon keeps in the folder of `agent` under `name`.
+async fn serve_attached(
+    daemon: &Daemon,
+    agent: &str,
+    name: &str,
+    page: (u64, u64),
+) -> Result<Value, crate::projects::Failure> {
+    let none = || {
+        crate::projects::Failure::new("not-found", format!("{agent} has no attached file {name}"))
+    };
+    if !flottille_core::protocol::attached::is_file_name(name) {
+        return Err(none());
+    }
+    let folder = std::fs::canonicalize(daemon.paths.images(agent)).map_err(|_| none())?;
+    let path = folder.join(name);
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Err(none());
+    }
+    let target = path.to_string_lossy().into_owned();
+    serve(target, "application/octet-stream", page, |_| Ok(())).await
 }
 
 /// A chunk of the file at `target`, once this machine has room and time for it, and `judged` lets

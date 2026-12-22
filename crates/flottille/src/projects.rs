@@ -78,21 +78,22 @@ impl From<serde_json::Error> for Failure {
 
 /// The projects' files, and the projects the daemon last saw in them: the difference is what it
 /// announces, since the files are the user's to edit.
+#[derive(Clone)]
 pub struct Projects {
-    registry: Registry,
+    registry: Arc<Registry>,
     data: PathBuf,
     known: BTreeMap<String, Project>,
 }
 
 impl Projects {
     /// The registry the projects are read from.
-    pub fn registry(&self) -> &Registry {
+    pub fn registry(&self) -> &Arc<Registry> {
         &self.registry
     }
 
     /// Takes the projects there are as the starting point: they are not news.
     pub fn open(paths: &Paths) -> Result<Projects> {
-        let registry = Registry::new(paths);
+        let registry = Arc::new(Registry::new(paths));
         let known = registry
             .load_all()?
             .projects
@@ -109,9 +110,13 @@ impl Projects {
 
 /// Answers a `project.*` request.
 pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result<Value, Failure> {
-    let mut projects = daemon.projects.lock().unwrap();
-    let projects = &mut *projects;
-    let loaded = announce_edits(daemon, projects)?;
+    // The user's folders are read with the lock let go: one that does not answer (a network
+    // folder) holds this request alone.
+    let (loaded, projects) = {
+        let mut held = daemon.projects.lock().unwrap();
+        (announce_edits(daemon, &mut held)?, held.clone())
+    };
+    let projects = &projects;
     match method {
         "project.list" => Ok(json!({
             "projects": loaded.projects,
@@ -140,7 +145,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
         "project.add" => {
             let asked: ProjectFolder = serde_json::from_value(params)?;
             let confirmed = asked.repositories.clone();
-            let plan = plan(projects, asked)?;
+            let plan = crate::turn::outside(|| plan(projects, asked))?;
             if let Some(confirmed) = confirmed
                 && confirmed != plan.repositories
             {
@@ -150,10 +155,26 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
                 )));
             }
             let project = Project::new(&plan.name, plan.folder, plan.repositories, &projects.data);
+            // Looked at again, the lock kept until the project is known: one added meanwhile is
+            // there, and no other request sees this one's file before it is said.
+            let mut held = daemon.projects.lock().unwrap();
+            announce_edits(daemon, &mut held)?;
+            if let Some(there) = held
+                .known
+                .values()
+                .find(|known| known.folder == project.folder)
+            {
+                return Err(Failure::refused(format!(
+                    "{} is already registered as {}",
+                    project.folder.display(),
+                    there.name
+                )));
+            }
+            crate::turn::still_asked()?;
             projects.registry.create(&project)?;
             // The file names no folder for the workspaces: the project is what reads back.
             let project = load(projects, &project.name)?;
-            projects.known.insert(project.name.clone(), project.clone());
+            held.known.insert(project.name.clone(), project.clone());
             emit(
                 daemon,
                 "project.added",
@@ -328,12 +349,14 @@ pub async fn removal(daemon: Arc<Daemon>, params: Value) -> std::result::Result<
     let runs: Vec<Value> = running_runs(&daemon, &name)?.iter().map(run_json).collect();
     let mut workspaces = Vec::new();
     for workspace in workspaces_of(&daemon, &name)? {
-        let (state, losses) = match workspaces::loss_state(&daemon, &workspace).await {
-            Ok(found) => found,
-            Err(failure) => ("unknown", vec![failure.message]),
-        };
+        let read = workspaces::looked_once(async {
+            let found = workspaces::loss_state(&daemon, &workspace).await;
+            (found, workspaces::digest(&workspace).await)
+        });
+        let (found, digest) = read.await;
+        let (state, losses) = found.unwrap_or_else(|failure| ("unknown", vec![failure.message]));
         // A state not read matches none: the workspace is kept.
-        let digest = workspaces::digest(&workspace).await.unwrap_or_default();
+        let digest = digest.unwrap_or_default();
         workspaces.push(json!({
             "name": workspace.name,
             "branch": workspace.branch,
@@ -501,13 +524,12 @@ async fn remove_marked(
     let mut failed = Vec::new();
     for workspace in workspaces_of(daemon, name)? {
         // A workspace whose losses cannot be read is kept: nothing is lost on a guess.
-        let read = match workspaces::loss_state(daemon, &workspace).await {
-            Ok((_, losses)) => workspaces::digest(&workspace)
-                .await
-                .map(|digest| (losses, digest)),
-            Err(failure) => Err(failure),
-        };
-        let (losses, digest) = match read {
+        let read = workspaces::looked_once(async {
+            let (_, losses) = workspaces::loss_state(daemon, &workspace).await?;
+            let digest = workspaces::digest(&workspace).await?;
+            Ok::<_, Failure>((losses, digest))
+        });
+        let (losses, digest) = match read.await {
             Ok(read) => read,
             Err(failure) => {
                 done.kept
@@ -589,7 +611,7 @@ pub async fn show(daemon: Arc<Daemon>, params: Value) -> std::result::Result<Val
     let mut project = call(&daemon, "project.show", params)?;
     // A project that follows a default which cannot be followed gets the data folder: it says so.
     if project.get("workspaces_root_own").is_none()
-        && let Err(why) = daemon.projects.lock().unwrap().registry().place_read()
+        && let Err(why) = registry(&daemon).place_read()
     {
         project["workspaces_default_error"] = why.into();
     }
@@ -1265,6 +1287,7 @@ pub async fn add_repository(
         )));
     }
     // A link leading elsewhere would make a repository of the project out of someone else's.
+    crate::test_time::may_hang(&project.folder);
     let stays = std::fs::canonicalize(project.folder.join(&path))
         .and_then(|folder| Ok(folder.starts_with(std::fs::canonicalize(&project.folder)?)))
         .unwrap_or(false);
@@ -1393,45 +1416,61 @@ pub fn load(projects: &Projects, name: &str) -> std::result::Result<Project, Fai
 pub fn rewrite(
     daemon: &Daemon,
     name: &str,
-    edit: impl FnOnce(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
+    edit: impl FnMut(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
 ) -> std::result::Result<Project, Failure> {
     rewrite_checked(daemon, name, edit, |_| Ok(()))
 }
 
 /// As [`rewrite`], with `check` given the edited project before anything is written: a refusal
-/// from it leaves the file as it was.
+/// from it leaves the file as it was. Both are played with no lock held, since they may read the
+/// user's folders: on a file changed meanwhile, both are played once more, then the change is
+/// refused and the file left as it is.
 pub fn rewrite_checked(
     daemon: &Daemon,
     name: &str,
-    edit: impl FnOnce(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
-    check: impl FnOnce(&Project) -> std::result::Result<(), Failure>,
+    mut edit: impl FnMut(&Project, &mut toml_edit::DocumentMut) -> std::result::Result<(), Failure>,
+    mut check: impl FnMut(&Project) -> std::result::Result<(), Failure>,
 ) -> std::result::Result<Project, Failure> {
-    let mut projects = daemon.projects.lock().unwrap();
-    let projects = &mut *projects;
-    let project = load(projects, name)?;
+    let registry = registry(daemon);
+    if registry.load(name)?.is_none() {
+        return Err(not_found(name));
+    }
     refuse_removing(daemon, name)?;
-    let file = projects.registry.file(name);
+    let file = registry.file(name);
     let unavailable = |error: std::io::Error| {
         Failure::new("unavailable", format!("projects/{name}.toml: {error}"))
     };
-    let text = std::fs::read_to_string(&file).map_err(unavailable)?;
-    let mut document: toml_edit::DocumentMut =
-        text.parse().map_err(|error: toml_edit::TomlError| {
-            Failure::new(
-                "invalid-config",
-                format!("projects/{name}.toml: {}", error.message()),
-            )
-        })?;
-    edit(&project, &mut document)?;
-    let text = document.to_string();
-    let edited = projects
-        .registry
-        .parse(name, &text)
-        .map_err(|error| Failure::new("invalid-config", error.to_string()))?;
-    check(&edited)?;
-    crate::providers::write_in_place(&file, &text).map_err(unavailable)?;
-    announce_edits(daemon, projects)?;
-    Ok(edited)
+    for _ in 0..2 {
+        let before = std::fs::read_to_string(&file).map_err(unavailable)?;
+        let mut document: toml_edit::DocumentMut =
+            before.parse().map_err(|error: toml_edit::TomlError| {
+                Failure::new(
+                    "invalid-config",
+                    format!("projects/{name}.toml: {}", error.message()),
+                )
+            })?;
+        let project = registry
+            .parse(name, &before)
+            .map_err(|error| Failure::new("invalid-config", error.to_string()))?;
+        edit(&project, &mut document)?;
+        let text = document.to_string();
+        let edited = registry
+            .parse(name, &text)
+            .map_err(|error| Failure::new("invalid-config", error.to_string()))?;
+        check(&edited)?;
+        let mut projects = daemon.projects.lock().unwrap();
+        refuse_removing(daemon, name)?;
+        crate::turn::still_asked()?;
+        if std::fs::read_to_string(&file).map_err(unavailable)? != before {
+            continue;
+        }
+        crate::providers::write_in_place(&file, &text).map_err(unavailable)?;
+        announce_edits(daemon, &mut projects)?;
+        return Ok(edited);
+    }
+    Err(Failure::refused(format!(
+        "projects/{name}.toml changed meanwhile: nothing was saved, ask again"
+    )))
 }
 
 /// At start, every project's file is brought to the keys of this version (`former_keys_renamed`),
@@ -2054,8 +2093,7 @@ pub fn all(daemon: &Daemon) -> Vec<Project> {
 /// Every project whose file can be used, as the files say now; `None` when the folder of the
 /// files cannot be read, which says nothing of any project.
 pub fn usable(daemon: &Daemon) -> Option<Vec<Project>> {
-    let projects = daemon.projects.lock().unwrap();
-    match projects.registry.load_all() {
+    match registry(daemon).load_all() {
         Ok(loaded) => Some(loaded.projects),
         Err(error) => {
             eprintln!("flottille daemon: the projects: {error}");
@@ -2080,8 +2118,7 @@ pub fn tools_changed(daemon: &Daemon) {
 
 /// Whether the project's file is still there.
 pub fn exists(daemon: &Daemon, name: &str) -> bool {
-    let projects = daemon.projects.lock().unwrap();
-    matches!(projects.registry.load(name), Ok(Some(_)))
+    matches!(registry(daemon).load(name), Ok(Some(_)))
 }
 
 /// The names of the projects whose file can be used, as the files say now; `None` when the
@@ -2092,7 +2129,13 @@ pub fn usable_names(daemon: &Daemon) -> Option<HashSet<String>> {
 
 /// The project as its file says now.
 pub fn load_project(daemon: &Daemon, name: &str) -> std::result::Result<Project, Failure> {
-    load(&daemon.projects.lock().unwrap(), name)
+    let projects = daemon.projects.lock().unwrap().clone();
+    load(&projects, name)
+}
+
+/// The projects' files, read with no lock held.
+pub fn registry(daemon: &Daemon) -> Arc<Registry> {
+    daemon.projects.lock().unwrap().registry().clone()
 }
 
 /// Reads the files and announces what changed in them since the last request: a project that
@@ -2178,6 +2221,7 @@ fn folders(projects: &Projects, path: Option<&str>) -> std::result::Result<Value
             folder.display()
         )));
     }
+    crate::test_time::may_hang(&folder);
     let names = detect::folders(&folder).map_err(|error| {
         Failure::refused(format!("{} cannot be read: {error}", folder.display()))
     })?;
@@ -2301,6 +2345,52 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    /// Another change of the file comes between its reading and its writing: the edit is played
+    /// once more on what it is now, and refused when that happens again.
+    #[tokio::test]
+    async fn an_edit_of_a_file_changed_meanwhile_is_played_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
+        let project = Project::new("app", dir.path().join("app"), vec![".".into()], dir.path());
+        let registry = daemon.projects.lock().unwrap().registry().clone();
+        registry.create(&project).unwrap();
+        let file = registry.file("app");
+        let other = |n: usize| {
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, format!("# other {n}\n{text}")).unwrap();
+        };
+        let mut played = 0;
+
+        rewrite(&daemon, "app", |_, document| {
+            played += 1;
+            if played == 1 {
+                other(played);
+            }
+            document["branch_prefix"] = toml_edit::value("mine");
+            Ok(())
+        })
+        .map_err(|failure| failure.message)
+        .unwrap();
+
+        assert_eq!(played, 2);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("# other 1") && text.contains("\"mine\""),
+            "{text}"
+        );
+
+        let mut played = 0;
+        let refused = rewrite(&daemon, "app", |_, document| {
+            played += 1;
+            other(played + 1);
+            document["branch_prefix"] = toml_edit::value("late");
+            Ok(())
+        });
+        assert_eq!(played, 2);
+        assert!(refused.unwrap_err().message.contains("changed meanwhile"));
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("late"));
+    }
 
     const FORMER: &str =
         include_str!("../../flottille-core/tests/fixtures/multi-repo-case-former-keys.toml");

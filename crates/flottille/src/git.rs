@@ -14,6 +14,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 // Called by the link once a launch sends a place's code to another machine (#815).
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod bundle;
+pub mod held;
 
 /// How long a call may take.
 #[derive(Clone, Copy)]
@@ -47,8 +48,23 @@ pub async fn run<S: AsRef<OsStr>>(dir: &Path, args: &[S], class: Class) -> Resul
     run_with(dir, args, class, &[]).await
 }
 
-/// [`run`], with `env` set on git besides the daemon's own environment.
+/// [`run`], with `env` set on git besides its own environment.
 pub async fn run_with<S: AsRef<OsStr>>(
+    dir: &Path,
+    args: &[S],
+    class: Class,
+    env: &[(&str, &OsStr)],
+) -> Result<Output, String> {
+    let pins = held::pins(dir).await?;
+    let pins = pins.iter().map(|(name, value)| (*name, value.as_os_str()));
+    let env: Vec<(&str, &OsStr)> = pins.chain(env.iter().copied()).collect();
+    run_there(dir, args, class, &env).await
+}
+
+/// [`run_with`] in whatever repository git finds from `dir`: for what is read of an agent's own
+/// line, which may run in a repository of its own standing in the workspace. Only for what starts
+/// no program there (`config`, `rev-parse`, `for-each-ref`).
+pub async fn run_there<S: AsRef<OsStr>>(
     dir: &Path,
     args: &[S],
     class: Class,
@@ -56,8 +72,52 @@ pub async fn run_with<S: AsRef<OsStr>>(
 ) -> Result<Output, String> {
     let mut command = command(dir, args);
     command.envs(env.iter().copied());
-    crate::landlock::confined(&mut command);
+    let command = confined_aside(command, false).await?;
     bounded(command, dir, args, class.limit(), OUTPUT_LIMIT, None).await
+}
+
+/// `command` confined, the user's SSH agent `lent` to it or not.
+async fn confined_aside(
+    mut command: tokio::process::Command,
+    lent: bool,
+) -> Result<tokio::process::Command, String> {
+    of_ssh(&CONFINING, Class::Read.limit(), move || {
+        match lent {
+            true => crate::landlock::confined_lent(&mut command),
+            false => crate::landlock::confined(&mut command),
+        };
+        command
+    })
+    .await
+}
+
+/// The threads that read the user's `ssh` configuration for git at once: one it includes from a
+/// folder that never answers holds these, never every thread the daemon may have.
+static CONFINING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+
+/// `read`, which reads the user's `ssh` configuration, off the runtime's thread, on one of the
+/// `threads` there are for it, given `limit` in all.
+async fn of_ssh<T: Send + 'static>(
+    threads: &'static tokio::sync::Semaphore,
+    limit: Duration,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let reading = async {
+        let thread = threads.acquire().await.map_err(|error| error.to_string())?;
+        crate::timings::spawn_blocking(move || {
+            let _thread = thread;
+            read()
+        })
+        .await
+        .map_err(|error| error.to_string())
+    };
+    match tokio::time::timeout(limit, reading).await {
+        Ok(read) => read.map_err(|why| format!("git was not confined, so it did not run: {why}")),
+        Err(_) => Err(format!(
+            "git did not run: a file of the user's ssh configuration did not answer within {} s",
+            limit.as_secs()
+        )),
+    }
 }
 
 /// [`output`] of `git <subcommand> <args>` that reaches `remote` (`ls-remote`, `fetch`): only the
@@ -101,19 +161,29 @@ pub async fn output_remote(
     .collect();
     // Not lent while what its `ssh` reads could have been written by a confined command, and
     // only to the `git` found at the start, never one a run put first in the `PATH`.
+    let lendable = protocol == "ssh"
+        && of_ssh(&CONFINING, Class::Read.limit(), || {
+            crate::pushed::ssh_unlent().is_none()
+        })
+        .await?;
     let lent = crate::ssh_agent::socket()
-        .filter(|_| protocol == "ssh" && crate::pushed::ssh_unlent().is_none())
+        .filter(|_| lendable)
         .zip(program());
     let mut git = match lent {
         Some((_, program)) => command_of(program.as_os_str(), dir, &args),
         None => command(dir, &args),
     };
+    git.envs(held::pins(dir).await?);
+    git.envs(inherited(reaches));
+    if protocol.starts_with("http") {
+        git.envs(inherited(signs_in));
+    }
     git.env("GIT_ALLOW_PROTOCOL", protocol);
     let lent = lent.map(|(socket, _)| socket);
-    match lent {
-        Some(socket) => crate::landlock::confined_lent(git.env(crate::ssh_agent::VARIABLE, socket)),
-        None => crate::landlock::confined(&mut git),
-    };
+    if let Some(socket) = lent {
+        git.env(crate::ssh_agent::VARIABLE, socket);
+    }
+    let git = confined_aside(git, lent.is_some()).await?;
     said(bounded(git, dir, &args, class.limit(), OUTPUT_LIMIT, None).await?)
 }
 
@@ -546,9 +616,113 @@ fn command<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> tokio::process::Command {
     command_of(own(), dir, args)
 }
 
+/// What git, and the user's own programs it may start (a filter, a credential helper), need of the
+/// daemon's environment: where things are, the user's git settings and name, the way out. Nothing
+/// else is given: what the daemon was started with may hold a sign-in.
+const NEEDED: [&str; 45] = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "TZ",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LOCALE_ARCHIVE",
+    "LD_LIBRARY_PATH",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "EMAIL",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CONFIG_COUNT",
+    "GIT_EXEC_PATH",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_LFS_SKIP_SMUDGE",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
+    "GIT_SSL_NO_VERIFY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NIX_SSL_CERT_FILE",
+    "CURL_CA_BUNDLE",
+    "http_proxy",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+];
+
+fn needed(name: &str) -> bool {
+    NEEDED.contains(&name)
+        || name.starts_with("GIT_CONFIG_KEY_")
+        || name.starts_with("GIT_CONFIG_VALUE_")
+}
+
+/// What reaching a remote may take beside [`NEEDED`]: a Kerberos sign-in, over SSH as over HTTPS.
+fn reaches(name: &str) -> bool {
+    ["KRB5CCNAME", "KRB5_CONFIG"].contains(&name)
+}
+
+/// What git and the user's credential helper may sign in to an HTTPS remote with, beside those.
+fn signs_in(name: &str) -> bool {
+    crate::runs::FORGE_TOKENS.contains(&name)
+        || crate::runs::FORGE_CONFIGS.contains(&name)
+        || [
+            "GNUPGHOME",
+            "PASSWORD_STORE_DIR",
+            "GIT_SSL_CERT",
+            "GIT_SSL_KEY",
+        ]
+        .contains(&name)
+        || name.starts_with("GIT_PROXY_SSL_")
+        || name.starts_with("GCM_")
+}
+
+/// The variables of the daemon's environment whose name `given` takes.
+fn inherited(given: fn(&str) -> bool) -> impl Iterator<Item = (OsString, OsString)> {
+    std::env::vars_os().filter(move |(name, _)| name.to_str().is_some_and(given))
+}
+
+/// `args` with git told, where it compares the files, to run nothing in a repository standing in
+/// this one: it would start another git there, under that repository's own settings. A commit made
+/// in it is still seen. On the line, since a setting loses to the repository's `.gitmodules`.
+fn outside_nested<S: AsRef<OsStr>>(args: &[S]) -> Vec<&OsStr> {
+    let mut args: Vec<&OsStr> = args.iter().map(AsRef::as_ref).collect();
+    let mut at = 0;
+    while let Some(word) = args.get(at).copied().and_then(|word| word.to_str()) {
+        match word {
+            "-c" => at += 2,
+            word if word.starts_with('-') => at += 1,
+            "status" | "diff" | "diff-index" | "diff-files" => {
+                args.insert(at + 1, OsStr::new("--ignore-submodules=dirty"));
+                break;
+            }
+            _ => break,
+        }
+    }
+    args
+}
+
 fn command_of<S: AsRef<OsStr>>(git: &OsStr, dir: &Path, args: &[S]) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(git);
     command
+        .env_clear()
+        .envs(inherited(needed))
         .arg("-C")
         .arg(dir)
         // A repository's own config may name programs (a file system monitor, hooks): the daemon
@@ -562,15 +736,17 @@ fn command_of<S: AsRef<OsStr>>(git: &OsStr, dir: &Path, args: &[S]) -> tokio::pr
             "fetch.recurseSubmodules=false",
             "-c",
             "submodule.recurse=false",
+            // It would run the program that checks signatures, and mix its words in what is read.
+            "-c",
+            "log.showSignature=false",
         ])
         .args(helpers())
-        .args(args)
+        .args(outside_nested(args))
         // A fetch that needs credentials fails at once; stored credentials still work.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
-        // No SSH agent but where `output_remote` lends it, and the `ssh` found at the start, over
-        // a repository's `core.sshCommand`.
-        .env_remove(crate::ssh_agent::VARIABLE)
+        // No SSH agent but where `output_remote` lends it (its variable is not in `NEEDED`), and
+        // the `ssh` found at the start, over a repository's `core.sshCommand`.
         .env("GIT_SSH_COMMAND", ssh_command())
         // No remote reached but by `output_remote`, which names its one protocol: not the
         // promisor remote a partial clone asks for a missing object while it reads.
@@ -666,7 +842,7 @@ pub async fn output<S: AsRef<OsStr>>(
     output_with(dir, args, class, &[]).await
 }
 
-/// [`output`], with `env` set on git besides the daemon's own environment.
+/// [`output`], with `env` set on git besides its own environment.
 pub async fn output_with<S: AsRef<OsStr>>(
     dir: &Path,
     args: &[S],
@@ -674,6 +850,15 @@ pub async fn output_with<S: AsRef<OsStr>>(
     env: &[(&str, &OsStr)],
 ) -> Result<String, String> {
     said(run_with(dir, args, class, env).await?)
+}
+
+/// [`output`] of [`run_there`].
+pub async fn output_there<S: AsRef<OsStr>>(
+    dir: &Path,
+    args: &[S],
+    class: Class,
+) -> Result<String, String> {
+    said(run_there(dir, args, class, &[]).await?)
 }
 
 /// What a call that ran to its end gave on success, or its error in git's own words, masked.
@@ -804,6 +989,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn git_is_told_to_enter_no_nested_repository_wherever_it_compares_files() {
+        let told = |args: &[&str]| {
+            outside_nested(args)
+                .iter()
+                .map(|word| word.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            told(&["--no-optional-locks", "status", "-z"]),
+            "--no-optional-locks status --ignore-submodules=dirty -z"
+        );
+        assert_eq!(
+            told(&["-c", "core.quotePath=false", "diff", "HEAD"]),
+            "-c core.quotePath=false diff --ignore-submodules=dirty HEAD"
+        );
+        assert_eq!(told(&["log", "status"]), "log status");
+        assert_eq!(told(&["-c"]), "-c");
+    }
+
+    #[test]
+    fn git_is_given_the_way_and_the_settings_of_the_user_and_no_sign_in() {
+        for name in ["PATH", "HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_VALUE_3"] {
+            assert!(needed(name), "{name}");
+        }
+        for name in [
+            "GH_TOKEN",
+            "SSH_AUTH_SOCK",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "GIT_DIR",
+            "GIT_EXTERNAL_DIFF",
+            "ACME_API_KEY",
+        ] {
+            assert!(!needed(name), "{name}");
+        }
+        for name in ["GH_TOKEN", "GIT_SSL_KEY", "GIT_PROXY_SSL_CERT"] {
+            assert!(signs_in(name) && !reaches(name), "{name}");
+        }
+        assert!(reaches("KRB5CCNAME"));
+        assert!(!signs_in("ACME_API_KEY"));
+    }
+
+    #[test]
     fn the_protocol_of_a_remote_is_read_as_git_reads_its_url() {
         for (url, protocol) in [
             ("git@forge.invalid:acme/app.git", "ssh"),
@@ -918,5 +1146,40 @@ pub(crate) mod tests {
             message.ends_with("it wrote more than 1024 bytes"),
             "{message}"
         );
+    }
+
+    /// A configuration that never answers holds the threads there are for it, and no more: each
+    /// call is told after its own limit, and one that finds no thread starts none.
+    #[tokio::test]
+    async fn a_ssh_configuration_that_never_answers_holds_a_few_threads_and_no_call_past_its_limit()
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static THREADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        static READING: AtomicUsize = AtomicUsize::new(0);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+        let limit = Duration::from_millis(300);
+        let calls = (0..6).map(|_| {
+            let held = held.clone();
+            of_ssh(&THREADS, limit, move || {
+                READING.fetch_add(1, Ordering::SeqCst);
+                let _ = held.lock().unwrap().recv();
+            })
+        });
+
+        let told = futures::future::join_all(calls).await;
+
+        assert!(
+            told.iter().all(|told| told
+                .as_ref()
+                .is_err_and(|why| why.contains("did not answer"))),
+            "{told:?}"
+        );
+        assert_eq!(READING.load(Ordering::SeqCst), 2);
+        // It answers: the threads come back.
+        drop(release);
+        of_ssh(&THREADS, Duration::from_secs(10), || {})
+            .await
+            .unwrap();
     }
 }

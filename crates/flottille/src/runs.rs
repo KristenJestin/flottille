@@ -65,7 +65,7 @@ fn stop_grace() -> Duration {
 const ENDED_TAIL_LINES: usize = 20;
 
 /// The forge tokens a run never gets: each is set empty.
-const FORGE_TOKENS: [&str; 9] = [
+pub(crate) const FORGE_TOKENS: [&str; 9] = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
@@ -77,7 +77,7 @@ const FORGE_TOKENS: [&str; 9] = [
     "BKT_TOKEN",
 ];
 /// The forge command lines' configuration folders, pointed at an empty folder.
-const FORGE_CONFIGS: [&str; 3] = ["GH_CONFIG_DIR", "GLAB_CONFIG_DIR", "BKT_CONFIG_DIR"];
+pub(crate) const FORGE_CONFIGS: [&str; 3] = ["GH_CONFIG_DIR", "GLAB_CONFIG_DIR", "BKT_CONFIG_DIR"];
 
 /// The runs going on, by id.
 #[derive(Default)]
@@ -3537,7 +3537,13 @@ fn elsewhere(place: &Place, runs: &[Told], ended: bool) -> Option<String> {
     let places = and(&parts);
     Some(match ended {
         false => {
-            format!("It runs now {places}: what it changes may change under you until it ends.")
+            // Said beside the agent's own run: never to be read as where that one went. The
+            // window knows the line by its first words (`said_elsewhere`).
+            let yours = workspace_said(place.workspace.as_deref());
+            format!(
+                "It runs now {places} too, apart from any run of yours in {yours}: what it \
+                 changes there may change under you until it ends."
+            )
         }
         true => format!("It ran {places}: what it changed may have changed under you."),
     })

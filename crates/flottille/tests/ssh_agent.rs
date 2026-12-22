@@ -1388,6 +1388,32 @@ fn an_https_fetch_of_the_daemon_gets_no_ssh_agent() {
 }
 
 #[test]
+fn an_https_fetch_of_the_daemon_gives_the_helper_the_forge_s_token_and_no_other() {
+    let (user, _agent, _bus) = user();
+    let user = credential_helper(user)
+        .with_env("GH_TOKEN", "gho_invented0token0for0tests")
+        .with_env("ACME_API_KEY", "invented-key");
+    // The user's own helper, as `gh auth git-credential` reads the token it signs in with.
+    script(
+        &user.path("helper/sign-in"),
+        &format!(
+            "echo \"token=${{GH_TOKEN:+given}} key=${{ACME_API_KEY:+given}}\" >> '{}'\n\
+             if [ \"$1\" = get ]; then echo username=octo; echo password=invented-password; fi\n",
+            user.path("helper-said").display()
+        ),
+    );
+    let (_server, url) = http_remote(&user);
+    project(&user, &url);
+
+    let base = created(&user);
+
+    assert_eq!(base["fetched_now"], true, "{base}");
+    let said = helper_said(&user);
+    assert!(said.contains(&"token=given key=".to_owned()), "{said:?}");
+    assert!(!said.iter().any(|s| s.ends_with("key=given")), "{said:?}");
+}
+
+#[test]
 fn a_file_fetch_of_the_daemon_gets_no_ssh_agent() {
     let (user, _agent, _bus) = user();
     // A program of the user's own settings that the remote's side of a fetch runs.

@@ -774,7 +774,8 @@ pub fn reword_at_start(daemon: &Arc<Daemon>) {
 /// is as it was (#2217). One whose workspace is no longer in the state it was asked in is left as
 /// it is.
 async fn reword(daemon: &Arc<Daemon>, request: &Request) {
-    let Some((says, digest)) = said_now(daemon, request).await else {
+    let said = crate::workspaces::looked_once(said_now(daemon, request));
+    let Some((says, digest)) = said.await else {
         return;
     };
     let written = daemon.write(|store| {
@@ -900,11 +901,15 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
     };
     let removes = removes_a_workspace(&request);
     // Read before its card, so that anything written since tells.
-    let digest = match removes {
-        true => actions::removal_digest(daemon, &grant, &arguments).await,
-        false => request.digest.clone(),
-    };
-    let (card, verdict, _) = card_now(daemon, &grant, tool, &arguments).await?;
+    let read = crate::workspaces::looked_once(async {
+        let digest = match removes {
+            true => actions::removal_digest(daemon, &grant, &arguments).await,
+            false => request.digest.clone(),
+        };
+        (digest, card_now(daemon, &grant, tool, &arguments).await)
+    });
+    let (digest, card) = read.await;
+    let (card, verdict, _) = card?;
     let (mut reasons, base, digest) = match verdict {
         Verdict::Deny(why) => return Err(mcp::masked(&why, &grant.place)),
         Verdict::Allow => (request.reasons.clone(), request.base, digest),
