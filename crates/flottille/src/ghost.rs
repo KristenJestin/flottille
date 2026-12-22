@@ -663,6 +663,9 @@ fn keep(
             .keep_ghost(machine, &part, now(), MOST_SESSIONS, GHOST_EVENTS)
             .map(|kept| (kept, None))
     });
+    if news.view.is_some() && matches!(kept, Ok(true)) {
+        crate::bot_tasks::session_seen(daemon, machine, &news.session);
+    }
     // Its role may have changed since it was checked: then the next list cuts it again.
     remote.kept_for(key);
     match kept {

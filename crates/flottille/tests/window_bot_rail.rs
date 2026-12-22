@@ -245,6 +245,14 @@ fn opened(shell: &Entity<Shell>, cx: &mut VisualTestContext, heading: &str) {
     assert_eq!(expanded(cx, heading.to_owned()), Some(true), "{heading}");
 }
 
+/// The Agents section says that no agent runs, once the bot's tree is read: until then its heading
+/// stands alone, since nothing says yet that none does.
+fn no_agent_said(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    until(shell, cx, "the line that says no agent runs", |cx| {
+        present(cx, "rail-agents-none")
+    });
+}
+
 /// A click on the heading of a section, and the heights of the areas of Tasks and of Agents over
 /// the frames that follow.
 fn toggled(
@@ -325,7 +333,7 @@ fn the_sections_are_open_and_their_elements_folded(cx: &mut TestAppContext) {
         Some("Ship the export · To do")
     );
     // An empty section says so in one line.
-    assert!(present(cx, "rail-agents-none"));
+    no_agent_said(&shell, cx);
     // Each task is folded: its line alone.
     assert_eq!(expanded(cx, task_line_id(first)), Some(false));
     assert!(!present(cx, task_session_id(first, &session)));
@@ -880,7 +888,7 @@ fn a_narrower_window_has_the_rail_as_the_session_s_drawer(cx: &mut TestAppContex
     assert_eq!(expanded(cx, TASKS_HEADING), Some(true));
     assert_eq!(expanded(cx, AGENTS_HEADING), Some(true));
     assert!(height(cx, TASKS_AREA) > 0.);
-    assert!(present(cx, "rail-agents-none"));
+    no_agent_said(&shell, cx);
 }
 
 /// Gives the bot's page an event of its, as its link would.
@@ -1031,7 +1039,7 @@ fn the_bot_s_agent_is_in_its_rail_by_its_name_and_leaves_when_it_ends(cx: &mut T
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
     opened(&shell, cx, AGENTS_HEADING);
-    assert!(present(cx, "rail-agents-none"), "none runs yet");
+    no_agent_said(&shell, cx);
 
     let asked = mcp.call(
         "agent_launch",
@@ -1361,7 +1369,7 @@ fn a_session_the_bot_leads_and_its_agent_are_none_of_the_bot_s_agents(cx: &mut T
     its_page(&shell, cx);
     opened(&shell, cx, AGENTS_HEADING);
     settle(&shell, cx);
-    assert!(present(cx, "rail-agents-none"), "no agent of the bot's");
+    no_agent_said(&shell, cx);
     assert_eq!(
         label(cx, format!("{AGENTS_HEADING}-count")).as_deref(),
         Some("")
