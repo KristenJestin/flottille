@@ -296,7 +296,7 @@ pub enum WarningKind {
     SignIn,
     /// Switches of its bare mode its program ignores.
     Switches,
-    /// A tool its program offers past its bare mode, which the user accepted, or a consent that no
+    /// What its program does past its bare mode and the user accepted, or a consent that no
     /// longer counts.
     BareMode,
 }
@@ -416,6 +416,12 @@ impl Check {
         self.found.as_ref()?.why.as_deref()
     }
 
+    /// The lines of `providers.toml` that accept what its start check refused.
+    fn consent(&self) -> Vec<String> {
+        let found = self.found.as_ref();
+        found.map_or_else(Vec::new, codex_check::Found::consent)
+    }
+
     /// Why its agents cannot run now, as a clause after the provider's name; `None` when they can.
     pub fn why_not(&self) -> Option<String> {
         let provider = self.provider;
@@ -457,14 +463,15 @@ impl Check {
             });
         }
         if let Some(why) = self.not_bare() {
-            let consent = self.found.as_ref().and_then(codex_check::Found::consent);
-            return Some(match consent {
-                Some(consent) => format!(
-                    "is not ready: {why} (`{consent}` under [{}] in providers.toml accepts it, at \
-                     the user's own risk)",
+            let consent = self.consent();
+            return Some(match consent.is_empty() {
+                false => format!(
+                    "is not ready: {why} (`{}` under [{}] in providers.toml accepts it, at the \
+                     user's own risk)",
+                    consent.join("` and `"),
                     provider.name
                 ),
-                None => format!("is not ready: {why}"),
+                true => format!("is not ready: {why}"),
             });
         }
         // A missing login is never a refusal: the provider may be signed in where the daemon
@@ -513,17 +520,27 @@ impl Check {
                 ),
             ));
         }
-        let accepted = self.found.iter().flat_map(|found| &found.accepted_tools);
-        let accepted: Vec<String> = accepted.map(|name| format!("`{name}`")).collect();
-        if !accepted.is_empty() {
-            warnings.push((
-                WarningKind::BareMode,
-                format!(
-                    "Codex offers {}, which Flottille does not control and you accepted \
-                     (`accept_tools` in providers.toml)",
-                    accepted.join(", ")
+        for (accepted, what, key) in self.found.iter().flat_map(|found| {
+            [
+                (&found.accepted_tools, ["offers", "control"], "accept_tools"),
+                (
+                    &found.accepted_addresses,
+                    ["asks for", "expect"],
+                    "accept_addresses",
                 ),
-            ));
+            ]
+        }) {
+            if !accepted.is_empty() {
+                let [does, not] = what;
+                warnings.push((
+                    WarningKind::BareMode,
+                    format!(
+                        "Codex {does} `{}`, which Flottille does not {not} and you accepted \
+                         (`{key}` in providers.toml)",
+                        accepted.join("`, `")
+                    ),
+                ));
+            }
         }
         if self.enabled && self.old_consent {
             warnings.push((
@@ -582,7 +599,10 @@ impl Check {
             "override": self.overridden,
             "check": self.found.as_ref().map(|found| {
                 json!({"passed": found.why.is_none(), "refused_tools": found.refused_tools,
-                    "accepted_tools": found.accepted_tools, "unknown_features": found.features})
+                    "accepted_tools": found.accepted_tools,
+                    "refused_addresses": found.refused_addresses,
+                    "accepted_addresses": found.accepted_addresses,
+                    "consent": self.consent(), "unknown_features": found.features})
             }),
         })
     }

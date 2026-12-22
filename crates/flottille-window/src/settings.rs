@@ -3265,6 +3265,35 @@ impl SettingsPage {
             ),
             div(),
         );
+        // How to accept what it found, by name: the lines to copy, and where they go.
+        let consent = presence_of(
+            format!("provider-accept-{}-block", provider.name),
+            provider.offered_consent().map(SharedString::from),
+            {
+                let name = provider.name.clone();
+                move |lines| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::SM)
+                        .child(div().text_size(px(12.5)).text_color(p.mute).child(
+                            SharedString::from(format!(
+                                "To accept it at your own risk, under [{name}] in \
+                                     providers.toml:"
+                            )),
+                        ))
+                        .children(lines.split('\n').enumerate().map(|(at, line)| {
+                            crate::programs::command_row(
+                                format!("provider-accept-{name}-{at}"),
+                                SharedString::from(line.to_owned()),
+                                p,
+                            )
+                        }))
+                        .into_any_element()
+                }
+            },
+        )
+        .space(space::SM);
         // What it offers is looked at again, its sign-in with it: one Check again on the row.
         let again = presence(
             format!("provider-check-{}-block", provider.name),
@@ -3402,6 +3431,7 @@ impl SettingsPage {
             )
             .child(div().mt(space::SM).child(state))
             .child(checking)
+            .child(consent)
             .child(again)
             .child(sign_in)
             .child(warning)

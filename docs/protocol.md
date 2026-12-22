@@ -3406,11 +3406,13 @@ sign-in line of the provider (`Codex's login expired: sign in again (run codex l
 agent refused to list its models for no login: it stays while its program, its API keys and its
 sign-in file are those the listing was refused in, and goes once a listing is read (`models`
 stays `null` until then). For Codex, also the switches of its bare mode it said it ignores at its
-last start, the tools it offers that the user accepted, and `allow_unqualified_version` when it is set,
+last start, the tools it offers and the addresses it asks for that the user accepted, and `allow_unqualified_version` when it is set,
 which no longer counts for it.
 `check` is what the start check of Codex found (`docs/agents.md`, "The start check"):
-`{"passed", "refused_tools", "accepted_tools", "unknown_features"}`: the tools it offers that Flottille
-does not control, those the user accepted by name in `providers.toml` (`accept_tools`), and, for
+`{"passed", "refused_tools", "accepted_tools", "refused_addresses", "accepted_addresses", "consent",
+"unknown_features"}`: the tools it offers that Flottille does not control, and those the user accepted by
+name in `providers.toml` (`accept_tools`); the same of the addresses it asks for (`accept_addresses`); the
+lines that would accept what is refused, empty when nothing can; and, for
 information, the features that are on and that Flottille does not know; `null` for another provider, and while it is not known. When it failed, `why` says
 what was found (`is not ready: Codex offers `x`, which Flottille does not control (…)`). `checking`
 is `true` while the check runs: the list never waits for it, starts it when it is not known, and an
@@ -3420,7 +3422,7 @@ of it is known to be right or wrong.
 `warning_kinds` is an array as long as `warnings`, in the same order, that tells what each
 warning is about: `version` (a version other than the one Flottille was checked against),
 `sign_in` (no sign-in it can see, or the sign-in line of a refused listing), `switches` (the
-switches of its bare mode that Codex ignores) or `bare_mode` (a tool of Codex's that the user
+switches of its bare mode that Codex ignores) or `bare_mode` (a tool or an address of Codex's that the user
 accepted, or a consent that no longer counts). The kind is told
 by the daemon, never read from the text; `warnings` stays an array of strings, so a client that
 knows no kinds keeps working. The window says the `sign_in` warnings under the composer's

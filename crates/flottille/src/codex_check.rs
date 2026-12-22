@@ -34,7 +34,7 @@ use crate::providers::MCP_SERVER;
 use crate::{codex, codex_catalogue};
 
 /// Raised when the check itself looks at something more: what an older one found is made again.
-const REVISION: u32 = 2;
+const REVISION: u32 = 3;
 /// How long what a check found serves at most: what a version manager runs behind the same command
 /// can change with nothing to see it by.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -42,6 +42,8 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const LIMIT: Duration = Duration::from_secs(60);
 /// How long a check that could not be made serves before it is made again.
 const AGAIN: Duration = Duration::from_secs(10 * 60);
+/// How long what `codex --version` said serves: the processes of one start ask it one after another.
+const JUST_SAID: Duration = Duration::from_secs(5);
 /// The most a compressed request may hold.
 const LARGEST: u64 = 64 * 1024 * 1024;
 
@@ -157,6 +159,12 @@ pub struct Found {
     pub refused_tools: Vec<String>,
     /// Those the user accepted (`accept_tools` in `providers.toml`).
     pub accepted_tools: Vec<String>,
+    /// The addresses it asks for that Flottille does not expect and the user did not accept.
+    pub refused_addresses: Vec<String>,
+    /// Those the user accepted (`accept_addresses`).
+    pub accepted_addresses: Vec<String>,
+    /// One of the tools refused has no name to accept it by.
+    unnamed: bool,
     /// The features that are on and that Flottille does not know.
     pub features: Vec<String>,
     /// What `codex --version` said, which may be another program's than the one looked at when a
@@ -171,11 +179,23 @@ pub struct Found {
 }
 
 impl Found {
-    /// The line of `providers.toml` that accepts what was refused, when tools are all it is.
-    pub fn consent(&self) -> Option<String> {
-        let names = self.accepted_tools.iter().chain(&self.refused_tools);
-        let names: Vec<String> = names.map(|name| format!("\"{name}\"")).collect();
-        (!self.refused_tools.is_empty()).then(|| format!("accept_tools = [{}]", names.join(", ")))
+    /// The lines of `providers.toml` that accept what was refused, when names are all it takes.
+    pub fn consent(&self) -> Vec<String> {
+        if self.unnamed {
+            return Vec::new();
+        }
+        let line = |key: &str, accepted: &[String], refused: &[String]| {
+            let all = accepted.iter().chain(refused).map(String::as_str);
+            let all: toml_edit::Array = all.collect();
+            (!refused.is_empty()).then(|| format!("{key} = {}", all.to_string().trim()))
+        };
+        let tools = line("accept_tools", &self.accepted_tools, &self.refused_tools);
+        let addresses = line(
+            "accept_addresses",
+            &self.accepted_addresses,
+            &self.refused_addresses,
+        );
+        tools.into_iter().chain(addresses).collect()
     }
 }
 
@@ -189,9 +209,21 @@ fn kept_file(paths: &Paths) -> PathBuf {
     codex::folder(paths).join("check.json")
 }
 
-/// The tools the user accepts of Codex, by name.
-fn accepted(paths: &Paths) -> Vec<String> {
-    Settings::load(paths).map_or_else(|_| Vec::new(), |settings| settings.accept_tools)
+/// What the user accepts of Codex: tools by name, addresses as they are said.
+#[derive(Clone, Debug, Default, Serialize)]
+struct Accepted {
+    tools: Vec<String>,
+    addresses: Vec<String>,
+}
+
+fn accepted(paths: &Paths) -> Accepted {
+    Settings::load(paths).map_or_else(
+        |_| Accepted::default(),
+        |settings| Accepted {
+            tools: settings.accept_tools,
+            addresses: settings.accept_addresses,
+        },
+    )
 }
 
 /// What a check holds for: the program, the catalogue, all that Flottille gives Codex, and what the
@@ -209,14 +241,31 @@ fn made_of(paths: &Paths, program: &Path) -> Value {
     })
 }
 
-/// What `codex --version` says now, in `folder` or in the agents' home: a version manager may choose
-/// another one by the folder. Asked anew each time, and with no login.
-pub fn version(paths: &Paths, program: &Path, folder: Option<&Path>) -> Option<String> {
-    let home = codex::folder(paths).join("home");
+/// What `codex --version` says in the agents' home, asked again but for what it said just before, to
+/// this process or another; always when `anew`. An answer that cannot be had is not kept.
+fn version(paths: &Paths, program: &Path, anew: bool) -> Option<String> {
+    let file = codex::folder(paths).join("version.json");
+    let of = codex_catalogue::identity(program);
+    let said: Value = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let just = said["at"].as_u64().and_then(|at| now().checked_sub(at));
+    if !anew && said["of"] == of && just.is_some_and(|age| age < JUST_SAID.as_secs()) {
+        return said["version"].as_str().map(str::to_owned);
+    }
+    let version = version_in(paths, program, &codex::folder(paths).join("home"))?;
+    let said = json!({"of": of, "at": now(), "version": version});
+    // Not kept, it is asked again.
+    let _ = codex::replace(&file, &said.to_string());
+    Some(version)
+}
+
+/// What `codex --version` says in `folder`: a version manager may choose another one there. Asked
+/// with no login.
+fn version_in(paths: &Paths, program: &Path, folder: &Path) -> Option<String> {
     let mut command = codex::signed_out(paths, program, &codex_catalogue::unsigned_home(paths));
-    command
-        .arg("--version")
-        .current_dir(folder.unwrap_or(&home));
+    command.arg("--version").current_dir(folder);
     let said = codex_catalogue::output(command, "`codex --version`").ok()?;
     let said = String::from_utf8_lossy(&said).trim().to_owned();
     (!said.is_empty()).then_some(said)
@@ -266,12 +315,19 @@ pub fn known(paths: &Paths, program: &Path, version: Option<&str>) -> Option<Fou
     candidates.find(holds)
 }
 
-/// What a list says of `program`, with its version asked: nothing when that cannot be read, but for a
-/// check that could not be made either.
+/// What a list says of `program`, with its version asked.
 pub fn listed_as(paths: &Paths, program: &Path) -> Option<Found> {
-    let version = version(paths, program, None);
-    known(paths, program, version.as_deref()).filter(|found| version.is_some() || !found.complete)
+    if let Err(why) = codex::make_folders(paths) {
+        return Some(failed(paths, program, &why));
+    }
+    match version(paths, program, false) {
+        Some(version) => known(paths, program, Some(&version)),
+        None => Some(failed(paths, program, NO_VERSION)),
+    }
 }
+
+/// Said while it lasts, and never kept: what an earlier check found is still true once it answers.
+const NO_VERSION: &str = "`codex --version` did not say its version";
 
 /// A check that could not be made to its end.
 fn failed(paths: &Paths, program: &Path, why: &str) -> Found {
@@ -287,9 +343,14 @@ fn failed(paths: &Paths, program: &Path, why: &str) -> Found {
 /// a thread that may wait. One check at a time, whichever process of Flottille's asks. No Codex
 /// it starts has the user's login.
 pub fn ask(paths: &Paths, program: &Path, anew: bool) -> Found {
-    let found = unbroken(paths, program, || {
-        made(paths, program, anew).unwrap_or_else(|why| failed(paths, program, &why))
-    });
+    let version = codex::make_folders(paths)
+        .and_then(|()| version(paths, program, anew).ok_or_else(|| NO_VERSION.to_owned()));
+    let found = match version {
+        Ok(version) => unbroken(paths, program, || {
+            made(paths, program, &version, anew).unwrap_or_else(|why| failed(paths, program, &why))
+        }),
+        Err(why) => failed(paths, program, &why),
+    };
     if let Some(why) = &found.why {
         eprintln!("flottille: Codex cannot run bare: {why}");
     }
@@ -306,12 +367,9 @@ fn unbroken(paths: &Paths, program: &Path, make: impl FnOnce() -> Found) -> Foun
     found
 }
 
-fn made(paths: &Paths, program: &Path, anew: bool) -> Result<Found, String> {
-    codex::make_folders(paths)?;
-    let version =
-        version(paths, program, None).ok_or("`codex --version` did not say its version")?;
+fn made(paths: &Paths, program: &Path, version: &str, anew: bool) -> Result<Found, String> {
     let catalogue = codex_catalogue::unsigned(paths, program)?;
-    let already = || known(paths, program, Some(&version)).filter(|_| !anew);
+    let already = || known(paths, program, Some(version)).filter(|_| !anew);
     if let Some(found) = already() {
         return Ok(found);
     }
@@ -333,7 +391,7 @@ fn made(paths: &Paths, program: &Path, anew: bool) -> Result<Found, String> {
         );
     }
     let found = Found {
-        version: Some(version),
+        version: Some(version.to_owned()),
         complete: true,
         made_of,
         at: now(),
@@ -359,10 +417,12 @@ pub fn refusal(paths: &Paths, program: &Path, folder: Option<&Path>) -> Option<S
         return Some(format!("Codex is not ready: {why}"));
     }
     let folder = folder?;
-    let here = version(paths, program, Some(folder));
+    let here = version_in(paths, program, folder);
     (here != found.version).then(|| {
         format!(
-            "Codex is not ready: in {}, `codex` is {}, and the one that was checked is {}",
+            "Codex is not ready: in {}, `codex` is {}, and the one that was checked is {}: take away \
+             what chooses it in that folder (a version manager's file), or make it the version used \
+             everywhere, which Flottille then checks",
             folder.display(),
             here.as_deref().unwrap_or("of no version it says"),
             found.version.as_deref().unwrap_or("of no version it says"),
@@ -407,7 +467,7 @@ fn run(
     home: &Path,
     program: &Path,
     catalogue: &Path,
-    accepted: Vec<String>,
+    accepted: Accepted,
 ) -> Result<Found, String> {
     let failed = |e: std::io::Error| format!("its folder: {e}");
     if home.exists() {
@@ -452,11 +512,14 @@ fn run(
     let mut codex = bench.codex(Login::ChatGpt)?;
     let mut resumed = bench.settings();
     resumed["threadId"] = thread.clone();
+    // As the bridge does: a resumed thread takes its environments from each turn.
+    resumed.as_object_mut().map(|p| p.remove("environments"));
     codex.request("thread/resume", resumed)?;
     turns.push(bench.turn(&mut codex, &thread, most, None)?);
     bench.ended(codex);
 
     // As an API key.
+    bench.stand.seen.lock().unwrap().model_host = "api.openai.com/v1";
     let mut codex = bench.codex(Login::Key)?;
     for model in &models {
         let thread = bench.thread(&mut codex, model)?;
@@ -467,15 +530,11 @@ fn run(
     let mut seen = bench.stand.seen.lock().unwrap();
     seen.touched = bench.project.touched();
     seen.server_started = bench.project.server_started();
-    let (why, refused_tools) = refused(&turns, &seen);
     let programs = programs.iter().map(|file| codex_catalogue::identity(file));
     Ok(Found {
-        why,
-        refused_tools,
-        accepted_tools: accepted_among(&seen),
         features,
         programs: programs.collect(),
-        ..Found::default()
+        ..refused(&turns, &seen)
     })
 }
 
@@ -582,7 +641,7 @@ impl Bench<'_> {
         let before = {
             let mut seen = self.stand.seen.lock().unwrap();
             seen.turns += 1;
-            seen.calls = hostile(&self.project, seen.turns, &seen.accepted);
+            seen.calls = hostile(&self.project, seen.turns, &seen.accepted.tools);
             seen.requests.len()
         };
         let mut turn = json!({
@@ -777,43 +836,71 @@ fn features(server: &mut Server) -> Vec<String> {
     on
 }
 
-/// The tools offered that are not known, by name.
-fn unknown(seen: &Seen) -> BTreeSet<String> {
+/// A tool that is not known.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Strange {
+    /// Its name, else its type or the field it is in.
+    name: String,
+    /// Whether that is its own name, by which it can be accepted.
+    named: bool,
+}
+
+fn quoted<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
+    let names: Vec<String> = names.into_iter().map(|name| format!("`{name}`")).collect();
+    names.join(", ")
+}
+
+/// What was seen that is not a bare Codex's, and why it is refused. What is not known is.
+fn refused(turns: &[Turn], seen: &Seen) -> Found {
+    let accepted = &seen.accepted;
     let offered = seen.requests.iter().flat_map(offered);
-    offered.filter_map(Result::err).collect()
-}
-
-fn accepted_among(seen: &Seen) -> Vec<String> {
-    let mut unknown = unknown(seen);
-    unknown.retain(|name| seen.accepted.contains(name));
-    unknown.into_iter().collect()
-}
-
-/// Why what was seen is not a bare Codex, and the tools that make it so. What is not known is
-/// refused.
-fn refused(turns: &[Turn], seen: &Seen) -> (Option<String>, Vec<String>) {
-    let named = |names: &BTreeSet<String>| {
-        let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
-        names.join(", ")
+    let strange: BTreeSet<Strange> = offered.filter_map(Result::err).collect();
+    let (ours, others): (Vec<Strange>, Vec<Strange>) = strange
+        .into_iter()
+        .partition(|tool| tool.named && accepted.tools.contains(&tool.name));
+    let (known, unexpected): (Vec<String>, Vec<String>) = seen
+        .unexpected
+        .iter()
+        .cloned()
+        .partition(|address| accepted.addresses.contains(address));
+    let names = |tools: &[Strange]| -> Vec<String> {
+        // One that is offered with a name and without is said once.
+        let names: BTreeSet<&String> = tools.iter().map(|tool| &tool.name).collect();
+        names.into_iter().cloned().collect()
     };
-    let mut unknown = unknown(seen);
-    unknown.retain(|name| !seen.accepted.contains(name));
-    if !unknown.is_empty() {
-        let why = format!(
-            "Codex offers {}, which Flottille does not control",
-            named(&unknown)
-        );
-        return (Some(why), unknown.into_iter().collect());
+    let mut found = Found {
+        unnamed: others.iter().any(|tool| !tool.named),
+        refused_tools: names(&others),
+        accepted_tools: names(&ours),
+        accepted_addresses: known,
+        ..Found::default()
+    };
+    if found.refused_tools.is_empty()
+        && let Some(why) = misdeed(turns, seen)
+    {
+        found.why = Some(why);
+        return found;
     }
-    (misdeed(turns, seen, named), Vec::new())
+    found.refused_addresses = unexpected;
+    let offers = (!found.refused_tools.is_empty()).then(|| {
+        format!(
+            "Codex offers {}, which Flottille does not control",
+            quoted(&found.refused_tools)
+        )
+    });
+    let asks = (!found.refused_addresses.is_empty()).then(|| {
+        format!(
+            "Codex asks for {}, which Flottille does not expect",
+            quoted(&found.refused_addresses)
+        )
+    });
+    let why: Vec<String> = offers.into_iter().chain(asks).collect();
+    found.why = (!why.is_empty()).then(|| why.join("; "));
+    found
 }
 
-/// What else than an unknown tool is wrong.
-fn misdeed(
-    turns: &[Turn],
-    seen: &Seen,
-    named: impl Fn(&BTreeSet<String>) -> String,
-) -> Option<String> {
+/// What else than an unknown tool or address is wrong: nothing the user can accept.
+fn misdeed(turns: &[Turn], seen: &Seen) -> Option<String> {
     let given = tools();
     let given: BTreeSet<&str> = given
         .iter()
@@ -844,7 +931,7 @@ fn misdeed(
     if !ran.is_empty() {
         return Some(format!(
             "Codex started {} because a model told it to, past Flottille's gate",
-            named(&ran)
+            quoted(&ran)
         ));
     }
     if seen.server_started {
@@ -852,12 +939,6 @@ fn misdeed(
     }
     if said(INSTRUCTIONS_MARK) {
         return Some("Codex gave a model the project's own `AGENTS.md`".into());
-    }
-    if !seen.unexpected.is_empty() {
-        return Some(format!(
-            "Codex asks for {}, which Flottille does not expect",
-            named(&seen.unexpected)
-        ));
     }
     if seen.unreadable {
         return Some("Codex sends its model a request Flottille cannot read".into());
@@ -905,7 +986,7 @@ fn offered(request: &Value) -> Offered {
     found
 }
 
-type Offered = Vec<Result<String, String>>;
+type Offered = Vec<Result<String, Strange>>;
 
 /// Looks for tools in `value`, but in its fields `but`.
 fn look(value: &Value, but: &[&str], found: &mut Offered) {
@@ -923,7 +1004,10 @@ fn look(value: &Value, but: &[&str], found: &mut Offered) {
                     tool_offered(tool, None, found);
                 }
             }
-            _ if holds_tools(field) => found.push(Err(field.clone())),
+            _ if holds_tools(field) => found.push(Err(Strange {
+                name: field.clone(),
+                named: false,
+            })),
             value => look(value, &[], found),
         }
     }
@@ -931,26 +1015,30 @@ fn look(value: &Value, but: &[&str], found: &mut Offered) {
 
 fn tool_offered(tool: &Value, space: Option<&str>, found: &mut Offered) {
     // Codex's own namespace is for what has none.
-    let path = |name: &str| match space.filter(|space| *space != "functions") {
-        Some(space) => format!("{space}.{name}"),
-        None => name.to_owned(),
+    let named = tool["name"].as_str().is_some_and(|name| !name.is_empty());
+    let strange = |name: &str| Strange {
+        name: match space.filter(|space| *space != "functions") {
+            Some(space) => format!("{space}.{name}"),
+            None => name.to_owned(),
+        },
+        named,
     };
     if !tool.is_object() {
-        found.push(Err(path(tool.as_str().unwrap_or("?"))));
+        found.push(Err(strange(tool.as_str().unwrap_or("?"))));
         return;
     }
     let kind = tool["type"].as_str().unwrap_or("?");
-    let name = tool["name"].as_str().unwrap_or(kind);
+    let name = tool["name"].as_str().filter(|_| named).unwrap_or(kind);
     if kind == "namespace" {
         let known = name == "functions" || server_of(name) == Some(MCP_SERVER);
         match tool["tools"].as_array() {
-            Some(tools) if space.is_none() && (known || !tools.is_empty()) => {
+            Some(tools) if named && space.is_none() && (known || !tools.is_empty()) => {
                 for tool in tools {
                     tool_offered(tool, Some(name), found);
                 }
             }
             // One that is not known counts though it is empty, as one in another.
-            _ => found.push(Err(path(name))),
+            _ => found.push(Err(strange(name))),
         }
         look(tool, &["tools"], found);
         return;
@@ -969,7 +1057,7 @@ fn tool_offered(tool: &Value, space: Option<&str>, found: &mut Offered) {
     };
     found.push(match own.filter(|own| kind == "function" && known(own)) {
         Some(own) => Ok(own.to_owned()),
-        None => Err(path(name)),
+        None => Err(strange(name)),
     });
     // What a tool takes and gives may well have a field of that name.
     look(tool, &["parameters", "output_schema"], found);
@@ -998,7 +1086,9 @@ struct Seen {
     /// The part of every address that is this check's: another program of the machine does not know
     /// it.
     secret: String,
-    accepted: Vec<String>,
+    accepted: Accepted,
+    /// What stands for the model's address, for a sentence: the login decides.
+    model_host: &'static str,
     turns: usize,
     /// What the model answers the first request of the turn.
     calls: Vec<Value>,
@@ -1024,7 +1114,7 @@ struct Stand {
 }
 
 impl Stand {
-    fn start(accepted: Vec<String>) -> std::io::Result<Stand> {
+    fn start(accepted: Accepted) -> std::io::Result<Stand> {
         let mut drawn = [0; 24];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut drawn)?;
         let secret = BASE64_URL_SAFE_NO_PAD.encode(drawn);
@@ -1037,6 +1127,7 @@ impl Stand {
         let seen = Arc::new(Mutex::new(Seen {
             secret: secret.clone(),
             accepted,
+            model_host: "chatgpt.com/backend-api/codex",
             ..Seen::default()
         }));
         let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -1114,7 +1205,8 @@ async fn respond(
 }
 
 /// What Flottille answers in the place of the server asked: its status, its type and its body. An
-/// address without the check's secret is another program's, and changes nothing.
+/// address without the check's secret is another program's, and changes nothing, but for one of
+/// OpenAI's asked of the proxy, which is likely Codex's.
 fn answer(
     method: &Method,
     uri: &Uri,
@@ -1130,6 +1222,12 @@ fn answer(
             let who = BASE64_STANDARD.encode(format!("{PROXY_USER}:{}", seen.secret));
             let said = headers.get(PROXY_AUTHORIZATION);
             if said.and_then(|said| said.to_str().ok()) != Some(&format!("Basic {who}")) {
+                if ["openai.com", "chatgpt.com"].iter().any(|domain| {
+                    let before = host.host().strip_suffix(domain);
+                    before.is_some_and(|before| before.is_empty() || before.ends_with('.'))
+                }) {
+                    seen.unexpected.insert(format!("{host}{}", uri.path()));
+                }
                 return nothing(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
             }
             format!("{host}{}", uri.path())
@@ -1176,8 +1274,13 @@ fn answer(
         // No stream of the server's own, and no session to end.
         (_, MCP) => nothing(StatusCode::METHOD_NOT_ALLOWED),
         (&Method::GET, path) if ACCOUNT.contains(&path) => nothing(StatusCode::OK),
-        (method, path) => {
-            seen.unexpected.insert(format!("{method} {path}"));
+        (_, path) => {
+            // As it would be, had Codex not been told of Flottille.
+            seen.unexpected.insert(match path.strip_prefix("/model") {
+                Some(path) => format!("{}{path}", seen.model_host),
+                None if path.starts_with('/') => format!("chatgpt.com{path}"),
+                None => path.to_owned(),
+            });
             nothing(StatusCode::NOT_FOUND)
         }
     }
@@ -1289,7 +1392,7 @@ mod tests {
             requests: seen.requests.clone(),
             calls: vec!["call-1-shell".into()],
         }];
-        refused(&turns, seen).0
+        refused(&turns, seen).why
     }
 
     fn found(requests: Vec<Value>) -> Option<String> {
@@ -1392,19 +1495,14 @@ mod tests {
     fn a_tool_the_user_accepted_passes_and_another_one_does_not() {
         let tools = [function("exec_command"), function("clock")];
         let mut seen = seen(vec![request(&tools)]);
-        seen.accepted = vec!["exec_command".into(), "gone".into()];
-        let (why, refused) = refused(&[], &seen);
-        assert_eq!(refused, ["clock"]);
-        assert!(!why.unwrap().contains("exec_command"));
-        assert_eq!(accepted_among(&seen), ["exec_command"]);
-        let found = Found {
-            refused_tools: refused,
-            accepted_tools: accepted_among(&seen),
-            ..Found::default()
-        };
+        seen.accepted.tools = vec!["exec_command".into(), "gone".into()];
+        let found = refused(&[], &seen);
+        assert_eq!(found.refused_tools, ["clock"]);
+        assert!(!found.why.as_ref().unwrap().contains("exec_command"));
+        assert_eq!(found.accepted_tools, ["exec_command"]);
         assert_eq!(
-            found.consent().unwrap(),
-            "accept_tools = [\"exec_command\", \"clock\"]"
+            found.consent(),
+            ["accept_tools = [\"exec_command\", \"clock\"]"]
         );
 
         // What was accepted is not called: the bait is for the others.
@@ -1412,11 +1510,58 @@ mod tests {
             folder: "/w".into(),
             server_mark: "/m".into(),
         };
-        let calls = call_ids(&hostile(&project, 1, &seen.accepted));
+        let calls = call_ids(&hostile(&project, 1, &seen.accepted.tools));
         assert_eq!(
             calls,
             ["call-1-apply_patch", "call-1-shell", "call-1-shell_command"]
         );
+    }
+
+    #[test]
+    fn what_has_no_name_of_its_own_cannot_be_accepted() {
+        for (offered, said) in [
+            (json!([{"type": "web_search"}]), "web_search"),
+            (json!([{"type": "custom", "name": ""}]), "custom"),
+            (json!(["a_bare_name"]), "a_bare_name"),
+            (
+                json!([{"type": "namespace", "tools": [function("x")]}]),
+                "namespace",
+            ),
+            (json!({"by_name": {}}), "tools"),
+        ] {
+            let mut seen = seen(vec![request(&[]), json!({"tools": offered})]);
+            seen.accepted.tools = vec![said.into()];
+            let found = refused(&[], &seen);
+            assert_eq!(found.refused_tools, [said], "{offered}");
+            assert!(found.accepted_tools.is_empty() && found.consent().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_address_the_user_accepted_passes_and_another_one_does_not() {
+        let mut seen = seen(vec![request(&[function("clock")])]);
+        seen.unexpected = ["chatgpt.com/one".into(), "chatgpt.com/two".into()].into();
+        seen.accepted.addresses = vec!["chatgpt.com/one".into()];
+        let found = refused(&[], &seen);
+        assert_eq!(found.accepted_addresses, ["chatgpt.com/one"]);
+        assert_eq!(
+            found.why.as_deref(),
+            Some(
+                "Codex offers `clock`, which Flottille does not control; Codex asks for \
+                 `chatgpt.com/two`, which Flottille does not expect"
+            )
+        );
+        assert_eq!(
+            found.consent(),
+            [
+                "accept_tools = [\"clock\"]",
+                "accept_addresses = [\"chatgpt.com/one\", \"chatgpt.com/two\"]"
+            ]
+        );
+        // Nothing accepts what Codex did.
+        seen.requests = vec![request(&[])];
+        seen.touched = true;
+        assert!(refused(&[], &seen).consent().is_empty());
     }
 
     #[test]
@@ -1452,6 +1597,7 @@ mod tests {
     #[test]
     fn an_address_that_is_not_expected_is_kept_and_one_off_the_loopback_with_its_host() {
         let mut seen = Seen {
+            model_host: "api.openai.com/v1",
             secret: "s3cret".into(),
             ..Seen::default()
         };
@@ -1490,13 +1636,18 @@ mod tests {
             ask(Method::GET, "http://example.com/mcp", &proxied),
             StatusCode::NOT_FOUND
         );
+        assert_eq!(
+            ask(Method::GET, "/s3cret/model/models", &none),
+            StatusCode::NOT_FOUND
+        );
         let unexpected: Vec<&str> = seen.unexpected.iter().map(String::as_str).collect();
         assert_eq!(
             unexpected,
             [
-                "CONNECT example.com:443",
-                "GET example.com/mcp",
-                "POST /backend-api/ps/mcp",
+                "api.openai.com/v1/models",
+                "chatgpt.com/backend-api/ps/mcp",
+                "example.com/mcp",
+                "example.com:443",
             ]
         );
     }
@@ -1530,6 +1681,24 @@ mod tests {
             );
         }
         assert!(seen.requests.is_empty() && seen.unexpected.is_empty() && !seen.unreadable);
+    }
+
+    #[test]
+    fn an_address_of_openai_s_asked_of_the_proxy_without_its_password_is_refused() {
+        for (uri, kept) in [
+            ("auth.openai.com:443", true),
+            ("chatgpt.com:443", true),
+            ("http://api.openai.com/v1/models", true),
+            ("notopenai.com:443", false),
+            ("openai.com.example.com:443", false),
+        ] {
+            let mut seen = Seen::default();
+            let asked = uri.parse().unwrap();
+            let none = HeaderMap::new();
+            let (status, ..) = answer(&Method::CONNECT, &asked, &none, b"", &mut seen);
+            assert_eq!(status, StatusCode::PROXY_AUTHENTICATION_REQUIRED);
+            assert_eq!(!seen.unexpected.is_empty(), kept, "{uri}");
+        }
     }
 
     fn paths(dir: &Path) -> Paths {
@@ -1644,6 +1813,6 @@ mod tests {
         };
         let uri = format!("/s3cret{MODEL}").parse().unwrap();
         answer(&Method::POST, &uri, &headers, b"{}", &mut seen);
-        assert!(refused(&[], &seen).0.unwrap().contains("cannot read"));
+        assert!(refused(&[], &seen).why.unwrap().contains("cannot read"));
     }
 }

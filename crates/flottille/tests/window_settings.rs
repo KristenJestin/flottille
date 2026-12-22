@@ -1248,6 +1248,12 @@ fn the_row_of_codex_shows_checking_then_refused_with_its_tool_then_ready_once_ch
     assert!(visible(cx, "provider-check-codex"));
     assert!(!visible(cx, "sign-in-check-codex"));
     assert!(!visible(cx, "provider-checking-codex-skeleton"));
+    // How to accept it, to copy.
+    let line = "accept_tools = [\"shell_of_tomorrow\"]";
+    assert_eq!(label(cx, "provider-accept-codex-0").as_deref(), Some(line));
+    click(cx, "provider-accept-codex-0-copy");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(line));
 
     // Checked again: the row says so, the button folds away, then it is ready.
     std::fs::write(&hold, "").unwrap();
@@ -1261,6 +1267,7 @@ fn the_row_of_codex_shows_checking_then_refused_with_its_tool_then_ready_once_ch
         state(cx) == "Ready · signed in"
     });
     settle(cx);
+    assert!(!visible(cx, "provider-accept-codex-0"));
     // A ready one can be looked at again too.
     assert!(visible(cx, "provider-check-codex"));
     assert!(!visible(cx, "sign-in-check-codex"));

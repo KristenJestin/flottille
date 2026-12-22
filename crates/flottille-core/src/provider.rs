@@ -19,7 +19,7 @@ const ENABLED_BY_DEFAULT: [&str; 1] = ["claude"];
 pub const QUALIFIED_ONLY: [&str; 1] = ["opencode"];
 
 /// The provider whose bare mode is known by its start check, whatever its version: the user names
-/// the tools they accept of it (`accept_tools`).
+/// the tools and the addresses they accept of it (`accept_tools`, `accept_addresses`).
 const CHECKED: &str = "codex";
 
 pub use flottille_protocol::models::{OWN_CHOICE, listed_model, resolved_model};
@@ -97,6 +97,9 @@ pub struct Settings {
     unqualified: Vec<&'static str>,
     /// The tools of its own Codex may offer, by name (`accept_tools` under `[codex]`).
     pub accept_tools: Vec<String>,
+    /// The addresses it may ask for beside those Flottille expects (`accept_addresses`), each as
+    /// Flottille says it: `host/path`.
+    pub accept_addresses: Vec<String>,
     /// `allow_unqualified_version` is set for Codex, where it no longer counts.
     pub old_codex_consent: bool,
     /// The Auto judge (`[judge]`): the one the user chose, or the one Flottille picked for them
@@ -218,6 +221,7 @@ struct Entry {
     enabled: Option<bool>,
     allow_unqualified_version: Option<bool>,
     accept_tools: Option<Vec<String>>,
+    accept_addresses: Option<Vec<String>>,
     account: Option<String>,
     accounts: Option<Vec<Account>>,
     removed_folders: Option<Vec<std::path::PathBuf>>,
@@ -232,6 +236,7 @@ impl Default for Settings {
                 .collect(),
             unqualified: Vec::new(),
             accept_tools: Vec::new(),
+            accept_addresses: Vec::new(),
             old_codex_consent: false,
             judge: None,
             judge_set: false,
@@ -402,13 +407,25 @@ impl Settings {
                 settings.removed_folders = entry.removed_folders.unwrap_or_default();
                 settings.account = entry.account.filter(|active| active != DEFAULT_ACCOUNT);
             }
-            if let Some(tools) = entry.accept_tools {
+            for (key, given, kept) in [
+                (
+                    "accept_tools",
+                    entry.accept_tools,
+                    &mut settings.accept_tools,
+                ),
+                (
+                    "accept_addresses",
+                    entry.accept_addresses,
+                    &mut settings.accept_addresses,
+                ),
+            ] {
+                let Some(given) = given else { continue };
                 if *known != CHECKED {
                     return Err(refuse(format!(
-                        "{name}.accept_tools: only Codex is checked by the tools it offers"
+                        "{name}.{key}: only Codex is checked by what it offers and asks for"
                     )));
                 }
-                settings.accept_tools = tools;
+                *kept = given;
             }
             if *known == CHECKED {
                 settings.old_codex_consent = entry.allow_unqualified_version == Some(true);
@@ -720,10 +737,12 @@ mod tests {
     #[test]
     fn the_tools_accepted_of_codex_are_named_and_its_old_consent_only_noted() {
         let settings = Settings::parse(
-            "[codex]\nallow_unqualified_version = true\naccept_tools = [\"clock.now\"]\n",
+            "[codex]\nallow_unqualified_version = true\naccept_tools = [\"clock.now\"]\n\
+             accept_addresses = [\"chatgpt.com/x\"]\n",
         )
         .unwrap();
         assert_eq!(settings.accept_tools, ["clock.now"]);
+        assert_eq!(settings.accept_addresses, ["chatgpt.com/x"]);
         assert!(settings.old_codex_consent);
         assert!(!settings.allows_unqualified_version("codex"));
         assert!(

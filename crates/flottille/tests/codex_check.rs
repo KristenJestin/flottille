@@ -116,8 +116,8 @@ fn a_codex_of_any_version_that_offers_only_flottilles_tools_is_ready() {
     // A feature that is on and unknown is said, for information.
     assert_eq!(
         codex["check"],
-        json!({"passed": true, "refused_tools": [], "accepted_tools": [],
-            "unknown_features": ["a_new_feature"]})
+        json!({"passed": true, "refused_tools": [], "accepted_tools": [], "refused_addresses": [],
+            "accepted_addresses": [], "consent": [], "unknown_features": ["a_new_feature"]})
     );
     let text = String::from_utf8(user.run(&["doctor"]).stdout).unwrap();
     assert!(text.contains("for information: a_new_feature"), "{text}");
@@ -189,6 +189,83 @@ fn the_old_override_no_longer_silences_the_check_and_says_so_once() {
     assert!(refused.contains("shell_of_tomorrow"), "{refused}");
 }
 
+/// What `codex --version` just said no longer serves.
+fn some_seconds_later(user: &User) {
+    let _ = std::fs::remove_file(user.path("data/flottille/agents/codex/version.json"));
+}
+
+#[test]
+fn an_address_the_user_accepted_is_let_through_and_no_other() {
+    let user = user_with_codex();
+    wrong(&user, json!({"asks": ["/backend-api/new/one"]}));
+    let codex = doctor(&user).0;
+    let line = "accept_addresses = [\"chatgpt.com/backend-api/new/one\"]";
+    assert_eq!(codex["check"]["consent"], json!([line]));
+    assert!(
+        why(&codex).contains(&format!("`{line}` under [codex]")),
+        "{codex}"
+    );
+
+    user.write_providers(&format!("{CODEX_ALONE}{line}\n"));
+    let (codex, warnings) = doctor(&user);
+    assert_eq!(codex["ready"], true, "{codex}");
+    let said = "Codex asks for `chatgpt.com/backend-api/new/one`";
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains(said) && w.contains("you accepted")),
+        "{warnings:?}"
+    );
+
+    wrong(
+        &user,
+        json!({"asks": ["/backend-api/new/one", "/backend-api/new/two"]}),
+    );
+    user.call("provider.check", json!({"name": "codex"}))
+        .unwrap();
+    let said = why(&listed_checked(&user));
+    assert!(
+        said.contains("asks for `chatgpt.com/backend-api/new/two`, which"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_version_that_cannot_be_read_is_said_and_takes_no_pass_away() {
+    let user = user_with_codex();
+    write_program(
+        &user.path("bin/codex"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] || exec '{}' \"$@\"\n\
+             echo asked >> '{asked}'\n[ ! -e '{broken}' ] && echo 'codex-cli 1.0.0'\n",
+            common::fake_codex().display(),
+            asked = user.path("asked").display(),
+            broken = user.path("broken").display(),
+        ),
+    );
+    assert_eq!(listed_checked(&user)["ready"], true);
+    // What it just said serves the processes that ask one after another.
+    for _ in 0..4 {
+        listed(&user);
+    }
+    let asked = std::fs::read_to_string(user.path("asked")).unwrap();
+    assert!(asked.lines().count() < 5, "{asked}");
+
+    std::fs::write(user.path("broken"), "").unwrap();
+    some_seconds_later(&user);
+    let codex = listed(&user);
+    assert!(why(&codex).contains("did not say its version"), "{codex}");
+    assert_eq!(codex["checking"], false);
+
+    std::fs::remove_file(user.path("broken")).unwrap();
+    let codex = listed(&user);
+    assert_eq!(
+        (&codex["ready"], &codex["checking"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(checks(&user), 1);
+}
+
 #[test]
 fn a_codex_upgraded_behind_the_same_command_is_checked_again() {
     let user = user_with_codex();
@@ -226,6 +303,7 @@ fn a_codex_upgraded_behind_the_same_command_is_checked_again() {
 
     // The daemon that knows the first one sees the second, which offers a tool.
     std::fs::write(&chosen, two.to_str().unwrap()).unwrap();
+    some_seconds_later(&user);
     wrong(&user, json!({"tools": ["shell_of_tomorrow"]}));
     let codex = listed_checked(&user);
     assert!(why(&codex).contains("shell_of_tomorrow"), "{codex}");
@@ -315,6 +393,13 @@ fn each_effort_is_played_for_one_model_and_every_model_with_both_sign_ins() {
         }
     }
     assert!(turns.iter().any(|t| t["resumed"] == true), "{turns:?}");
+    // Resumed as the bridge resumes one.
+    let resumed = records(&user, "codex/check-resumes.jsonl");
+    assert_eq!(resumed.len(), 1);
+    assert!(
+        resumed[0]["params"].get("environments").is_none(),
+        "{resumed:?}"
+    );
 }
 
 #[test]
@@ -392,7 +477,9 @@ fn a_session_is_refused_where_its_folder_has_another_codex() {
     };
     let reason = shown["state_reason"].as_str().unwrap();
     assert!(
-        reason.contains("codex-cli 1.0.0") && reason.contains("codex-cli 2.0.0"),
+        reason.contains("codex-cli 1.0.0")
+            && reason.contains("codex-cli 2.0.0")
+            && reason.contains("make it the version used everywhere"),
         "{reason}"
     );
 }
@@ -417,7 +504,9 @@ fn an_unexpected_request_fails_the_check() {
     let said = why(&doctor(&user).0);
 
     assert!(
-        said.contains("Codex asks for `POST /backend-api/ps/mcp`, which Flottille does not expect"),
+        said.contains(
+            "Codex asks for `chatgpt.com/backend-api/ps/mcp`, which Flottille does not expect"
+        ),
         "{said}"
     );
 }

@@ -129,12 +129,12 @@ warning that names both, not a failure, except OpenCode's, which cannot run unle
 allows it (`allow_unqualified_version`, `docs/agents.md`). Codex is taken at any version: its start check
 (`docs/agents.md`, "The start check"), run here when it is not known or failed, says in a few seconds
 whether its agents can run, names the tool it offers beside Flottille's when they cannot (and the line
-of `providers.toml` that accepts it, `accept_tools`), says those the user accepted, and lists, for
+of `providers.toml` that accepts it, `accept_tools` or `accept_addresses`), says those the user accepted, and lists, for
 information, its features that are on and that Flottille does not know. A warning too is a provider with no login file and no API key, which
 may be signed in where Flottille does not look (the macOS Keychain); so are the switches of its bare
 mode that Codex said it ignores, named (`docs/agents.md`, "Bare mode for Codex"). `--json` prints the report: `{"providers": [{"name",
 "title", "enabled", "ready", "why", "program": {"name", "present", "path", "version", "checked"},
-"login": {"present", "path", "api_key"}, "override", "check": {"passed", "refused_tools", "accepted_tools", "unknown_features"}}], "warnings", "ready"}` (`provider.list`,
+"login": {"present", "path", "api_key"}, "override", "check": {"passed", "refused_tools", "accepted_tools", "refused_addresses", "accepted_addresses", "consent", "unknown_features"}}], "warnings", "ready"}` (`provider.list`,
 `docs/protocol.md`, gives the same with the models).
 
 A **Forges and trackers** part follows, for the programs the registered projects' forges and

@@ -17,7 +17,8 @@
 //!
 //! While the file `hold-check` is in its folder, a turn waits. Each process of a check is a line of
 //! `checks.jsonl`: `{"env", "login", "login_is_link"}`, the login it was given in its `CODEX_HOME`; each
-//! turn one of `check-turns.jsonl`: `{"model", "effort", "resumed", "api_key"}`.
+//! turn one of `check-turns.jsonl`: `{"model", "effort", "resumed", "api_key"}`, and each thread
+//! resumed one of `check-resumes.jsonl`: `{"params"}`.
 
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
@@ -96,6 +97,7 @@ pub fn serve(dir: &Path, script: &Value, settings: &toml::Table) {
             "thread/resume" => {
                 servers = params["config"]["mcp_servers"].clone();
                 resumed = true;
+                Record(dir.join("check-resumes.jsonl")).write(json!({"params": params}));
                 json!({"result": {"thread": {"id": params["threadId"]}}})
             }
             "model/list" => json!({"result": {"data": script.get("models").cloned()
