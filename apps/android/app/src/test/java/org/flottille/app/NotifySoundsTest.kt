@@ -1,6 +1,7 @@
 package org.flottille.app
 
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
@@ -13,11 +14,11 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import org.flottille.core.PhoneView
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +37,9 @@ class NotifySoundsTest {
     private val played = mutableListOf<Uri>()
     private val sounds = ChannelSounds(context) { played += it }
 
+    private val mention = NotifySound.of("zen-mention")!!
+    private val select = NotifySound.of("kenney-select-003")!!
+
     private fun raw(name: String) = Uri.parse("android.resource://${context.packageName}/raw/$name")
 
     private fun channels() = manager.notificationChannels.map { it.id }.filter { it.startsWith("needs-you") }
@@ -52,13 +56,13 @@ class NotifySoundsTest {
     @Test
     fun a_chosen_sound_is_the_channel_s_and_is_heard_once() {
         sounds.ready()
-        sounds.choose(NotifySound.Bell)
-        assertEquals(raw("bell"), manager.getNotificationChannel(sounds.channel).sound)
+        sounds.choose(mention)
+        assertEquals(raw("zen_mention"), manager.getNotificationChannel(sounds.channel).sound)
         assertNull("one channel only", manager.getNotificationChannel(HubService.CHANNEL_NEEDS_YOU))
-        assertEquals(listOf("needs-you-bell-1"), channels())
-        assertEquals(listOf(raw("bell")), played)
+        assertEquals(listOf("needs-you-zen-mention-1"), channels())
+        assertEquals(listOf(raw("zen_mention")), played)
         // Kept across a start of the app, which plays nothing.
-        assertEquals(NotifySound.Bell, ChannelSounds(context) { played += it }.apply { ready() }.chosen)
+        assertEquals(mention, ChannelSounds(context) { played += it }.apply { ready() }.chosen)
         assertEquals(1, played.size)
     }
 
@@ -72,21 +76,21 @@ class NotifySoundsTest {
     @Test
     fun the_importance_the_user_gave_the_channel_is_kept() {
         sounds.ready(NotificationManager.IMPORTANCE_LOW)
-        sounds.choose(NotifySound.Glass)
+        sounds.choose(select)
         assertEquals(NotificationManager.IMPORTANCE_LOW, manager.getNotificationChannel(sounds.channel).importance)
     }
 
     @Test
     fun a_return_to_an_earlier_sound_is_a_new_channel_with_the_importance_of_the_last() {
         sounds.ready(NotificationManager.IMPORTANCE_LOW)
-        sounds.choose(NotifySound.Bell)
+        sounds.choose(mention)
         val first = sounds.channel
-        sounds.choose(NotifySound.Glass)
-        sounds.choose(NotifySound.Bell)
+        sounds.choose(select)
+        sounds.choose(mention)
         assertNotEquals("Android would give the old channel its old settings", first, sounds.channel)
-        val bell = manager.getNotificationChannel(sounds.channel)
-        assertEquals(raw("bell"), bell.sound)
-        assertEquals(NotificationManager.IMPORTANCE_LOW, bell.importance)
+        val back = manager.getNotificationChannel(sounds.channel)
+        assertEquals(raw("zen_mention"), back.sound)
+        assertEquals(NotificationManager.IMPORTANCE_LOW, back.importance)
         assertEquals(listOf(sounds.channel), channels())
         // The phone's own again too, and the one chosen already changes nothing.
         sounds.choose(NotifySound.Phone)
@@ -101,7 +105,7 @@ class NotifySoundsTest {
     fun a_channel_that_still_shows_a_notification_stays_until_it_shows_none() {
         sounds.ready()
         manager.notify(1, Notification.Builder(context, HubService.CHANNEL_NEEDS_YOU).setSmallIcon(android.R.drawable.stat_notify_sync).build())
-        sounds.choose(NotifySound.Pop)
+        sounds.choose(select)
         assertNotNull(manager.getNotificationChannel(HubService.CHANNEL_NEEDS_YOU))
         manager.cancel(1)
         sounds.ready()
@@ -109,21 +113,64 @@ class NotifySoundsTest {
     }
 
     @Test
-    fun settings_lists_the_sounds_and_the_one_tapped_is_chosen() {
+    fun settings_lists_the_sounds_by_group_and_the_one_tapped_is_chosen() {
         rule.setContent { SettingsScreen(view = PhoneView(name = "pixel"), onBack = {}, onRemove = {}, sounds = sounds) }
-        NotifySound.entries.forEach { rule.onNodeWithTag("sound:${it.id}").assertExists() }
+        (listOf(NotifySound.Phone, NotifySound.None) + NotifySound.families).forEach { rule.onNodeWithTag("sound:${it.id}").assertExists() }
         rule.onNodeWithTag("sound:phone").assertIsSelected()
-        rule.onNodeWithTag("sound:tick").performScrollTo().performClick()
-        rule.onNodeWithTag("sound:tick").assertIsSelected()
-        assertEquals(NotifySound.Tick, sounds.chosen)
-        assertEquals(listOf(raw("tick")), played)
+        // A group's sounds unfold with a tap on its name.
+        rule.onNodeWithTag("sound:kenney-drop-002").assertDoesNotExist()
+        listOf("Zen", "Minimal", "Cinematic", "Kenney").forEach { rule.onNodeWithTag("sounds:$it").performScrollTo().performClick() }
+        NotifySound.entries.forEach { rule.onNodeWithTag("sound:${it.id}").assertExists() }
+        rule.onNodeWithTag("sound:kenney-drop-002").performScrollTo().performClick()
+        rule.onNodeWithTag("sound:kenney-drop-002").assertIsSelected()
+        assertEquals("kenney-drop-002", sounds.chosen.id)
+        assertEquals(listOf(raw("kenney_drop_002")), played)
+        rule.onNodeWithTag("sounds:Zen").performScrollTo().performClick()
+        rule.onNodeWithTag("sound:zen-info").assertDoesNotExist()
     }
 
     @Test
-    fun each_sound_is_the_file_the_computer_plays() {
-        File("../../../assets/sounds").listFiles { file -> file.extension == "wav" }!!.also { assertEquals(5, it.size) }.forEach { file ->
-            val id = context.resources.getIdentifier(file.nameWithoutExtension.replace('-', '_'), "raw", context.packageName)
-            assertArrayEquals(file.name, file.readBytes(), context.resources.openRawResource(id).readBytes())
+    fun the_group_of_the_chosen_sound_is_unfolded_as_settings_opens() {
+        sounds.choose(mention)
+        rule.setContent { SettingsScreen(view = PhoneView(name = "pixel"), onBack = {}, onRemove = {}, sounds = sounds) }
+        rule.onNodeWithTag("sound:${mention.id}").assertIsSelected()
+        rule.onNodeWithTag("sound:minimal-info").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_family_is_its_notification_on_the_phone() {
+        assertEquals(listOf("zen", "minimal", "cinematic"), NotifySound.families.map { it.id })
+        NotifySound.families.forEach { family ->
+            sounds.choose(family)
+            assertEquals(raw("${family.id}_notification"), manager.getNotificationChannel(sounds.channel).sound)
+            assertEquals(raw("${family.id}_notification"), played.last())
+        }
+    }
+
+    @Test
+    fun a_sound_of_before_is_the_phone_s_own_with_the_importance_its_channel_had() {
+        context.getSharedPreferences(ChannelSounds.PREFS, Context.MODE_PRIVATE).edit().putString("sound", "bell").putInt("changes", 1).commit()
+        manager.createNotificationChannel(NotificationChannel("needs-you-bell-1", "Before", NotificationManager.IMPORTANCE_LOW))
+        sounds.ready()
+        assertEquals(NotifySound.Phone, sounds.chosen)
+        val channel = manager.getNotificationChannel(sounds.channel)
+        assertEquals(Settings.System.DEFAULT_NOTIFICATION_URI, channel.sound)
+        assertEquals(NotificationManager.IMPORTANCE_LOW, channel.importance)
+        assertEquals(listOf(sounds.channel), channels())
+        // Its name is kept for the version that knows it.
+        assertEquals("bell", context.getSharedPreferences(ChannelSounds.PREFS, Context.MODE_PRIVATE).getString("sound", null))
+    }
+
+    @Test
+    fun every_sound_listed_has_its_resource_and_the_channel_takes_it() {
+        val computer = File("../../../assets/sounds").listFiles { file -> file.extension == "wav" }!!.map { it.nameWithoutExtension }
+        assertEquals("the computer's list", computer.sorted(), NotifySound.singles.map { it.id }.sorted())
+        (NotifySound.families + NotifySound.singles).forEach { sound ->
+            sounds.choose(sound)
+            val uri = manager.getNotificationChannel(sounds.channel).sound
+            assertEquals(sound.uri(context), uri)
+            val id = context.resources.getIdentifier(uri.lastPathSegment, "raw", context.packageName)
+            assertTrue(sound.id, context.resources.openRawResource(id).readBytes().isNotEmpty())
         }
     }
 }

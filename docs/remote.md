@@ -2188,10 +2188,13 @@ core reads what each notice is about and the app draws it.
   page of the app's notifications) and **Keep it awake** (the system's question to exempt it). The
   app asks for the notifications' permission once it joined.
 - **Settings, Notification sound** (#2139): this phone's own choice, whatever its computers': **The
-  phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same
-  files) or **None**; the one tapped is heard once. Android fixes a channel's sound when it is made,
+  phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same ones)
+  or **None**; the one tapped is heard once. The phone has one channel for them all, so a family is
+  one sound here, its *notification*. The sounds alone are in four groups (Zen, Minimal, Cinematic,
+  Kenney), each folded until a tap, but the one that holds the sound chosen. A sound this version
+  does not know is the phone's own. Android fixes a channel's sound when it is made,
   and gives a channel made again under an old name its old settings, so each change of sound makes a
-  channel of a new name (`needs-you`, then `needs-you-bell-1`, …), of which only the last is kept,
+  channel of a new name (`needs-you`, then `needs-you-zen-1`, …), of which only the last is kept,
   with the importance the user gave the one before; a channel that still shows a notification goes
   once it shows none.
 - **Tested** on the emulator against a played core (`NotificationsOnThePhoneTest`, one test per
