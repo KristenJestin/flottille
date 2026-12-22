@@ -781,9 +781,8 @@ const SERVED: [Definition; 43] = [
             address. An API: read with entry (a vault entry's name: Flottille signs in on its \
             host, you never see the secret), method, body, headers: the status, type and body \
             as they came; a write is judged. show_link {url or path, title?}: puts a link in \
-            front of the user, who opens it with a click (an http(s) URL, or a file or a \
-            folder you may read); use it instead of xdg-open, open or start, which show nothing \
-            here.",
+            front of the user, who opens it with a click (an http(s) URL, or a file or \
+            folder); use it instead of xdg-open, open or start, which show nothing here.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -798,7 +797,7 @@ const SERVED: [Definition; 43] = [
                 "body": {"type": "string", "description": "read: what POST, PUT, PATCH or DELETE sends (JSON as a string)."},
                 "headers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "read: your own; never Authorization, Cookie nor Proxy-Authorization."},
                 "auth": {"type": "string", "enum": ["basic", "bearer"], "description": "read: how entry signs in, when the guess is wrong."},
-                "path": {"type": "string", "description": "show_link: a file or a folder you may read."},
+                "path": {"type": "string", "description": "show_link: a file or folder."},
                 "title": {"type": "string", "description": "show_link: a few words naming the link."}
             }, "required": ["action"], "additionalProperties": false})
         },
