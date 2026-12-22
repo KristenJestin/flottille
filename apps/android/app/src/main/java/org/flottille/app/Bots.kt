@@ -231,9 +231,12 @@ internal fun railCounts(tasks: Int, agents: Int): String {
     return if (agents == 0) said else "$said · ${counted(agents, "agent")}"
 }
 
-/** The bot's agents its rail lists: its own children that still run, never a session it leads nor what is under one. */
-internal fun runningAgents(children: List<org.flottille.core.Child>): List<org.flottille.core.Child> =
-    children.filter { it.depth == 1 && !it.led && !it.doing.startsWith("ended") && !it.doing.startsWith("failed") }
+/**
+ * The bot's agents its rail lists: those it started that still run, here or on another machine;
+ * never a session it leads nor what is under one.
+ */
+internal fun runningAgents(children: List<org.flottille.core.Child>, bot: String): List<org.flottille.core.Child> =
+    children.filter { it.parent == bot && !it.led && !it.doing.startsWith("ended") && !it.doing.startsWith("failed") }
 
 /**
  * A bot's rail, the window's, as a sheet from its page's header (`docs/bots.md`, "Its rail"): its
@@ -241,10 +244,16 @@ internal fun runningAgents(children: List<org.flottille.core.Child>): List<org.f
  * heading and its count at first, and each task folded under its line.
  */
 @Composable
-internal fun BotRail(tasks: List<Task>, children: List<org.flottille.core.Child>, onOpen: (String, String) -> Unit) {
+internal fun BotRail(
+    tasks: List<Task>,
+    children: List<org.flottille.core.Child>,
+    bot: String,
+    onOpen: (String, String) -> Unit,
+    onLink: (String) -> Unit = {},
+) {
     val palette = LocalPalette.current
     val open = tasks.filter { it.open }.withIndex().sortedWith(compareBy<IndexedValue<Task>>({ railRank(it.value) }, { it.index })).map { it.value }
-    val agents = runningAgents(children)
+    val agents = runningAgents(children, bot)
     Column(Modifier.fillMaxWidth().testTag("bot-rail")) {
         RailSection("Tasks", open.size, "rail-tasks") {
             AnimatedVisibility(
@@ -255,7 +264,7 @@ internal fun BotRail(tasks: List<Task>, children: List<org.flottille.core.Child>
                 Label("No open task.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
             }
             Column(Modifier.fillMaxWidth().testTag("bot-tasks"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Unfolding(open, id = { "${it.id}" }) { TaskLine(it, onOpen) }
+                Unfolding(open, id = { "${it.id}" }) { TaskLine(it, onOpen, onLink) }
             }
         }
         RailSection("Agents", agents.size, "rail-agents") {
@@ -359,7 +368,7 @@ private fun <T> Unfolding(items: List<T>, id: (T) -> String, row: @Composable (T
  * state; a tap unfolds its sessions under it, folded at first.
  */
 @Composable
-private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
+private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (String) -> Unit) {
     val palette = LocalPalette.current
     var unfolded by remember(task.id) { mutableStateOf(false) }
     val source = remember { MutableInteractionSource() }
@@ -386,8 +395,19 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
                     BasicText(it, style = Type.Label.copy(color = palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
-                    Crossfade(refs, animationSpec = Motion.spec(Motion.HOVER), label = "task refs") {
-                        Label(it, style = Type.Small, color = palette.faint)
+                    // Its tickets and pull requests; one given by its address opens it.
+                    Crossfade(refs, animationSpec = Motion.spec(Motion.HOVER), label = "task refs") { _ ->
+                        Row {
+                            (task.tickets + task.pulls).forEachIndexed { at, ref ->
+                                val web = ref.startsWith("https://") || ref.startsWith("http://")
+                                Label(
+                                    if (at == 0) ref else ", $ref",
+                                    if (web) Modifier.testTag("task-ref:${task.id}:$ref").clickable(role = Role.Button) { onLink(ref) } else Modifier.testTag("task-ref:${task.id}:$ref"),
+                                    style = Type.Small,
+                                    color = if (web) palette.acc else palette.faint,
+                                )
+                            }
+                        }
                     }
                     Crossfade(railSaid(task), animationSpec = Motion.spec(Motion.HOVER), label = "task state") {
                         Label(it, Modifier.testTag("task-state:${task.id}"), style = Type.Small, color = ink)
@@ -411,7 +431,14 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit) {
                 }
                 Unfolding(task.sessions, id = { "${it.machine}:${it.agent}" }) { SessionOfTask(task.id, it, onOpen, tag = "task-session") }
                 Unfolding(task.watches, id = { it }) { watch ->
-                    Label("Watching $watch", Modifier.padding(horizontal = Space.Xs, vertical = 4.dp).testTag("task-watch:${task.id}:$watch"), style = Type.Small, color = palette.mute)
+                    Row(
+                        Modifier.padding(horizontal = Space.Xs, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Glyph(Icons.Eye, palette.faint, size = 13.dp)
+                        Label("Watching $watch", Modifier.testTag("task-watch:${task.id}:$watch"), style = Type.Small, color = palette.mute)
+                    }
                 }
             }
         }

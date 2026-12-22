@@ -302,7 +302,7 @@ pub struct ConversationView {
     /// The page is a bot's (`docs/bots.md`): its tasks above its messages, no mode, no tree.
     pub bot: bool,
     /// A bot's tasks, the open ones the oldest first, then those done or dropped, the latest
-    /// first: its light list and what its cards draw. Empty for a session.
+    /// first: its rail and what its cards draw. Empty for a session.
     pub tasks: Vec<TaskView>,
     /// Whether its tasks were read: until then a card's state and its count are skeletons.
     pub tasks_read: bool,
@@ -386,6 +386,9 @@ pub struct FileLink {
     pub refused: String,
 }
 
+/// The role of an agent started on another machine, as the followed bot's list carries it.
+const ELSEWHERE: &str = "elsewhere";
+
 /// An agent of the session's tree, as `agent.tree` gives it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ChildView {
@@ -397,6 +400,8 @@ pub struct ChildView {
     pub depth: u32,
     /// A session one of the tree leads (`led_by`), not one of its own agents.
     pub led: bool,
+    /// The agent that started it: a bot's own agents are those it started.
+    pub parent: String,
 }
 
 /// A request of an agent's that waits for the user's Allow or Deny. What the card says is the
@@ -1050,6 +1055,37 @@ impl View {
         }
     }
 
+    /// The agents the followed bot started on other machines (`remote.launches` of its machine):
+    /// those still running join its own agents, as the window's rail lists them.
+    pub(crate) fn launched(&mut self, machine: &str, agent: &str, launches: &Value) {
+        let Some(followed) = self
+            .followed
+            .as_mut()
+            .filter(|f| f.machine == machine && f.agent == agent)
+        else {
+            return;
+        };
+        followed.children.retain(|child| child.role != ELSEWHERE);
+        for launch in launches["launches"].as_array().into_iter().flatten() {
+            let state = text(&launch["state"]);
+            if launch["caller"] != agent
+                || launch["kind"] != "child"
+                || matches!(state.as_str(), "reported" | "ended" | "failed" | "stopped")
+            {
+                continue;
+            }
+            followed.children.push(ChildView {
+                agent: text(&launch["launch"]),
+                title: text(&launch["title"]),
+                doing: format!("{state} · on {}", text(&launch["machine"])),
+                role: ELSEWHERE.into(),
+                depth: 1,
+                led: false,
+                parent: agent.to_owned(),
+            });
+        }
+    }
+
     /// The tree of the followed session's root: its agents under it, read only, and the questions
     /// its root asks the user and still waits for.
     pub(crate) fn tree(&mut self, machine: &str, agent: &str, tree: &Value) {
@@ -1060,6 +1096,13 @@ impl View {
         else {
             return;
         };
+        // Its agents on other machines stay: the tree of this machine does not hold them.
+        let elsewhere: Vec<ChildView> = followed
+            .children
+            .iter()
+            .filter(|child| child.role == ELSEWHERE)
+            .cloned()
+            .collect();
         followed.children = tree["agents"]
             .as_array()
             .into_iter()
@@ -1072,8 +1115,10 @@ impl View {
                 role: text(&entry["agent"]["role"]),
                 depth: entry["agent"]["depth"].as_u64().unwrap_or(1) as u32,
                 led: !entry["agent"]["led_by"].is_null(),
+                parent: text(&entry["agent"]["parent"]),
             })
             .collect();
+        followed.children.extend(elsewhere);
         for entry in tree["agents"].as_array().into_iter().flatten() {
             if !entry["agent"]["parent"].is_null() {
                 continue;
@@ -2611,6 +2656,7 @@ mod tests {
             role: String::new(),
             depth: 1,
             led: false,
+            parent: "a1".into(),
         };
         let events = [
             prompted(
@@ -3801,33 +3847,74 @@ mod tests {
     fn a_session_the_bot_leads_is_none_of_its_own_agents() {
         let mut view = linked_to(&["server"]);
         view.follow("server", "b1");
+        // As the daemon stores them: a session it leads is a root (depth 0), its agent at 1.
         view.tree(
             "server",
             "b1",
             &serde_json::json!({"agents": [
                 {"agent": {"id": "b1", "parent": null, "depth": 0}},
                 {"agent": {"id": "c1", "parent": "b1", "depth": 1, "title": "Read the PRs"}},
-                {"agent": {"id": "s1", "parent": "b1", "depth": 1, "title": "Login",
+                {"agent": {"id": "s1", "parent": "b1", "depth": 0, "title": "Login",
                     "led_by": "b1"}},
-                {"agent": {"id": "s2", "parent": "s1", "depth": 2, "title": "Its tests"}}
+                {"agent": {"id": "s2", "parent": "s1", "depth": 1, "title": "Its tests"}}
             ]}),
         );
-        let led: Vec<(String, bool)> = view
+        let children: Vec<(String, bool, String)> = view
             .followed
             .as_ref()
             .unwrap()
             .children
             .iter()
-            .map(|child| (child.agent.clone(), child.led))
+            .map(|child| (child.agent.clone(), child.led, child.parent.clone()))
             .collect();
         assert_eq!(
-            led,
+            children,
             [
-                ("c1".to_owned(), false),
-                ("s1".to_owned(), true),
-                ("s2".to_owned(), false)
+                ("c1".to_owned(), false, "b1".to_owned()),
+                ("s1".to_owned(), true, "b1".to_owned()),
+                ("s2".to_owned(), false, "s1".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn a_bot_s_agents_on_another_machine_join_its_own() {
+        let mut view = linked_to(&["server"]);
+        view.follow("server", "b1");
+        view.tree(
+            "server",
+            "b1",
+            &serde_json::json!({"agents": [{"agent": {"id": "b1", "parent": null, "depth": 0}}]}),
+        );
+        view.launched(
+            "server",
+            "b1",
+            &serde_json::json!({"launches": [
+                {"machine": "laptop", "launch": "l1", "caller": "b1", "kind": "child",
+                    "title": "Read the logs", "state": "running"},
+                {"machine": "laptop", "launch": "l2", "caller": "b1", "kind": "led",
+                    "title": "Login", "state": "running"},
+                {"machine": "laptop", "launch": "l3", "caller": "b1", "kind": "child",
+                    "title": "Done one", "state": "reported"},
+                {"machine": "laptop", "launch": "l4", "caller": "s9", "kind": "child",
+                    "title": "Another's", "state": "running"}
+            ]}),
+        );
+        // A tree read again keeps them.
+        view.tree(
+            "server",
+            "b1",
+            &serde_json::json!({"agents": [{"agent": {"id": "b1", "parent": null, "depth": 0}}]}),
+        );
+        let children: Vec<(String, String)> = view
+            .followed
+            .as_ref()
+            .unwrap()
+            .children
+            .iter()
+            .map(|child| (child.title.clone(), child.parent.clone()))
+            .collect();
+        assert_eq!(children, [("Read the logs".to_owned(), "b1".to_owned())]);
     }
 
     fn task(id: u64, title: &str, state: &str, sessions: Value) -> Value {
@@ -3838,7 +3925,7 @@ mod tests {
     }
 
     #[test]
-    fn a_task_added_by_the_bot_appears_in_the_light_list_its_sessions_under_it() {
+    fn a_task_added_by_the_bot_appears_in_its_rail_its_sessions_under_it() {
         let mut view = linked_to(&["server"]);
         view.bots(
             "server",
@@ -3904,7 +3991,7 @@ mod tests {
             ("task", 2, "Add the export")
         );
 
-        // Dropped: it leaves the light list, and its line is said in the conversation.
+        // Dropped: it leaves the rail, and its line is said in the conversation.
         let mut dropped = task(2, "Add the export", "dropped", serde_json::json!([]));
         dropped["reason"] = serde_json::json!("a duplicate");
         dropped["updated_at"] = serde_json::json!(60);

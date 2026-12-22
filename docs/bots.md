@@ -813,30 +813,33 @@ what waits for it waits there; it comes back by itself with its machine.
   user.
 - **Its rail** (#2124): the session's rail, the same column at the right of its page, the same
   look, the same drawer in a narrower window, a sheet on the phone; no other kind of panel. Its
-  header's toggle (`Hide the rail`, `Show the rail`) closes and opens it, its column easing to
-  nothing and back, what it holds sliding and fading with it, and while it is closed the toggle
-  says what it holds (`2 tasks · 1 agent`, the words unfolding beside it, as they do in a narrower
-  window while its drawer is closed); the choice is kept for the bot by the window's state, under a
-  key of its own (`window.set`, `rail:<bot>`) that no other window's write erases, open by default;
-  until the window read it, the column is not drawn. In a narrower window the toggle opens the
-  drawer. Two sections, **everything folded at first**, each heading
-  saying its count (the maintainer: so that it does not take a mile):
+  header's toggle (`Hide the rail`, `Show the rail`), filled while the rail is open, closes and
+  opens it, its column easing to nothing and back, what it holds sliding and fading with it; while
+  it is closed (and in a narrower window while its drawer is), what it holds is said inside the
+  toggle (`2 tasks · 1 agent`, the words unfolding), and a click on them opens it. Closed, nothing
+  of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
+  (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
+  fails, open by default; until the window read it, the column is not drawn. In a narrower window
+  the toggle opens the drawer. Two sections, **everything folded at first**, each heading saying its
+  count (the maintainer: so that it does not take a mile):
   - **Tasks**: each open task, what waits for the user first, then what has not moved, what is in
-    progress, what is to do (the oldest first among equals): its line says its state's mark, its
-    title, its tickets and pull requests and its state (`Waiting for you`, `Stuck 3 days`, `In
-    progress`, `To do`; the spinner while it is in progress, the pulsing dot while it waits for the
-    user), a chevron; its tickets and pull requests are links when their page is known. A click
-    unfolds under it its sessions, each a row that opens its page on two lines as the prototype
-    draws it (its short title, then `{project} · {model} · {state} · on {machine} · {pull request}`,
-    both wrapping whole, its mark on the right; `No session yet.` when none) and what it watches,
-    each a row that opens what it follows in its project's lists. A task done or dropped leaves
-    the rail, folding away: its card in the conversation is its history, and a click on that card
-    shows the task in the rail (the rail opens, Tasks unfold, the task unfolds and its line rings),
-    which the card says, `in the rail →`. `No open task.` when none.
+    progress, what is to do (the oldest first among equals): its line says its state's mark (the
+    spinner while it is in progress, the pulsing dot while it waits for the user, a filled dot when
+    it does not move, a hollow one to do), its title, its tickets and pull requests (`ABC-12,
+    #409`) and its state in the prototype's small tinted pill (`Waiting for you`, `Stuck 3 days`,
+    `In progress` in blue, `To do`), a chevron. A ticket or a pull request is a link: its page when
+    known, else its detail in its project's lists. A click on the line unfolds under it its
+    sessions, each a row that opens its page on two lines as the prototype draws it (its short
+    title, then `{project} · {model} · {state} · on {machine} · {pull request}`, both wrapping whole,
+    its pull request a link; its mark on the right, none at rest; `No session yet.` when none) and
+    what it watches, an eye and its words, each a row that opens what it follows in its project's
+    lists. A task done or dropped leaves the rail, folding away: its card in the conversation is
+    its history. `No open task.` when none.
   - **Agents**: its own agents (#2125), those it started on another machine included, never a
     session it leads nor what is under one: each by the short name the bot gave it, wrapped whole,
-    its model, its state and its progress; one that ends leaves the list, folding away. `No agent
-    running.` while none runs. The same list gives the count and the toggle's words.
+    its model, its state and its progress, and its "⋯" (Open its conversation, Stop) on a right
+    click and as a button on hover and while it is open; one that ends leaves the list, folding
+    away. `No agent running.` while none runs. The same list gives the count and the toggle's words.
 
   A task's line unfolds and fades in, its title, its tickets and its state cross-fade, its sessions
   fold and unfold under it, its order slides, a task done folds away.
@@ -850,7 +853,10 @@ what waits for it waits there; it comes back by itself with its machine.
   (`Ticket ABC-12`), its pull requests (`Pull request #7`, a link when its page is known) and its
   watches (`Watching ticket #5: commented`), each unfolding as it comes and folding away as it
   leaves, its proof or its reason; it updates in place; until the task is read, its state and its
-  count are skeletons. The card's changed lines cross-fade.
+  count are skeletons. The card's changed lines cross-fade. While its task is open its header says
+  `in the rail →` and a click on the card shows the task there: the rail opens, Tasks unfold, the
+  rail scrolls to the task, unfolds it and rings its line. A task done or dropped is no longer in
+  the rail: a click on its card opens its last session.
 - **A bot another bot created** says it once, at the top of its conversation, in the quiet ink:
   `Created by Ada`; the line unfolds and fades in with the conversation, as every line of it does.
 - **Its page has no mode, model or compaction control**: they are its settings' business.

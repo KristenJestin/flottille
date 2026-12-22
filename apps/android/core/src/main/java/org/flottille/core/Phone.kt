@@ -179,8 +179,19 @@ data class MemoryEntry(val id: String, val kind: String, val title: String, val 
 /** A session attached to a task: its page opens on [machine]; [facts] says its state, machine and pull request. */
 data class TaskSession(val machine: String, val agent: String, val title: String, val state: String, val facts: String)
 
-/** An agent of the session's tree, read only; [led] a session one of the tree leads, none of its own agents. */
-data class Child(val agent: String, val title: String, val doing: String, val role: String, val depth: Int, val led: Boolean = false)
+/**
+ * An agent of the session's tree, read only; [led] a session one of the tree leads, none of its own
+ * agents; [parent] the agent that started it.
+ */
+data class Child(
+    val agent: String,
+    val title: String,
+    val doing: String,
+    val role: String,
+    val depth: Int,
+    val led: Boolean = false,
+    val parent: String = "",
+)
 
 /** The conversation a session page follows, and what its controls depend on. */
 data class Conversation(

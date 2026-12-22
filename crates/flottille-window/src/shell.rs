@@ -4555,7 +4555,10 @@ impl Shell {
     /// The daemon answered a write of the sidebar's state: it is what the daemon keeps once it
     /// took it, and it is asked again, later, when it could not.
     fn kept_written(&mut self, value: serde_json::Value, result: Written, cx: &mut Context<Self>) {
-        let value = Folds::of(&serde_json::json!({"sidebar": value}));
+        // The sidebar's write carries no bot's rail (each has its key): what was asked is compared
+        // with the rails it was asked with, like with like.
+        let mut value = Folds::of(&serde_json::json!({"sidebar": value}));
+        value.rails = self.kept_asked.as_ref().unwrap_or(&self.kept).rails.clone();
         match result {
             Written::Kept => {
                 self.kept_failures = 0;
@@ -6139,7 +6142,9 @@ impl Shell {
                 }
             },
             // A bot's rail is kept under a key of its own: the window keeps its choice either way.
-            Outcome::WindowKept { key, .. } if crate::kept::rail_bot(&key).is_some() => {}
+            Outcome::WindowKept { key, value, result } if crate::kept::rail_bot(&key).is_some() => {
+                self.rail_written(&key, value, result, cx)
+            }
             Outcome::WindowKept { value, result, .. } => self.kept_written(value, result, cx),
             Outcome::ArrangementKept {
                 change,
@@ -11634,6 +11639,38 @@ impl Shell {
             .update(cx, |dialog, cx| dialog.show(&bot.id, &bot.name, tab, cx));
     }
 
+    /// The daemon answered a write of a bot's rail: one it could not take is asked again, later,
+    /// while the window's choice is still the one it carried.
+    fn rail_written(
+        &mut self,
+        key: &str,
+        value: serde_json::Value,
+        result: Written,
+        cx: &mut Context<Self>,
+    ) {
+        if result != Written::Retry {
+            return;
+        }
+        let Some(bot) = crate::kept::rail_bot(key).map(str::to_owned) else {
+            return;
+        };
+        let wait = crate::kept::DEBOUNCE * 2;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |shell, _| {
+                let open = shell.rails.get(&bot).copied().unwrap_or(true);
+                if serde_json::json!(open) == value {
+                    shell.perform_here(Command::WindowSet {
+                        key: crate::kept::rail_key(&bot),
+                        value,
+                    });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// A task's card was clicked on its bot's page: the rail shows the task, unfolded, ringing.
     pub fn reveal_bot_task(&mut self, task: u64, _: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.main.read(cx).session_page().cloned() else {
@@ -11648,7 +11685,8 @@ impl Shell {
         page.update(cx, |page, cx| page.reveal_task(task, cx));
     }
 
-    /// A watch of a bot's task was clicked: what it follows opens in its project's lists.
+    /// A watch of a bot's task, or one of its tickets or pull requests, was clicked: what it
+    /// follows opens in its project's lists.
     pub fn open_watched(
         &mut self,
         project: &str,
@@ -11657,7 +11695,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_project(project, window, cx);
+        // Its project's page first, as a routine's notification opens it: a project hidden on
+        // this machine stays hidden.
+        self.open(Selection::Project(project.to_owned()), window, cx);
         self.open_item_of(project, kind, key, window, cx);
     }
 

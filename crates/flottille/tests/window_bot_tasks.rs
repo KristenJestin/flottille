@@ -1167,9 +1167,70 @@ fn a_task_in_the_rail_says_its_tickets_and_unfolds_to_what_it_watches(cx: &mut T
                 .and_then(|page| page.read(cx).bot_task(id, cx)))
         );
     }
-    let said = label(cx, row).unwrap();
+    let said = label(cx, row.clone()).unwrap();
     assert!(
         said.starts_with("Watching ") && said.contains("#5"),
         "{said}"
     );
+
+    // A click on it opens what it follows, in its project's lists.
+    click(&shell, cx, row);
+    until(&shell, cx, "its project's page", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&flottille_window::shell::Selection::Project("app".into()))
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_task_s_ticket_in_the_rail_opens_it_in_its_project(cx: &mut TestAppContext) {
+    let user = with_a_forge();
+    a_pull_request_opens(&user);
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Admin dashboards");
+    update(&mcp, id, json!({"ticket": "#5"}));
+    let watched = mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "ticket": "#5", "events": ["commented"], "task": id}),
+    );
+    assert!(!watched.error, "{}", watched.text);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let ticket = flottille_window::bot_tasks::task_ref_id(id, "#5");
+    until(&shell, cx, "its ticket", |cx| present(cx, ticket.clone()));
+    settle(&shell, cx);
+    click(&shell, cx, ticket);
+    until(&shell, cx, "its project's page", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&flottille_window::shell::Selection::Project("app".into()))
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_done_task_s_card_opens_its_last_session(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let session = launched(&user, &mcp, id);
+    update(
+        &mcp,
+        id,
+        json!({"state": "done", "proof": "https://forge.example/app/pull/7"}),
+    );
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "its card", |cx| present(cx, card_id(id)));
+    settle(&shell, cx);
+    // Done, it is no longer in the rail: its card does not say so.
+    assert!(!present(cx, flottille_window::bot_tasks::card_rail_id(id)));
+    click(&shell, cx, card_title_id(id));
+    until(&shell, cx, "its session's page", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .session_page()
+                .is_some_and(|page| page.read(cx).id() == session)
+        })
+    });
 }

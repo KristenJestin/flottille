@@ -24,6 +24,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -491,7 +493,8 @@ fun SessionPage(
                 onTree = if (page != null && bot == null) ({ treeOpen = true }) else null,
                 // A bot's rail, the window's, is a sheet here (#2124).
                 onRail = if (page != null && bot != null) ({ railOpen = true }) else null,
-                railCounts = railCounts(page?.tasks.orEmpty().count { it.open }, runningAgents(page?.children.orEmpty()).size),
+                railTasks = page?.tasks.orEmpty().count { it.open },
+                railAgents = runningAgents(page?.children.orEmpty(), key.agent).size,
                 onMenu = when {
                     menu -> ({ menuOpen = true })
                     botMenu -> ({ botMenuOpen = true })
@@ -593,10 +596,16 @@ fun SessionPage(
             TreeRows(page?.title.orEmpty().ifEmpty { "This session" }, key.agent, page?.working == true, page?.children.orEmpty(), waiting)
         }
         Sheet(visible = railOpen && bot != null, title = "Tasks and agents", tag = "bot-rail-sheet", onClose = { railOpen = false }) {
-            BotRail(page?.tasks.orEmpty(), page?.children.orEmpty()) { machine, agent ->
-                railOpen = false
-                onOpenSession(machine, agent)
-            }
+            BotRail(
+                page?.tasks.orEmpty(),
+                page?.children.orEmpty(),
+                key.agent,
+                onOpen = { machine, agent ->
+                    railOpen = false
+                    onOpenSession(machine, agent)
+                },
+                onLink = { url -> opening.open("rail:$url", null, url, true) },
+            )
         }
         Sheet(visible = menuOpen && menu, title = "Session actions", tag = "session-menu", onClose = { menuOpen = false }) {
             SwitchRow(PIN_ENTRY, on = row?.pinned == true, onChange = { pin(it) }, tag = "pin")
@@ -743,7 +752,8 @@ private fun Header(
     onTree: (() -> Unit)?,
     onMenu: (() -> Unit)?,
     onRail: (() -> Unit)? = null,
-    railCounts: String = "",
+    railTasks: Int = 0,
+    railAgents: Int = 0,
 ) {
     val palette = LocalPalette.current
     Row(
@@ -820,15 +830,28 @@ private fun Header(
                     .heightIn(min = 40.dp)
                     .background(pressedFill(source), RoundedCornerShape(8.dp))
                     .testTag("open-rail")
-                    .semantics(mergeDescendants = true) { contentDescription = "Show the rail: $railCounts" }
+                    .semantics(mergeDescendants = true) { contentDescription = "Show the rail: ${railCounts(railTasks, railAgents)}" }
                     .clickable(interactionSource = source, indication = null, role = Role.Button) { onRail?.invoke() }
                     .padding(horizontal = Space.Sm),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // The prototype's: how many tasks, then the spinner and how many agents while some run.
                 Glyph(Icons.Panel, palette.mute, size = 18.dp)
-                Crossfade(railCounts, animationSpec = Motion.spec(Motion.HOVER), label = "rail counts") {
-                    Label(it, Modifier.testTag("open-rail-counts"), style = Type.Small, color = palette.mute)
+                Crossfade(railTasks, animationSpec = Motion.spec(Motion.HOVER), label = "rail tasks") {
+                    Label("$it", Modifier.testTag("open-rail-tasks"), style = Type.Small, color = palette.mute)
+                }
+                AnimatedVisibility(
+                    visible = railAgents > 0,
+                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandHorizontally(Motion.spec(Motion.ENTER)),
+                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkHorizontally(Motion.spec(Motion.PANEL)),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Spinner()
+                        Crossfade(railAgents, animationSpec = Motion.spec(Motion.HOVER), label = "rail agents") {
+                            Label("$it", Modifier.testTag("open-rail-agents"), style = Type.Small, color = palette.mute)
+                        }
+                    }
                 }
             }
         }

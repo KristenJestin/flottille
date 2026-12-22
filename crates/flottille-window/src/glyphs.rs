@@ -84,7 +84,10 @@ gpui_kit::assets::icon_assets!(
         Lock,
         Pin,
         Bot,
-        CalendarClock
+        CalendarClock,
+        Eye,
+        EyeOff,
+        ArrowRight
     ]
 );
 

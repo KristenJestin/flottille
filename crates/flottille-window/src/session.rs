@@ -587,7 +587,7 @@ pub struct SessionPage {
     /// The launches of other machines it showed, by their rows' keys.
     launches: HashMap<String, (Option<String>, Launch)>,
     tree: Vec<TreeAgent>,
-    /// A bot's open tasks, the light list at the top of its page (`docs/bots.md`, "Its tasks").
+    /// A bot's open tasks, the Tasks section of its rail (`docs/bots.md`, "Its rail").
     bot_tasks: Entity<crate::bot_tasks::TaskList>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
     providers: Providers,
@@ -4863,14 +4863,17 @@ impl Render for SessionPage {
                                 .bg(p.side)
                                 .when(rail_shown > 0., |d| d.border_l_1())
                                 .border_color(p.line.opacity(rail_shown))
-                                .child(
-                                    div()
-                                        .w(px(RAIL))
-                                        .h_full()
-                                        .ml(px(16. * (1. - rail_shown)))
-                                        .opacity(rail_shown)
-                                        .child(self.rail.clone()),
-                                )
+                                // Closed, it is not drawn: nothing of it asks for a frame.
+                                .when(rail_shown > 0., |d| {
+                                    d.child(
+                                        div()
+                                            .w(px(RAIL))
+                                            .h_full()
+                                            .ml(px(16. * (1. - rail_shown)))
+                                            .opacity(rail_shown)
+                                            .child(self.rail.clone()),
+                                    )
+                                })
                                 .test_support(),
                         )
                     }),
@@ -4914,48 +4917,51 @@ impl SessionPage {
             "Show the rail"
         };
         let (page, id) = (cx.entity().downgrade(), bot.to_owned());
-        let button = Button::icon("bot-rail-toggle-button", Icon::PanelRight, tip).on_click(
-            move |_, _, cx| {
-                page.update(cx, |page, cx| page.toggle_rail(&id, cx)).ok();
-            },
-        );
         let counts = SharedString::from(flottille_protocol::words::rail_counts(
             self.bot_tasks.read(cx).tasks().open.len(),
             self.rail.read(cx).bot_agents().len(),
         ));
-        // The counts unfold sideways and fade in as the column closes.
-        // In a narrower window, while its drawer is closed.
+        // The counts unfold sideways and fade in, inside the toggle, as the column closes; in a
+        // narrower window, while its drawer is closed. A click on them opens the rail.
         let drawer_open = self.drawer.read(cx).is_open();
         let closed = match wide {
             true => 1. - shown,
             false => fade("bot-rail-drawer-closed", !drawer_open, PANEL, window, cx),
         };
-        div()
+        // The prototype's toggle: filled while the rail is open, its counts inside it.
+        let toggle = div()
+            .id(crate::bots::rail_toggle_id())
             .flex()
+            .flex_none()
             .items_center()
-            .child(
-                div()
-                    .id(crate::bots::rail_toggle_id())
-                    .aria_label(tip)
-                    .aria_expanded(open)
-                    .child(button)
-                    .test_support(),
-            )
+            .h(px(28.))
+            .px(px(7.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .aria_label(tip)
+            .aria_expanded(open)
+            .child(icon(Icon::PanelRight).size(px(15.)).text_color(p.mute))
             .child(
                 div()
                     .id(crate::bots::rail_toggle_counts_id())
                     .max_w(px(180. * closed))
-                    .ml(space::XS * closed)
+                    .ml(space::SM * closed)
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .opacity(closed)
                     .mono(12.)
-                    .text_color(p.mute)
                     .aria_label(counts.clone())
                     .child(counts)
                     .test_support(),
             )
-            .into_any_element()
+            .on_click(move |_, _, cx| {
+                page.update(cx, |page, cx| page.toggle_rail(&id, cx)).ok();
+            });
+        selectable(toggle, open, move |d, hover, chosen| {
+            d.bg(mix(p.hover.opacity(hover), p.sel, chosen))
+                .text_color(mix(mix(p.mute, p.text, hover), p.text, chosen))
+        })
+        .into_any_element()
     }
 
     /// A task's card was clicked: the rail opens (the column, or the drawer of a narrower
@@ -5237,6 +5243,13 @@ impl SessionPage {
 
     /// Stop in the bar of an agent the session launched: it is stopped, with what it launched,
     /// on its own machine, and its launcher is told.
+    /// One of a bot's agents stopped from its "⋯" in the rail.
+    pub fn stop_agent(&mut self, agent: &str, _: &mut Context<Self>) {
+        self.asks.send(Command::Stop {
+            session: agent.to_owned(),
+        });
+    }
+
     pub fn stop_shown(&mut self, _: &mut Context<Self>) {
         if self.shown == self.opened.id || self.stop_refusal().is_some() {
             return;
@@ -11689,6 +11702,8 @@ pub struct SessionRail {
     bot: Option<Entity<crate::bot_tasks::TaskList>>,
     /// Its Tasks section is open under its heading.
     tasks_open: bool,
+    /// The "⋯" of each of a bot's agents: open its conversation, stop it.
+    bot_agent_menus: HashMap<String, Entity<Menu>>,
     /// A ticket is linked to the place (or its tracker is being read), as the menu says.
     linked: bool,
     /// The place is a workspace, which the menu can remove.
@@ -11799,6 +11814,7 @@ impl SessionRail {
             agents_open: true,
             bot: None,
             tasks_open: false,
+            bot_agent_menus: HashMap::new(),
             workspace_open: true,
             ticket_field: None,
             linking: false,
@@ -12156,11 +12172,12 @@ impl SessionRail {
         }
     }
 
-    /// Unfolds a bot's Tasks and Agents, as a click on each heading does.
-    pub fn unfold_bot_sections(&mut self, cx: &mut Context<Self>) {
-        self.tasks_open = true;
-        self.agents_open = true;
-        cx.notify();
+    /// Unfolds a bot's Agents, as a click on its heading does.
+    pub fn open_agents(&mut self, cx: &mut Context<Self>) {
+        if !self.agents_open {
+            self.agents_open = true;
+            cx.notify();
+        }
     }
 
     /// Whether it is a bot's rail.
@@ -12732,6 +12749,22 @@ impl Render for SessionRail {
                 (key, turning(id, open, window, cx))
             })
             .collect();
+        // The "⋯" of each of a bot's agents, made once and dropped with it.
+        if self.bot.is_some() {
+            // Those of this machine: one of another is stopped there, from its own page.
+            let keep: Vec<String> = self
+                .bot_agents()
+                .into_iter()
+                .filter(|id| self.agents.iter().any(|agent| &agent.id == id))
+                .collect();
+            self.bot_agent_menus.retain(|id, _| keep.contains(id));
+            for id in keep {
+                if !self.bot_agent_menus.contains_key(&id) {
+                    let menu = cx.new(|cx| bot_agent_menu(&self.page, &id, cx));
+                    self.bot_agent_menus.insert(id, menu);
+                }
+            }
+        }
         let agent_menu = self.agent_menu.clone();
         // A row that holds agents says how many beside its own line, folded or not (#1804).
         let held = self.held();
@@ -12973,7 +13006,9 @@ impl Render for SessionRail {
                     .medium()
                     .text_size(px(13.))
                     .aria_label(SharedString::from(name.clone()))
-                    .flex_1()
+                    // The rail's width less the mark's column and the "⋯": its words wrap there,
+                    // not at its longest word.
+                    .w(px(RAIL - 96.))
                     .min_w_0()
                     .child(SharedString::from(name))
                     .test_support()
@@ -13157,9 +13192,15 @@ impl Render for SessionRail {
                         page.update(cx, |page, cx| page.select(&target, cx));
                     }
                 });
-            let (row, lit) = match fold.is_none() && !kid && endable {
-                true => with_menu(row, &agent_menu, window, cx),
-                false => (row, 0.),
+            // A bot's agent has its own "⋯", as the prototype's: on a right click, and its button
+            // beside it on hover and while its menu is open.
+            let own_menu = bot
+                .then(|| self.bot_agent_menus.get(&agent.id).cloned())
+                .flatten();
+            let (row, lit) = match (&own_menu, fold.is_none() && !kid && endable) {
+                (Some(menu), _) => with_menu(row, menu, window, cx),
+                (None, true) => with_menu(row, &agent_menu, window, cx),
+                (None, false) => (row, 0.),
             };
             // A bot's agents stand at the rail's edge, with no row of the bot's to tie them to.
             let (depth, tie) = match bot {
@@ -13177,7 +13218,17 @@ impl Render for SessionRail {
                 tie,
                 p,
                 selectable(row, agent.id == self.selected, move |d, hover, chosen| {
+                    // Its "⋯" stands at its right, over nothing of its words.
                     d.bg(mix(p.hover.opacity(hover.max(lit)), p.card2, chosen))
+                        .relative()
+                        .children(own_menu.map(|menu| {
+                            div()
+                                .absolute()
+                                .top(px(4.))
+                                .right(px(4.))
+                                .opacity(hover.max(lit))
+                                .child(menu)
+                        }))
                 }),
                 cx,
             )
@@ -13352,6 +13403,23 @@ impl Render for SessionRail {
         // A bot's rail: its open tasks, then its agents, each counted under its folded heading
         // (#2124); nothing else of a session's.
         if let Some(tasks) = self.bot.clone() {
+            // A task shown from its card: the rail scrolls it into sight once it is drawn, its
+            // line a little under the top.
+            match tasks.read(cx).scroll_target() {
+                Some(Some(line)) => {
+                    let view = self.scroll.bounds();
+                    let margin = px(8.);
+                    let offset = self.scroll.offset();
+                    if line.top() < view.top() + margin || line.bottom() > view.bottom() {
+                        let max = self.scroll.max_offset().y;
+                        let y = (offset.y + (view.top() + margin - line.top())).clamp(-max, px(0.));
+                        self.scroll.set_offset(gpui_kit::point(offset.x, y));
+                    }
+                    tasks.update(cx, |tasks, _| tasks.scrolled());
+                }
+                Some(None) => window.request_animation_frame(),
+                None => {}
+            }
             let count = tasks.read(cx).tasks().open.len();
             let running = self.bot_agents().len();
             let tasks = div()
@@ -14749,6 +14817,33 @@ fn agent_menu(
         Some(glyphs::STOP),
         move |_, cx| {
             ender.update(cx, |page, cx| page.ask_end(cx)).ok();
+        },
+    )
+}
+
+/// The "⋯" of one of a bot's agents in its rail: its conversation opens, or it stops.
+fn bot_agent_menu(page: &WeakEntity<SessionPage>, agent: &str, cx: &mut Context<Menu>) -> Menu {
+    let (opens, stops) = (page.clone(), page.clone());
+    let (a, b) = (agent.to_owned(), agent.to_owned());
+    Menu::new(
+        ElementId::Name(format!("rail-agent-menu-{agent}").into()),
+        "Agent actions",
+        cx,
+    )
+    .entry(
+        ElementId::Name(format!("rail-agent-menu-{agent}-open").into()),
+        "Open its conversation",
+        None,
+        move |_, cx| {
+            opens.update(cx, |page, cx| page.select(&a, cx)).ok();
+        },
+    )
+    .entry(
+        ElementId::Name(format!("rail-agent-menu-{agent}-stop").into()),
+        "Stop",
+        None,
+        move |_, cx| {
+            stops.update(cx, |page, cx| page.stop_agent(&b, cx)).ok();
         },
     )
 }

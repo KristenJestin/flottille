@@ -55,8 +55,8 @@ class BotRailTest {
     private val login = Task(6, "Fix the login", "to_do", "To do", open = true)
     private val done = Task(7, "Ship the form", "done", "Done", open = false, proof = "#5")
 
-    private val reader = Child("c1", "Read the open pull requests", "working", "worker", 1)
-    private val ended = Child("c2", "Find the CSV writer", "ended", "worker", 1)
+    private val reader = Child("c1", "Read the open pull requests", "working", "worker", 1, parent = "b1")
+    private val ended = Child("c2", "Find the CSV writer", "ended", "worker", 1, parent = "b1")
 
     private fun page(tasks: List<Task>, children: List<Child> = emptyList()) = Conversation(
         "server", "b1", "Ada", "ask", false, child = false, ended = false, more = false,
@@ -165,15 +165,17 @@ class BotRailTest {
     @Test
     fun the_rail_button_says_its_counts_beside_its_icon() {
         start(phone(page(listOf(export, login), listOf(reader))))
-        rule.onNodeWithTag("open-rail-counts", useUnmergedTree = true).assertTextContains("2 tasks · 1 agent")
+        rule.onNodeWithTag("open-rail-tasks", useUnmergedTree = true).assertTextContains("2")
+        rule.onNodeWithTag("open-rail-agents", useUnmergedTree = true).assertTextContains("1")
     }
 
     @Test
     fun a_session_the_bot_leads_and_its_sub_agents_are_none_of_its_agents() {
-        val led = Child("s1", "Login", "working", "worker", 1, led = true)
-        val under = Child("s2", "Its tests", "working", "worker", 2)
+        // As the daemon stores them: a session it leads is a root, its agent at depth 1.
+        val led = Child("s1", "Login", "working", "worker", 0, led = true, parent = "b1")
+        val under = Child("s2", "Its tests", "working", "worker", 1, parent = "s1")
         start(phone(page(listOf(export), listOf(reader, led, under))))
-        rule.onNodeWithTag("open-rail-counts", useUnmergedTree = true).assertTextContains("1 task · 1 agent")
+        rule.onNodeWithTag("open-rail-agents", useUnmergedTree = true).assertTextContains("1")
         tap("open-rail")
         rule.onNodeWithTag("rail-agents-count", useUnmergedTree = true).assertTextContains("1")
         tap("rail-agents")

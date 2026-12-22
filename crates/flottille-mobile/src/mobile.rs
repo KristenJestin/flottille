@@ -505,11 +505,22 @@ impl Core {
                         .ok(),
                     false => None,
                 };
+                // Its agents on other machines, which its rail lists with its own.
+                let launches = match bot {
+                    true => inner
+                        .call(&machine, "remote.launches", json!({}))
+                        .await
+                        .ok(),
+                    false => None,
+                };
                 {
                     let mut state = inner.state();
                     state.view.shown(&machine, &agent, &shown);
                     if let Ok(tree) = &tree {
                         state.view.tree(&machine, &agent, tree);
+                    }
+                    if let Some(launches) = &launches {
+                        state.view.launched(&machine, &agent, launches);
                     }
                     if let Some(tasks) = &tasks {
                         state.view.tasks(&machine, &agent, tasks);
