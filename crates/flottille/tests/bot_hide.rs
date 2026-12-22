@@ -63,7 +63,7 @@ fn the_cli_hides_and_shows_a_bot() {
         "{}",
         stdout(&hidden)
     );
-    assert_eq!(hidden_json(&user), [ada.clone()]);
+    assert_eq!(hidden_json(&user), std::slice::from_ref(&ada));
     let listed = user.run(&["bot", "list", "--hidden"]);
     assert!(
         stdout(&listed)
@@ -78,7 +78,7 @@ fn the_cli_hides_and_shows_a_bot() {
 
     // Twice is once, by its id as by its name.
     assert!(user.run(&["bot", "hide", &ada]).status.success());
-    assert_eq!(hidden_json(&user), [ada.clone()]);
+    assert_eq!(hidden_json(&user), std::slice::from_ref(&ada));
 
     let shown = user.run(&["bot", "unhide", "Ada"]);
     assert!(shown.status.success(), "{}", stderr(&shown));

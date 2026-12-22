@@ -497,7 +497,7 @@ fn the_server_s_window_still_shows_a_bot_the_pc_hides(cx: &mut TestAppContext) {
     });
     assert_eq!(
         hidden(&pc.user),
-        [ada.clone()],
+        std::slice::from_ref(&ada),
         "the pc keeps its own choice"
     );
 }
