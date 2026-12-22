@@ -112,25 +112,22 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
     }
     let env = [("GIT_INDEX_FILE", copy.as_os_str())];
     // `git add` starts another git in each repository the index links, under that repository's own
-    // settings: they are left out of it, then taken at the commit each is on, which starts none.
+    // settings: they leave the copied index for it, then are taken at the commit each is on, which
+    // starts none. Not named to `git add` as left out: it refuses one below an ignored folder.
     let linked = linked(repository, &env).await?;
-    let mut add = vec!["add".to_owned(), "--all".to_owned()];
-    if !linked.is_empty() {
-        add.extend(["--".to_owned(), ":/".to_owned()]);
-        add.extend(
-            linked
-                .iter()
-                .map(|path| format!(":(top,exclude,literal){path}")),
-        );
-    }
-    output_git_with(repository, &add, Class::Work, &env).await?;
-    if !linked.is_empty() {
-        let take: Vec<&str> = ["update-index", "--"]
+    let update = async |how: &str| {
+        if linked.is_empty() {
+            return Ok(String::new());
+        }
+        let args: Vec<&str> = ["update-index", how, "--"]
             .into_iter()
             .chain(linked.iter().map(String::as_str))
             .collect();
-        output_git_with(repository, &take, Class::Work, &env).await?;
-    }
+        output_git_with(repository, &args, Class::Work, &env).await
+    };
+    update("--force-remove").await?;
+    output_git_with(repository, &["add", "--all"], Class::Work, &env).await?;
+    update("--add").await?;
     let tree = output_git_with(repository, &["write-tree"], Class::Work, &env).await?;
     // The snapshot is laid as uncommitted changes, never kept as a commit: it carries Flottille's
     // name rather than needing the user's, and is never signed.
@@ -735,6 +732,33 @@ mod tests {
         );
         lay_snapshot(worktree, &received.snapshot).await.unwrap();
         branch
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_takes_a_link_below_an_ignored_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(dir.path());
+        let kit = repo.join("vendor/kit");
+        std::fs::create_dir_all(&kit).unwrap();
+        git(&kit, &["init", "--quiet", "--initial-branch=main"]);
+        commit(&kit, "k.txt", "k\n");
+        git(&repo, &["add", "--", "vendor/kit"]);
+        write(&repo.join(".gitignore"), "vendor/\n");
+        git(&repo, &["add", "--", ".gitignore"]);
+        git(&repo, &["commit", "--quiet", "-m", "link the kit"]);
+        let further = commit(&kit, "k.txt", "more\n");
+        write(&repo.join("a.txt"), "changed\n");
+        let before = git(&repo, &["ls-files", "--stage"]);
+
+        let made = snapshot(&repo, "l1").await.unwrap();
+
+        let tree = git(&repo, &["ls-tree", "-r", &made.commit, "vendor/"]);
+        assert!(tree.contains(&further), "{tree}");
+        assert_eq!(
+            git(&repo, &["show", &format!("{}:a.txt", made.commit)]),
+            "changed"
+        );
+        assert_eq!(git(&repo, &["ls-files", "--stage"]), before);
     }
 
     #[tokio::test]
