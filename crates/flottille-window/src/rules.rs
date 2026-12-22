@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, spaced, stack};
 use crate::settings::Reveal;
@@ -690,7 +691,7 @@ impl Render for RulesEditor {
             move |said: SharedString| {
                 div()
                     .id(id.clone())
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(12.5))
                     .text_color(p.fail)
                     .child(said)
@@ -792,7 +793,7 @@ impl Render for RulesEditor {
                         Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * turned)),
                     ))
                     .child(SharedString::from(GLOBAL))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_global(cx))),
+                    .presses(cx.listener(|this, _, _, cx| this.toggle_global(cx))),
                 move |d, t| d.text_color(gpui_design_system::color::mix(p.faint, p.text, t)),
             );
             let shell = self.shell.clone();
@@ -846,7 +847,7 @@ impl Render for RulesEditor {
             move |said: SharedString| {
                 div()
                     .id(id.clone())
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(said)
@@ -946,7 +947,7 @@ impl RulesEditor {
             .child(
                 div()
                     .id(id("added-label"))
-                    .aria_label(label.clone())
+                    .reads(label.clone())
                     .text_size(px(13.))
                     .font_weight(gpui_kit::FontWeight::MEDIUM)
                     .child(label)

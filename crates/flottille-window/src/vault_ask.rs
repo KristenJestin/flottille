@@ -22,10 +22,11 @@
 
 use gpui_design_system::{Button, Palette, Type as _, presence, space};
 use gpui_kit::{
-    AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, div, px,
+    AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    TestSupportExt as _, WeakEntity, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::conversation::{VaultAsk, VaultChange, VaultProposal};
 use crate::session::RequestKey;
 use crate::shell::Shell;
@@ -72,7 +73,7 @@ pub fn line(at: usize, ask: &VaultAsk, p: Palette) -> AnyElement {
         .flex()
         .mono(12.)
         .text_color(p.faint)
-        .aria_label(said.clone())
+        .reads(said.clone())
         .child(
             div()
                 .id(id("line-text"))
@@ -111,7 +112,7 @@ fn labelled(
         .id(part(key, name))
         .flex()
         .text_size(px(12.))
-        .aria_label(SharedString::from(said));
+        .reads(SharedString::from(said));
     match stacked {
         true => line.flex_col().gap(space::XS),
         false => line.gap(space::SM),
@@ -263,7 +264,7 @@ pub fn details(key: &RequestKey, ask: &VaultAsk, source: String, p: Palette) -> 
             .id(part(key, "source"))
             .mono(11.)
             .text_color(p.faint)
-            .aria_label(SharedString::from(source.clone()))
+            .reads(SharedString::from(source.clone()))
             .child(SharedString::from(source))
             .test_support()
             .into_any_element(),

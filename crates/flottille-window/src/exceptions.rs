@@ -11,11 +11,11 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _,
-    WeakEntity, Window, div, px,
+    ScrollHandle, SharedString, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::runs::{rail_fold, rail_section};
 use crate::session::{RAIL_LIST_MAX, SessionPage, said_at};
 
@@ -158,7 +158,7 @@ impl ExceptionList {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .aria_label(SharedString::from(text.clone()))
+                .reads(SharedString::from(text.clone()))
                 .child(SharedString::from(text))
                 .test_support()
         };
@@ -190,7 +190,7 @@ impl ExceptionList {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .aria_label(SharedString::from(said.clone()))
+                            .reads(SharedString::from(said.clone()))
                             .child(SharedString::from(said))
                             .test_support(),
                     )

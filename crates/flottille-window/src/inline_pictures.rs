@@ -24,6 +24,7 @@ use gpui_kit::{
     px,
 };
 
+use crate::a11y::Told as _;
 use crate::conversation::{PictureFile, ShownLink, ShownPicture};
 use crate::picture_viewer::PictureViewer;
 
@@ -262,7 +263,7 @@ impl Pictures {
                     .border_color(p.line2)
                     .text_size(px(12.))
                     .text_color(p.faint)
-                    .aria_label(SharedString::from(said.clone()))
+                    .reads(SharedString::from(said.clone()))
                     .child(icon(Icon::File).size(px(14.)).flex_none())
                     .child(div().min_w_0().child(SharedString::from(said)))
                     .test_support()
@@ -290,7 +291,7 @@ impl Pictures {
                                 .size_full()
                                 .object_fit(gpui_kit::ObjectFit::ScaleDown),
                         )
-                        .on_click(move |_, _, cx| {
+                        .presses(move |_, _, cx| {
                             if let Some(viewer) = &viewer {
                                 let opened = opened.clone();
                                 viewer.update(cx, |viewer, cx| viewer.show(vec![opened], 0, cx));
@@ -311,7 +312,7 @@ impl Pictures {
                     .flex()
                     .flex_col()
                     .gap(space::XS)
-                    .aria_label(SharedString::from(format!("Picture: {name}, {line}")))
+                    .reads(SharedString::from(format!("Picture: {name}, {line}")))
                     .child(frame)
                     .when(!figure.alt.is_empty(), |d| {
                         d.child(
@@ -329,7 +330,7 @@ impl Pictures {
                             .mono(12.)
                             .text_color(p.faint)
                             .truncate()
-                            .aria_label(SharedString::from(line.clone()))
+                            .noted(SharedString::from(line.clone()))
                             .child(SharedString::from(line))
                             .test_support(),
                     )

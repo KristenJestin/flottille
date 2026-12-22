@@ -1311,7 +1311,7 @@ fn blocked_in_a_workspace(user: &User) -> String {
 fn wait_under_pull(cx: &mut VisualTestContext) -> bool {
     cx.update(|window, _| {
         window
-            .within("rail-wait-pull-block-atlas")
+            .within("rail-wait-pull-block-.")
             .try_find("rail-wait")
             .is_some()
     })
@@ -1328,14 +1328,14 @@ fn the_wait_goes_under_its_pull_request_line(cx: &mut TestAppContext) {
     });
     open_page(&shell, &id, cx);
     until(&shell, cx, "its pull request and the wait under it", |cx| {
-        label(cx, "rail-pull-atlas").is_some() && wait_under_pull(cx)
+        label(cx, "rail-pull-.").is_some() && wait_under_pull(cx)
     });
     settle(cx);
 
     // Under the pull request's line, which says what it waits on: the wait does not.
     assert_eq!(label(cx, "rail-wait"), Some(wait_said(&user, &id)));
     let (pull_bottom, wait_top) = cx.update(|window, _| {
-        let pull = window.find("rail-line-pull-atlas".to_owned()).bounds();
+        let pull = window.find("rail-line-pull-.".to_owned()).bounds();
         let wait = window.find("rail-wait".to_owned()).bounds();
         (
             f32::from(pull.origin.y + pull.size.height),
@@ -1518,7 +1518,7 @@ fn the_wait_unfolds_under_its_pull_request_as_it_comes_there_and_folds_away_as_i
         ))),
     );
     const TOP: &str = "rail-wait-block";
-    const UNDER: &str = "rail-wait-pull-block-atlas";
+    const UNDER: &str = "rail-wait-pull-block-.";
     assert!(drawn_height(cx, TOP) > 0., "at the top");
     assert_eq!(drawn_height(cx, UNDER), 0., "not under the pull request");
     let at_top = drawn_height(cx, TOP);
@@ -1617,9 +1617,7 @@ fn a_wait_does_not_disappear_when_its_pull_request_is_not_the_one_drawn(cx: &mut
     );
     let (wait_bottom, repository_top) = cx.update(|window, _| {
         let wait = window.find("rail-wait".to_owned()).bounds();
-        let repository = window
-            .find("rail-line-repository-atlas".to_owned())
-            .bounds();
+        let repository = window.find("rail-line-repository-.".to_owned()).bounds();
         (
             f32::from(wait.origin.y + wait.size.height),
             f32::from(repository.origin.y),
@@ -1665,7 +1663,7 @@ fn the_window_draws_no_frame_at_rest_on_a_wait_under_its_pull_request_line(
     });
     open_page(&shell, &id, cx);
     until(&shell, cx, "its pull request and the wait under it", |cx| {
-        label(cx, "rail-pull-atlas").is_some() && wait_under_pull(cx)
+        label(cx, "rail-pull-.").is_some() && wait_under_pull(cx)
     });
     quiet(&shell, cx);
 

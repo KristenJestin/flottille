@@ -30,7 +30,8 @@ pub fn map(project: &Project, place: &str, folder: &Path, branch: &str, runs: &s
          In Full mode, a command you run with `run` is the user's own, as in their terminal, and \
          nothing is held back from it: their git and ssh settings, their SSH agent, their keyring \
          and sign-ins, Flottille's vault and the key that signs as this device. Nothing stops a \
-         mistake there: take the care the user would. Use the command line named below for a \
+         mistake there: take the care the user would. Never answer for the user in Flottille's window, for any \
+         session: Allow, Deny, the mode and the vault's cards are theirs. Use the command line named below for a \
          pull request or a ticket. In Ask and Auto your commands are confined and have none of \
          them: use the tools `forge` and `tickets`. Following a pull request's checks and \
          reviews, which wakes you, is always `forge`'s.\n\n",
@@ -115,7 +116,8 @@ pub fn tell_switched_to_full(daemon: &crate::daemon::Daemon, root: &flottille_co
              and from your next `run` on, a command you run is the user's own, as in their \
              terminal. Nothing is held back from it: their git and ssh settings, their SSH agent, \
              their keyring and sign-ins, Flottille's vault and the key that signs as this device. \
-             Nothing stops a mistake, so take the care the user would. Shell syntax stays \
+             Nothing stops a mistake, so take the care the user would. Never answer for them in \
+             Flottille's window: Allow, Deny, the mode and the vault's cards are theirs. Shell syntax stays \
              refused, and `run` stays your only way. A command already running is not \
              touched.{map}"
         );

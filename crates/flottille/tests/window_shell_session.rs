@@ -817,10 +817,10 @@ fn the_workspace_section_has_the_labelled_lines_of_the_card_and_its_menu(cx: &mu
     let (lead, _) = lead(&user);
     let (shell, cx) = open_session(&user, &lead, 1440., cx);
     until(&shell, cx, "the repository's line", |cx| {
-        has("rail-line-repository-app", cx)
+        has("rail-line-repository-.", cx)
     });
     assert_eq!(
-        label("rail-line-repository-app", cx).as_deref(),
+        label("rail-line-repository-.", cx).as_deref(),
         Some("Repository app")
     );
     assert!(has("workspace-menu", cx), "its actions in a ⋯");

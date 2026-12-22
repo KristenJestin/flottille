@@ -25,6 +25,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
+use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::stack;
 use crate::shell::Shell;
@@ -291,7 +292,7 @@ impl WhatsNew {
             .cursor_pointer()
             .mono(12.)
             .child(label)
-            .on_click(move |_, _, cx| {
+            .presses(move |_, _, cx| {
                 this.update(cx, |this, cx| this.open_link(&url, cx)).ok();
             });
         hoverable(link, move |d, t| d.text_color(mix(p.faint, p.acc, t))).into_any_element()
@@ -362,7 +363,7 @@ impl WhatsNew {
             .child(
                 div()
                     .id(ElementId::Name(id.into()))
-                    .aria_label(text.clone())
+                    .reads(text.clone())
                     .flex_1()
                     .min_w_0()
                     .text_color(p.text)
@@ -456,7 +457,7 @@ impl Render for WhatsNew {
             changing("whats-new-range-line", said, move |said| {
                 div()
                     .id("whats-new-range")
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(12.5))
                     .text_color(p.mute)
                     .child(said)
@@ -505,7 +506,7 @@ impl Render for WhatsNew {
                     .child(
                         div()
                             .id("whats-new-failed")
-                            .aria_label(why.clone())
+                            .reads(why.clone())
                             .text_size(px(13.))
                             .text_color(p.fail)
                             .child(why)

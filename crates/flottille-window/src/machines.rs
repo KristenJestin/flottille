@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 
 use gpui_kit::prelude::FluentBuilder as _;
 
+use crate::a11y::Told as _;
 use crate::device::Device;
 use crate::link::{Conn, Connect, Update};
 
@@ -1445,13 +1446,13 @@ pub fn mark(
     cx: &mut gpui_kit::App,
 ) -> impl gpui_kit::IntoElement {
     use gpui_kit::{InteractiveElement as _, ParentElement as _, SharedString, Styled as _};
-    use gpui_kit::{StatefulInteractiveElement as _, TestSupportExt as _, div, px};
+    use gpui_kit::{TestSupportExt as _, div, px};
     let id = id.into();
     let said = SharedString::from(format!("{icon} in {colour}"));
     let shown = gpui_design_system::changed(&id, &said, window, cx);
     div()
         .id(id)
-        .aria_label(said)
+        .reads(said)
         .flex_none()
         .opacity(shown)
         .child(

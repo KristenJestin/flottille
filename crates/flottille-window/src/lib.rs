@@ -2,6 +2,7 @@
 //! reads the store, never runs an agent and never decides anything on its own: it shows what the
 //! daemon gives, as the daemon gives it.
 
+mod a11y;
 pub mod about;
 pub mod accounts;
 pub mod actions;
@@ -112,6 +113,9 @@ pub mod workspaces_folder;
 
 use futures::StreamExt as _;
 use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+
+/// The title of the window.
+pub const TITLE: &str = "Flottille";
 
 /// The id of Flottille's own theme, as the daemon keeps the user's choice (`appearance.show`).
 pub const OWN_THEME: &str = "flottille";

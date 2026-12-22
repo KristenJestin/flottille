@@ -15,10 +15,10 @@ use gpui_design_system::{growing, palette, presence, presence_of, sliding, space
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, canvas,
-    div, px,
+    Styled as _, TestSupportExt as _, WeakEntity, Window, canvas, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::question_card::QuestionCard;
 use crate::session::SessionPage;
 
@@ -336,7 +336,7 @@ impl AskDock {
                     .pb(space::SM)
                     .text_size(px(12.))
                     .text_color(p.faint)
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .child(said)
                     .test_support()
                     .into_any_element()

@@ -9,10 +9,11 @@ use gpui_design_system::motion::HOVER;
 use gpui_design_system::{Chosen, ModelPicker, fade, palette, space};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
+    Context, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::actions::{Command, Pick};
 use crate::composer::{Pickers, agent_picker};
 use crate::providers::{Provider, Providers};
@@ -248,7 +249,7 @@ impl SessionOptions {
                     .bg(acc)
                     .opacity(shown)
                     // The dot says when the change applies: there is no room for it in the menu.
-                    .aria_label(SharedString::from(waiting.unwrap_or(WITH_NEXT)))
+                    .reads(SharedString::from(waiting.unwrap_or(WITH_NEXT)))
                     .test_support(),
             )
         })
@@ -300,7 +301,7 @@ impl Render for SessionOptions {
             .items_center()
             .text_size(px(12.5))
             .text_color(p.mute)
-            .aria_label(SharedString::from(shown))
+            .reads(SharedString::from(shown))
             // The ink fades inside: the tooltip that says why is drawn whole.
             .child(div().opacity(1.0 - 0.45 * faded).child(content));
         let Some(why) = off else {
@@ -322,7 +323,7 @@ impl Render for SessionOptions {
                     .id(HELD)
                     .absolute()
                     .size_0()
-                    .aria_label(SharedString::from(why.clone()))
+                    .reads(SharedString::from(why.clone()))
                     .test_support(),
             );
         gpui_design_system::tipped(model, why, 28., window, cx).into_any_element()

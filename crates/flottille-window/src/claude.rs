@@ -9,10 +9,11 @@ use gpui_design_system::{
 };
 use gpui_kit::{
     App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, px,
+    Styled, TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::ClaudeKind;
 
 /// A file of `.claude` as the daemon found it.
@@ -147,7 +148,7 @@ pub fn found_block(
                 row = row.below(
                     div()
                         .id(id("found-problem"))
-                        .aria_label(SharedString::from(why.clone()))
+                        .reads(SharedString::from(why.clone()))
                         .text_size(px(12.5))
                         .text_color(p.fail)
                         .child(SharedString::from(why.clone()))

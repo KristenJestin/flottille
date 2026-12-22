@@ -22,6 +22,7 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+use crate::a11y::Told as _;
 use crate::actions::{Command, VaultWrite};
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, perform_later, problem_line, spaced,
@@ -379,7 +380,7 @@ fn line(
         .id(id.into())
         .flex()
         .gap(space::SM)
-        .aria_label(SharedString::from(format!("{label}: {value}")))
+        .reads(SharedString::from(format!("{label}: {value}")))
         .child(div().text_color(mute).child(label))
         .child(div().min_w_0().child(value))
         .test_support()
@@ -419,7 +420,7 @@ pub fn entry_row(id: ElementId, entry: &VaultEntry, tagged: bool, cx: &App) -> L
             move |said| {
                 div()
                     .id(SharedString::from(format!("vault-shared-{name}")))
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(12.5))
                     .text_color(mute)
                     .child(said)
@@ -1630,7 +1631,7 @@ impl VaultSection {
                     move |said| {
                         div()
                             .id(first_id.clone())
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .text_size(px(12.5))
                             .text_color(mute)
                             .child(said)
@@ -1672,7 +1673,7 @@ impl VaultSection {
                     presence_of("vault-url-widens-block", widens, move |said| {
                         div()
                             .id("vault-url-widens")
-                            .aria_label(said.clone())
+                            .reads(said.clone())
                             .text_size(px(12.5))
                             .text_color(mute)
                             .child(said)
@@ -1829,7 +1830,7 @@ impl VaultSection {
             move |said: SharedString| {
                 div()
                     .id(id)
-                    .aria_label(said.clone())
+                    .reads(said.clone())
                     .text_size(px(12.5))
                     .text_color(mute)
                     .child(said)
@@ -2014,7 +2015,7 @@ impl VaultSection {
                             move |note| {
                                 div()
                                     .id("vault-connection-note")
-                                    .aria_label(note.clone())
+                                    .reads(note.clone())
                                     .text_size(px(12.5))
                                     .text_color(p.mute)
                                     .child(note)
@@ -2032,7 +2033,7 @@ impl VaultSection {
                             move |note| {
                                 div()
                                     .id("vault-every-project-note")
-                                    .aria_label(note.clone())
+                                    .reads(note.clone())
                                     .text_size(px(12.5))
                                     .text_color(p.mute)
                                     .child(note)
@@ -2147,7 +2148,7 @@ impl VaultSection {
                             .child(
                                 div()
                                     .id("vault-keys-sentence")
-                                    .aria_label(FEATURE_KEYS_SENTENCE)
+                                    .reads(FEATURE_KEYS_SENTENCE)
                                     .text_size(px(12.5))
                                     .text_color(p.mute)
                                     .child(FEATURE_KEYS_SENTENCE)

@@ -21,11 +21,12 @@ use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 use zeroize::Zeroizing;
 
+use crate::a11y::Told as _;
 use crate::commands::{boxed, boxed_short, line_field, problem_line, spaced, stack};
 use crate::machines::{
     Ask, Asked, COLOURS, Hub, ICONS, Machines, Member, News, ROLES, Remote, how_it_failed,
@@ -774,7 +775,7 @@ impl MachinesSection {
             let (icon, colour) = words.split_once(" in ").unwrap_or(("desktop", "grey"));
             div()
                 .id("look-preview")
-                .aria_label(words.clone())
+                .reads(words.clone())
                 .flex()
                 .items_center()
                 .gap(space::SM)
@@ -840,7 +841,7 @@ impl MachinesSection {
             .child(
                 div()
                     .id("remote-notice")
-                    .aria_label(REMOTE_OFF)
+                    .reads(REMOTE_OFF)
                     .text_size(px(13.))
                     .text_color(p.mute)
                     .child(REMOTE_OFF)
@@ -899,7 +900,7 @@ impl MachinesSection {
                         changing("hub-reason-text", said, move |said| {
                             div()
                                 .id("hub-reason")
-                                .aria_label(said.clone())
+                                .reads(said.clone())
                                 .text_size(px(12.5))
                                 .text_color(p.mute)
                                 .child(said)
@@ -1026,7 +1027,7 @@ impl MachinesSection {
         let words = SharedString::from(member.look_words());
         let leading = div()
             .id(ElementId::Name(format!("member-icon-{name}").into()))
-            .aria_label(words)
+            .reads(words)
             .flex_none()
             .child(mark(&icon, &colour))
             .test_support();
@@ -1046,7 +1047,7 @@ impl MachinesSection {
                 .child(
                     div()
                         .id(ElementId::Name(format!("member-role-{name}-said").into()))
-                        .aria_label(NOT_OFFERED)
+                        .reads(NOT_OFFERED)
                         .text_size(px(12.5))
                         .text_color(p.mute)
                         .child(NOT_OFFERED)
@@ -1125,7 +1126,7 @@ impl MachinesSection {
                     .child(
                         div()
                             .id("devices-forgotten")
-                            .aria_label(FORGOTTEN)
+                            .reads(FORGOTTEN)
                             .text_size(px(13.))
                             .text_color(p.text)
                             .child(FORGOTTEN)
@@ -1134,7 +1135,7 @@ impl MachinesSection {
                     .child(
                         div()
                             .id("devices-forgotten-sentence")
-                            .aria_label(FORGOTTEN_SENTENCE)
+                            .reads(FORGOTTEN_SENTENCE)
                             .text_size(px(12.5))
                             .text_color(p.mute)
                             .child(FORGOTTEN_SENTENCE)
@@ -1160,7 +1161,7 @@ impl MachinesSection {
                                 changing("devices-hub-down-text", said, move |said| {
                                     div()
                                         .id("devices-hub-down-line")
-                                        .aria_label(said.clone())
+                                        .reads(said.clone())
                                         .text_size(px(12.5))
                                         .text_color(p.mute)
                                         .child(said)
@@ -1371,7 +1372,7 @@ fn link_line(
     let fading = changed(&id, &said, window, cx);
     let line = div()
         .id(id)
-        .aria_label(said.clone())
+        .reads(said.clone())
         .opacity(fading)
         .text_size(px(12.5))
         .text_color(p.faint)
