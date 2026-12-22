@@ -223,6 +223,7 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
         "bot-menu-routines-label",
         "bot-menu-memory-label",
         "bot-menu-default-label",
+        "bot-menu-hide-label",
         "bot-menu-remove-label",
     ]
     .into_iter()
@@ -236,6 +237,7 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
             Some("Routines (0)".to_owned()),
             Some("Memory".to_owned()),
             Some("Mark as default".to_owned()),
+            Some("Hide on this machine".to_owned()),
             Some("Remove bot…".to_owned())
         ]
     );

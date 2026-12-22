@@ -416,6 +416,9 @@ impl ShownPicture {
                         target,
                         agent: text("agent")?,
                         seq: event.seq,
+                        folder: false,
+                        program: false,
+                        fragment: None,
                     },
                     size: number("size")?,
                     width: u32::try_from(number("width")?).ok()?,
@@ -440,9 +443,10 @@ impl ShownPicture {
 pub struct ShownPath {
     /// `whence` is its path in the place, `target` where it really is.
     pub link: ShownLink,
-    pub folder: bool,
     /// The line it points at, when it says one.
     pub line: Option<u32>,
+    /// Why a Markdown link to it opens nothing, when it does not: a click says it.
+    pub refused: Option<String>,
 }
 
 impl ShownPath {
@@ -450,10 +454,14 @@ impl ShownPath {
     pub fn of(event: &Event) -> Vec<(String, ShownPath)> {
         let data = &event.data;
         let text = |field: &str| data[field].as_str().map(str::to_owned);
-        let (Some(target), Some(whence), Some(agent)) =
-            (text("target"), text("shown"), text("agent"))
-        else {
+        let refused = text("refused");
+        let Some(agent) = text("agent") else {
             return Vec::new();
+        };
+        let (target, whence) = match (text("target"), text("shown"), &refused) {
+            (Some(target), Some(whence), None) => (target, whence),
+            (_, _, Some(_)) => (String::new(), text("src").unwrap_or_default()),
+            _ => return Vec::new(),
         };
         let path = ShownPath {
             link: ShownLink {
@@ -462,11 +470,14 @@ impl ShownPath {
                 target,
                 agent,
                 seq: event.seq,
+                folder: data["kind"] == "folder",
+                program: data["program"] == true,
+                fragment: text("fragment"),
             },
-            folder: data["kind"] == "folder",
             line: data["line"]
                 .as_u64()
                 .and_then(|line| u32::try_from(line).ok()),
+            refused,
         };
         data["sources"]
             .as_array()
@@ -489,6 +500,13 @@ pub struct ShownLink {
     /// the machine that serves it (`agent.file`).
     pub agent: String,
     pub seq: u64,
+    /// A folder: it opens in the file manager, or in its machine's folder picker.
+    pub folder: bool,
+    /// A file a desktop would run: its folder opens with it, never the file.
+    pub program: bool,
+    /// The anchor a link of a message named after its path (`#screen-2`): an HTML file opens at
+    /// it.
+    pub fragment: Option<String>,
 }
 
 impl ShownLink {
@@ -1772,6 +1790,9 @@ impl Conversation {
                     target: shown.target,
                     agent: shown.agent,
                     seq: event.seq,
+                    folder: shown.folder,
+                    program: shown.program,
+                    fragment: None,
                 };
                 let mut changes = self.close(Some(event.at));
                 // Links shown in a row are one card: only thoughts, and the calls that show them,
@@ -2461,7 +2482,11 @@ impl Conversation {
             }
         }
         if !shown && self.ended_lines.insert(ended.run.clone()) {
-            let mut parts = vec![format!("`{}` ended", ended.line), ended.ending.said()];
+            let what = match ended.by_user {
+                true => format!("you ran `{}`", ended.line),
+                false => format!("`{}` ended", ended.line),
+            };
+            let mut parts = vec![what, ended.ending.said()];
             parts.extend(ended.seconds.map(|s| format!("{s:.1}s")));
             changes.extend(self.push(Block::Notice {
                 kind: "command".into(),
@@ -3026,15 +3051,25 @@ struct Ended {
     line: String,
     ending: Ending,
     seconds: Option<f64>,
+    /// A command of the conversation the user ran.
+    by_user: bool,
 }
 
 /// The end of a command as its agent is told (`runs.rs`, `ended_text`): `Your command `<line>`
-/// (run <id>) <how> after <s> s.`, then its last lines or `It wrote nothing.`; `None` for any
-/// other text.
+/// (run <id>) <how> after <s> s.`, then its last lines or `It wrote nothing.`, or, for one the
+/// user ran, `The user ran `<line>` (run <id>) from your message: it <how> after <s> s.`; `None`
+/// for any other text.
 fn command_ended(body: &str) -> Option<Ended> {
-    let rest = body.strip_prefix("Your command `")?;
+    let (by_user, rest) = match body.strip_prefix("The user ran `") {
+        Some(rest) => (true, rest),
+        None => (false, body.strip_prefix("Your command `")?),
+    };
     let (line, rest) = rest.split_once("` (run ")?;
     let (run, rest) = rest.split_once(") ")?;
+    let rest = match by_user {
+        true => rest.strip_prefix("from your message: it ")?,
+        false => rest,
+    };
     let header = rest.split_once('\n').map_or(rest, |(header, _)| header);
     let header = header.trim_end().trim_end_matches('.');
     let (how, seconds) = match header.rsplit_once(" after ") {
@@ -3050,6 +3085,7 @@ fn command_ended(body: &str) -> Option<Ended> {
         line: line.to_owned(),
         ending: ending_of(how)?,
         seconds,
+        by_user,
     })
 }
 
@@ -4337,6 +4373,9 @@ mod tests {
             target: target.to_owned(),
             agent: "a1".to_owned(),
             seq,
+            folder: false,
+            program: false,
+            fragment: None,
         }
     }
 
@@ -5736,6 +5775,29 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_command_the_user_ran_is_one_line_that_says_so() {
+        let mut c = root();
+
+        c.apply(&event(
+            20,
+            "agent.prompted",
+            json!({"text": "[flottille:command-ended]\nThe user ran `xdg-open a.html` (run r1) \
+                from your message: it exited with code 0 after 0.2 s.\nIt wrote nothing."}),
+        ));
+
+        assert!(
+            c.blocks().iter().any(|b| matches!(
+                b,
+                Block::Notice { kind, text } if kind == "command"
+                    && text.starts_with("you ran `xdg-open a.html`")
+                    && !text.contains("The user")
+            )),
+            "{:?}",
+            c.blocks()
+        );
+    }
+
+    #[test]
     fn a_command_ended_delivery_of_a_user_stop_ends_its_card_as_stopped() {
         let mut c = root();
         running_card(&mut c);
@@ -6277,6 +6339,7 @@ mod tests {
             service: false,
             needs_stopped: Vec::new(),
             stopped_by: None,
+            by_user: false,
         }
     }
 

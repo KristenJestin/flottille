@@ -831,7 +831,7 @@ Hid shop on this machine.
 
 Shows a project hidden on this machine again (`project.unhide`; it is `unhide` and not `show`,
 which already prints a project's configuration). In the window it is the Show of Settings,
-General, Hidden projects.
+General, Hidden.
 
 ```
 $ flottille project unhide shop
@@ -1651,6 +1651,32 @@ $ flottille bot list
 3f9a1c2b7d04  Ada  at rest (default)
 ```
 
+`--hidden` lists the bots this machine's window hides instead, one a line, its id then its name
+(`bot.hidden`; `--json` prints `{"hidden": [<id>]}`), or says `No bot is hidden on this machine.`
+
+### `flottille bot hide <bot>`
+
+Hides a bot on this machine, as `project hide` hides a project: its row leaves this machine's
+window. Nothing else changes: the bot runs where it runs, nothing is sent to its machine, another
+machine's window still shows it, and a question of its still rings and is in the notifications. It
+works on any bot of the list, this machine's own included; it is kept by its id. Hiding twice is
+hiding once. `--json` prints `bot.hide`'s answer, `{"hidden": [<id>]}`.
+
+```
+$ flottille bot hide Ada
+Hid Ada on this machine.
+```
+
+### `flottille bot unhide <bot>`
+
+Shows a bot hidden on this machine again (`bot.unhide`). In the window it is the Show of Settings,
+General, Hidden.
+
+```
+$ flottille bot unhide Ada
+Showing Ada again on this machine.
+```
+
 ### `flottille bot show <bot>`
 
 Its line, then its mode, its scope (the projects it covers, or `all projects`), the model it runs
@@ -2168,6 +2194,18 @@ bell counting what waits for you. It starts the daemon like any command when nob
 when the daemon goes away it connects again and catches up with the events it missed. While the
 daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
 while it finishes before it goes (its bots compacting), "Restarting in a moment…".
+
+The window writes its own log, `$XDG_STATE_HOME/flottille/window.log` (moved to `window.log.1`
+past half a megabyte, the one before dropped), masked as every log is: its connections to the
+daemon (made, lost, which subscription resumed after which event), the errors of its event
+streams, and each page's follow starting, catching up, stopping and starting again.
+`--log-level debug` adds every request of a page and its answer (`info` by default).
+
+A page follows its session on a connection of its own. When that follow breaks in any way (the
+connection lost, an answer that does not come within a minute, events that stop coming while the
+window's own link hears newer ones of the same machine for ten seconds), the page makes it again
+and resumes after its last event; while it cannot though Flottille answers, the page says once,
+under its conversation, that it may be behind, and the line goes when it follows again.
 
 There is **one window**: a second `flottille window` while one is open does not open another. The
 open window holds a lock in the runtime folder (`window.lock`, beside the daemon's) and listens on

@@ -1499,9 +1499,10 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   a project is chosen (the quick switcher's Projects, a vault entry's project, a task's copy),
   but its sessions are still found by the switcher, and **a session of it that needs the user is
   still in the notification centre and rings as it would**: hiding hides the project from view,
-  never a question waiting for the user. Settings, General, has **Hidden projects** (this machine
-  only): one list of the one pattern, each row with a **Show** that brings the project back, its
-  row unfolding in the sidebar. `flottille project hide|unhide <name>` and
+  never a question waiting for the user. A bot is hidden the same way, from its row's menu or its
+  page's "⋯" (`docs/bots.md`, #2101). Settings, General, has **Hidden** (this machine
+  only): one list of the one pattern for the projects and the bots, each row with a **Show** that
+  brings the project or the bot back, its row unfolding in the sidebar. `flottille project hide|unhide <name>` and
   `project list --hidden` are the same methods. The order and the groups are the user's, so they are kept by the
   daemon under their own key (`arrangement`: `order`, `groups`, `docs/protocol.md`), apart from the
   sidebar's folds so that one window's fold never erases another's groups, read by a window when
@@ -1966,7 +1967,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   Flottille's data folder`, `Beside each project` and `A folder you choose`, each line the folder
   it gives relative to `~`; the last opens the dialog its **Folder** is typed in, and once kept
   the page says the folder under the radios with **Change** (`docs/projects.md`, "Where the
-  workspaces go"). Then **Hidden projects** and **Projects from other machines**, whose folder is
+  workspaces go"). Then **Hidden** and **Projects from other machines**, whose folder is
   said on the page with **Change**, its dialog, and Use the data folder. Then **Check
   Flottille**, then **Version** (`releases.md`, "Updating"): the build, the **Channel** as a
   Stable, Beta or Next choice that acts at once, the line saying what Next is under it (an alpha
@@ -2100,8 +2101,13 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   about ten and then scrolls, and takes pictures (pasted from the clipboard, dropped from a file or
   picked with Attach: thumbnails with a remove button, sent with the message as ACP image blocks,
   stored in Flottille's data folder so the conversation shows them again; said in one sentence and
-  left out when the session's agent takes none). A picture is also a chip in the text where it was
-  put, at the caret (an image glyph, `Image 1`, its name and size), the same number on its
+  left out when the session's agent takes none). The thumbnails are one row above the field whatever
+  their number (#2120; the kit's `ScrollStrip`): it scrolls sideways, with a mouse's wheel too, and
+  glides to one just attached, each with its name and its size under it (whole in its tooltip);
+  Shift+Tab from the field goes over them, each brought into sight, Enter opens it and Delete removes
+  it, and the focus goes back to what had it once the large picture closes. A picture is also a chip
+  in the text where it was put, at the caret (an image glyph and `Image 1`, no more: twenty of them
+  take a few lines), the same number on its
   thumbnail, numbered from 1 in the order of the chips: removing the chip removes the picture, the
   thumbnail's remove button removes the chip, and an undo or a paste of the chip within the
   composer brings the picture back. The message is sent with each chip as its marker,
@@ -2120,15 +2126,29 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   same holds in the project page's composer. A passage of a message of the conversation (the
   agent's, the user's own, a led session's) is answered in place (#1933): selecting it shows a
   **Quote** button by the end of the selection, fading in and away, and standing while it is
-  pressed however long (`Ctrl+Shift+Q` does the same), and Quote puts it above the field as a chip (its first words, a × that removes it), the
-  selection cleared and the caret left in the field. Each chip opens into a small field for its
-  answer, which may stay empty; several passages, of one message or several, can be quoted
-  before sending, and the message's own text stays free. The agent receives plain Markdown, each
-  quote as a block quote followed by its answer, in the order they were added, then the text,
-  and nothing of the window (`docs/protocol.md`, `agent.send`). The message sent shows each quote
-  as a block quote with its answer under it; a click on one glides the conversation to the
-  message it was written in and lights it briefly, reading the pages before when it is no longer
-  loaded. A draft keeps its quotes and their answers, and a message taken back brings them back.
+  pressed however long, clickable from the first frame of its fade-in where it stands (it never
+  moves under the pointer, and a press on its edge is its click), and kept while a click goes on
+  a sequence (the triple click that selects the sentence after the double click that selected a
+  word), standing for the final selection (`Ctrl+Shift+Q` does the same). Quote puts the passage
+  in the field as a chip where the caret is, as a picture's (#2122): `Quote 1`, its first words
+  between guillemets, a × that removes it as Backspace over it does, an undo bringing it back;
+  several are numbered in the order of the field. The selection is cleared and the caret goes
+  right after the chip, ready to answer. A quote is in the message as a picture is: its chip is
+  its marker where it stands (`[Quote 1]`), and the agent receives plain Markdown in the order the
+  user wrote, each marker the passage whole as a block quote on lines of its own with a blank line
+  after it (`I agree with` / `> passage` / `` / `but not with`), and nothing of the window
+  (`docs/protocol.md`, `agent.send`). A `[Quote 1]` typed by hand stays words.
+  What works in a message works after a chip: a command, a picture, a large paste. Several
+  passages, of one message or several, can be quoted before sending. A chip copied and pasted
+  in another session's composer, or in the same one after its message was sent, still quotes its
+  passage; pasted in the new-session composer, which takes no quotes, it is its words (`Quote 1`).
+  The message sent and a waiting one show each quote as its chip where it was put; a click on one
+  glides the conversation to the message it was written in and lights it briefly, reading the
+  pages before when it is no longer loaded. A message of an older window, whose quotes carried an
+  answer and no marker, is read and drawn as it was: each block quote with its answer under it,
+  above the text. A draft keeps its chips where they were, and a message taken back brings them
+  back there; an older draft or message brings its quotes back first, each answer after its chip,
+  as the agent read them.
   A click on a picture, in a message or in the
   composer, opens it in the large modal: at its own size, scaled down to fit the window and never
   up (a diagram sized by its view box), with the arrows (keys and buttons, "2 of 3") through the
@@ -2245,7 +2265,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   are the project's `/name` instructions), running first, each with its line, who started it (the
   agent, and the task), how long, its last output line and Stop, then the last five that ended,
   greyed, folded under `N ended` (unfolded by a click, as the Agents' `N ended`), with how they
-  ended. A one-off line (`run {"line": …}`) is not listed, running or ended: its card in the
+  ended. A command of a message the user ran (**Run**, below) is listed too,
+  as `you`. A one-off line (`run {"line": …}`) is not listed, running or ended: its card in the
   conversation is where it is seen, and the section folds away when there is no task run and the
   project has no task. Its title holds **Run a task**, which opens the list of the project's tasks;
   picking one runs it as the user, in the session's workspace (or the project folder), without the
@@ -2267,6 +2288,20 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   server is forgotten. The conversation draws a run as one line, its ANSI colours turned into the
   palette's in the panel (the stored output keeps the program's bytes, masked); a call that came
   back through an approval is the same line with "allowed by you", never the daemon's raw text;
+- **Run on a shell block** (#2140): a fenced block of an agent's message whose language is a shell
+  (`sh`, `bash`, `zsh`, `fish`, `ksh`, `shell`) has **Run** beside Copy, held until the reply ended
+  (a command still arriving may be cut). It opens the confirmation dialog, which shows what will
+  run and not only the text: the program and each argument on a row of its own, as the machine it
+  runs on read them (`run.check`, a skeleton meanwhile), a leading `~/` expanded and a comment left
+  out; the machine and the folder, always; that the agent sees its output; and, when the command is
+  higher than the dialog, that it goes on below. **Run** is focused, Escape cancels. What cannot run
+  says why there, its Run disabled. When the place changed between its answer and Run, nothing runs:
+  it opens again, says so, and shows what would run now. A machine whose Flottille is older says to
+  update it. Confirmed, it is a run of the agent of the
+  conversation shown, on its machine, started by the user (`docs/tools.md`, "Tasks and runs"): its
+  row unfolds in the Runs, or its drawer opens where the Runs are not in sight (a bot's page, a
+  narrower window), and its end is a toast. The phone has Copy only: the command would show and act
+  on the machine of the session, which is not the screen in hand;
 - **a dialog opens over the page it is asked from**, whichever page that is (#1018): the window
   never goes to a page only to open a dialog there. An agent's request for a vault entry, **New
   entry**, an agent's request to write a connection, **Edit** or **Review**, a project's
@@ -2277,7 +2312,9 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   scrim, in the order they were opened: a dialog that opens another (the request's dialog, then
   the vault's form for the entry it names) has it stacked over it, Escape and Cancel close the
   one on top and the focus returns to the one below, which reads again what changed (the request
-  reads itself again once the entry is saved). A page that really is a destination (a project's
+  reads itself again once the entry is saved). When the last one closes, by Escape, Cancel or its
+  action, the focus goes back to what had it before it was opened (the composer, its caret where it
+  was), else to the window, so that the keyboard works at once. A page that really is a destination (a project's
   settings from "Set up Jira API access", Settings from a notice) is a navigation, and opens no
   dialog;
 - narrow and portrait windows: the rail, then the left tree, become drawers.

@@ -88,6 +88,7 @@ sentence.
 | `refused` | The request is understood and cannot be done; the message is a sentence the user can act on (for example, a folder with no repository). |
 | `not-found` | What the request names does not exist (for example, no project of that name). |
 | `invalid-config` | A configuration file cannot be used; the message names the file and the key (`docs/projects.md`). |
+| `internal` | The daemon failed while answering (a defect of its own): the message names the method, the daemon's log says it, never what was asked. The connection goes on. |
 
 ### Event (daemon to client)
 
@@ -323,6 +324,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `items.refresh` | drive |
 | `run.list` | read |
 | `run.output` | read |
+| `run.check` | drive |
+| `run.start` | drive |
 | `run.stop` | drive |
 | `run.restart` | drive |
 | `run.dismiss` | drive |
@@ -369,6 +372,9 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.set` | drive |
 | `bot.send` | drive |
 | `bot.remove` | drive |
+| `bot.hide` | local |
+| `bot.unhide` | local |
+| `bot.hidden` | local |
 | `approval.list` | read |
 | `approval.approve` | drive |
 | `approval.deny` | drive |
@@ -484,6 +490,12 @@ The result is `{"after": <n>}`, the number the stream starts after. It is writte
 first event. Then every event follows, in the order of its number, none missing and none twice,
 until the connection closes. A client that lost its connection resumes with the `seq` of the last
 event it saw as `after`.
+
+A subscription that ends while its client stays (its events could not be read) ends its
+connection: a client never waits on a watch that sends nothing more, it watches again after its
+last event. So does one carried to this machine by its own name. A stored event that cannot be
+read is passed, said by its number in the daemon's log, and a client passes a line of an event it
+cannot read in the same way: one bad event never stops a stream nor fails its page.
 
 ### The project methods
 
@@ -2757,16 +2769,24 @@ agent at the same time.
 its parent writes to it, and the sentence names its root. A question it asks its parent the user
 answers with `agent.answer` (#1537).
 
-`quotes` are the passages of the conversation the user quoted to answer them (#1933), in the order
-they were added, each `{"text", "answer"?, "from"?}`: the passage, the user's answer to it, and
-where it was written, `{"agent", "seq"}` (the agent whose conversation holds it and the number of
-the event that made its row). The agent reads plain Markdown: each quote as a block quote (each line
-of the passage after `> `), its answer under it when it has one, in that order, then the message's
-own text, a blank line between each (`> q1\n\na1\n\n> q2\n\ntext`); `from` is never in its
-prompt, nor anything else of the window. The delivery keeps the quotes and the user's own text
-beside what the agent read (`typed` of `agent.prompted`), and the window draws each quote as a
-block quote above that text, a click on it showing where it was written. With quotes, the message
-may be empty. `refused` for more than 20 quotes, an empty passage, a passage or an answer over 64
+`quotes` are the passages of the conversation the user quoted to answer them (#1933), each
+`{"text", "answer"?, "from"?}`: the passage, an answer (an older window's), and where it was
+written, `{"agent", "seq"}` (the agent whose conversation holds it and the number of the event that
+made its row). A quote stands in `message` where the user put it, as a picture does: the marker
+`[Quote <n>]` (#2122), `n` its place in `quotes` from 1; the first marker of a number is its place,
+another copy or a number past the list stays text. The agent reads the message in the order it was
+written, each marker the passage as a block quote (each line after `> `) on lines of its own,
+followed by a blank line so that what comes after is never read as part of the quote
+(`I agree with [Quote 1] but not` reads `I agree with\n> passage\n\nbut not`), its answer after it
+when it has one. A `[Quote <n>]` the user typed by hand is sent with a word joiner after its `[`,
+which the agent does not see: it stays words, as a pasted text's marker does. A quote whose marker is not in the message (an older window's) comes before the
+text, followed by its answer, a blank line between each (`> q1\n\na1\n\ntext`), as it always
+did: an older daemon given a new window's message reads its quotes so, then the text with its
+`[Quote 1]` words. `from` is never in the prompt, nor anything else of the window. The delivery keeps
+the quotes and the user's own text beside what the agent read (`typed` of `agent.prompted`), and the
+window draws each placed quote as a chip where it stood, a click on it showing where it was written
+(an unplaced one as a block quote above the text). `refused` for more than 20 quotes, an empty
+passage, a passage or an answer over 64
 KiB, or a `from` with no agent; `invalid-params` for another field.
 
 `delivery` is the id the client chooses for its delivery, `user-` and 1 to 64 hexadecimal digits
@@ -2891,18 +2911,20 @@ same way, by the file name its marker ends in: `{"mime": "text/plain", "data"}`.
 
 #### `agent.file`
 
-`{"agent", "shown", "offset"?, "length"?}`. A chunk of a picture or a video the agent showed
-(`web` `show_link`, or a picture written in its message), or of a file of its place whose path it
-wrote in its message, named by `shown`, the number of the `agent.link_shown`,
-`agent.picture_shown` or `agent.path_shown` event that showed it,
-never by a path (`docs/remote.md`, "A file an agent showed"): `{"mime", "size", "offset", "data"}`,
-`data` at most 512 KiB (`length`, 512 KiB by default and at most, so that a chunk in base64 fits a
-link's frame) of the file from `offset` (0 by
-default), in base64; nothing past its end. `not-found` when `shown` is no file the agent showed;
-`refused` when the file is no picture or video (by its extension; any document for a path written
-in a message, whose `mime` is then `application/octet-stream` unless it is one), is larger than 2 GiB, or is no
-longer the file shown (a link, a folder made a link, another file at its path, a file with
-several hard links, a program). The machine serves 2 MiB a second, all askers together: a chunk
+`{"agent", "shown", "offset"?, "length"?}`. A chunk of a file the agent showed (`web`
+`show_link`), of a picture written in its message, or of a file whose path it wrote in its message,
+named by `shown`, the number of the `agent.link_shown`, `agent.picture_shown` or `agent.path_shown`
+event that showed it, never by a path (`docs/remote.md`, "A file an agent showed"):
+`{"mime", "size", "offset", "data"}`, `data` at most 512 KiB (`length`, 512 KiB by default and at
+most, so that a chunk in base64 fits a link's frame) of the file from `offset` (0 by default), in
+base64; nothing past its end. `mime` is a picture's or a video's by its extension, else
+`application/octet-stream`. `not-found` when `shown` is no file the agent showed (a folder, an
+address); `refused` when a picture of a message is no picture by its extension, when a read of
+the session refuses its path in every mode where it leads now (a login, Flottille's keys), when it
+is a file of secrets or of a repository's own folder (`.env`, `.git`: kept on its machine), when
+it is larger than 2 GiB, or when it is no longer a document at the path shown (a link, a folder
+made a link, a folder, a program, a file with several hard links); a document edited since is
+sent as it is now. The machine serves 2 MiB a second, all askers together: a chunk
 waits its turn up to 3 seconds, and past that, or when 8 calls are in flight, the call is `refused`
 at once with a sentence starting `busy:`: ask again.
 
@@ -3154,6 +3176,7 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
   "workspace": "login",
   "name": "server",
   "line": "npm run dev",
+  "by_user": false,
   "folder": "/home/me/.local/share/flottille/workspaces/app/login",
   "state": "running",
   "exit_code": null,
@@ -3168,7 +3191,8 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
 }
 ```
 
-`name` is the task it runs, `null` for a line of the agent's. `agent` and `root` are `null` for a
+`name` is the task it runs, `null` for a line of the agent's. `by_user` is `true` for a command of
+the conversation the user ran (`run.start`): a run of its `agent`. `agent` and `root` are `null` for a
 task the user ran; `project` is always the project's; `workspace` is its agent's, or for a task the
 user ran, the one it runs in (`null` in the project folder). `state` is `running`,
 `exited`, `stopped` or `interrupted` (`docs/events.md`, "The events of a run"), and `stopped_by`
@@ -3202,6 +3226,29 @@ their session, and the daemon forgets them when the session is over for good (`d
 `tail` lines (200 by default, 1 to 1000) of what it wrote, standard output and error together, masked
 and as the program wrote it, and `earlier`, whether lines before them were left out. Of a
 command running, what it wrote so far. `not-found` when there is no such run.
+
+#### `run.check`
+
+`{"agent", "line"}`. What `run.start` would run for the same two, read by the same code, for the
+dialog that asks the user: `{"words", "folder", "project", "workspace", "machine", "refused"}`.
+`words` is the program then each argument as it is given (empty for a line that is not read),
+`folder` where it runs (`~/…` in the user's home), `project` and `workspace` its place (`null`
+for a bot, and in the project folder), `machine` this machine's name (`null` when it has none for
+the user's others), and `refused` why it does not run, in the user's words, `null` when it does. It
+starts nothing. `refused` as an error for an unknown agent.
+
+#### `run.start`
+
+`{"agent", "line", "read"}`. `{"run": {...}}`, answered as it starts: the user runs a command of the
+conversation of `agent` (**Run** on a shell block, #2140). `read` is `{"words", "folder", "machine"}` as `run.check` gave
+them and the user confirmed them: when the machine now reads any of them otherwise, nothing starts
+and the error's code is `changed` (`the place changed since you read it: nothing ran`), for the
+dialog to check again. It is the user's word, so the gate is not
+asked, and the run is the agent's, with `by_user`: it is in its runs, `run_status` reads it, and its
+end is delivered to it (`command-ended`). How the line is read, what is refused, and what environment
+it has are in `docs/tools.md` ("Tasks and runs"); the run's `line` is the words read, written so that
+a shell reads them the same. `refused` with the reason `run.check` gives, or when the program cannot
+be started. Emits `run.started`, then `run.ended` (`docs/events.md`).
 
 #### `run.stop`
 
@@ -3924,6 +3971,17 @@ covers) are given to its live process at once.
 
 `{"bot"}` → `{"bot": "<id>"}`: its process stops, and its settings, its conversation and its
 agent record go.
+
+#### `bot.hide`, `bot.unhide`, `bot.hidden`
+
+`{"bot": "<id>"}` → `{"hidden": [<id>]}`: which bots this machine's window does not show (#2101),
+kept as the hidden projects are (`project.hide`), under their own key of the window's state
+(`hidden_bots`, in the order they were hidden). The bot is named by its id, the key of its row, and
+not looked up: one of another machine not reached for now is hidden or shown all the same. Hiding
+twice is hiding once; `bot.hidden` (`{}`) answers the same list. The three are of the machine alone
+(`Local`): the bot is left as it is, nothing is sent to its machine, and a device that follows over
+a link reads and changes none of it. A window reads it when it opens (`window.get`, `hidden_bots`)
+and asks the daemon at each change it makes.
 
 ### The routine methods
 

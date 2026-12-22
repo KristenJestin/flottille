@@ -279,7 +279,11 @@ pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) +
             return;
         }
         Claim::Open => {
-            shell.update(cx, |shell, _| shell.open_local(&path)).ok();
+            shell
+                .update(cx, |shell, _| {
+                    shell.open_local_at(&path, link.fragment.as_deref())
+                })
+                .ok();
             opened(cx);
             return;
         }
@@ -308,7 +312,11 @@ pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) +
             }
         };
         copies.lock().unwrap().begun(&path);
-        shell.update(cx, |shell, _| shell.open_local(&path)).ok();
+        shell
+            .update(cx, |shell, _| {
+                shell.open_local_at(&path, link.fragment.as_deref())
+            })
+            .ok();
         cx.update(opened);
         match executor.spawn(async move { rest(begun, &link) }).await {
             Ok(()) => copies.lock().unwrap().complete(&path),

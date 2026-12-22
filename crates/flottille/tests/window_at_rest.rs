@@ -469,7 +469,7 @@ fn the_window_draws_no_frame_at_rest_on_the_session_page_with_quotes_and_a_quote
 ) {
     let user = User::with_fake_agent();
     let id = idle_session(&user);
-    // A message sent with a quote, and a draft that quotes twice, one answer open.
+    // A message sent with a quote, and a draft that quotes twice, one answered: chips in the field.
     user.call(
         "agent.send",
         json!({"agent": id, "message": "and restart it", "quotes": [
@@ -508,9 +508,14 @@ fn the_window_draws_no_frame_at_rest_on_the_session_page_with_quotes_and_a_quote
         })
     });
     settle(&shell, cx);
-    assert!(
-        cx.update(|window, _| window.try_find("quote-0-answer").is_some()),
-        "the answered quote is open"
+    let text = shell.read_with(cx, |s, cx| {
+        s.reply_of(&id)
+            .map(|reply| reply.read(cx).message_text(cx))
+            .unwrap_or_default()
+    });
+    assert_eq!(
+        text, "[Quote 1] yes\n[Quote 2]\nhalf a thought",
+        "its chips in the field first, each answer after its chip"
     );
 
     assert_eq!(
@@ -976,6 +981,41 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_project(cx: &mut 
     cx.update(|window, cx| window.click("settings-tabs-general", cx));
     until(&shell, cx, "the hidden project is listed", |cx| {
         cx.update(|window, _| window.try_find("hidden-project-row-app").is_some())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_bot(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    user.call("bot.hide", json!({"bot": id})).unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot is known", |cx| {
+        shell.read_with(cx, |s, _| !s.snapshot().bots.is_empty())
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the settings page is shown", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    let row = format!("hidden-bot-row-{id}");
+    until(&shell, cx, "the hidden bot is listed", |cx| {
+        cx.update(|window, _| window.try_find(row.clone()).is_some())
     });
     settle(&shell, cx);
 

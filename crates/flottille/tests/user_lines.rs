@@ -1,0 +1,538 @@
+//! The scenarios of #2140: a command of an agent's message the user runs (`run.start`,
+//! `docs/tools.md`, "Tasks and runs"). It is a run of the conversation's agent, which reads it and
+//! is told of its end, in the user's own environment, with no card and no shell. The agents are
+//! fake ACP agents, in throwaway repositories and temporary XDG folders.
+
+use crate::common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use common::User;
+use common::mcp::{Mcp, server_of};
+use serde_json::{Value, json};
+
+/// The display the user's desktop session would give the daemon: no socket is behind it.
+const DISPLAY: &str = "wayland-of-the-test";
+
+fn user() -> User {
+    User::with_fake_agent().with_env("WAYLAND_DISPLAY", DISPLAY)
+}
+
+fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what} never happened");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn script(folder: &Path, name: &str, text: &str) {
+    let path = folder.join(name);
+    std::fs::write(&path, text).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The project `app` over a throwaway repository, its workspace `w` holding the scripts, and an
+/// agent's session there, idle: its id, its MCP session and the workspace's folder.
+fn session(user: &User) -> (String, Mcp, PathBuf) {
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    let remote = user.path("remotes/app.git");
+    let remote = remote.to_str().unwrap();
+    user.git(&user.path(""), &["init", "--quiet", "--bare", remote]);
+    user.git(&folder, &["remote", "add", "origin", remote]);
+    user.git(&folder, &["push", "--quiet", "origin", "main"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let workspace = user
+        .call(
+            "workspace.create",
+            json!({"project": "app", "name": "w", "offline": true}),
+        )
+        .unwrap();
+    assert_eq!(workspace["state"], "ready", "{workspace}");
+    let workspace = PathBuf::from(workspace["folder"].as_str().unwrap());
+    // Named as the desktop's opener, which the gate refuses an agent: it says what it sees.
+    script(
+        &workspace,
+        "xdg-open",
+        "#!/bin/sh\necho \"opened $1 on $WAYLAND_DISPLAY\"\n",
+    );
+    script(
+        &workspace,
+        "leaves.sh",
+        "#!/bin/sh\n(while :; do echo still here; sleep 0.1; done) &\necho $! > left.pid\n",
+    );
+    script(
+        &workspace,
+        "server.sh",
+        "#!/bin/sh\necho listening\nexec sleep 300\n",
+    );
+    // Leaves a program that writes as fast as it can.
+    script(
+        &workspace,
+        "noisy.sh",
+        "#!/bin/sh\nyes noise &\necho $! > left.pid\n",
+    );
+    let opened = user.received_requests("session/new").len();
+    let answer = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "workspace": "w", "message": "hello"}),
+        )
+        .unwrap();
+    let id = answer["agent"]["id"].as_str().unwrap().to_owned();
+    let (url, authorization) = server_of(user, opened);
+    eventually("the first turn", || {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
+    });
+    (id, Mcp::initialize(&url, &authorization), workspace)
+}
+
+fn started(user: &User, agent: &str, line: &str) -> Value {
+    start(user, agent, line).unwrap()["run"].clone()
+}
+
+/// Reads the line, then runs what was read, as the dialog and its Run do.
+fn start(user: &User, agent: &str, line: &str) -> Result<Value, (String, String)> {
+    let read = checked(user, agent, line);
+    start_as(user, agent, line, &read)
+}
+
+/// Runs the line as `read`, an answer of `run.check`, was confirmed.
+fn start_as(user: &User, agent: &str, line: &str, read: &Value) -> Result<Value, (String, String)> {
+    let read = json!({"words": read["words"], "folder": read["folder"],
+        "machine": read["machine"]});
+    user.call(
+        "run.start",
+        json!({"agent": agent, "line": line, "read": read}),
+    )
+}
+
+/// The first prompt the agent was sent that holds every part.
+fn prompted(user: &User, parts: &[&str]) -> String {
+    let mut found = None;
+    eventually(&format!("a prompt with {parts:?}"), || {
+        found = user
+            .received_requests("session/prompt")
+            .iter()
+            .map(|request| request["params"]["prompt"][0]["text"].to_string())
+            .find(|prompt| parts.iter().all(|part| prompt.contains(part)));
+        found.is_some()
+    });
+    found.unwrap()
+}
+
+fn output(user: &User, run: &str) -> Value {
+    user.call("run.output", json!({"run": run})).unwrap()
+}
+
+fn alive(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        !stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .trim_start()
+            .starts_with('Z')
+    })
+}
+
+#[test]
+fn a_line_the_user_runs_is_a_run_of_the_agent_which_is_told_of_its_end() {
+    let user = user();
+    let (agent, mcp, workspace) = session(&user);
+
+    let run = started(&user, &agent, "./xdg-open proto.html");
+
+    let id = run["run"].as_str().unwrap();
+    assert_eq!(run["agent"], agent.as_str(), "{run}");
+    assert_eq!(run["by_user"], true, "{run}");
+    assert_eq!(
+        Path::new(run["folder"].as_str().unwrap()),
+        workspace.canonicalize().unwrap()
+    );
+    prompted(
+        &user,
+        &[
+            "[flottille:command-ended]",
+            &format!("The user ran `./xdg-open proto.html` (run {id})"),
+            "exited with code 0",
+            "opened proto.html",
+        ],
+    );
+    let read = mcp.call("run_status", json!({"run": id}));
+    assert!(
+        !read.error && read.text.contains("opened proto.html"),
+        "{}",
+        read.text
+    );
+    let list = mcp.call("run_status", json!({}));
+    assert!(list.text.contains("run by the user"), "{}", list.text);
+    let listed = user
+        .call("run.list", json!({"tree": agent, "ended": true}))
+        .unwrap();
+    assert_eq!(listed["commands"][0]["run"], id, "{listed}");
+    assert_eq!(listed["commands"][0]["by_user"], true, "{listed}");
+}
+
+#[test]
+fn a_line_the_user_runs_is_in_their_desktop_session_with_no_card() {
+    let user = user();
+    let (agent, ..) = session(&user);
+
+    let run = started(&user, &agent, "./xdg-open proto.html");
+
+    let id = run["run"].as_str().unwrap();
+    eventually("its end", || output(&user, id)["state"] == "exited");
+    assert_eq!(
+        output(&user, id)["output"],
+        format!("opened proto.html on {DISPLAY}")
+    );
+    let asked = user.call("approval.list", json!({})).unwrap();
+    assert_eq!(asked["requests"], json!([]), "{asked}");
+}
+
+#[test]
+fn a_line_with_shell_syntax_is_refused_and_nothing_runs() {
+    let user = user();
+    let (agent, ..) = session(&user);
+
+    for line in [
+        "./xdg-open a | cat",
+        "./xdg-open a && ./xdg-open b",
+        "./xdg-open a\n./xdg-open b",
+        "./xdg-open $HOME",
+        "sh -c './xdg-open a | cat'",
+        "",
+    ] {
+        let (code, why) = start(&user, &agent, line).unwrap_err();
+        assert_eq!(code, "refused", "{line:?}: {why}");
+    }
+    let listed = user.call("run.list", json!({"ended": true})).unwrap();
+    assert_eq!(listed["commands"], json!([]));
+}
+
+#[test]
+fn a_command_that_shows_a_masked_secret_is_refused() {
+    let user = user();
+    let (agent, ..) = session(&user);
+
+    let (code, why) = start(&user, &agent, "./xdg-open [masked]").unwrap_err();
+
+    assert_eq!(code, "refused");
+    assert!(why.contains("secret"), "{why}");
+}
+
+#[test]
+fn what_a_line_of_the_user_left_open_stays_once_it_ended() {
+    let user = user();
+    let (agent, _, workspace) = session(&user);
+
+    let run = started(&user, &agent, "./leaves.sh");
+
+    let id = run["run"].as_str().unwrap();
+    eventually("its end", || output(&user, id)["state"] == "exited");
+    let pid = std::fs::read_to_string(workspace.join("left.pid")).unwrap();
+    // It goes on writing: a closed pipe would end it.
+    std::thread::sleep(Duration::from_millis(600));
+    let left = alive(pid.trim());
+    let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+    assert!(left, "what the user opened was ended with the line");
+}
+
+#[test]
+fn a_line_of_the_user_is_stopped_and_restarted_as_theirs() {
+    let user = user();
+    let (agent, ..) = session(&user);
+    let run = started(&user, &agent, "./server.sh");
+    let first = run["run"].as_str().unwrap();
+
+    let new = user.call("run.restart", json!({"run": first})).unwrap()["run"].clone();
+
+    assert_eq!(new["by_user"], true, "{new}");
+    assert_eq!(new["agent"], agent.as_str(), "{new}");
+    let second = new["run"].as_str().unwrap();
+    let stopped = user.call("run.stop", json!({"run": second})).unwrap();
+    assert_eq!(stopped["run"]["state"], "stopped", "{stopped}");
+    prompted(
+        &user,
+        &[
+            &format!("(run {second})"),
+            "The user ran",
+            "stopped by the user",
+        ],
+    );
+    let told = prompted(
+        &user,
+        &[&format!("(run {first}) was restarted by the user")],
+    );
+    assert!(
+        told.contains("The command the user ran from your message,")
+            && !told.contains("Your command"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_line_is_not_run_in_a_session_that_ended() {
+    let user = user();
+    let (agent, ..) = session(&user);
+    user.call("agent.stop", json!({"agent": agent})).unwrap();
+    eventually("its end", || {
+        user.call("agent.show", json!({"agent": agent})).unwrap()["agent"]["state"] == "ended"
+    });
+
+    let (code, why) = start(&user, &agent, "./xdg-open a").unwrap_err();
+
+    assert_eq!(code, "refused");
+    assert!(why.contains("ended"), "{why}");
+}
+
+#[test]
+fn a_line_of_a_bot_s_message_runs_in_the_user_s_home_and_wakes_the_bot() {
+    let user = user();
+    let bot = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask"}),
+        )
+        .unwrap()["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let run = started(&user, &bot, "pwd");
+
+    let id = run["run"].as_str().unwrap();
+    assert_eq!(run["agent"], bot.as_str(), "{run}");
+    eventually("its end", || output(&user, id)["state"] == "exited");
+    let home = user.path("home").canonicalize().unwrap();
+    assert_eq!(output(&user, id)["output"], home.to_str().unwrap());
+    prompted(&user, &["The user ran `pwd`", "exited with code 0"]);
+    let again = user.call("run.restart", json!({"run": id})).unwrap();
+    assert_eq!(again["run"]["by_user"], true, "{again}");
+}
+
+/// What `run.check` says of a line, for the dialog.
+fn checked(user: &User, agent: &str, line: &str) -> Value {
+    user.call("run.check", json!({"agent": agent, "line": line}))
+        .unwrap()
+}
+
+#[test]
+fn a_leading_tilde_is_the_user_s_home_as_the_dialog_shows_it() {
+    let user = user();
+    // A stand-in for the desktop's opener, found in the user's `PATH`.
+    let bin = user.path("desktop-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    script(&bin, "xdg-open", "#!/bin/sh\necho \"$1\"\n");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let user = user.with_env("PATH", &path);
+    let (agent, ..) = session(&user);
+    let line = "xdg-open ~/Projects/demo/proto.html";
+    let whole = format!("{}/Projects/demo/proto.html", user.path("home").display());
+
+    let read = checked(&user, &agent, line);
+
+    assert_eq!(read["words"], json!(["xdg-open", whole]), "{read}");
+    assert_eq!(read["refused"], Value::Null, "{read}");
+    let run = started(&user, &agent, line);
+    let id = run["run"].as_str().unwrap();
+    eventually("its end", || output(&user, id)["state"] == "exited");
+    assert_eq!(output(&user, id)["output"], whole);
+}
+
+#[test]
+fn a_comment_and_an_escaped_space_delete_what_is_read_and_nothing_else() {
+    let user = user();
+    let (agent, _, workspace) = session(&user);
+    for folder in ["build", "src", "not", "My Folder", "My\\", "Folder"] {
+        std::fs::create_dir_all(workspace.join(folder)).unwrap();
+    }
+
+    for line in ["rm -rf build # not src", "rm -r My\\ Folder"] {
+        let run = started(&user, &agent, line);
+        let id = run["run"].as_str().unwrap();
+        eventually("its end", || output(&user, id)["state"] == "exited");
+        assert_eq!(output(&user, id)["exit_code"], 0, "{line}");
+    }
+
+    assert!(!workspace.join("build").exists(), "what it names is gone");
+    assert!(
+        !workspace.join("My Folder").exists(),
+        "what it names is gone"
+    );
+    for kept in ["src", "not", "My\\", "Folder"] {
+        assert!(workspace.join(kept).exists(), "{kept} is still there");
+    }
+}
+
+#[test]
+fn a_line_with_a_character_that_does_not_show_is_refused() {
+    let user = user();
+    let (agent, ..) = session(&user);
+    for hidden in ['\u{202e}', '\u{200b}', '\u{a0}', '\u{1b}', '\r'] {
+        let line = format!("./xdg-open a{hidden}b");
+        let read = checked(&user, &agent, &line);
+        let why = read["refused"].as_str().unwrap_or_default();
+        assert!(why.contains("does not show"), "{hidden:?}: {read}");
+        let (code, _) = start(&user, &agent, &line).unwrap_err();
+        assert_eq!(code, "refused", "{hidden:?}");
+    }
+}
+
+#[test]
+fn every_refusal_is_known_before_the_run_in_the_user_s_words() {
+    let user = user();
+    let (agent, ..) = session(&user);
+    for (line, said) in [
+        ("sh -c './xdg-open a | cat'", "gives a shell a command"),
+        ("./xdg-open [masked]", "a secret"),
+        ("./xdg-open a | cat", "“|”"),
+        ("./xdg-open a\n./xdg-open b", "several commands"),
+        ("flottille daemon stop", "a command of Flottille's own"),
+        ("env A=1 flottille status", "a command of Flottille's own"),
+        ("no-such-program-here a", "no program no-such-program-here"),
+        ("./gone.sh", "no program ./gone.sh"),
+    ] {
+        let read = checked(&user, &agent, line);
+        let why = read["refused"].as_str().unwrap_or_default();
+        assert!(why.contains(said), "{line:?}: {read}");
+        assert!(!why.contains("fs_") && !why.contains("run_status"), "{why}");
+        let (code, refused) = start(&user, &agent, line).unwrap_err();
+        assert_eq!((code.as_str(), refused.as_str()), ("refused", why));
+    }
+    let listed = user.call("run.list", json!({"ended": true})).unwrap();
+    assert_eq!(listed["commands"], json!([]));
+}
+
+#[test]
+fn the_check_names_the_place_the_line_runs_in() {
+    let user = user();
+    let (agent, _, workspace) = session(&user);
+
+    let read = checked(&user, &agent, "./xdg-open a");
+
+    assert_eq!(read["project"], "app");
+    assert_eq!(read["workspace"], "w");
+    let name = workspace.file_name().unwrap().to_str().unwrap();
+    let folder = read["folder"].as_str().unwrap();
+    assert!(folder.ends_with(name), "{read}");
+}
+
+#[test]
+fn a_noisy_program_left_open_holds_neither_the_end_of_the_run_nor_its_stop() {
+    let user = user();
+    let (agent, _, workspace) = session(&user);
+
+    let run = started(&user, &agent, "./noisy.sh");
+
+    let id = run["run"].as_str().unwrap();
+    eventually("its end", || output(&user, id)["state"] == "exited");
+    // Asked once it ended or as it ends, its Stop answers.
+    let stopped = user.call("run.stop", json!({"run": id})).unwrap();
+    let pid = std::fs::read_to_string(workspace.join("left.pid")).unwrap();
+    let left = alive(pid.trim());
+    let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+    assert_eq!(stopped["run"]["state"], "exited", "{stopped}");
+    assert!(left, "what it left open stays");
+}
+
+#[test]
+fn an_agent_that_works_is_told_of_the_end_of_a_line_run_meanwhile() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "work on it", "times": 1, "do": [{"hold": "release"}]}
+    ]}));
+    let (agent, mcp, _) = session(&user);
+    user.call(
+        "agent.send",
+        json!({"agent": agent, "message": "work on it"}),
+    )
+    .unwrap();
+    eventually("it works", || {
+        user.call("agent.show", json!({"agent": agent})).unwrap()["agent"]["state"] == "working"
+    });
+
+    let run = started(&user, &agent, "./xdg-open proto.html");
+
+    let id = run["run"].as_str().unwrap();
+    eventually("its end", || output(&user, id)["state"] == "exited");
+    // In the middle of a turn, on the result of its next call, as any end is.
+    let told = format!("The user ran `./xdg-open proto.html` (run {id})");
+    let mut result = String::new();
+    eventually("the end on the result of its next call", || {
+        result = mcp.call("run_status", json!({"run": id})).text;
+        result.contains(&told)
+    });
+    assert!(result.contains("exited with code 0"), "{result}");
+    let shown = user.call("agent.show", json!({"agent": agent})).unwrap();
+    assert_eq!(shown["agent"]["state"], "working", "its turn goes on");
+}
+
+#[test]
+fn a_workspace_removed_between_the_check_and_the_start_runs_nothing_in_the_main_checkout() {
+    let user = user();
+    let (agent, mcp, workspace) = session(&user);
+    // Nothing in it would be lost: the agent may remove it.
+    for made in ["xdg-open", "leaves.sh", "server.sh", "noisy.sh"] {
+        std::fs::remove_file(workspace.join(made)).unwrap();
+    }
+    let main = user.path("work/app");
+    std::fs::create_dir_all(main.join("build")).unwrap();
+    let line = "rm -rf build";
+    let read = checked(&user, &agent, line);
+    assert_eq!(read["refused"], Value::Null, "{read}");
+    assert_eq!(read["workspace"], "w", "{read}");
+    user.call("agent.mode", json!({"agent": agent, "mode": "full"}))
+        .unwrap();
+    let removed = mcp.call("workspace", json!({"action": "remove"}));
+    assert!(!removed.error, "{}", removed.text);
+    assert!(!workspace.exists(), "{}", removed.text);
+
+    let (code, why) = start_as(&user, &agent, line, &read).unwrap_err();
+
+    assert_eq!(code, "changed", "{why}");
+    assert!(why.contains("the place changed since you read it"), "{why}");
+    assert!(
+        main.join("build").exists(),
+        "the main checkout is untouched"
+    );
+    let listed = user.call("run.list", json!({"ended": true})).unwrap();
+    assert_eq!(listed["commands"], json!([]));
+    // Read again, it says where it would run now; confirmed there, it runs there.
+    let again = checked(&user, &agent, line);
+    assert_eq!(again["workspace"], Value::Null, "{again}");
+    assert_ne!(again["folder"], read["folder"], "{again}");
+    let run = start_as(&user, &agent, line, &again).unwrap()["run"].clone();
+    let id = run["run"].as_str().unwrap();
+    eventually("its end", || output(&user, id)["state"] == "exited");
+    assert!(!main.join("build").exists());
+}
+
+#[test]
+fn only_the_words_the_folder_and_the_machine_confirmed_are_run() {
+    let user = user();
+    let (agent, ..) = session(&user);
+    let line = "./xdg-open a";
+    let read = checked(&user, &agent, line);
+    for (key, other) in [
+        ("words", json!(["./xdg-open", "b"])),
+        ("folder", json!("~")),
+        ("machine", json!("elsewhere")),
+    ] {
+        let mut confirmed = read.clone();
+        confirmed[key] = other;
+        let (code, _) = start_as(&user, &agent, line, &confirmed).unwrap_err();
+        assert_eq!(code, "changed", "{key}");
+    }
+    let listed = user.call("run.list", json!({"ended": true})).unwrap();
+    assert_eq!(listed["commands"], json!([]));
+    start_as(&user, &agent, line, &read).unwrap();
+}

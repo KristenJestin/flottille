@@ -28,14 +28,20 @@ type Answer = Result<Value, Failure>;
 
 /// The tools of a root a bot has not: it directs no child (its agents are its short reads, which
 /// report and end), answers no request of the gate's (they stay the user's), titles
-/// no session and reports to nobody. It ends a session of its scope with `agent_stop`.
-const LEFT_OUT: [&str; 6] = [
+/// no session and reports to nobody. It ends a session of its scope with `agent_stop`. Those that
+/// act on the agent's own project can only fail for a bot, which has none.
+const LEFT_OUT: [&str; 11] = [
     "agent_send",
     "agent_status",
     "approval_answer",
     "session_title",
     "report",
     "wake",
+    "tasks",
+    "setup",
+    "skills",
+    "commands",
+    "skill_read",
 ];
 
 /// How long a bot whose agent failed waits before it comes back by itself. `FLOTTILLE_BOT_BACK_MS`
@@ -147,6 +153,9 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             Ok(json!({"bot": shown}))
         }
         "bot.set" => set(daemon, serde_json::from_value(params)?),
+        // This machine's view of the bots, kept beside the hidden projects (#2101): the bot is left
+        // as it is, and nothing is asked of its machine.
+        "bot.hide" | "bot.unhide" | "bot.hidden" => crate::drafts::call(daemon, method, params),
         // Read only: the notebook is the bot's, which the user may read and never writes.
         "bot.notebook" => {
             let asked: Named = serde_json::from_value(params)?;
@@ -210,6 +219,8 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             crate::deliveries::forget_images(&daemon.paths, &bot.id);
             let _ = std::fs::remove_dir_all(daemon.paths.bot(&bot.id));
             let _ = daemon.emit("bot.removed", json!({"bot": bot.id}));
+            // This machine no longer hides what is gone (#2101).
+            crate::drafts::forget_hidden_bot(daemon, &bot.id);
             Ok(json!({"bot": bot.id}))
         }
         method => Err(Failure::new(
@@ -1739,12 +1750,10 @@ mod tests {
         // characters of instructions and 51,081 of tools, 78,608 in all (about 20k tokens at 4
         // characters a token); since, the tools a bot uses at the margin or now and then are read
         // on demand, and the gate's lists on a command or a write are in their guides: 11,500 and
-        // 47,219, 72,719 in all. A change that grows them past the bound is
+        // 47,219, 72,719 in all. On 2026-12-22 the whole text was read again, and the tools a bot
+        // can never use are no longer listed to it (#2173): 10,747 and 35,942, 60,689 in all. A change that grows them past the bound is
         // seen here: weigh what it adds against what every call of every bot pays for it.
-        // Raised from 73,000 to 74,500 for the approved pull requests of 0.7 that all add to this
-        // text (#2126 at 73,045 once dev was merged in): a ticket brings it back down once they
-        // are all in.
-        const BOUND: usize = 74_500;
+        const BOUND: usize = 62_000;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));
@@ -1765,5 +1774,26 @@ mod tests {
             "a bot carries {total} characters into every call ({instructions} of instructions, \
              {listed} of tools, {NOTEBOOK_CHARS} of notebook, {digest} of digest), at most {BOUND}"
         );
+    }
+
+    #[test]
+    fn a_tool_a_bot_can_never_use_is_not_listed_to_it() {
+        let provider = &crate::claude::PROVIDER;
+        let mut tools = provider.tools(true, false, true, true, true);
+        with_bot_tools(provider, true, true, &mut tools);
+        let names: Vec<&str> = tools.iter().filter_map(|t| provider.tool_of(t)).collect();
+        // They act on the agent's own project, and a bot has none: each could only fail.
+        for tool in ["tasks", "setup", "skills", "commands", "skill_read"] {
+            assert!(!names.contains(&tool), "{tool} is listed to a bot");
+        }
+        // Of `project`, it reads the user's machines alone.
+        assert!(names.contains(&"project"));
+        let project = crate::mcp::bot_listed("project");
+        assert_eq!(
+            project["inputSchema"]["properties"],
+            json!({"action": {"type": "string", "enum": ["machines"]}})
+        );
+        let said = project["description"].as_str().unwrap();
+        assert!(!said.contains("guide"), "{said}");
     }
 }

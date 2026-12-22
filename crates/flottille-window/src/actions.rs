@@ -777,9 +777,18 @@ pub enum Command {
         name: String,
         hide: bool,
     },
-    /// What this machine hides now, as its daemon says it (`project.hidden`): another client may
-    /// have changed it since the window read it. `serial` counts the user's Shows and Hides
-    /// when it is asked.
+    /// Hides a bot on this machine, or shows it again, by its id (`bot.hide`, `bot.unhide`,
+    /// #2101); `name` is what its toast says.
+    HideBot {
+        id: String,
+        name: String,
+        hide: bool,
+        /// No toast says it: a removed bot leaving the list.
+        quiet: bool,
+    },
+    /// What this machine hides now, as its daemon says it (`project.hidden`, `bot.hidden`):
+    /// another client may have changed it since the window read it. `serial` counts the user's
+    /// Shows and Hides when it is asked.
     HiddenRead {
         serial: u64,
     },
@@ -835,6 +844,23 @@ pub enum Command {
         session: String,
         run: String,
         act: RunAct,
+    },
+    /// Reads what a command of the conversation of `agent` would run (`run.check`), for the
+    /// dialog's question `ask`.
+    CheckLine {
+        session: String,
+        agent: String,
+        line: String,
+        ask: u64,
+    },
+    /// Runs a command of the conversation of `agent` for the user (`run.start`, #2140), as the
+    /// dialog's question `ask` was answered.
+    RunLine {
+        session: String,
+        agent: String,
+        line: String,
+        ask: u64,
+        read: Box<crate::run_line::LineRead>,
     },
     /// Shows the browser `browser` of the connection `name` on the screen of its machine, or
     /// hides it (`connection.show_browser`, #1691).
@@ -1727,11 +1753,21 @@ pub enum Outcome {
         hide: bool,
         result: Result<Vec<String>, String>,
     },
-    /// What this machine hides, as its daemon said it, nothing when it did not; and the
-    /// `serial` the read was asked at.
+    /// A bot was hidden on this machine or shown again: the bots the machine hides now, or why
+    /// the daemon refused.
+    BotHidden {
+        id: String,
+        name: String,
+        hide: bool,
+        quiet: bool,
+        result: Result<Vec<String>, String>,
+    },
+    /// What this machine hides, projects and bots, as its daemon said each, nothing when it did
+    /// not; and the `serial` the read was asked at.
     HiddenRead {
         serial: u64,
         hidden: Option<Vec<String>>,
+        bots: Option<Vec<String>>,
     },
     /// The session was renamed, or the daemon refused with why.
     Renamed {
@@ -1788,6 +1824,18 @@ pub enum Outcome {
     RunAnswered {
         session: String,
         answer: RunAnswer,
+    },
+    /// What a command of the conversation would run, or why its machine did not say.
+    LineChecked {
+        session: String,
+        ask: u64,
+        read: Result<crate::run_line::LineRead, String>,
+    },
+    /// A command of the conversation was started, as the run given, or not, with why.
+    LineStarted {
+        session: String,
+        ask: u64,
+        started: Result<String, crate::run_line::NotStarted>,
     },
     /// Notifications were marked read, or the daemon could not: the centre's own event says
     /// what changed; a failure lets the window ask again.
@@ -2893,6 +2941,16 @@ fn hold_tunnel(
 
 /// How often a connection that holds a tunnel looks whether the window is still there.
 const TUNNEL_LISTEN: Duration = Duration::from_secs(1);
+
+/// The names a `*.hide`, `*.unhide` or `*.hidden` answered, in the order they were hidden.
+fn hidden_of(answer: &Value) -> Vec<String> {
+    answer["hidden"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect()
+}
 
 /// One request on a connection of its own.
 fn ask_alone(
@@ -4697,30 +4755,41 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 "project.unhide"
             };
             let result = match ask_alone(connect, method, json!({"name": name}), bounds.quick) {
-                Ok(Ok(answer)) => Ok(answer["hidden"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|name| name.as_str().map(str::to_owned))
-                    .collect()),
+                Ok(Ok(answer)) => Ok(hidden_of(&answer)),
                 Ok(Err(why)) | Err(why) => Err(why),
             };
             Outcome::ProjectHidden { name, hide, result }
         }
-        Command::HiddenRead { serial } => Outcome::HiddenRead {
-            serial,
-            hidden: match ask_alone(connect, "project.hidden", json!({}), bounds.quick) {
-                Ok(Ok(answer)) => Some(
-                    answer["hidden"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|name| name.as_str().map(str::to_owned))
-                        .collect(),
-                ),
+        Command::HideBot {
+            id,
+            name,
+            hide,
+            quiet,
+        } => {
+            let method = if hide { "bot.hide" } else { "bot.unhide" };
+            let result = match ask_alone(connect, method, json!({"bot": id}), bounds.quick) {
+                Ok(Ok(answer)) => Ok(hidden_of(&answer)),
+                Ok(Err(why)) | Err(why) => Err(why),
+            };
+            Outcome::BotHidden {
+                id,
+                name,
+                hide,
+                quiet,
+                result,
+            }
+        }
+        Command::HiddenRead { serial } => {
+            let read = |method: &str| match ask_alone(connect, method, json!({}), bounds.quick) {
+                Ok(Ok(answer)) => Some(hidden_of(&answer)),
                 _ => None,
-            },
-        },
+            };
+            Outcome::HiddenRead {
+                serial,
+                hidden: read("project.hidden"),
+                bots: read("bot.hidden"),
+            }
+        }
         Command::Compact { session } => {
             let answer = ask_alone(
                 connect,
@@ -4847,6 +4916,35 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             session,
             answer: ask_run(connect, act, &run, bounds.quick),
         },
+        Command::CheckLine {
+            session,
+            agent,
+            line,
+            ask,
+        } => {
+            let params = json!({"agent": agent, "line": line});
+            let read = connected(connect)
+                .and_then(|mut conn| conn.ask_within_coded("run.check", params, bounds.quick))
+                .and_then(crate::run_line::checked);
+            Outcome::LineChecked { session, ask, read }
+        }
+        Command::RunLine {
+            session,
+            agent,
+            line,
+            ask,
+            read,
+        } => {
+            let params = json!({"agent": agent, "line": line, "read": read.confirmed()});
+            let answer = connected(connect)
+                .and_then(|mut conn| conn.ask_within_coded("run.start", params, bounds.quick));
+            let started = crate::run_line::started(answer);
+            Outcome::LineStarted {
+                session,
+                ask,
+                started,
+            }
+        }
         Command::ShowBrowser {
             session,
             name,
