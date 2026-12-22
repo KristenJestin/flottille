@@ -86,6 +86,7 @@ import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.Bot
 import org.flottille.core.Entry
+import org.flottille.core.FileLink
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
 import org.flottille.core.Task
@@ -262,6 +263,7 @@ internal fun BotRail(
     bot: String,
     onOpen: (String, String) -> Unit,
     onLink: (String) -> Unit = {},
+    onFile: (FileLink) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val open = tasks.filter { it.open }.withIndex().sortedWith(compareBy<IndexedValue<Task>>({ railRank(it.value) }, { it.index })).map { it.value }
@@ -272,7 +274,7 @@ internal fun BotRail(
                 Label("No open task.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
             }
             Column(Modifier.fillMaxWidth().testTag("bot-tasks"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Unfolding(open, id = { "${it.id}" }) { TaskLine(it, onOpen, onLink) }
+                Unfolding(open, id = { "${it.id}" }) { TaskLine(it, onOpen, onLink, onFile) }
             }
         },
         RailPart("Agents", agents.size, "rail-agents") {
@@ -479,7 +481,7 @@ private fun <T> Unfolding(items: List<T>, id: (T) -> String, row: @Composable (T
  * state; a tap unfolds its sessions under it, folded at first.
  */
 @Composable
-private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (String) -> Unit) {
+private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (String) -> Unit, onFile: (FileLink) -> Unit) {
     val palette = LocalPalette.current
     var unfolded by remember(task.id) { mutableStateOf(false) }
     val source = remember { MutableInteractionSource() }
@@ -529,7 +531,7 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
         }
         Folding(unfolded) {
             Column(Modifier.padding(start = 26.dp).testTag("task-sessions:${task.id}")) {
-                Folding(task.sessions.isEmpty() && task.watches.isEmpty()) {
+                Folding(task.sessions.isEmpty() && task.watches.isEmpty() && task.proof.isEmpty()) {
                     Label("No session yet.", Modifier.padding(vertical = Space.Xs), style = Type.Small, color = palette.faint)
                 }
                 Unfolding(task.sessions, id = { "${it.machine}:${it.agent}" }) { SessionOfTask(task.id, it, onOpen, tag = "task-session") }
@@ -543,7 +545,34 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
                         Label("Watching $watch", Modifier.testTag("task-watch:${task.id}:$watch"), style = Type.Small, color = palette.mute)
                     }
                 }
+                Unfolding(listOf(task).filter { it.proof.isNotEmpty() }, id = { "proof" }) {
+                    ProofLine(it, onLink, onFile, "task-proof:${task.id}", Modifier.padding(horizontal = Space.Xs, vertical = 4.dp))
+                }
             }
+        }
+    }
+}
+
+/** What proves a task, after its word: a tap opens its link, or the copy its machine sends of its file. */
+@Composable
+private fun ProofLine(task: Task, onLink: (String) -> Unit, onFile: (FileLink) -> Unit, tag: String, modifier: Modifier = Modifier) {
+    val palette = LocalPalette.current
+    val source = remember { MutableInteractionSource() }
+    val file = task.proofFile
+    val web = task.proof.startsWith("https://") || task.proof.startsWith("http://")
+    val opens = if (web || file != null) {
+        Modifier
+            .background(pressed(source), RoundedCornerShape(6.dp))
+            .clickable(interactionSource = source, indication = null, role = Role.Button) { if (file != null) onFile(file) else onLink(task.proof) }
+    } else {
+        Modifier
+    }
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(Space.Xs)) {
+        if (task.proofLabel.isNotEmpty()) {
+            Crossfade(task.proofLabel, animationSpec = Motion.spec(Motion.HOVER), label = "proof word") { Label(it, style = Type.Small, color = palette.mute) }
+        }
+        Crossfade(task.proof, animationSpec = Motion.spec(Motion.HOVER), label = "proof") {
+            Label(it, opens.testTag(tag), style = Type.Small, color = if (web || file != null) palette.acc else palette.mute)
         }
     }
 }
@@ -584,7 +613,14 @@ private fun SessionOfTask(task: Long, session: TaskSession, onOpen: (String, Str
  * cross-fades.
  */
 @Composable
-internal fun TaskCard(entry: Entry, task: Task?, read: Boolean, onOpen: (String, String) -> Unit) {
+internal fun TaskCard(
+    entry: Entry,
+    task: Task?,
+    read: Boolean,
+    onOpen: (String, String) -> Unit,
+    onLink: (String) -> Unit,
+    onFile: (FileLink) -> Unit,
+) {
     val palette = LocalPalette.current
     val known = task.takeIf { read }
     val ink by animateColorAsState(stateInk(known?.state.orEmpty(), palette), Motion.spec(Motion.PANEL), label = "card state ink")
@@ -612,7 +648,10 @@ internal fun TaskCard(entry: Entry, task: Task?, read: Boolean, onOpen: (String,
             if (line == null) Skeleton(Modifier.width(180.dp).height(10.dp)) else Label(line, style = Type.Small, color = palette.mute)
         }
         Unfolding(known?.sessions.orEmpty(), id = { "${it.machine}:${it.agent}" }) { SessionOfTask(entry.task, it, onOpen, tag = "card-session") }
-        val end = known?.let { done -> done.proof.ifEmpty { done.reason } }.orEmpty()
+        Unfolding(listOfNotNull(known).filter { it.proof.isNotEmpty() }, id = { "proof" }) {
+            ProofLine(it, onLink, onFile, "task-card-end:${entry.task}")
+        }
+        val end = known?.takeIf { it.proof.isEmpty() }?.reason.orEmpty()
         AnimatedVisibility(
             visible = end.isNotEmpty(),
             enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),

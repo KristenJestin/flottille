@@ -53,6 +53,8 @@ pub struct TaskSession {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
     pub id: u64,
+    /// Its bot, whose machine serves the file of its proof.
+    pub bot: String,
     pub title: String,
     /// `to_do`, `in_progress`, `waiting_for_you`, `done` or `dropped`.
     pub state: String,
@@ -63,6 +65,9 @@ pub struct Task {
     /// The bot's watches that belong to it.
     pub watches: Vec<Watch>,
     pub proof: Option<String>,
+    /// The file kept of a proof that is no link (#2224): the number of the event that keeps it,
+    /// and its name. A daemon of before says none.
+    pub proof_file: Option<(u64, String)>,
     pub reason: Option<String>,
     /// The days it had not moved when its bot was last woken for it, while it still has not.
     pub stuck_days: Option<u64>,
@@ -164,6 +169,7 @@ impl TaskSession {
 impl Task {
     pub fn of(value: &Value) -> Task {
         Task {
+            bot: text_of(&value["bot"]).unwrap_or_default(),
             id: value["id"].as_u64().unwrap_or_default(),
             title: value["title"].as_str().unwrap_or_default().to_owned(),
             state: value["state"].as_str().unwrap_or("to_do").to_owned(),
@@ -190,6 +196,9 @@ impl Task {
                 })
                 .collect(),
             proof: text_of(&value["proof"]),
+            proof_file: value["proof_file"]["shown"]
+                .as_u64()
+                .zip(text_of(&value["proof_file"]["name"])),
             reason: text_of(&value["reason"]),
             stuck_days: value["stuck_days"].as_u64(),
             handoff: Handoff::of(&value["handoff"]),
@@ -322,6 +331,14 @@ pub fn card_watch_id(task: u64, watch: &str) -> ElementId {
 /// on the card, which unfolds as it comes and folds away as it leaves.
 pub fn card_held_id(task: u64, key: &str) -> ElementId {
     ElementId::Name(format!("task-card-{task}-held-{key}").into())
+}
+/// What proves the task, on its card: a click opens it.
+pub fn card_proof_id(task: u64) -> ElementId {
+    ElementId::Name(format!("task-card-{task}-proof-said").into())
+}
+/// What proves an open task, under its line in the rail.
+pub fn task_proof_id(task: u64) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-proof-said").into())
 }
 /// What the card says of where its task is: `in the rail →`; a click on the card shows it there.
 pub fn card_rail_id(task: u64) -> ElementId {
@@ -678,6 +695,83 @@ fn link(
             .border_color(mix(p.line2, p.text, t))
     })
     .into_any_element()
+}
+
+/// What proves a task, after its word: a link that opens its page, or the file kept of it, with the
+/// system's default handler; words alone when a daemon says neither. It wraps in the room it has;
+/// its ink fades on hover.
+fn proof_link(
+    id: ElementId,
+    task: &Task,
+    said: SharedString,
+    shell: WeakEntity<Shell>,
+    p: Palette,
+) -> AnyElement {
+    let element = div().id(id).min_w_0();
+    let page = said.starts_with("https://") || said.starts_with("http://");
+    let file = task.proof_file.clone();
+    if !page && file.is_none() {
+        return element
+            .reads(said.clone())
+            .child(said)
+            .test_support()
+            .into_any_element();
+    }
+    let bot = task.bot.clone();
+    let url = said.clone();
+    let element = element
+        .cursor_pointer()
+        .aria_label(said.clone())
+        .child(said)
+        .presses(move |_, _, cx| {
+            cx.stop_propagation();
+            match &file {
+                Some((shown, name)) => crate::shown_files::open_kept(&bot, *shown, name, cx),
+                None => {
+                    if let Some(shell) = shell.upgrade() {
+                        shell.read(cx).open_link(&url);
+                    }
+                }
+            }
+        });
+    hoverable(element, move |d, t| {
+        d.underline().text_color(mix(p.mute, p.text, t))
+    })
+    .into_any_element()
+}
+
+/// The proof of `task` in one row, its word then what it opens: it unfolds and fades in as it
+/// comes, cross-fades as it changes and folds away. `row` is the row's own frame.
+fn proof_row(
+    key: &'static str,
+    id: ElementId,
+    task: &Task,
+    shell: WeakEntity<Shell>,
+    p: Palette,
+    row: impl FnOnce() -> gpui_kit::Div + 'static,
+) -> gpui_design_system::PresenceOf {
+    let label = words::task_proof_label(&task.state);
+    let number = task.id;
+    let task = task.clone();
+    let proof = task.proof.clone().map(SharedString::from);
+    presence_of(
+        ElementId::Name(format!("task-{number}-{key}").into()),
+        proof,
+        move |said| {
+            let shown = said.clone();
+            changing(
+                ElementId::Name(format!("task-{number}-{key}-fade").into()),
+                SharedString::from(format!("{label} {said}")),
+                move |_| {
+                    row()
+                        .child(div().flex_none().child(label))
+                        .child(proof_link(id, &task, shown, shell, p))
+                        .into_any_element()
+                },
+            )
+            .into_any_element()
+        },
+    )
 }
 
 /// A session's row on a task's card, a link to its page (`docs/bots.md`, "Its tasks"): its mark,
@@ -1409,7 +1503,32 @@ impl Render for TaskList {
             let line = hoverable(line, move |d, t| {
                 d.bg(p.hover.opacity(t)).text_color(mix(p.mute, p.text, t))
             });
-            let empty = task.sessions.is_empty() && task.watches.is_empty();
+            let empty = task.sessions.is_empty() && task.watches.is_empty() && task.proof.is_none();
+            // What proves it, given before it is done: the row of a watch, its mark a check.
+            let proof = proof_row(
+                "rail-proof",
+                task_proof_id(id),
+                &task,
+                shell.clone(),
+                p,
+                move || {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(space::SM)
+                        .px(space::SM)
+                        .py(space::XS)
+                        .text_size(px(12.5))
+                        .text_color(p.mute)
+                        .child(
+                            icon(Icon::Check)
+                                .mt(px(2.))
+                                .size(px(13.))
+                                .flex_none()
+                                .text_color(p.faint),
+                        )
+                },
+            );
             let body = div()
                 .id(task_body_id(id))
                 .ml(space::MD)
@@ -1431,6 +1550,7 @@ impl Render for TaskList {
                 ))
                 .children(sessions)
                 .children(watches)
+                .child(proof)
                 .test_support();
             let ring = self.rings.get(&id).map_or(0.0, |at| {
                 ring_at(now.saturating_duration_since(*at).as_secs_f32() / RING.as_secs_f32())
@@ -1520,6 +1640,7 @@ pub fn card(
     let pending = task.is_none();
     let task = task.cloned().unwrap_or(Task {
         id,
+        bot: String::new(),
         title: title.to_owned(),
         state: "to_do".into(),
         sessions: Vec::new(),
@@ -1527,6 +1648,7 @@ pub fn card(
         tickets: Vec::new(),
         watches: Vec::new(),
         proof: None,
+        proof_file: None,
         reason: None,
         stuck_days: None,
         handoff: None,
@@ -1561,23 +1683,41 @@ pub fn card(
     parts
         .marks
         .retain(|session, _| task.sessions.iter().any(|each| each.id == *session));
-    let fact = |key: &'static str, label: &'static str, value: Option<String>| {
-        presence_of(
-            ElementId::Name(format!("task-card-{id}-{key}").into()),
-            value.map(|value| SharedString::from(format!("{label} {value}"))),
-            move |said| {
-                div()
-                    .id(ElementId::Name(format!("task-card-{id}-{key}-said").into()))
-                    .pt(space::XS)
-                    .text_size(px(12.5))
-                    .text_color(p.mute)
-                    .reads(said.clone())
-                    .child(said)
-                    .test_support()
-                    .into_any_element()
-            },
-        )
-    };
+    let reason = presence_of(
+        ElementId::Name(format!("task-card-{id}-reason").into()),
+        task.reason
+            .as_ref()
+            .map(|reason| SharedString::from(format!("Dropped: {reason}"))),
+        move |said| {
+            div()
+                .id(ElementId::Name(
+                    format!("task-card-{id}-reason-said").into(),
+                ))
+                .pt(space::XS)
+                .text_size(px(12.5))
+                .text_color(p.mute)
+                .reads(said.clone())
+                .child(said)
+                .test_support()
+                .into_any_element()
+        },
+    );
+    let proof = proof_row(
+        "card-proof",
+        card_proof_id(id),
+        &task,
+        shell.clone(),
+        p,
+        move || {
+            div()
+                .pt(space::XS)
+                .flex()
+                .items_start()
+                .gap(space::XS)
+                .text_size(px(12.5))
+                .text_color(p.mute)
+        },
+    );
     // Its tickets, pull requests and watches, a row each, which unfolds as it comes and folds
     // away as it leaves.
     let held = task
@@ -1827,8 +1967,8 @@ pub fn card(
         ))
         .child(div().flex().flex_col().children(lines))
         .child(div().flex().flex_col().children(held))
-        .child(fact("proof", "Done:", task.proof.clone()))
-        .child(fact("reason", "Dropped:", task.reason.clone()))
+        .child(proof)
+        .child(reason)
         .child(handoff_said)
         .child(handoff_text);
     hoverable(card, move |d, t| d.border_color(mix(p.line, p.line2, t))).into_any_element()
@@ -1945,6 +2085,21 @@ mod tests {
             Some("https://forge.example/pull/7")
         );
         assert_eq!(task_pull_url(&task, "#3"), None);
+    }
+
+    #[test]
+    fn a_task_proved_by_a_link_before_kept_files_reads_as_it_did() {
+        // As a daemon of 0.7.2 says it: no `proof_file`.
+        let link = "https://forge.example/pull/7";
+        let before = Task::of(&serde_json::json!({"id": 1, "bot": "b1", "title": "Fix",
+            "state": "done", "proof": link, "reason": null}));
+        assert_eq!(before.proof.as_deref(), Some(link));
+        assert_eq!(before.proof_file, None);
+        let kept = Task::of(&serde_json::json!({"id": 1, "bot": "b1", "title": "Draw",
+            "state": "done", "proof": "logo.svg",
+            "proof_file": {"shown": 12, "name": "logo.svg"}}));
+        assert_eq!(kept.bot, "b1");
+        assert_eq!(kept.proof_file, Some((12, "logo.svg".into())));
     }
 
     #[test]

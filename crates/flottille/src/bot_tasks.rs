@@ -32,8 +32,9 @@ pub const STALE: &str = "task-stale";
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
-const NO_PROOF: &str = "refused: a task is done only with the link of what proves it (a merged \
-    pull request, a green run, a closed ticket): give it as proof, then say done";
+const NO_PROOF: &str = "refused: a task is done only with its proof: the link of what proves it (a \
+    merged pull request, a green run, a closed ticket), the path of a file you may read, the id of \
+    a session that reported, or the id of a run that ended well: give it as proof, then say done";
 const NO_REASON: &str = "refused: a task is dropped only with its reason, one line the user reads \
     in your conversation: give it as reason";
 
@@ -92,7 +93,7 @@ fn line(text: Option<String>) -> Option<String> {
 /// `bot_task`: the bot adds a task, moves it, attaches sessions to it or detaches them, or reopens
 /// one done or dropped. Answered at once; another bot's task is refused. A session attached that
 /// the bot did not launch works for it until it is detached or the task ends (#2127).
-pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
+pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     let asked: Call = match crate::mcp::arguments(TOOL, args) {
         Ok(asked) => asked,
         Err(refused) => return refused,
@@ -123,14 +124,14 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             "refused: a task's title is one line of {TITLE_MAX} characters at most"
         ));
     }
-    let proof = line(asked.proof.clone());
-    if let Some(proof) = &proof
-        && !(proof.starts_with("https://") || proof.starts_with("http://"))
-    {
-        return Outcome::Invalid(
-            "refused: proof is a link, http or https, to what proves the task done".into(),
-        );
-    }
+    let proof = match line(asked.proof.clone()) {
+        None => None,
+        // Looked at before the task is read: what follows is one step, with no wait in it.
+        Some(given) => match crate::bot_proofs::of(daemon, grant, &given).await {
+            Ok(proof) => Some(proof),
+            Err(why) => return Outcome::Refused(why),
+        },
+    };
     let sessions = asked.sessions.clone().unwrap_or_default();
     let sessions: Vec<String> = sessions
         .iter()
@@ -156,6 +157,7 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
                 pulls: Vec::new(),
                 tickets: Vec::new(),
                 proof: None,
+                proof_file: None,
                 reason: None,
                 carded: false,
                 woken_at: None,
@@ -207,6 +209,7 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             }
             task.state = state.unwrap_or(TaskState::ToDo);
             task.proof = None;
+            task.proof_file = None;
             task.reason = None;
         }
         Action::Update | Action::Attach | Action::Detach if !task.state.is_open() => {
@@ -243,9 +246,6 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             ));
         }
     }
-    if let Some(proof) = proof {
-        task.proof = Some(crate::mcp::masked(&proof, &grant.place));
-    }
     if let Some(reason) = mask(asked.reason) {
         task.reason = Some(reason);
     }
@@ -278,11 +278,21 @@ pub fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     {
         return refused;
     }
-    if task.state == TaskState::Done && task.proof.is_none() {
+    if task.state == TaskState::Done && task.proof.is_none() && proof.is_none() {
         return Outcome::Invalid(NO_PROOF.into());
     }
     if task.state == TaskState::Dropped && task.reason.is_none() {
         return Outcome::Invalid(NO_REASON.into());
+    }
+    // Kept once nothing refuses the call.
+    if let Some(proof) = proof {
+        match crate::bot_proofs::keep(daemon, bot, proof) {
+            Ok((said, file)) => {
+                task.proof = Some(said);
+                task.proof_file = file;
+            }
+            Err(error) => return Outcome::Failed(error),
+        }
     }
     let task = match keep(daemon, task, (asked.action != Action::Add).then_some(&was)) {
         Ok(task) => task,
@@ -873,6 +883,8 @@ fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
             }))
             .collect::<Vec<Value>>(),
         "proof": task.proof,
+        // What a proof that is no link is opened by (`agent.file`).
+        "proof_file": task.proof_file,
         "reason": task.reason,
         "handoff": task.handoff,
         "stuck_days": stuck_days(daemon, task, drawn),

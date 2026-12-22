@@ -301,7 +301,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         task.id.toLong(), task.title, task.state, task.said, task.open,
                         task.sessions.map { TaskSession(it.machine, it.agent, it.title, it.state, it.facts) },
                         task.line, task.tickets, task.pulls, task.watches, task.proof, task.reason,
-                        task.stuckDays?.toLong(),
+                        task.stuckDays?.toLong(), task.proofLabel,
+                        task.proofFile?.let { FileLink(it.src, it.shown.toLong(), it.name, it.folder, it.program, it.refused, it.machine) },
                     )
                 },
                 tasksRead = page.tasksRead,

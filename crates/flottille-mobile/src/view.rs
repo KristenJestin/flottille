@@ -257,8 +257,14 @@ pub struct TaskView {
     pub pulls: Vec<String>,
     /// What it watches, each as the daemon names it (`ticket #5 of api`).
     pub watches: Vec<String>,
-    /// The link that proves it done; empty until it is.
+    /// What proves it done, a link or the name of what `proof_file` opens; empty until it is given.
     pub proof: String,
+    /// The word before it (`Done:`, `Proof:`), as the window says it.
+    #[uniffi(default = "")]
+    pub proof_label: String,
+    /// The file kept of a proof that is no link, opened as a path of a message is.
+    #[uniffi(default = None)]
+    pub proof_file: Option<FileLink>,
     /// Why it was dropped; empty unless it was.
     pub reason: String,
     /// How many days it had not moved when its bot was last woken for it, while it still has
@@ -2147,6 +2153,7 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         id: task["id"].as_u64().unwrap_or_default(),
         title: text(&task["title"]),
         said: words::task_state_said(&state).to_owned(),
+        proof_label: words::task_proof_label(&state).to_owned(),
         open: !matches!(state.as_str(), "done" | "dropped"),
         state,
         line: words::task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
@@ -2161,6 +2168,15 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
             .filter(|named| !named.is_empty())
             .collect(),
         proof: text(&task["proof"]),
+        proof_file: task["proof_file"]["shown"].as_u64().map(|shown| FileLink {
+            src: text(&task["proof"]),
+            shown,
+            name: text(&task["proof_file"]["name"]),
+            folder: false,
+            program: false,
+            refused: String::new(),
+            machine: String::new(),
+        }),
         reason: text(&task["reason"]),
         stuck_days: task["stuck_days"].as_u64(),
     }
@@ -4263,6 +4279,26 @@ mod tests {
             "sessions": sessions, "pulls": [], "tickets": [], "watches": [], "proof": null,
             "reason": null,
             "created_at": id, "updated_at": id})
+    }
+
+    #[test]
+    fn a_task_s_proof_opens_its_link_or_the_file_kept_of_it() {
+        let link = "https://forge.example/app/pull/7";
+        let mut done = task(1, "Merge the form", "done", serde_json::json!([]));
+        done["proof"] = link.into();
+        // As a daemon of before says it: a link, and no file.
+        let view = task_view("server", &done);
+        assert_eq!((view.proof.as_str(), &view.proof_file), (link, &None));
+        assert_eq!(view.proof_label, "Done:");
+
+        let mut open = task(2, "Draw the logo", "waiting_for_you", serde_json::json!([]));
+        open["proof"] = "logo.svg".into();
+        open["proof_file"] = serde_json::json!({"shown": 12, "name": "logo.svg"});
+        let view = task_view("server", &open);
+        assert_eq!(view.proof_label, "Proof:");
+        let file = view.proof_file.unwrap();
+        assert_eq!((file.shown, file.name.as_str()), (12, "logo.svg"));
+        assert!(!file.folder && !file.program && file.refused.is_empty());
     }
 
     #[test]

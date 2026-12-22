@@ -17,6 +17,7 @@ import org.flottille.core.Bot
 import org.flottille.core.Child
 import org.flottille.core.Conversation
 import org.flottille.core.Entry
+import org.flottille.core.FileLink
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
 import org.flottille.core.PhoneView
@@ -115,6 +116,27 @@ class BotRailTest {
         rule.onNodeWithText("Read the open pull requests", useUnmergedTree = true).assertIsDisplayed()
         // An agent that ended has left the list.
         rule.onNodeWithTag("rail-agent:c2").assertDoesNotExist()
+    }
+
+    @Test
+    fun a_task_s_proof_opens_from_its_card_and_from_the_rail() {
+        val logo = Task(8, "Draw the logo", "waiting_for_you", "Waiting for you", open = true, proof = "logo.svg", proofLabel = "Proof:", proofFile = FileLink("logo.svg", 12, "logo.svg", false))
+        val report = Task(9, "Check the login", "done", "Done", open = false, proof = "Report of «Login»", proofLabel = "Done:", proofFile = FileLink("Report of «Login»", 13, "report.txt", false))
+        val phone = phone(page(listOf(logo, report)).copy(entries = listOf(Entry(1, "user", "Ship the export"), Entry(5, "task", "Check the login", task = 9))))
+        phone.fileBytes[12] = "<svg/>".toByteArray()
+        phone.fileBytes[13] = "The login works.".toByteArray()
+        start(phone)
+
+        rule.onNodeWithTag("task-card-end:9", useUnmergedTree = true).assertTextContains("Report of «Login»").performClick()
+        rule.waitForIdle()
+        assertTrue("${phone.copied}", phone.copied.single().endsWith("/files/13-report.txt"))
+
+        tap("open-rail")
+        rule.onNodeWithTag("task:8").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("task-proof:8", useUnmergedTree = true).assertTextContains("logo.svg").performClick()
+        rule.waitForIdle()
+        assertTrue("${phone.copied}", phone.copied.last().endsWith("/files/12-logo.svg"))
     }
 
     @Test
