@@ -149,6 +149,7 @@ class BotMenuTest {
         rule.onNode(hasText("Auto") and hasAnyAncestor(hasTestTag("bot-settings-mode"))).performScrollTo().performClick()
         rule.onNode(hasText("7 days") and hasAnyAncestor(hasTestTag("bot-settings-stale-days"))).performScrollTo().performClick()
         rule.onNode(hasText("60,000 tokens") and hasAnyAncestor(hasTestTag("bot-settings-ceiling"))).performScrollTo().performClick()
+        rule.onNode(hasText("Set apart") and hasAnyAncestor(hasTestTag("bot-settings-others"))).performScrollTo().performClick()
         rule.onNodeWithTag("bot-settings-save").performScrollTo().performClick()
         rule.waitForIdle()
 
@@ -157,7 +158,7 @@ class BotMenuTest {
                 FakePhone.BotSet(
                     "server",
                     "b1",
-                    BotChanges(name = "Ada Two", mode = "auto", scope = listOf("app", "site"), staleDays = 7, ceiling = 60_000),
+                    BotChanges(name = "Ada Two", mode = "auto", scope = listOf("app", "site"), staleDays = 7, ceiling = 60_000, apart = true),
                 ),
             ),
             phone.botSets,

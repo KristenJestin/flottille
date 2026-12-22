@@ -320,6 +320,7 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
     val chosen = remember(bot.bot) { mutableStateListOf<String>() }
     var days by remember(bot.bot) { mutableStateOf(3) }
     var ceiling by remember(bot.bot) { mutableStateOf(120_000L) }
+    var apart by remember(bot.bot) { mutableStateOf(false) }
     var error by remember(bot.bot) { mutableStateOf<String?>(null) }
     var saving by remember(bot.bot) { mutableStateOf(false) }
 
@@ -338,6 +339,7 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
             chosen.addAll(settings.scope)
             days = settings.staleDays
             ceiling = settings.ceiling
+            apart = settings.apart
             read = settings
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -362,6 +364,7 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
             scope = chosen.toList().takeIf { !all && (was.allProjects || it.toSet() != was.scope.toSet()) },
             staleDays = days.takeIf { it != was.staleDays },
             ceiling = ceiling.takeIf { it != was.ceiling },
+            apart = apart.takeIf { it != was.apart },
         )
         if (changes == BotChanges()) {
             onClose()
@@ -443,6 +446,9 @@ private fun BotSettingsSheet(phone: Phone, view: PhoneView, bot: Bot, visible: B
                 Section("Compaction", "Past this size, at rest, it files what lasts and starts afresh.", Modifier.testTag("bot-settings-ceiling")) {
                     Label("Compacts past", style = Type.Label, color = palette.mute)
                     ChoiceRows(offered(CEILINGS, ceiling), 2, ::tokensSaid, { it == ceiling }, { ceiling = it })
+                }
+                Section("Other bots", "Apart, it writes to none of them and takes no message of theirs.", Modifier.testTag("bot-settings-others")) {
+                    ChoiceRows(listOf(false, true), 2, { if (it) "Set apart" else "Talks with them" }, { it == apart }, { apart = it })
                 }
                 Section("Machine", "Where it runs, its conversation and its memory with it.") {
                     Label(settings.machine.ifEmpty { bot.machine }, Modifier.testTag("bot-settings-machine"))

@@ -5449,6 +5449,7 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
     shown["scope"] = json!(["app", "site"]);
     shown["stale_days"] = json!(5);
     shown["ceiling"] = json!(120000);
+    shown["apart"] = json!(true);
     shown["models"] = json!({"bot": "opus", "sessions": null, "helpers": "haiku",
         "bot_effort": "high"});
     place.runner.answer("bot.show", json!({"bot": shown}));
@@ -5467,6 +5468,7 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
     assert_eq!(settings.scope, ["app", "site"]);
     assert!(!settings.all_projects);
     assert_eq!((settings.stale_days, settings.ceiling), (5, 120000));
+    assert!(settings.apart);
     assert_eq!(
         (
             settings.bot_model.as_str(),
@@ -5502,6 +5504,7 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
                 mode: Some("ask".to_owned()),
                 role: Some(String::new()),
                 ceiling: Some(60000),
+                apart: Some(false),
                 ..BotChanges::default()
             },
         )
@@ -5529,7 +5532,8 @@ async fn a_bot_s_settings_are_read_with_bot_show_and_changed_with_bot_set() {
         sets,
         [
             json!({"bot": "b1", "name": "Ada Two", "scope": "all", "stale_days": 7}),
-            json!({"bot": "b1", "scope": ["app"], "mode": "ask", "role": "", "ceiling": 60000}),
+            json!({"bot": "b1", "scope": ["app"], "mode": "ask", "role": "", "ceiling": 60000,
+                "apart": false}),
             json!({"bot": "b1", "show_work": true, "default": true}),
         ]
     );

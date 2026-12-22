@@ -1168,7 +1168,7 @@ private fun DeliveryView(entry: Entry, id: String, open: Boolean, onToggle: () -
     val icon = when (entry.delivery) {
         "report" -> Icons.Report
         "woken by" -> Icons.Bell
-        "message", "started by", "brief" -> Icons.Tree
+        "message", "started by", "brief", "bots" -> Icons.Tree
         else -> Icons.Spark
     }
     val what = when (entry.delivery) {
@@ -1177,6 +1177,7 @@ private fun DeliveryView(entry: Entry, id: String, open: Boolean, onToggle: () -
         "message" -> "a message from another session"
         "started by" -> "a session started for you"
         "brief" -> "its brief"
+        "bots" -> "messages between bots"
         else -> entry.delivery
     }
     Column(Modifier.fillMaxWidth()) {
