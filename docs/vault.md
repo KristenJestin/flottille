@@ -663,8 +663,34 @@ names alone) follow it: git hands a sign-in to `store` on every helper it knows,
 repository's own would get it. Its environment sets `GIT_NO_LAZY_FETCH=1` (a partial clone
 asks its promisor remote for no missing object while the daemon reads it), an empty
 `GIT_ALLOW_PROTOCOL` (no remote reached at all), and an empty `GIT_PROXY_COMMAND` and
-`GIT_ASKPASS`, which win over the `core.gitProxy` and `core.askPass` a repository names. A call
-that reaches a remote also gets:
+`GIT_ASKPASS`, which win over the `core.gitProxy` and `core.askPass` a repository names.
+
+**It takes nothing of a workspace at its word.** A workspace is written by an agent, its `.git`
+file and the repositories standing in it included:
+
+- its `.git` must still lead to the project it was made from: the git folder it names is one of the
+  project's own worktrees, where the project was when the workspace was made or where it is now, and
+  that one names the workspace back. Else no git runs there, and what asked says so, with what puts
+  it back (`git worktree repair` in the project's folder). A workspace whose disk does not answer is
+  refused after the limit of a call, then at once, and holds no other folder's git. When it does, git is given that
+  folder, the project's and the workspace's (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`) rather
+  than left to read the file again. The place of a pull request's review is checked the same way,
+  against the projects' repositories. What is read of an agent's own command line (the alias it
+  names, the remote it pushes to) is read where the line runs, and starts no program;
+- it never enters a repository standing in another: `--ignore-submodules=dirty` on each `status`
+  and `diff`, and a snapshot leaves those the index links out of its `git add`, then takes the
+  commit each is on. A commit made in one is seen, a file changed in one is not;
+- `log.showSignature=false`: it checks no signature where it reads a history;
+- its environment is a list, not the daemon's: the paths (`PATH`, `HOME`, the `XDG_*` folders), the
+  language, the user's git settings and name (`GIT_CONFIG_*`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`), the
+  proxies and certificates. A call that reaches a remote also gets `KRB5CCNAME` and `KRB5_CONFIG`;
+  one that reaches an HTTPS remote, the forges' tokens and their command lines' folders, the client
+  certificates (`GIT_SSL_CERT`, `GIT_SSL_KEY`, `GIT_PROXY_SSL_*`), `GCM_*`, `GNUPGHOME` and
+  `PASSWORD_STORE_DIR`, for the user's credential helper. **Any other variable a helper of yours
+  reads is not given to it**: put it in the helper's own configuration file, or on its line in your
+  git settings (`helper = "!ACME_PROFILE=work acme-credentials"`).
+
+A call that reaches a remote also gets:
 
 - `GIT_ALLOW_PROTOCOL` set to the one protocol the remote's URL uses, as git resolves it
   (`ls-remote --get-url`, so after `url.*.insteadOf`), and only if it is one of git's own
@@ -1155,8 +1181,10 @@ The gaps, where the platform does not allow more:
   protocol;
 - the daemon's own git still runs the filters and the `textconv` a repository's attributes and
   settings name (`filter.<name>.smudge`, `clean`, `process`, `diff.<name>.textconv`) when it
-  checks a worktree out or reads a file: git has no switch that keeps them all off. They run
-  confined, as a run does, with no agent and no remote;
+  checks a worktree out or reads a file: they are the project's own settings, which `git-crypt` or a
+  Git LFS installed for one repository needs, never those of a repository standing in the workspace.
+  They run confined, as a run does, with no agent, no remote and none of the daemon's tokens (a
+  Git LFS download that signs in with a token of the daemon's environment cannot);
 - a worktree the daemon makes checks out with no `SSH_AUTH_SOCK`: a Git LFS smudge filter that
   signs in over SSH (`git-lfs-authenticate`) cannot, and the worktree then gets LFS pointers or
   an error in place of the files. The agent is not lent to it: a filter is a program the

@@ -3712,13 +3712,18 @@ async fn played_through(
     } else if grant.tools.contains(&tool) {
         // A removal's answer to discard covers the state the user was shown: read before its
         // card, so that anything written since tells.
-        let mut digest = match removes_a_workspace(tool, &args) {
-            true => crate::actions::removal_digest(daemon, grant, &args).await,
-            false => None,
-        };
-        // A write of the project shows what it changes; one that cannot be done is refused
-        // before the user is asked anything.
-        match crate::actions::prepared(daemon, grant, tool, &args).await {
+        let read = crate::workspaces::looked_once(async {
+            let digest = match removes_a_workspace(tool, &args) {
+                true => crate::actions::removal_digest(daemon, grant, &args).await,
+                false => None,
+            };
+            // A write of the project shows what it changes; one that cannot be done is refused
+            // before the user is asked anything.
+            let prepared = crate::actions::prepared(daemon, grant, tool, &args).await;
+            (digest, prepared)
+        });
+        let (mut digest, prepared) = read.await;
+        match prepared {
             Err(refused) => refused,
             Ok(mut says) => {
                 let (decided, first) = judged_off(daemon, grant, tool, &args).await;
