@@ -459,6 +459,46 @@ pub struct RequestView {
     /// The call laid out, one entry per argument of the tool, as text: what the card shows beside
     /// the daemon's sentence, never the call's JSON.
     pub arguments: Vec<ArgumentView>,
+    /// The control that gives what the card leaves out, which says how much (`Show 3 more`); empty
+    /// when it is whole.
+    /// [`crate::Core::whole_request`] reads it whole.
+    #[uniffi(default = "")]
+    pub missing: String,
+    /// The words the card says, by the name its machine gives them: an answer is to these. Empty
+    /// from a machine of before.
+    #[uniffi(default = "")]
+    pub words: String,
+    /// A workspace's removal: what it would lose and what it leaves on that machine, by cause, the
+    /// first lines the card shows; `says` leaves it out. It makes the request one that is
+    /// confirmed on its own ([`crate::Core::allow_discarding`]), a plain Allow being refused.
+    #[uniffi(default = [])]
+    pub losses: Vec<LossView>,
+    /// All of it, for the confirmation.
+    #[uniffi(default = [])]
+    pub all_losses: Vec<LossView>,
+    /// Its machine left something out of it: the lines above are not all.
+    #[uniffi(default = false)]
+    pub cut: bool,
+}
+
+/// What a removal loses or leaves of one cause: its heading, the cause (empty for what says its
+/// own), and a line each.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LossView {
+    pub heading: String,
+    pub cause: String,
+    pub lines: Vec<String>,
+}
+
+fn loss_views(groups: &[words::LossGroup]) -> Vec<LossView> {
+    groups
+        .iter()
+        .map(|group| LossView {
+            heading: group.heading.to_owned(),
+            cause: group.cause.to_owned(),
+            lines: group.lines.iter().map(|line| line.said.clone()).collect(),
+        })
+        .collect()
 }
 
 /// One argument of a held call, laid out: its name and its value as text, line breaks kept.
@@ -625,9 +665,13 @@ struct Held {
     tool: String,
     kind: String,
     call: String,
+    /// The title of a workspace's removal, as the window's card says it.
+    removal: String,
     arguments: Vec<ArgumentView>,
     base: bool,
     says: Vec<String>,
+    cut: Value,
+    words: String,
     judgement: Option<(String, String, String)>,
     reasons: Vec<String>,
     forwards: Vec<(String, String)>,
@@ -946,6 +990,11 @@ impl View {
                 },
             );
         }
+        self.waiting(machine, requests);
+    }
+
+    /// The requests that wait for the user on `machine`, as it lists them (`approval.list`).
+    pub(crate) fn waiting(&mut self, machine: &str, requests: &Value) {
         // A list that could not be read says nothing of the requests known.
         if requests.is_null() {
             return;
@@ -1507,6 +1556,7 @@ impl View {
                 at,
                 agent: text(&request["agent"]),
                 call: call_line(&tool, &request["call"]),
+                removal: words::removal_title(request["call"]["name"].as_str()),
                 arguments: arguments_of(&tool, &request["call"]),
                 tool,
                 kind: match request["kind"].as_str() {
@@ -1515,6 +1565,8 @@ impl View {
                 },
                 base: request["class"] == "base",
                 says: strings(&request["says"]),
+                cut: request["cut"].clone(),
+                words: text(&request["words"]),
                 judgement: request["judgement"].is_object().then(|| {
                     let judgement = &request["judgement"];
                     (
@@ -1608,6 +1660,21 @@ impl View {
                 .unwrap_or_else(|| (machine.to_owned(), held.agent.clone())),
             None => (machine.to_owned(), held.agent.clone()),
         };
+        // What a removal would lose is said apart from the rest of its words.
+        let lines: &[String] = match held.tool == "workspace" {
+            true => words::losses(&held.says),
+            false => &[],
+        };
+        let groups = words::loss_groups(lines);
+        let (first, hidden) = words::first_losses(&groups);
+        let says = match words::losses_in(&held.says).filter(|_| !lines.is_empty()) {
+            // The title for the first sentence; the steps it runs and the commands it stops stay.
+            Some((heading, lines)) => std::iter::once(held.removal.clone())
+                .chain(held.says[..heading].iter().skip(1).cloned())
+                .chain(held.says[lines.end..].iter().cloned())
+                .collect(),
+            None => held.says.clone(),
+        };
         // A stand-in's id is no session: its card opens nothing, its answers are on the card.
         let unresolved = held.agent.contains('@') && caller == held.agent;
         RequestView {
@@ -1618,7 +1685,7 @@ impl View {
             kind: held.kind.clone(),
             call: held.call.clone(),
             base: held.base,
-            says: held.says.clone(),
+            says,
             judgement: held
                 .judgement
                 .as_ref()
@@ -1646,6 +1713,11 @@ impl View {
             },
             session_machine: lives_on,
             arguments: held.arguments.clone(),
+            missing: words::show_more(&held.cut, hidden).unwrap_or_default(),
+            words: held.words.clone(),
+            losses: loss_views(&first),
+            all_losses: loss_views(&groups),
+            cut: !held.cut.is_null(),
         }
     }
 
@@ -2983,6 +3055,48 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_that_would_lose_something_says_so() {
+        let mut view = View::default();
+        let removal = |number: u64, says: Value| {
+            serde_json::json!({"number": number, "agent": "a1", "tool": "workspace",
+                "call": {"action": "remove"}, "kind": "action", "says": says, "created_at": 1})
+        };
+        view.load(
+            "server",
+            &serde_json::json!({"agents": []}),
+            &serde_json::json!({"requests": [
+                removal(4, serde_json::json!(["Remove login",
+                    "Stop the commands of this session running in it: pnpm dev",
+                    "Teardown step, checked: “Drop”: run `drop`", words::LOSES,
+                    "a.txt holds work that is not committed"])),
+                removal(5, serde_json::json!(["Remove docs", "Nothing would be lost"])),
+            ]}),
+        );
+        let state = view.state();
+        assert_eq!(
+            state.requests[0].says,
+            [
+                "Remove its own workspace",
+                "Stop the commands of this session running in it: pnpm dev",
+                "Teardown step, checked: “Drop”: run `drop`"
+            ],
+            "what else it runs stays on the card"
+        );
+        let lost = LossView {
+            heading: words::LOST.into(),
+            cause: "Not committed".into(),
+            lines: vec!["a.txt".into()],
+        };
+        assert_eq!(state.requests[0].losses, [lost]);
+        assert!(state.requests[0].missing.is_empty());
+        assert_eq!(
+            state.requests[1].says,
+            ["Remove docs", "Nothing would be lost"]
+        );
+        assert!(state.requests[1].losses.is_empty());
+    }
+
+    #[test]
     fn a_list_of_requests_not_read_keeps_the_sessions_and_the_requests_known() {
         let mut view = View::default();
         let agents = serde_json::json!({"agents": [{"id": "a1", "parent": null, "depth": 0,
@@ -3002,6 +3116,8 @@ mod tests {
         assert_eq!(state.projects[0].sessions.len(), 1);
         assert_eq!(state.requests.len(), 1);
         assert_eq!(state.requests[0].says[1], "‹+14185 more›");
+        assert_eq!(state.requests[0].missing, "Show 14,185 more");
+        assert!(state.requests[0].cut && state.requests[0].losses.is_empty());
     }
 
     /// Two runners: a lead `r1` of the laptop, and on the server the sessions it launched there

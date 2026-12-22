@@ -354,6 +354,9 @@ pub fn asked(tool: &str, call: &Value) -> String {
         ("workspace", _, _) => {
             let name = field("name").unwrap_or_else(|| "its own workspace".into());
             match field("action").as_deref() {
+                Some("remove") => {
+                    flottille_protocol::words::removal_title(field("name").as_deref())
+                }
                 Some("create") => format!("Create the workspace {name}"),
                 Some("prepare") => format!("Resume the preparation of {name}"),
                 Some("link_ticket") => format!("Link {name} to a ticket"),

@@ -1,16 +1,20 @@
 package org.flottille.app
 
+import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -24,10 +28,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -38,11 +45,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -50,14 +67,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.flottille.app.face.Expression
 import org.flottille.app.face.Face
 import org.flottille.app.face.FaceSize
-import org.flottille.app.face.faceShadeOf
 import org.flottille.app.face.Head
+import org.flottille.app.face.faceShadeOf
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
@@ -233,8 +251,9 @@ internal fun runningAgents(children: List<org.flottille.core.Child>, bot: String
 
 /**
  * A bot's rail, the window's, as a sheet from its page's header (`docs/bots.md`, "Its rail"): its
- * open tasks, what waits for the user first, then its agents; each section folded under its
- * heading and its count at first, and each task folded under its line.
+ * open tasks, what waits for the user first, then its agents. Its sections are unfolded at first and
+ * all in sight at once, each scrolling inside past its share of the sheet; each task is folded under
+ * its line. A section the user folds stays so for that bot.
  */
 @Composable
 internal fun BotRail(
@@ -247,63 +266,139 @@ internal fun BotRail(
     val palette = LocalPalette.current
     val open = tasks.filter { it.open }.withIndex().sortedWith(compareBy<IndexedValue<Task>>({ railRank(it.value) }, { it.index })).map { it.value }
     val agents = runningAgents(children, bot)
-    Column(Modifier.fillMaxWidth().testTag("bot-rail")) {
-        RailSection("Tasks", open.size, "rail-tasks") {
-            AnimatedVisibility(
-                visible = open.isEmpty(),
-                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-            ) {
+    val sections = listOf(
+        RailPart("Tasks", open.size, "rail-tasks") {
+            Folding(open.isEmpty()) {
                 Label("No open task.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
             }
             Column(Modifier.fillMaxWidth().testTag("bot-tasks"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Unfolding(open, id = { "${it.id}" }) { TaskLine(it, onOpen, onLink) }
             }
-        }
-        RailSection("Agents", agents.size, "rail-agents") {
-            AnimatedVisibility(
-                visible = agents.isEmpty(),
-                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-            ) {
+        },
+        RailPart("Agents", agents.size, "rail-agents") {
+            Folding(agents.isEmpty()) {
                 Label("No agent running.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
             }
             Unfolding(agents, id = { it.agent }) { AgentLine(it) }
+        },
+    )
+    RailSections(sections, bot, Modifier.fillMaxWidth().padding(horizontal = Space.Lg).testTag("bot-rail"))
+}
+
+/** A section of the rail: its name, how many it holds and what is under it. */
+private class RailPart(val title: String, val count: Int, val tag: String, val content: @Composable () -> Unit)
+
+/** The folds of the bots' rails, kept on the phone under `<section>:<bot>`. */
+private const val RAIL_FOLDS = "rail-sections"
+
+/** The bot [bot] was removed: the folds of its rail go with it. */
+internal fun forgetRail(context: Context, bot: String) = Folds(context, RAIL_FOLDS).forget { it.endsWith(":$bot") }
+
+/** The sections one under the other, sharing the height there is; which are folded is kept on the phone, for each bot. */
+@Composable
+private fun RailSections(sections: List<RailPart>, bot: String, modifier: Modifier) {
+    val context = LocalContext.current
+    val folds = remember(context) { Folds(context, RAIL_FOLDS) }
+    val opens = sections.map { folds.isOpen("${it.tag}:$bot", default = true) }
+    val unfolded = sections.mapIndexed { at, part ->
+        animateFloatAsState(if (opens[at]) 1f else 0f, Motion.spec(Motion.PANEL), label = "${part.tag} unfolded")
+    }
+    Layout(
+        content = {
+            sections.forEachIndexed { at, part ->
+                // Folded, nothing of it is drawn.
+                val drawn by remember(unfolded[at]) { derivedStateOf { unfolded[at].value > 0f } }
+                Box(Modifier.layoutId(at to false)) {
+                    RailHeading(part, opens[at]) { folds.toggle("${part.tag}:$bot", default = true) }
+                }
+                if (opens[at] || drawn) {
+                    val scroll = rememberScrollState()
+                    Column(
+                        Modifier
+                            .layoutId(at to true)
+                            .testTag("${part.tag}-body")
+                            .graphicsLayer { alpha = unfolded[at].value }
+                            .edges(scroll, LocalPalette.current.bg)
+                            .verticalScroll(scroll),
+                    ) { part.content() }
+                }
+            }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val width = constraints.maxWidth
+        val headings = sections.indices.map { at ->
+            measurables.first { it.layoutId == at to false }.measure(Constraints.fixedWidth(width))
+        }
+        val lists = sections.indices.map { at -> measurables.find { it.layoutId == at to true } }
+        // The shortest first: each takes what it measures, up to an even share of what is left, and
+        // leaves the rest to the others. What unfolds in a list says the height it has now
+        // ([Folding]), so the shares follow it as it goes. A section that folds gives its own as it does.
+        val drawn = arrayOfNulls<Placeable>(lists.size)
+        var left = (constraints.maxHeight - headings.sumOf { it.height }).coerceAtLeast(0).toFloat()
+        var open = unfolded.map { it.value }.sum()
+        lists.indices
+            .filter { lists[it] != null && unfolded[it].value > 0f }
+            .map { it to lists[it]!!.maxIntrinsicHeight(width).toFloat() }
+            .sortedBy { it.second }
+            .forEach { (at, wanted) ->
+                val t = unfolded[at].value
+                val share = left / open
+                val most = if (t < 1f) minOf(wanted, share) * t else share
+                val placed = lists[at]!!.measure(Constraints(width, width, 0, most.toInt()))
+                drawn[at] = placed
+                left -= placed.height
+                open -= t
+            }
+        layout(width, headings.sumOf { it.height } + drawn.sumOf { it?.height ?: 0 }) {
+            var top = 0
+            headings.forEachIndexed { at, heading ->
+                heading.place(0, top)
+                top += heading.height
+                drawn[at]?.place(0, top)
+                top += drawn[at]?.height ?: 0
+            }
         }
     }
 }
 
-/** A section of the rail: its heading, its count and a chevron; a tap unfolds what it holds, folded at first. */
+/** The rows fade into [surface] at an edge that hides some of them, the more so the more it hides. */
+private fun Modifier.edges(scroll: ScrollState, surface: Color): Modifier = drawWithContent {
+    drawContent()
+    val edge = 16.dp.toPx()
+    val above = (scroll.value / edge).coerceIn(0f, 1f)
+    val below = ((scroll.maxValue - scroll.value) / edge).coerceIn(0f, 1f)
+    val clear = surface.copy(alpha = 0f)
+    if (above > 0f) {
+        drawRect(Brush.verticalGradient(listOf(surface.copy(alpha = above), clear), 0f, edge), size = Size(size.width, edge))
+    }
+    if (below > 0f) {
+        val top = size.height - edge
+        drawRect(Brush.verticalGradient(listOf(clear, surface.copy(alpha = below)), top, size.height), Offset(0f, top), Size(size.width, edge))
+    }
+}
+
+/** The heading of a section: its name, its count, which stays when it is folded, and a chevron; a tap folds or unfolds it. */
 @Composable
-private fun RailSection(title: String, count: Int, tag: String, content: @Composable () -> Unit) {
+private fun RailHeading(part: RailPart, unfolded: Boolean, onToggle: () -> Unit) {
     val palette = LocalPalette.current
-    var unfolded by remember(tag) { mutableStateOf(false) }
     val source = remember { MutableInteractionSource() }
     val turn by animateFloatAsState(if (unfolded) 90f else 0f, Motion.spec(Motion.PANEL), label = "section chevron")
-    Column(Modifier.fillMaxWidth().padding(horizontal = Space.Lg)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(pressed(source), RoundedCornerShape(8.dp))
-                .testTag(tag)
-                .semantics { stateDescription = if (unfolded) "Unfolded" else "Folded" }
-                .clickable(interactionSource = source, indication = null, role = Role.Button) { unfolded = !unfolded }
-                .padding(horizontal = Space.Sm, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
-            Label(title.uppercase(), style = Type.Small.copy(fontWeight = FontWeight.Medium), color = palette.mute)
-            Crossfade(if (count == 0) "" else "$count", animationSpec = Motion.spec(Motion.HOVER), label = "section count") {
-                Label(it, Modifier.testTag("$tag-count"), style = Type.Small, color = palette.faint)
-            }
-        }
-        AnimatedVisibility(
-            visible = unfolded,
-            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-        ) {
-            Column(Modifier.fillMaxWidth().testTag("$tag-body")) { content() }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(pressed(source), RoundedCornerShape(8.dp))
+            .testTag(part.tag)
+            .semantics { stateDescription = if (unfolded) "Unfolded" else "Folded" }
+            .clickable(interactionSource = source, indication = null, role = Role.Button) { onToggle() }
+            .padding(horizontal = Space.Sm, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
+        Label(part.title.uppercase(), style = Type.Small.copy(fontWeight = FontWeight.Medium), color = palette.mute)
+        Crossfade(if (part.count == 0) "" else "${part.count}", animationSpec = Motion.spec(Motion.HOVER), label = "section count") {
+            Label(it, Modifier.testTag("${part.tag}-count"), style = Type.Small, color = palette.faint)
         }
     }
 }
@@ -321,6 +416,33 @@ private fun AgentLine(agent: org.flottille.core.Child) {
         )
         Crossfade(agent.doing, animationSpec = Motion.spec(Motion.HOVER), label = "agent doing") {
             Label(it, style = Type.Small, color = palette.faint)
+        }
+    }
+}
+
+/** [content], unfolding and fading in when it becomes [visible], folding away when it no longer is. */
+@Composable
+private fun Folding(visible: Boolean, content: @Composable () -> Unit) {
+    val state = remember { MutableTransitionState(visible) }
+    state.targetState = visible
+    Folding(state, content)
+}
+
+/**
+ * The same, by its state. `AnimatedVisibility` says its whole height to who asks before measuring it,
+ * as the rail's sections do to share theirs: this one says the height it has now.
+ */
+@Composable
+private fun Folding(state: MutableTransitionState<Boolean>, content: @Composable () -> Unit) {
+    val shown = rememberTransition(state, label = "fold").animateFloat(
+        transitionSpec = { Motion.spec(if (targetState) Motion.ENTER else Motion.PANEL) },
+        label = "folded",
+    ) { if (it) 1f else 0f }
+    if (state.isIdle && !state.currentState) return
+    Layout(content, Modifier.clipToBounds().graphicsLayer { alpha = shown.value }) { measurables, constraints ->
+        val placed = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
+        layout(placed.maxOfOrNull { it.width } ?: 0, ((placed.maxOfOrNull { it.height } ?: 0) * shown.value).toInt()) {
+            placed.forEach { it.place(0, 0) }
         }
     }
 }
@@ -345,11 +467,7 @@ private fun <T> Unfolding(items: List<T>, id: (T) -> String, row: @Composable (T
         key(each) {
             val state = shown.getOrPut(each) { MutableTransitionState(each in first) }
             state.targetState = each in ids
-            AnimatedVisibility(
-                visibleState = state,
-                enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-            ) {
+            Folding(state) {
                 last[each]?.let { row(it) }
             }
         }
@@ -409,17 +527,9 @@ private fun TaskLine(task: Task, onOpen: (String, String) -> Unit, onLink: (Stri
             }
             Box(Modifier.rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
         }
-        AnimatedVisibility(
-            visible = unfolded,
-            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-        ) {
+        Folding(unfolded) {
             Column(Modifier.padding(start = 26.dp).testTag("task-sessions:${task.id}")) {
-                AnimatedVisibility(
-                    visible = task.sessions.isEmpty() && task.watches.isEmpty(),
-                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-                ) {
+                Folding(task.sessions.isEmpty() && task.watches.isEmpty()) {
                     Label("No session yet.", Modifier.padding(vertical = Space.Xs), style = Type.Small, color = palette.faint)
                 }
                 Unfolding(task.sessions, id = { "${it.machine}:${it.agent}" }) { SessionOfTask(task.id, it, onOpen, tag = "task-session") }

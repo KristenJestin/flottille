@@ -657,18 +657,38 @@ fn nothing_is_removed_when_work_would_be_lost_unless_discarded() {
         says.contains("notes.txt holds work that is not committed"),
         "{says}"
     );
-    let body = answer(&user, "approve", number).body;
+    // A plain Allow would remove nothing and be asked again: it is refused, and the request waits.
+    let output = user.run(&["approve", &number.to_string()]);
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("--discard"), "{said}");
+    assert_eq!(request(&user, number)["state"], "pending");
+    let listed = user.run(&["approvals"]);
+    let listed = String::from_utf8_lossy(&listed.stdout);
     assert!(
-        body.contains("notes.txt holds work that is not committed"),
-        "{body}"
+        listed.contains("        notes.txt\n")
+            && listed.contains(&format!("`flottille approve {number} --discard --read ")),
+        "{listed}"
     );
     assert!(folder.join("notes.txt").exists());
     assert_eq!(agent(&user, &id)["workspace"], "login");
     let listed = done(mcp.call("fs_list", json!({"path": "."})));
     assert!(listed.contains("notes.txt"), "{listed}");
 
-    let number = held(mcp.call("workspace", json!({"action": "remove"})));
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    // Without the words read, the losses and the command that answers them, and nothing else.
+    let unread = user.run(&["approve", &number.to_string(), "--discard"]);
+    assert!(!unread.status.success());
+    let said = String::from_utf8_lossy(&unread.stdout);
+    assert!(
+        said.contains("Lost for good\n  Not committed\n    notes.txt\n"),
+        "{said}"
+    );
+    let said = String::from_utf8_lossy(&unread.stderr);
+    assert!(said.contains("--discard --read "), "{said}");
+    assert_eq!(request(&user, number)["state"], "pending");
+    assert!(folder.join("notes.txt").exists());
+
+    let output = user.discard(number);
     assert!(
         output.status.success(),
         "{}",
@@ -728,11 +748,158 @@ fn what_a_removal_loses_is_grouped_by_folder() {
     assert_eq!(asked["cut"], Value::Null);
 
     // Discarded as its card said it.
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    let output = user.discard(number);
     assert!(output.status.success());
     let body = answer_of(&user, number).body;
     assert!(body.contains("it was discarded"), "{body}");
     assert!(!folder.exists());
+}
+
+#[test]
+fn a_repository_standing_in_the_workspace_goes_whole_and_its_program_never_runs() {
+    let user = user();
+    project(&user);
+    let folder = login(&user);
+    std::fs::write(folder.join("notes.txt"), "notes\n").unwrap();
+    let kit = folder.join("tools/kit");
+    user.git_init(&kit);
+    std::fs::write(kit.join("a.txt"), "a\n").unwrap();
+    user.git(&kit, &["add", "."]);
+    user.git(&kit, &["commit", "--quiet", "-m", "the kit"]);
+    // Settings an agent may write, each naming its program, and a commit whose signature git
+    // would have it check.
+    let ran = user.path("ran");
+    let program = user.path("program.sh");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\necho ran >> {}\nexit 1\n", ran.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let raw = user.git_output(&kit, &["cat-file", "commit", "HEAD"]);
+    let (head, message) = raw.split_once("\n\n").unwrap();
+    let signed = user.path("signed");
+    std::fs::write(
+        &signed,
+        format!(
+            "{head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n aaaa\n -----END PGP \
+             SIGNATURE-----\n\n{message}"
+        ),
+    )
+    .unwrap();
+    let signed = user.git_output(
+        &kit,
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            signed.to_str().unwrap(),
+        ],
+    );
+    user.git(&kit, &["update-ref", "HEAD", signed.trim()]);
+    for (key, value) in [
+        ("log.showSignature", "true"),
+        ("gpg.program", program.to_str().unwrap()),
+        ("core.fsmonitor", program.to_str().unwrap()),
+        ("core.pager", program.to_str().unwrap()),
+    ] {
+        user.git(&kit, &["config", key, value]);
+    }
+    // The settings do run it when git reads the repository with them.
+    user.git(&kit, &["log", "-1"]);
+    assert!(ran.exists(), "the program is one git would run");
+    std::fs::remove_file(&ran).unwrap();
+
+    let (_, mcp) = root_in_login(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let says: Vec<String> = serde_json::from_value(request(&user, number)["says"].clone()).unwrap();
+    let lost = flottille_protocol::words::losses(&says);
+    assert_eq!(
+        lost,
+        [
+            format!("tools/kit/ {}", flottille_protocol::words::NESTED),
+            "notes.txt holds work that is not committed".to_owned()
+        ]
+    );
+    let output = user.discard(number);
+    assert!(output.status.success());
+    let body = answer_of(&user, number).body;
+    assert!(body.contains("it was discarded"), "{body}");
+    assert!(!folder.exists());
+    assert!(!ran.exists(), "its program ran");
+}
+
+#[test]
+fn the_command_line_says_every_loss_before_the_command_that_answers_them() {
+    let user = user();
+    project(&user);
+    let folder = login(&user);
+    for n in 0..150 {
+        std::fs::write(folder.join(format!("note-{n}.txt")), "n\n").unwrap();
+    }
+    std::fs::write(folder.join("‹+notes"), "n\n").unwrap();
+    let (_, mcp) = root_in_login(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove"})));
+    let unread = user.run(&["approve", &number.to_string(), "--discard"]);
+    assert!(!unread.status.success());
+    let said = String::from_utf8_lossy(&unread.stdout);
+    for n in 0..150 {
+        assert!(said.contains(&format!("    note-{n}.txt\n")), "{n}: {said}");
+    }
+    assert!(said.contains("    ‹+notes\n"), "{said}");
+    assert!(folder.exists());
+}
+
+#[test]
+fn a_request_is_read_whole_by_parts_that_each_fit_a_frame() {
+    let user = user();
+    project(&user);
+    let (_, mcp) = root(&user);
+    let content = format!("first line\n{}\nthe last line", "é\"\u{1}x".repeat(500_000));
+    let number = held(mcp.call(
+        "fs_write",
+        json!({"path": ".env.local", "content": content}),
+    ));
+
+    let listed = request(&user, number);
+    assert!(listed.to_string().len() < 128 * 1024);
+    assert!(
+        listed["cut"]["chars"].as_u64().unwrap() > 1_900_000,
+        "{}",
+        listed["cut"]
+    );
+    let (mut whole, mut from, mut parts) = (String::new(), Some(0), 0);
+    while let Some(at) = from {
+        let part = user
+            .call("approval.show", json!({"number": number, "from": at}))
+            .unwrap();
+        assert!(part.to_string().len() < 1_048_576);
+        whole.push_str(part["text"].as_str().unwrap());
+        from = part["next"].as_u64();
+        parts += 1;
+    }
+    assert!(parts > 1);
+    assert!(whole.contains("path: .env.local\n"));
+    assert!(whole.contains(&content), "its input, whole");
+
+    let said = user.run(&["approvals"]);
+    let said = String::from_utf8_lossy(&said.stdout);
+    assert!(
+        said.contains(" more characters: `flottille approvals ") && said.len() < 128 * 1024,
+        "{} bytes",
+        said.len()
+    );
+    let shown = user.run(&["approvals", &number.to_string()]);
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), whole);
+    let (code, _) = user
+        .call("approval.show", json!({"number": number + 1}))
+        .unwrap_err();
+    assert_eq!(code, "not-found");
 }
 
 #[test]
@@ -767,11 +934,30 @@ fn a_removal_that_waits_across_an_update_is_said_in_the_new_words_and_discarded(
         )
         .unwrap();
     drop(store);
+    let read = Store::open_read_only(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .request(number)
+        .unwrap()
+        .unwrap()
+        .words();
 
     eventually("its card in the new words", || {
         request(&user, number)["says"] == new
     });
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    // The phone still shows the old one: an answer to it discards nothing, nor does one of a
+    // client that names no words.
+    for words in [json!({"words": read}), json!({})] {
+        let mut asked = json!({"number": number, "discard": true});
+        asked
+            .as_object_mut()
+            .unwrap()
+            .extend(words.as_object().unwrap().clone());
+        let (code, why) = user.call("approval.approve", asked).unwrap_err();
+        assert_eq!(code, "refused", "{why}");
+    }
+    assert_eq!(request(&user, number)["state"], "pending");
+    assert!(folder.join("target-x/object-0").exists());
+    let output = user.discard(number);
     assert!(
         output.status.success(),
         "{}",
@@ -780,6 +966,74 @@ fn a_removal_that_waits_across_an_update_is_said_in_the_new_words_and_discarded(
     let body = answer_of(&user, number).body;
     assert!(body.contains("it was discarded"), "{body}");
     assert!(!folder.exists());
+}
+
+#[test]
+fn a_card_of_before_that_names_its_loose_files_is_kept() {
+    use sha2::Digest as _;
+    let user = user();
+    let folder = user.path("work/app");
+    for repository in ["api", "web"] {
+        let repository = folder.join(repository);
+        user.git_init(&repository);
+        std::fs::write(repository.join("README.md"), "read me\n").unwrap();
+        user.git(&repository, &["add", "."]);
+        user.git(&repository, &["commit", "--quiet", "-m", "start"]);
+    }
+    user.call(
+        "project.add",
+        json!({"folder": folder, "name": "app", "repositories": ["api", "web"]}),
+    )
+    .unwrap();
+    let there = login(&user);
+    std::fs::write(there.join("notes.txt"), "notes\n").unwrap();
+    let (_, mcp) = root(&user);
+    let number = held(mcp.call("workspace", json!({"action": "remove", "name": "login"})));
+    let says = request(&user, number)["says"].clone();
+    assert!(
+        says.to_string().contains("notes.txt is in no repository"),
+        "{says}"
+    );
+    let repositories = workspace(&user, "login").unwrap()["repositories"].clone();
+    assert!(user.run(&["daemon", "stop"]).status.success());
+
+    // The state as the version before named it: the repositories alone, both clean.
+    let mut state = String::new();
+    for repository in repositories.as_array().unwrap() {
+        let path = repository["path"].as_str().unwrap();
+        let head = user.git_output(&there.join(path), &["rev-parse", "HEAD"]);
+        state.push_str(&format!("{path}\0{}\n\0\0\0", head.trim()));
+    }
+    let before: String = sha2::Sha256::digest(state.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let stored = || {
+        Store::open_read_only(&user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .request(number)
+            .unwrap()
+            .unwrap()
+            .digest
+            .unwrap()
+    };
+    let now = stored();
+    rusqlite::Connection::open(user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute(
+            "UPDATE approval_requests SET digest = ?2 WHERE number = ?1",
+            rusqlite::params![number, before],
+        )
+        .unwrap();
+
+    // Any command starts the daemon again.
+    assert!(!no_request(&user));
+    eventually("its state as it is named now", || stored() == now);
+    let output = user.discard(number);
+    assert!(output.status.success());
+    let body = answer_of(&user, number).body;
+    assert!(body.contains("it was discarded"), "{body}");
+    assert!(!there.exists());
 }
 
 #[test]
@@ -836,7 +1090,7 @@ fn an_approved_removal_keeps_a_workspace_whose_dirty_file_changed_after_the_card
     );
     // Written after the card: the same sentence, work the user never saw.
     std::fs::write(folder.join("notes.txt"), "notes\nmore notes\n").unwrap();
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    let output = user.discard(number);
     assert!(
         output.status.success(),
         "{}",
@@ -1114,7 +1368,7 @@ fn in_full_a_workspace_with_commits_on_no_remote_is_held_until_the_discard() {
     assert!(says.contains("has commits on no remote"), "{says}");
     assert!(says.contains("add the login"), "{says}");
     assert!(folder.exists(), "removed without the user's discard");
-    let output = user.run(&["approve", &number.to_string(), "--discard"]);
+    let output = user.discard(number);
     assert!(
         output.status.success(),
         "{}",

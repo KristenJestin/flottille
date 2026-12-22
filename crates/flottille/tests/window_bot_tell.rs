@@ -790,3 +790,213 @@ fn an_event_larger_than_a_frame_is_shown_cut(cx: &mut TestAppContext) {
     assert!(shown.len() < 1_048_576, "{} bytes", shown.len());
     assert!(shown.ends_with(" chars›"), "it says how much is missing");
 }
+
+/// Holds for the user a request of the bot `id` of `machine`: its number.
+fn holds(
+    machine: &crate::remote::Machine,
+    id: &str,
+    tool: &str,
+    call: &Value,
+    says: &Value,
+) -> i64 {
+    let store = store_of(machine);
+    store
+        .execute(
+            "INSERT INTO approval_requests (agent, call_key, tool, arguments, shown, reasons, \
+             sensitive, identity, held_by, forwards, state, created_at, kind, says) \
+             VALUES (?1, ?2, ?3, ?4, ?4, '[]', 1, ?2, 'user', '[]', 'pending', 1790000000000, \
+             ?5, ?6)",
+            rusqlite::params![
+                id,
+                format!("{tool}-held"),
+                tool,
+                call.to_string(),
+                if says == &json!([]) { "call" } else { "action" },
+                says.to_string()
+            ],
+        )
+        .unwrap();
+    store.last_insert_rowid()
+}
+
+#[gpui_kit::test]
+fn show_all_gives_a_request_whole_and_the_allow_of_a_removal_says_what_it_does(
+    cx: &mut TestAppContext,
+) {
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    a_long_conversation(&server, &id);
+    let content = format!("first\n{}\nthe last line", "x".repeat(3_000_000));
+    holds(
+        &server,
+        &id,
+        "fs_write",
+        &json!({"path": ".env", "content": content}),
+        &json!([]),
+    );
+    let mut says = vec![
+        "Remove the workspace spare: its folder".to_owned(),
+        flottille_protocol::words::LOSES.to_owned(),
+        ". has commits on no remote, kept on its branch spare (1 commit): 1a2b3c4 the work"
+            .to_owned(),
+        "target-x/: 14,264 files hold work that is not committed".to_owned(),
+    ];
+    says.extend((1..=12).map(|n| format!("folder-{n}/: 2 files hold work that is not committed")));
+    holds(
+        &server,
+        &id,
+        "workspace",
+        &json!({"action": "remove", "name": "spare"}),
+        &json!(says),
+    );
+    let (shell, cx, page) = its_page_on_the_pc(&pc, &id, cx);
+
+    until(&shell, cx, "the card says it is cut", |cx| {
+        page_label(cx, "show-all-1")
+            .is_some_and(|said| said.starts_with("Show ") && said.ends_with(" more characters"))
+    });
+    click(&shell, cx, "show-all-1");
+    until(&shell, cx, "the request, whole", |cx| {
+        page.read_with(cx, |page, cx| page.text_viewer().read(cx).is_open())
+    });
+    page.read_with(cx, |page, cx| {
+        assert!(page.text_viewer().read(cx).holds("the last line"));
+    });
+    page.update(cx, |page, cx| {
+        page.text_viewer()
+            .clone()
+            .update(cx, |viewer, cx| viewer.close(cx))
+    });
+    settle(&shell, cx);
+
+    // What the removal would lose is on its card, its first lines, and no Allow is.
+    let lost = page_label(cx, "approval-losses-2").unwrap();
+    assert!(
+        lost.starts_with("Lost for good\n  Not committed\n    target-x/ · 14,264 files"),
+        "{lost}"
+    );
+    assert!(
+        !lost.contains("folder-11/"),
+        "the first lines alone: {lost}"
+    );
+    assert_eq!(page_label(cx, "show-all-2").as_deref(), Some("Show 6 more"));
+    assert!(present(cx, "allow-1") && !present(cx, "allow-2"));
+
+    // Its title says what it does, and the raw call is in the details.
+    assert_eq!(
+        page_label(cx, "approval-title-2").as_deref(),
+        Some("Remove the workspace spare")
+    );
+    assert!(!present(cx, "approval-says-2-0"));
+
+    // Its confirmation says them all, the commits kept apart from what is lost.
+    // Its button is below the part of the section in sight: pressed as the card's own.
+    assert_eq!(page_label(cx, "remove-2").as_deref(), Some("Remove…"));
+    page.update(cx, |page, cx| {
+        page.ask_removal(flottille_window::session::RequestKey::page(2), cx)
+    });
+    settle(&shell, cx);
+    let lines = page_label(cx, "request-removal-lines").unwrap();
+    assert!(
+        lines.contains("folder-11/ · 2 files")
+            && lines.contains("Kept on this machine\n    the project · 1 commit on its branch"),
+        "{lines}"
+    );
+
+    // Reworded meanwhile, it stays open and answers nothing until the new words are shown.
+    let store = store_of(&server);
+    let says = json!([
+        "Remove the workspace spare: its folder",
+        flottille_protocol::words::LOSES,
+        "late.txt holds work that is not committed"
+    ]);
+    store
+        .execute(
+            "UPDATE approval_requests SET says = ?1 WHERE number = 2",
+            [says.to_string()],
+        )
+        .unwrap();
+    // The page reads the list again as another request comes.
+    page.update(cx, |page, cx| page.read_again(cx));
+    until(&shell, cx, "the confirmation says it changed", |cx| {
+        page_label(cx, "request-removal-refused").is_some()
+    });
+    settle(&shell, cx);
+    let waits = |server: &crate::remote::Machine| {
+        let listed = server.user.call("approval.list", json!({})).unwrap();
+        listed["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| request["number"] == 2)
+    };
+    click(&shell, cx, "request-removal-action");
+    assert!(waits(&server), "nothing was answered");
+    click(&shell, cx, "request-removal-again");
+    until(&shell, cx, "the new words", |cx| {
+        page_label(cx, "request-removal-lines").is_some_and(|said| said.contains("late.txt"))
+    });
+    settle(&shell, cx);
+    click(&shell, cx, "request-removal-action");
+    eventually("allowed there", || {
+        let requests = server
+            .user
+            .call("approval.list", json!({"tree": id}))
+            .unwrap();
+        requests["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| request["number"] == 2 && request["decision"] == "once")
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_bot_that_waits_brings_its_card_in_sight(cx: &mut TestAppContext) {
+    let (_hub, pc, server, id) = a_bot_on_the_server();
+    a_long_conversation(&server, &id);
+    holds(
+        &server,
+        &id,
+        "fs_read",
+        &json!({"path": ".env"}),
+        &json!([]),
+    );
+    // Its notification, which the dot of the bot's row is lit by.
+    store_of(&server)
+        .execute(
+            "INSERT INTO notifications (source, at, kind, session, title, excerpt) \
+             VALUES ('request:1', 1797940000000, 'request', ?1, 'Request #1 waits for you', \
+             'Read .env')",
+            [&id],
+        )
+        .unwrap();
+    // Another page is shown, and the row says that something waits.
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the request in the bell", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell
+                .bell_list()
+                .read(cx)
+                .said()
+                .iter()
+                .any(|(label, _, _)| label == "Request #1 waits for you")
+        })
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(
+            flottille_window::shell::Selection::Project("app".into()),
+            window,
+            cx,
+        )
+    });
+    settle(&shell, cx);
+
+    click(&shell, cx, flottille_window::bots::bot_row_id(&id));
+    until(&shell, cx, "its card, lit", |cx| {
+        let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
+        page.is_some_and(|page| {
+            let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
+            waiting.read_with(cx, |waiting, _| waiting.pointed() == Some(1))
+        })
+    });
+}

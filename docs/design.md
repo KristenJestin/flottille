@@ -526,7 +526,9 @@ closed`, `until closed` for a ticket, or the deadline the agent gave; when a wak
 title's tooltip. The section is folded at first under its heading and its count ("Subscriptions"
 and how many are open; a click unfolds it, kept with the page as the rail's other folds are; every
 section of the rail folds so by its heading, each heading's chevron and name at the same edge, the
-others open at first, #1690), and
+others open at first, #1690; a bot's rail has Tasks and Agents alone, both open at first and
+sharing its height so that every heading is in sight, what the user folds kept for the bot, #2251,
+`docs/bots.md`, "Its rail"), and
 its list stops at about six lines and scrolls inside, with a thin bar, so the sections under it
 stay in sight. The following of a session an agent started, `Following <title>`, since
 when, what that session waits for the user, said once in a faint line (`Waits for you: request #345,
@@ -2074,7 +2076,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   on the composer, not a part of it). The card and the composer never overlap: the conversation
   gives up its room to the card first, keeping 160 px when it can, and a card taller than the room
   scrolls its questions inside itself, its header and its footer (Answer, `n of m answered`)
-  staying in sight and clickable. The card shows **one question at a time**:
+  staying in sight and clickable: a bar and the edge that fades say so, what has the focus (a
+  note, a field that grows by a line) is brought whole into sight, and the wheel over the card
+  scrolls it, then the conversation once it cannot go further. The page lays the card out before
+  the conversation, in the same frame, and keeps no height of it from one frame to the next: the
+  card stands at the same distance from the composer in every frame, moves up with a line typed
+  in it and does not move when a message comes. The card shows **one question at a time**:
   above it, Previous, `2 of 4` and a dot per question (filled once it has a choice or words, the
   one shown longer), and Next, which stay in sight above the questions; `←` and `→` move
   too while the focus is on the card and not in a field. Picking an option of a single-choice
@@ -2094,7 +2101,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   several, paged or not; "Fold the question" / "Unfold the question", its chevron turning), folds
   the card to that header, and so does a click on the header's empty space, so that a long card leaves the message above it in sight: the title,
   the `asks you` tag and the count stay, the steps, the questions and the footer fold away, and
-  what was chosen or written is kept; once every question has an answer the footer stays, so
+  what was chosen or written is kept, the card going down into the composer as one sheet; once every question has an answer the footer stays, so
   Answer is one click away. The fold is the card's own, and a new card comes unfolded. Before it, a cross ("Close without an
   answer") closes the ask with no answer (`docs/tools.md`, "Answering an ask"), off once an answer
   went; on a narrow window the header leaves the time out for them. Once the agent took the answers, the dock
@@ -2221,7 +2228,14 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   as many lines as it takes, its class
   and the judge's reason, or the first reason it was held, on one line, "Details" unfolding the
   rest (why it was held, one sentence for each reason, and for a base card the sentence that says
-  why it always comes back), and Deny and Allow; an agent's request for a vault entry is a card
+  why it always comes back), and Deny and Allow; a card its machine cut says how much is missing,
+  in the one control that opens it whole (`Show 3 more`); the removal of a workspace that would lose something lists
+  the first lines of it by cause, short (**Lost for good**: not committed, in no repository,
+  repositories and commits on no branch; **Kept on this machine**: the commits that stay on their
+  branch), only the first heading in red, and has **Remove…** in place of Allow: its confirmation lists them all, and its **Remove and discard**
+  answers the words it shows, waiting for the new ones when the card is reworded meanwhile, and for
+  Show all when its machine cut the list; the click on a bot whose dot says it waits brings its
+  first card in sight; an agent's request for a vault entry is a card
   of the same section (its entry, where the secret goes, its project and its reason on lines,
   "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in
   the place of Deny and Allow), counted in the section's number, marking its session's row and

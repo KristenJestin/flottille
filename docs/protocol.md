@@ -381,6 +381,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.unhide` | local |
 | `bot.hidden` | local |
 | `approval.list` | read |
+| `approval.show` | read |
 | `approval.approve` | drive |
 | `approval.deny` | drive |
 | `subscription.list` | read |
@@ -1712,7 +1713,9 @@ pictures decoded and written off the runtime's threads.
   "ended": <unfolded>}`, each node as the user left it; one that is not in it keeps its default
   (a project unfolded, the "Ended" group folded). Apart from them, a key per bot,
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
-  `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it. Beside
+  `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
+  `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`): whether that section of the rail
+  is unfolded, as it is when there is none. `bot.remove` forgets a bot's. Beside
   them, `"starts": {<project>: <machine>}`: the machine the user chose a shared project's sessions
   start on, this machine by its own name (#1266; `docs/design.md` §10, the project page). The user's
   arrangement of the projects (#1229) is under its own key, `arrangement`, which only an
@@ -4619,20 +4622,36 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 included: the pending requests the user holds, oldest first, the
 first that fit in one answer ("What one answer holds"). A request
 held by an agent is not there. Each is bounded, whatever it holds and whoever wrote it: a text of its
-`call`, `says`, `reasons`, `judgement` or `forwards` is given up to 8,000 characters
-(`‹+N chars›` says how many more), a list up to 100 items (`‹+N more›`, its last line when it is
-one of sentences), and each field within 64 KiB, its keys counted. `cut` is `null`, or `{"chars", "items"}`: how
-much of it is left out (#2217). With `tree`, an agent's id: every request an agent of its root's
+`says`, `reasons`, `judgement` or `forwards` is given up to 8,000 characters, one of its `call` up to
+500 (8,000 for a `set_about`, which the window signs) (`‹+N chars›` says how many more), a list up to
+100 items (`‹+N more›`, its last line when it is one of sentences), and each field within 64 KiB, its
+keys counted. `cut` is `null`, or `{"chars", "items"}`: how
+much of it is left out (#2217). `words` names all it says, whole, by a hash: an answer gives it back
+(`approval.approve`). With `tree`, an agent's id: every request an agent of its root's
 tree asked that reached the user: those that wait first, oldest first, then the decided and the
 cancelled ones, the latest that fit after them, oldest first (`not-found` when there is no such
 agent). The tree is the one `agent.tree` shows: the sessions an agent of it
 launched to last (a led session), at any depth, are of it (#1696).
 
+#### `approval.show`
+
+`{"number", "from"?}`. `{"number", "text", "next", "bytes", "words"}`: the request whole, as text, by parts
+that each fit a frame of the link: what it does, its call one argument after the other, why it was
+held, what the judge and the agents that forwarded it said. Secrets are masked as in `approval.list`.
+`from` is where the part starts, the `next` of the one before (its start when left out); `next` is
+`null` on the last, `bytes` the whole text's. `not-found` for a request that never reached the user.
+A request made before #2217 keeps its call cut as it was. Every client says on a card what is
+missing from it, with Show all, which reads this.
+
 #### `approval.approve`
 
-`{"number", "discard"?, "steps"?}`. Allows the request, once: nothing it answers allows a later call.
+`{"number", "discard"?, "steps"?, "words"?}`. Allows the request, once: nothing it answers allows a later call.
 `discard`, `true` for a workspace's removal only (`refused` for any other request), removes it
-even with what would be lost (`docs/workspaces.md`, "Removal"). `steps`, for a workspace's removal,
+even with what would be lost (`docs/workspaces.md`, "Removal"). Without it, the removal of a
+workspace whose card says something would be lost is `refused`, saying so, and the request still
+waits: allowed so, it would remove nothing and be asked again (#2217). `words` are those of the request
+as the user read it: once it says something else, the answer is `refused` with what it says now, and it
+still waits. A client that gives none (one of before) may allow, never discard. `steps`, for a workspace's removal,
 the labels of the teardown steps to run in place of those its card checked, and for a workspace's
 creation (`workspace` `create`, `agent_launch` with `new_workspace`), of its setup steps; a label
 with no step is `refused` and the request still waits; `refused` for any other request. Answered `{"request"}` once it

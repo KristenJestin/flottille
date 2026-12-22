@@ -2214,7 +2214,7 @@ fn once_answered_the_dock_folds_and_the_conversation_shows_the_answers(cx: &mut 
     );
     answer(&shell, &page, at, "Drop it.", cx);
     settle(cx);
-    let open = bounds("ask-dock-open".into(), cx).size.height;
+    let open = bounds("ask-dock".into(), cx).size.height;
     release(&user);
     // The clock holds still meanwhile: the fold starts at the frame the agent took the answer.
     until(&shell, cx, "the agent took the answer", |cx| {
@@ -2224,7 +2224,7 @@ fn once_answered_the_dock_folds_and_the_conversation_shows_the_answers(cx: &mut 
     cx.executor()
         .advance_clock(gpui_design_system::motion::PANEL / 3);
     cx.update(|window, cx| window.simulate_next_frame(cx));
-    let folding = bounds("ask-dock-open".into(), cx).size.height;
+    let folding = bounds("ask-dock".into(), cx).size.height;
     assert!(
         px(0.) < folding && folding < open,
         "it folds away: {folding:?} of {open:?}"
@@ -2261,7 +2261,7 @@ fn the_conversation_keeps_its_share_and_the_questions_scroll_past_it(cx: &mut Te
     let (conversation, frame, scroll, other) = (
         bounds(format!("conversation-{id}"), cx),
         bounds("ask-dock-frame".into(), cx),
-        bounds(format!("ask-{ask}-question-0-scroll"), cx),
+        bounds(format!("ask-{ask}-question-0-area-scroll"), cx),
         bounds(format!("ask-{ask}-question-0-other"), cx),
     );
     assert!(
@@ -2324,7 +2324,7 @@ fn a_tall_ask_scrolls_inside_its_card(cx: &mut TestAppContext) {
     let ask = seq_of(&page, at, cx);
     cx.simulate_resize(size(px(1440.), px(480.)));
     settle(cx);
-    let scroll = format!("ask-{ask}-question-0-scroll");
+    let scroll = format!("ask-{ask}-question-0-area-scroll");
     let card = bounds(format!("ask-{ask}-question-text"), cx);
     let frame = bounds("ask-dock-frame".into(), cx);
     let body = bounds(scroll.clone(), cx);
@@ -2564,7 +2564,7 @@ fn the_steps_stay_in_sight_while_the_questions_scroll(cx: &mut TestAppContext) {
     );
 
     // Down to the last option, as the user scrolls the questions.
-    let over = bounds(format!("ask-{ask}-question-0-scroll"), cx).center();
+    let over = bounds(format!("ask-{ask}-question-0-area-scroll"), cx).center();
     for _ in 0..4 {
         cx.simulate_event(gpui_kit::ScrollWheelEvent {
             position: over,
