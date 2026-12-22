@@ -2821,6 +2821,15 @@ pub(crate) fn led_elsewhere_by(daemon: &Daemon, pilot: &str) -> Vec<(Launch, Str
         .collect()
 }
 
+/// The children `caller` of this machine started on other machines that have not ended, the
+/// oldest first, each with the name of its machine.
+pub(crate) fn children_elsewhere_of(daemon: &Daemon, caller: &str) -> Vec<(Launch, String)> {
+    started_elsewhere_by(daemon, caller)
+        .into_iter()
+        .filter(|(launch, _)| launch.kind == "child")
+        .collect()
+}
+
 /// The sessions `caller` of this machine leads and the children it started on other machines,
 /// started and not ended, the oldest first, each with the name of its machine. Only launches
 /// this machine made: nothing another machine names.
@@ -3459,13 +3468,16 @@ pub(crate) fn sessions_elsewhere(daemon: &Daemon, project: Option<&str>) -> Vec<
 /// What keeps the machine of `away` from being reached now, in the words of its state
 /// (`offline since 22:14`, `needs an update`); `None` while it is linked.
 pub(crate) fn unreachable(daemon: &Daemon, away: &Away) -> Option<String> {
+    unreachable_named(daemon, &away.name)
+}
+
+/// [`unreachable`], of the machine named `machine`.
+pub(crate) fn unreachable_named(daemon: &Daemon, machine: &str) -> Option<String> {
     let why = crate::link::remote_of(daemon)
         .ok()?
-        .link_to(&away.name)
+        .link_to(machine)
         .err()?;
-    let why = why
-        .strip_prefix(&format!("{} is ", away.name))
-        .unwrap_or(&why);
+    let why = why.strip_prefix(&format!("{machine} is ")).unwrap_or(&why);
     Some(why.split(": ").next().unwrap_or(why).to_owned())
 }
 

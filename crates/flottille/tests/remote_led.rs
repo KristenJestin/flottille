@@ -408,15 +408,6 @@ fn the_pilot_reaches_its_led_session_on_another_machine_without_a_leave() {
         "{}",
         status.text
     );
-    // Without an id, it names the session with its machine, as one it leads here.
-    let status = mcp.call("agent_status", json!({}));
-    assert!(
-        done(&status).contains(&format!(
-            "\n- \"Finish the export\" (agent {session}), on server"
-        )),
-        "{}",
-        status.text
-    );
     // No leave was asked of the user there, as for a session it leads here.
     assert!(server.requests().is_empty(), "{:#?}", server.requests());
 
@@ -431,6 +422,37 @@ fn the_pilot_reaches_its_led_session_on_another_machine_without_a_leave() {
         server.agent(&session)["state"] == "ended"
     });
     assert!(server.requests().is_empty(), "{:#?}", server.requests());
+}
+
+#[test]
+fn agent_status_says_how_a_led_session_on_another_machine_does() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    let (session, _root, _, mcp) = led_on_server(&pc, &server, "Finish the export.", "full");
+    let status = || done(&mcp.call("agent_status", json!({}))).to_owned();
+    // Its title of now, not the one it was launched with.
+    server
+        .user
+        .call(
+            "agent.rename",
+            json!({"agent": session, "title": "Export v2"}),
+        )
+        .unwrap();
+    let line = format!("\n- \"Export v2\" (agent {session}), on the machine server; ");
+
+    eventually("its title and its state", || {
+        let said = status();
+        said.contains(&format!("{line}idle; last sign of activity "))
+    });
+
+    off(&server);
+    eventually("server offline", || pc.seen("server")["state"] != "online");
+    let said = status();
+    assert!(
+        said.contains(&format!(
+            "\n- \"Export v2\" (agent {session}), on the machine server, offline since "
+        )),
+        "{said}"
+    );
 }
 
 #[test]

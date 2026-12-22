@@ -1597,6 +1597,7 @@ fn status(daemon: &Daemon, caller: &Agent, args: Value) -> Done {
 
 /// How one child, or each of them, does: a line each, with the child's last messages when `full`.
 fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Done {
+    let one = id.is_some();
     let children = match id {
         Some(id) => vec![child_of(daemon, caller, &id)?],
         None => daemon
@@ -1606,11 +1607,19 @@ fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Do
             .filter(|child| !crate::extensions::hidden(daemon, &caller.id, &child.id))
             .collect(),
     };
-    if children.is_empty() {
-        return Ok(Outcome::Done(format!(
-            "You have no children.{}",
-            leading(daemon, caller)?
-        )));
+    // One of another machine named by its id never comes here: that machine answers for it.
+    let (elsewhere, leading) = match one {
+        true => (Vec::new(), String::new()),
+        false => (
+            lines_elsewhere(
+                daemon,
+                crate::across::children_elsewhere_of(daemon, &caller.id),
+            ),
+            leading(daemon, caller)?,
+        ),
+    };
+    if children.is_empty() && elsewhere.is_empty() {
+        return Ok(Outcome::Done(format!("You have no children.{leading}")));
     }
     let blocks: Vec<String> = children
         .iter()
@@ -1623,6 +1632,7 @@ fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Do
             }
             block
         })
+        .chain(elsewhere)
         .collect();
     let mut text = blocks.join("\n");
     if !full {
@@ -1632,31 +1642,75 @@ fn states(daemon: &Daemon, caller: &Agent, id: Option<String>, full: bool) -> Do
              \"conversation\"}.",
         );
     }
+    text.push_str(&leading);
     Ok(Outcome::Done(text))
 }
 
-/// What `agent_status` says to a pilot with no child: the sessions it leads and has not ended,
-/// here then on other machines, and what reads them. Empty for an agent that leads none.
+/// The sessions the caller leads and has not ended, as `agent_status` says them after its
+/// children: here, then on other machines, and what reads them. Empty for one that leads none.
 fn leading(daemon: &Daemon, caller: &Agent) -> Result<String, Outcome> {
     let here = daemon.read(|store| store.live_agents()).map_err(failed)?;
-    let here = here
+    let lines: Vec<String> = here
         .iter()
         .filter(|session| leads(caller, session))
-        .map(|session| format!("\n- {}", line(daemon, session)));
-    let there = crate::across::led_elsewhere_by(daemon, &caller.id)
-        .into_iter()
-        .map(|(launch, machine)| {
-            let title = launch.asked["title"].as_str().unwrap_or_default();
-            let id = launch.agent.unwrap_or_default();
-            format!("\n- \"{title}\" (agent {id}), on {machine}")
-        });
-    let sessions: String = here.chain(there).collect();
-    if sessions.is_empty() {
-        return Ok(sessions);
+        .map(|session| format!("- {}", line(daemon, session)))
+        .chain(lines_elsewhere(
+            daemon,
+            crate::across::led_elsewhere_by(daemon, &caller.id),
+        ))
+        .collect();
+    if lines.is_empty() {
+        return Ok(String::new());
     }
     Ok(format!(
-        " You lead these sessions, each read with session_read {{\"session\": \"<id>\"}}:{sessions}"
+        "\n\nYou lead these sessions, each read with session_read {{\"session\": \"<id>\"}}:\n{}",
+        lines.join("\n")
     ))
+}
+
+/// [`line`] of what was launched on other machines, as each machine last listed it: its title,
+/// what keeps its machine from being reached, its state and its activity. What its machine does
+/// not list (a child, a session just started) has the title it was launched with. `on` alone
+/// names a provider in these lines, so a machine is said as one.
+fn lines_elsewhere(
+    daemon: &Daemon,
+    launches: Vec<(flottille_core::store::Launch, String)>,
+) -> Vec<String> {
+    if launches.is_empty() {
+        return Vec::new();
+    }
+    let listed = crate::across::sessions_elsewhere(daemon, None);
+    let now = now_ms();
+    launches
+        .into_iter()
+        .map(|(launch, machine)| {
+            let id = launch.agent.unwrap_or_default();
+            let session = listed
+                .iter()
+                .find(|away| away.machine == launch.machine && away.session.id == id)
+                .map(|away| &away.session);
+            let title = match session {
+                Some(session) => session.title.as_str(),
+                None => launch.asked["title"].as_str().unwrap_or_default(),
+            };
+            let named = match title {
+                "" => format!("agent {id}"),
+                title => format!("\"{title}\" (agent {id})"),
+            };
+            let mut said = format!("- {named}, on the machine {machine}");
+            if let Some(why) = crate::across::unreachable_named(daemon, &machine) {
+                said.push_str(&format!(", {why}"));
+            }
+            if let Some(session) = session {
+                said.push_str(&format!(
+                    "; {}; last sign of activity {} ago",
+                    session.state,
+                    ago(now.saturating_sub(session.exchanged_at))
+                ));
+            }
+            said
+        })
+        .collect()
 }
 
 /// One line of what a child is and does, as `agent_status` and `children-status` give it.
