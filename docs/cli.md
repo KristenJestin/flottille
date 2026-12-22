@@ -127,7 +127,8 @@ provider is enabled or an enabled one cannot run; a provider that is not enabled
 failure. A program of another version than the one this Flottille was checked against is a
 warning that names both, not a failure, except OpenCode's and Codex's, which cannot run unless the user
 allows it (`allow_unqualified_version`, `docs/agents.md`); so is a provider with no login file and no API key, which
-may be signed in where Flottille does not look (the macOS Keychain). `--json` prints the report: `{"providers": [{"name",
+may be signed in where Flottille does not look (the macOS Keychain); so are the switches of its bare
+mode that Codex said it ignores, named (`docs/agents.md`, "Bare mode for Codex"). `--json` prints the report: `{"providers": [{"name",
 "title", "enabled", "ready", "why", "program": {"name", "present", "path", "version", "checked"},
 "login": {"present", "path", "api_key"}, "override"}], "warnings", "ready"}` (`provider.list`,
 `docs/protocol.md`, gives the same with the models).
@@ -1965,8 +1966,11 @@ print the settings as they are then:
 - `--kind <kind>=<ring|centre|off|default>`: what a kind does; `default` follows the defaults
   again. The kinds are `request`, `question`, `report`, `failure`, `pull_request`, `ticket`,
   `paused`, `vault`, `daemon`, `routine`. A request, a question and a vault ask cannot be `off`.
-- `--sound <on|off>`, `--volume <0-100>` and `--sound-kind <kind>=<on|off>`: the sound, for all and
-  for a kind.
+- `--sound <on|off|SOUND>`, `--volume <0-100>` and `--sound-kind <kind>=<on|off|default|SOUND>`:
+  the sound, for all and for a kind: whether there is one, and which. A sound is `soft-chime` (the
+  default), `glass`, `pop`, `bell`, `tick` or `desktop` (the desktop's own), and for all, `none`; a
+  kind's `default` is the sound of all again. `told`, a bot's message, may have a sound of its own
+  too; whether it has one at all follows `report`.
 - `--quiet <HH:MM-HH:MM|off>` and `--days <mon,tue,…>`: the quiet hours, and the days they start
   on.
 - `--dnd <on|1h|tomorrow|off>`: Do not disturb, until turned off, for an hour, until the next 08:00,
@@ -1982,7 +1986,7 @@ Notifications
   Question      rings
   Report        centre only
   …
-Sound: on, volume 100
+Sound: on, Soft chime, volume 100
 Quiet hours: 22:00–08:00 on mon, tue, wed, thu, fri, sat, sun
 Do not disturb: off
 ```

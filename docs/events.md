@@ -674,8 +674,8 @@ in the same state changes its face alone. Its conversation's events are an agent
 ### `bot_task.changed`
 
 `{"bot", "agent", "task"}` (`agent` the bot's id, `task` as `bot.tasks` gives it): the bot added,
-moved, attached sessions to or reopened one of its tasks, or a watch of it was opened or ended
-(`docs/bots.md`, "Its tasks").
+moved, attached sessions to, detached sessions from or reopened one of its tasks, or a watch of it
+was opened or ended (`docs/bots.md`, "Its tasks").
 
 ### `bot.task_card`, `bot.task_dropped`
 
@@ -683,6 +683,17 @@ Two events of the bot's conversation, beside an agent's: `bot.task_card` `{"task
 task's card, posted once when work on it starts, which the window draws from the task as it is
 now; and `bot.task_dropped` `{"task", "title", "reason", "line"}`, the line that says it was
 dropped.
+
+### `bot.took`, `bot.gave_back`
+
+Two events of the conversation of a session a bot attached to its task without having launched it
+(`docs/bots.md`, "Its tasks"), on the machine the session runs on: `bot.took` `{"bot", "task",
+"before", "led", "line"}`, the bot leads it now, `before` and `led` what led it until then;
+`bot.gave_back` `{"bot", "before", "line"}`, the bot let it go. `bot.let_go` `{"bot"}`, never
+drawn, says a bot let it go while another bot that took it after led it: nothing changes for the
+session, and it is never given back to that bot. `line` is the one line the window
+draws: `Ada leads this session now, for its task "Fix the login": its reports and questions go to
+Ada.`, `Ada no longer leads this session: it is the user's again.`
 
 ### `bot.created_by`
 
