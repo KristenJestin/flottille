@@ -4360,7 +4360,10 @@ async fn the_new_session_s_choices_are_the_window_s_defaults() {
                 {"name": "codex", "title": "Codex", "enabled": true, "ready": true, "why": null,
                     "warnings": ["Codex's login expired: sign in again (run codex login)",
                         "version 0.9 is not the one checked"],
-                    "warning_kinds": ["sign_in", "version"]},
+                    "warning_kinds": ["sign_in", "version"],
+                    "limits": [
+                        {"minutes": 300, "used_percent": 67, "resets_at": 1_797_940_800_000_u64},
+                        {"minutes": 10_080, "used_percent": 11, "resets_at": null}]},
                 {"name": "gemini", "title": "Gemini", "enabled": true, "ready": false,
                     "why": "is not signed in (run gemini)", "warnings": [], "warning_kinds": []},
                 {"name": "opencode", "title": "OpenCode", "enabled": false, "ready": false,
@@ -4425,6 +4428,20 @@ async fn the_new_session_s_choices_are_the_window_s_defaults() {
         choices.agents[1].warnings,
         ["Codex's login expired: sign in again (run codex login)"]
     );
+    // The limits of its account, in the window's words; none for an agent that gives none.
+    let limits: Vec<(&str, Option<u64>)> = choices.agents[1]
+        .limits
+        .iter()
+        .map(|limit| (limit.said.as_str(), limit.resets_at))
+        .collect();
+    assert_eq!(
+        limits,
+        [
+            ("5-hour limit: 67% used", Some(1_797_940_800_000)),
+            ("Weekly limit: 11% used", None)
+        ]
+    );
+    assert!(choices.agents[0].limits.is_empty());
     assert!(choices.why_none.is_empty());
     assert_eq!(choices.mode, "ask");
     let places: Vec<(&str, bool)> = choices
