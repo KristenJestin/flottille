@@ -629,8 +629,8 @@ pub struct SessionPage {
     reply: Entity<Reply>,
     /// The asks that wait for the user, docked above the composer.
     ask_dock: Entity<crate::ask_dock::AskDock>,
-    /// What the dock may still take of the page.
-    room: crate::ask_dock::Room,
+    /// The conversation over it.
+    talk: Entity<crate::ask_dock::Talk>,
     /// What the user wrote to the root while it worked, waiting under the conversation.
     queued: Entity<QueuedMessages>,
     /// The detail of one run, which follows its output.
@@ -898,8 +898,16 @@ impl SessionPage {
         let drawer = cx.new(|_| Drawer::new("rail-drawer", Side::Right, px(RAIL), rail.clone()));
         let shown = opened.id.clone();
         ask_dock.update(cx, |dock, cx| dock.attach(page.clone(), cx));
+        // What changes in the dock is its own to draw; what waits is the page's to say.
+        cx.observe(&ask_dock, |_, dock, cx| {
+            if dock.read(cx).is_stale() {
+                cx.notify();
+            }
+        })
+        .detach();
         reply.update(cx, |reply, _| reply.dock = ask_dock.downgrade());
         let project = opened.project.clone();
+        let this = page.clone();
         let conversation = cx.new(|cx| {
             ConversationView::new(page, &shown, THE_CONVERSATION.into(), None, project, cx)
         });
@@ -913,6 +921,16 @@ impl SessionPage {
         let needs_you = status.read(cx).state() == AgentState::NeedsYou;
         // A message sent, answered or recorded shows in the conversation, or under it.
         let _reply = cx.observe(&reply, |this, _, cx| this.sync_pending(cx));
+        let says = crate::ask_dock::Says {
+            conversation: conversation.clone(),
+            starting: None,
+            quote_at: None,
+            behind: None,
+            unread: None,
+            checks: None,
+            narrow: layout == Layout::Narrow,
+        };
+        let talk = cx.new(|_| crate::ask_dock::Talk::new(this, ask_dock.clone(), says));
         let mut page = Self {
             shell: shell.clone(),
             machine,
@@ -935,8 +953,8 @@ impl SessionPage {
             rail,
             drawer,
             reply,
-            room: ask_dock.read(cx).cells(),
             ask_dock,
+            talk,
             queued: cx.new(|_| QueuedMessages::new(shell, opened.id.clone()).asking(asks.clone())),
             command_panel,
             run_drawer,
@@ -2085,7 +2103,7 @@ impl SessionPage {
     pub fn set_title(&mut self, title: &str, header: &str, cx: &mut Context<Self>) {
         if self.opened.title != title {
             self.opened.title = title.to_owned();
-            self.ask_dock.update(cx, |_, cx| cx.notify());
+            self.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
             cx.notify();
         }
         if self.opened.header != header {
@@ -3132,7 +3150,7 @@ impl SessionPage {
                     if aside.agent != agent {
                         aside.agent = agent;
                         self.refresh_conversation(cx);
-                        self.ask_dock.update(cx, |_, cx| cx.notify());
+                        self.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
                         cx.notify();
                     }
                     return;
@@ -3156,7 +3174,7 @@ impl SessionPage {
                 self.histories += 1;
                 self.read = true;
                 // The dock learns that what waits now waited at the opening.
-                self.ask_dock.update(cx, |_, cx| cx.notify());
+                self.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
                 for event in &events {
                     self.note_decision(event);
                 }
@@ -4203,7 +4221,7 @@ impl SessionPage {
             self.refresh_conversation(cx);
         }
         if asked_changed {
-            self.ask_dock.update(cx, |_, cx| cx.notify());
+            self.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
         }
     }
 
@@ -4280,6 +4298,54 @@ impl SessionPage {
             title: self.opened.title.clone(),
             read: self.read,
         }
+    }
+
+    /// What stands over the composer, as the page has it now.
+    fn says(&self) -> crate::ask_dock::Says {
+        crate::ask_dock::Says {
+            conversation: self.conversation.clone(),
+            starting: self.starting.clone(),
+            quote_at: self.quote_at,
+            behind: self.behind.clone(),
+            unread: self.unread_line(),
+            checks: crate::extensions::review::waiting_for(&self.tree, &self.shown)
+                .map(SharedString::from),
+            narrow: self.layout == Layout::Narrow,
+        }
+    }
+
+    /// `conversation` with what the page draws over it: a session that starts, and Quote where a
+    /// selection ends (#1933).
+    pub(crate) fn over_conversation(
+        page: WeakEntity<Self>,
+        conversation: Div,
+        starting: Option<Entity<SessionStarting>>,
+        quote_at: Option<gpui_kit::Point<Pixels>>,
+    ) -> Div {
+        let (begun, released, quote) = (page.clone(), page.clone(), page.clone());
+        conversation
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                begun
+                    .update(cx, |page, cx| page.selection_begun(event, window, cx))
+                    .ok();
+            })
+            .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+                released
+                    .update(cx, |page, cx| page.selection_released(event, window, cx))
+                    .ok();
+            })
+            .child(quote_hold(page))
+            .children(starting)
+            .child(
+                gpui_design_system::FloatingAction::new(QUOTE_ID, QUOTE)
+                    .leading(Icon::Quote)
+                    .at(quote_at)
+                    .on_click(move |_, window, cx| {
+                        quote
+                            .update(cx, |page, cx| page.quote_offer(window, cx))
+                            .ok();
+                    }),
+            )
     }
 
     /// The dock of the asks that wait.
@@ -4394,7 +4460,7 @@ impl SessionPage {
                     if row.read(cx).asking != asking {
                         row.update(cx, |row, cx| row.set_asking(asking, cx));
                         view.card_changed(at, cx);
-                        self.ask_dock.update(cx, |_, cx| cx.notify());
+                        self.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
                     }
                     continue;
                 }
@@ -4716,13 +4782,16 @@ impl Render for SessionPage {
         self.ask_launched_reply(window, cx);
         self.sync_watches(window, cx);
         let asks = self.asks(cx);
-        let room = self.room.take();
-        self.ask_dock.update(cx, |dock, cx| {
-            dock.set_room(room, cx);
-            dock.sync(asks, window, cx)
-        });
         let p = palette(cx);
         let narrow = self.layout == Layout::Narrow;
+        // Narrower than the composer by a step on each side: it stands on it, apart.
+        let beside = if narrow { space::XL } else { space::XXXL };
+        self.ask_dock
+            .update(cx, |dock, cx| dock.sync(asks, beside, window, cx));
+        let says = self.says();
+        if *self.talk.read(cx).says() != says {
+            self.talk.update(cx, |talk, cx| talk.set(says, cx));
+        }
         let wide = self.layout == Layout::Wide;
         let drawer = self.drawer.clone();
         let place = self.opened.place.clone();
@@ -5045,9 +5114,7 @@ impl Render for SessionPage {
                         move |_| reply.into_any_element(),
                     )),
                 )
-            }))
-            .relative()
-            .child(self.room.watch(crate::ask_dock::Part::Composer));
+            }));
         let column = div()
             .id("session-column")
             .flex_1()
@@ -5056,133 +5123,8 @@ impl Render for SessionPage {
             .relative()
             .flex()
             .flex_col()
-            .child(self.room.watch(crate::ask_dock::Part::Column))
             .child(self.section(0, header))
-            // The conversation gives up its room to the dock first, down to what it keeps: past
-            // that the questions of the card scroll.
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    // A selection that ends offers Quote by its end (#1933).
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::selection_begun))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::selection_released))
-                    .child(self.conversation.clone())
-                    .child(quote_hold(cx.entity().downgrade()))
-                    .children(self.starting.clone())
-                    .child(self.room.watch(crate::ask_dock::Part::Conversation))
-                    .child(
-                        gpui_design_system::FloatingAction::new(QUOTE_ID, QUOTE)
-                            .leading(Icon::Quote)
-                            .at(self.quote_at)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.quote_offer(window, cx)),
-                            ),
-                    ),
-            )
-            // A follow that cannot start again says so once, and the line folds away when it
-            // follows again (#2143).
-            .child(presence_of(
-                "session-behind-line",
-                self.behind.clone(),
-                move |said| {
-                    div()
-                        .id("session-behind")
-                        .flex_none()
-                        .w_full()
-                        .max_w(px(780.))
-                        .mx_auto()
-                        .px(if narrow { space::LG } else { space::XXL })
-                        .pb(space::SM)
-                        .text_size(px(12.5))
-                        .text_color(p.fail)
-                        .reads(said.clone())
-                        .child(changing("session-behind-said", said, |said| {
-                            div().child(said).into_any_element()
-                        }))
-                        .test_support()
-                        .into_any_element()
-                },
-            ))
-            // What could not be read is said once, the rest of the page there, and is asked again
-            // from here (#2217).
-            .child(presence_of("session-unread-line", self.unread_line(), {
-                let page = cx.entity().downgrade();
-                move |said| {
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .max_w(px(780.))
-                        .mx_auto()
-                        .px(if narrow { space::LG } else { space::XXL })
-                        .pb(space::SM)
-                        .flex()
-                        .items_center()
-                        .gap(space::MD)
-                        .text_size(px(12.5))
-                        .text_color(p.fail)
-                        .child(
-                            div()
-                                .id("session-unread")
-                                .flex_1()
-                                .min_w_0()
-                                .reads(said.clone())
-                                .child(changing("session-unread-said", said, |said| {
-                                    div().child(said).into_any_element()
-                                }))
-                                .test_support(),
-                        )
-                        .child(Button::quiet("session-unread-again", "Try again").on_click(
-                            move |_, _, cx| {
-                                page.update(cx, |page, _| page.read_parts_again()).ok();
-                            },
-                        ))
-                        .into_any_element()
-                }
-            }))
-            // A review says what it waits for under its steps, and the line folds away with it.
-            .child(presence_of(
-                "session-waiting-checks-line",
-                crate::extensions::review::waiting_for(&self.tree, &self.shown)
-                    .map(SharedString::from),
-                move |said| {
-                    div()
-                        .id("session-waiting-checks")
-                        .flex_none()
-                        .w_full()
-                        .max_w(px(780.))
-                        .mx_auto()
-                        .px(if narrow { space::LG } else { space::XXL })
-                        .pb(space::SM)
-                        .text_size(px(12.5))
-                        .text_color(p.faint)
-                        .reads(said.clone())
-                        // The count changes as checks end: the new words fade in.
-                        .child(changing("session-waiting-checks-said", said, |said| {
-                            div().child(said).into_any_element()
-                        }))
-                        .test_support()
-                        .into_any_element()
-                },
-            ))
-            .child(
-                // Narrower than the composer by a step on each side: it stands on it, apart. The
-                // steps stay in sight above the part that scrolls.
-                div()
-                    .id("ask-dock-frame")
-                    .flex_shrink(1.)
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .max_w(px(780.))
-                    .mx_auto()
-                    .px(if narrow { space::XL } else { space::XXXL })
-                    .child(self.ask_dock.update(cx, |dock, cx| dock.header(cx)))
-                    .child(self.ask_dock.clone())
-                    .test_support(),
-            )
+            .child(div().flex_1().min_h_0().child(self.talk.clone()))
             // A bot's rail holds its tasks and its agents (#2124): the requests it holds for the
             // user wait here, the same cards with Deny and Allow, above its composer.
             .when(self.bot.is_some(), |d| {
@@ -6444,6 +6386,18 @@ impl ConversationView {
         -self.list.scroll_px_offset_for_scrollbar().y
     }
 
+    /// Scrolls the conversation by `by`, down when it is positive, as the wheel over it does.
+    pub fn scroll_by(&mut self, by: Pixels, cx: &mut Context<Self>) {
+        self.list.scroll_by(by);
+        if by > px(0.) && self.scroll_offset() >= self.list.max_offset_for_scrollbar().y - px(1.) {
+            self.list.set_follow_mode(FollowMode::Tail);
+        }
+        // It tells this view in its turn, which is held meanwhile.
+        let to_end = self.to_end.clone();
+        cx.defer(move |cx| to_end.update(cx, |to_end, cx| to_end.scrolled(cx)));
+        cx.notify();
+    }
+
     /// The button back to the end.
     pub fn to_end(&self) -> &Entity<ToEnd> {
         &self.to_end
@@ -6961,7 +6915,7 @@ impl ConversationView {
             self.specials.push(at);
         }
         if matches!(block, Block::Question { .. }) {
-            page.ask_dock.update(cx, |_, cx| cx.notify());
+            page.ask_dock.update(cx, |dock, cx| dock.ask_again(cx));
         }
         let when = self.model.at(at);
         if let Some(row) = kept {

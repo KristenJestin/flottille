@@ -38,12 +38,12 @@ const NOT_CONTROLS: &[(&str, &str, &str)] = &[
     ),
     (
         "src/session.rs",
-        ".on_mouse_down(MouseButton::Left, cx.listener(Self::selection_begun)) .on_mouse_up(MouseButton::Left, cx.listener(Self::selection_released))",
+        ".on_mouse_down(MouseButton::Left, move |event, window, cx| { begun",
         "notes where a selection of the conversation begins, for Quote: the text views under it set the I-beam",
     ),
     (
         "src/session.rs",
-        ".on_mouse_up(MouseButton::Left, cx.listener(Self::selection_released)) .child(self.conversation.clone())",
+        ".on_mouse_up(MouseButton::Left, move |event, window, cx| { released",
         "notes where a selection of the conversation ends, for Quote: the text views under it set the I-beam",
     ),
     (
