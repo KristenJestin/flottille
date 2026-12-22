@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   forget:
-    if: github.event.ref_type == 'branch'
+    # Only the branches ci.yml publishes alphas for (`changes`): any other, a `try/*` above all, has
+    # none, and takes no runner.
+    if: github.event.ref_type == 'branch' && (startsWith(github.event.ref, 'feat/') || startsWith(github.event.ref, 'fix/'))
     runs-on: ubuntu-24.04
     # The group of the branch's `publish` (ci.yml): one still running finishes first, and finds
     # the branch gone or publishes what this then deletes.
