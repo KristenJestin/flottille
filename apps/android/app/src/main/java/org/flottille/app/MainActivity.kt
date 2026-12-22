@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
     private val pictures = SystemPictures(this)
     private val tunnels = SystemTunnelHost(this)
     private val background = SystemBackground(this)
+    private val sounds by lazy { ChannelSounds(this) }
 
     // Asked once the phone joined: without it, Android shows none of the notifications. Whatever the
     // answer, Settings says it and leads to the system's page.
@@ -112,6 +113,7 @@ class MainActivity : ComponentActivity() {
                 open = open,
                 tunnels = tunnels,
                 background = background,
+                sounds = sounds,
             )
         }
     }
