@@ -1402,7 +1402,7 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   line cross-fades when it changes, and the panel keeps what arrived meanwhile. Settings has a
   **Notifications** tab (the desktop's status, then **What rings** with each kind's Ring / Centre
   only / Off, its sound and, under it while it is heard, which one, **Sound** with its switch, its
-  default sound, and its volume, **Quiet hours** with the range and the days), and a project's
+  default sound and its volume, **Quiet hours** with the range and the days), and a project's
   Settings a **Notifications** tab with each kind's level ("As Settings: …", the general level, or
   Ring, Centre only, Off) for that project only;
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
