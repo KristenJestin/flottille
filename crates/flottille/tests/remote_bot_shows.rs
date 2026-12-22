@@ -1,0 +1,288 @@
+//! A bot shows a file of a project of another machine as of its own (#2180, `docs/tools.md`,
+//! "Showing a link"; `docs/remote.md`, "A file an agent showed"): `web` `show_link` that names
+//! such a project is judged and played there, and the path of a file it read there is a link of its
+//! message; either opens that machine's file, sent through the bot's machine by `agent.file`. A
+//! hub served in the test on 127.0.0.1 and two daemons, each with its own temporary HOME and XDG
+//! folders and fake agents.
+
+use crate::common::mcp::{Answer, Mcp};
+use crate::remote_asks::offline;
+use crate::remote_bot_reads::{machines, played, site};
+use crate::remote_bot_scope::{bot, no_request, passed};
+use crate::remote_deliveries::off;
+use crate::remote_launch::{Machine, done, eventually, refused};
+
+use flottille_core::store::Store;
+use serde_json::{Value, json};
+
+/// The events `name` of the agent `agent` of `machine`, oldest first.
+fn events(machine: &Machine, agent: &str, name: &str) -> Vec<Value> {
+    let store = Store::open_read_only(&machine.user.path("state/flottille/flottille.db")).unwrap();
+    let mut events = store.last_agent_events(agent, name, 50).unwrap();
+    events.reverse();
+    events
+        .into_iter()
+        .map(|event| {
+            let mut data = event.data;
+            data["seq"] = json!(event.seq);
+            data
+        })
+        .collect()
+}
+
+fn show(mcp: &Mcp, args: Value) -> Answer {
+    let mut args = args;
+    args["action"] = json!("show_link");
+    mcp.call("web", args)
+}
+
+/// What `agent.file` of `pc` gives of the file `shown`, whole.
+fn file(pc: &Machine, bot: &str, shown: &Value) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    let answer = pc
+        .user
+        .call("agent.file", json!({"agent": bot, "shown": shown["seq"]}))
+        .map_err(|why| format!("{why:?}"))?;
+    Ok(base64::engine::general_purpose::STANDARD
+        .decode(answer["data"].as_str().unwrap())
+        .unwrap())
+}
+
+/// `text`, which the bots of `pc` say when told `SAY IT`: set before the bot is made.
+fn will_say(pc: &Machine, text: String) {
+    pc.user.fake_script(json!({"turns": [
+        {"when": "SAY IT", "do": [{"say": text}]},
+        {"when": "hello", "do": [{"say": "Hello."}]}
+    ]}));
+}
+
+/// The paths `bot` of `pc` wrote in the message it is told to say, as its daemon said them.
+fn said(pc: &Machine, bot: &str) -> Vec<Value> {
+    let ended = || events(pc, bot, "agent.turn_ended").len();
+    let before = ended();
+    pc.user
+        .call("bot.send", json!({"bot": bot, "message": "SAY IT"}))
+        .unwrap();
+    eventually("the message said", || ended() > before);
+    events(pc, bot, "agent.path_shown")
+}
+
+fn real(path: std::path::PathBuf) -> String {
+    std::fs::canonicalize(path)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_bot_shows_a_file_of_a_project_of_another_machine() {
+    let (_hub, pc, server) = machines();
+    std::fs::create_dir_all(site(&server).join("docs")).unwrap();
+    std::fs::write(site(&server).join("docs/report.html"), "<p>report</p>").unwrap();
+    let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+
+    let answer = show(
+        &mcp,
+        json!({"project": "site", "path": "docs/report.html", "title": "Report"}),
+    );
+    assert!(
+        passed(&answer).starts_with("Shown to the user: Report."),
+        "{}",
+        answer.text
+    );
+    assert_eq!(played(&server, "web"), 1, "{}", server.log());
+
+    let shown = events(&pc, &ada, "agent.link_shown");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["agent"], ada.as_str());
+    assert_eq!(shown[0]["kind"], "file");
+    assert_eq!(shown[0]["title"], "Report");
+    assert_eq!(shown[0]["machine"], "server");
+    assert_eq!(shown[0]["shown"], "docs/report.html");
+    assert_eq!(
+        shown[0]["target"],
+        real(site(&server).join("docs/report.html"))
+    );
+    assert_eq!(file(&pc, &ada, &shown[0]).unwrap(), b"<p>report</p>");
+    // Edited since, it is sent as it is now, as a file of this machine.
+    std::fs::write(site(&server).join("docs/report.html"), "<p>again</p>").unwrap();
+    assert_eq!(file(&pc, &ada, &shown[0]).unwrap(), b"<p>again</p>");
+
+    // A folder is that machine's too, and is served as no file.
+    passed(&show(&mcp, json!({"project": "site", "path": "docs"})));
+    let shown = events(&pc, &ada, "agent.link_shown");
+    assert_eq!(shown[1]["kind"], "folder");
+    assert_eq!(shown[1]["machine"], "server");
+    assert_eq!(shown[1]["target"], real(site(&server).join("docs")));
+    assert!(file(&pc, &ada, &shown[1]).is_err());
+
+    // What is not there is said by that machine, and nothing is shown.
+    let missing = show(&mcp, json!({"project": "site", "path": "docs/none.html"}));
+    assert!(
+        refused(&missing).contains("it is not a file"),
+        "{}",
+        missing.text
+    );
+    assert_eq!(events(&pc, &ada, "agent.link_shown").len(), 2);
+    assert!(no_request(&server), "{:#?}", server.requests());
+    assert!(no_request(&pc), "{:#?}", pc.requests());
+}
+
+#[test]
+fn a_link_in_its_message_opens_that_machine_s_file() {
+    let (_hub, pc, server) = machines();
+    std::fs::create_dir_all(site(&server).join("docs")).unwrap();
+    std::fs::write(site(&server).join("docs/install.md"), "Unpack it.\n").unwrap();
+    std::fs::write(site(&server).join("docs/usage.md"), "Run it.\n").unwrap();
+    let install = site(&server).join("docs/install.md");
+    let usage = site(&server).join("docs/usage.md");
+    will_say(
+        &pc,
+        format!(
+            "Read [the install page]({}) and `{}:1`.",
+            install.display(),
+            usage.display()
+        ),
+    );
+    let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    // One read by its path, the other found by a search of the project.
+    passed(&mcp.call(
+        "fs_read",
+        json!({"project": "site", "path": "docs/install.md"}),
+    ));
+    passed(&mcp.call("search", json!({"project": "site", "pattern": "Run it"})));
+
+    let paths = said(&pc, &ada);
+
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    for (path, (file_of, text)) in paths
+        .iter()
+        .zip([(&install, "Unpack it.\n"), (&usage, "Run it.\n")])
+    {
+        assert_eq!(path["machine"], "server", "{path}");
+        assert_eq!(path["target"], real(file_of.clone()), "{path}");
+        assert_eq!(file(&pc, &ada, path).unwrap(), text.as_bytes());
+    }
+    assert_eq!(paths[1]["line"], 1);
+    assert!(no_request(&server), "{:#?}", server.requests());
+}
+
+#[test]
+fn a_path_that_exists_on_both_machines_opens_the_project_s() {
+    let (_hub, pc, server) = machines();
+    // `app` is on both: a file of the same path in it, another on each.
+    std::fs::write(pc.folder().join("both.md"), "of pc\n").unwrap();
+    std::fs::write(server.folder().join("both.md"), "of server\n").unwrap();
+    // The two machines of the test share a disk: a full path of the server's is a file here too,
+    // which a bot in Full may show.
+    let there = site(&server).join("README.md");
+    let here = pc.folder().join("both.md");
+    will_say(
+        &pc,
+        format!("`{}` then `{}`", there.display(), here.display()),
+    );
+    let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
+
+    passed(&show(&mcp, json!({"project": "app", "path": "both.md"})));
+    passed(&show(
+        &mcp,
+        json!({"project": "app", "path": "both.md", "machine": "server"}),
+    ));
+    let shown = events(&pc, &ada, "agent.link_shown");
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(shown[0]["machine"].is_null(), "{shown:?}");
+    assert_eq!(file(&pc, &ada, &shown[0]).unwrap(), b"of pc\n");
+    assert_eq!(shown[1]["machine"], "server", "{shown:?}");
+    assert_eq!(file(&pc, &ada, &shown[1]).unwrap(), b"of server\n");
+
+    passed(&mcp.call("fs_read", json!({"project": "site", "path": "README.md"})));
+    passed(&mcp.call("fs_read", json!({"project": "app", "path": "both.md"})));
+    let paths = said(&pc, &ada);
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert_eq!(paths[0]["machine"], "server", "{paths:?}");
+    assert_eq!(paths[0]["target"], real(there));
+    assert!(paths[1]["machine"].is_null(), "{paths:?}");
+    assert_eq!(file(&pc, &ada, &paths[1]).unwrap(), b"of pc\n");
+}
+
+#[test]
+fn a_file_held_there_is_shown_once_the_user_allows_it() {
+    let (_hub, pc, server) = machines();
+    let brief = server.user.path("work/brief.md");
+    std::fs::write(&brief, "the brief\n").unwrap();
+    let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+
+    // Out of the project: held there, as its read would be.
+    let held = show(&mcp, json!({"project": "site", "path": brief}));
+    assert!(done(&held).contains("request #"), "{}", held.text);
+    assert!(events(&pc, &ada, "agent.link_shown").is_empty());
+    server
+        .user
+        .call(
+            "approval.approve",
+            json!({"number": server.requests()[0]["number"]}),
+        )
+        .unwrap();
+
+    eventually("the file shown", || {
+        !events(&pc, &ada, "agent.link_shown").is_empty()
+    });
+    let shown = events(&pc, &ada, "agent.link_shown");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["machine"], "server");
+    assert_eq!(file(&pc, &ada, &shown[0]).unwrap(), b"the brief\n");
+}
+
+#[test]
+fn a_file_of_secrets_shown_there_stays_there() {
+    let (_hub, pc, server) = machines();
+    std::fs::write(site(&server).join(".env"), "TOKEN=not to be seen\n").unwrap();
+    let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    passed(&show(&mcp, json!({"project": "site", "path": ".env"})));
+
+    let why = file(&pc, &ada, &events(&pc, &ada, "agent.link_shown")[0]).unwrap_err();
+
+    assert!(why.contains("kept on its machine"), "{why}");
+}
+
+#[test]
+fn a_file_of_a_machine_that_is_off_says_so_and_never_opens_this_one_s() {
+    let (_hub, pc, server) = machines();
+    let readme = site(&server).join("README.md");
+    will_say(&pc, format!("See [the page]({}).", readme.display()));
+    let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    passed(&show(&mcp, json!({"project": "site", "path": "README.md"})));
+    passed(&mcp.call("fs_read", json!({"project": "site", "path": "README.md"})));
+    off(&server);
+    offline(&pc, "server");
+
+    let why = file(&pc, &ada, &events(&pc, &ada, "agent.link_shown")[0]).unwrap_err();
+    assert!(why.contains("server"), "{why}");
+    let paths = said(&pc, &ada);
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert!(paths[0]["target"].is_null(), "{paths:?}");
+    assert!(
+        paths[0]["refused"].as_str().unwrap().contains("server"),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn an_address_takes_no_project() {
+    let (_hub, pc, server) = machines();
+    let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
+
+    let answer = show(
+        &mcp,
+        json!({"project": "site", "url": "https://example.org"}),
+    );
+
+    assert!(
+        refused(&answer).contains("project says where a path is"),
+        "{}",
+        answer.text
+    );
+    assert!(events(&pc, &ada, "agent.link_shown").is_empty());
+    assert_eq!(played(&server, "web"), 0, "{}", server.log());
+}
