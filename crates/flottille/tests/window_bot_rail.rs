@@ -1034,11 +1034,10 @@ fn a_session_the_bot_leads_and_its_agent_are_none_of_the_bot_s_agents(cx: &mut T
         label(cx, format!("{AGENTS_HEADING}-count")).as_deref(),
         Some("")
     );
-    assert_eq!(
-        label(cx, rail_toggle_counts_id()).as_deref(),
-        Some("1 task"),
-        "the toggle counts the same"
-    );
+    // Once its tasks are read: the toggle counts the same.
+    until(&shell, cx, "the toggle counting its task alone", |cx| {
+        label(cx, rail_toggle_counts_id()).as_deref() == Some("1 task")
+    });
     let found = cx.update(|window, _| {
         window.try_find_by_label("Its tests").is_some()
             || window.try_find_by_label("Login tests").is_some()
@@ -1111,6 +1110,59 @@ fn a_task_s_session_row_says_two_lines_whole_inside_the_rail(cx: &mut TestAppCon
             "{part:?}: {b:?} outside {rail:?}"
         );
     }
+}
+
+#[gpui_kit::test]
+fn a_long_project_name_gives_way_before_the_pull_request(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let task = add(&mcp, "Fix the login");
+    let (shell, cx) = window(&user, cx);
+    let page = its_page(&shell, cx);
+    unfold(&shell, cx, TASKS_HEADING);
+    until(&shell, cx, "its line", |cx| present(cx, task_line_id(task)));
+    settle(&shell, cx);
+    // Its session, in a project whose name is longer than the rail, has a pull request.
+    page.update(cx, |p, cx| {
+        let token = p.token().unwrap();
+        let tasks = flottille_window::bot_tasks::Tasks::of(&json!({"open": [{
+            "id": task, "title": "Fix the login", "state": "in_progress", "sessions": [{
+                "id": "s9", "title": "Fix the login", "state": "idle",
+                "project": "the-project-whose-name-is-far-longer-than-any-rail-is-wide",
+                "model": "a-model-with-a-long-name",
+                "pull_request": {"key": "#7", "state": "open",
+                    "url": "https://forge.example/app/pull/7"}
+            }]
+        }], "history": []}));
+        p.apply(token, SessionUpdate::BotTasks(tasks), cx)
+    });
+    settle(&shell, cx);
+    click(&shell, cx, task_line_id(task));
+    let row = task_session_id(task, "s9");
+    until(&shell, cx, "its session's row", |cx| {
+        present(cx, row.clone())
+    });
+    settle(&shell, cx);
+    let pull = ElementId::NamedChild(Arc::new(row.clone()), "pull".into());
+    until(&shell, cx, "its pull request", |cx| {
+        present(cx, pull.clone())
+    });
+    settle(&shell, cx);
+    let rail = bounds_of(cx, "session-rail");
+    let b = bounds_of(cx, pull);
+    let parts: Vec<String> = ["facts", "project"]
+        .into_iter()
+        .map(|part| {
+            let id = ElementId::NamedChild(Arc::new(row.clone()), part.into());
+            format!("{part}: {:?}", bounds_of(cx, id))
+        })
+        .collect();
+    assert!(
+        f32::from(b.size.width) > 0.
+            && f32::from(b.origin.x + b.size.width)
+                <= f32::from(rail.origin.x + rail.size.width) + 0.5,
+        "the pull request {b:?} outside {rail:?}: {parts:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -1353,8 +1405,9 @@ fn a_task_shown_from_its_card_is_scrolled_into_sight_once_its_fold_ended(cx: &mu
     // Tasks folded: the click unfolds them, then the rail moves to the task.
     assert_eq!(expanded(cx, TASKS_HEADING), Some(false));
     cx.update(|window, cx| window.click(card.clone(), cx));
+    // The rows unfold one after another, then the rail moves, over two seconds at most.
     let mut tops = Vec::new();
-    for _ in 0..60 {
+    for _ in 0..120 {
         step(&shell, cx);
         if present(cx, task_line_id(last)) {
             tops.push(top(cx, task_line_id(last)));

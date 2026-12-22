@@ -3217,7 +3217,7 @@ fn a_bot_s_agent_on_another_machine_is_in_its_rail(cx: &mut TestAppContext) {
     server.fake_script(json!({"turns": [
         {"when": "Read the logs of the deploy", "times": 1, "do": [{"hold": "release"}]}
     ]}));
-    let (_hub, pc, server) = pc_and_server_as(server);
+    let (_hub, pc, _server) = pc_and_server_as(server);
     let (_, mcp) = bot_on(&pc);
     let (shell, cx) = window(&pc, cx);
     let toggle = flottille_window::bots::rail_toggle_id();
@@ -3238,18 +3238,48 @@ fn a_bot_s_agent_on_another_machine_is_in_its_rail(cx: &mut TestAppContext) {
     until(&shell, cx, "its agent counted, the rail closed", |cx| {
         label(cx, counts.clone()).as_deref() == Some("No task · 1 agent")
     });
-    // It ends there: the count follows.
-    std::fs::write(server.user.path("fake/release"), "").unwrap();
+    // Open, its row is in the bot's own list, the row of one of this machine: its whole title,
+    // its "⋯" (#2124). Machines are one.
+    cx.update(|window, cx| window.click(toggle.clone(), cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(flottille_window::bot_tasks::AGENTS_HEADING, cx));
+    settle(&shell, cx);
+    let key = cx.update(|_, cx| {
+        cx.try_global::<flottille_window::model::RemoteAgents>()
+            .and_then(|found| found.0.first().map(|agent| agent.key.clone()))
+            .expect("its launch is known")
+    });
+    until(&shell, cx, "its row in the rail", |cx| {
+        label(
+            cx,
+            gpui_kit::ElementId::Name(format!("rail-name-{key}").into()),
+        )
+        .as_deref()
+            == Some("Read the server's logs")
+    });
+    assert!(present(
+        cx,
+        gpui_kit::ElementId::Name(format!("rail-agent-more-{key}").into())
+    ));
+    // Its "⋯" stops it there, as one of this machine is stopped here: the count follows.
+    cx.update(|window, cx| {
+        window.click(
+            gpui_kit::ElementId::Name(format!("rail-agent-more-{key}-button").into()),
+            cx,
+        )
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| {
+        window.click(
+            gpui_kit::ElementId::Name(format!("rail-agent-menu-{key}-stop").into()),
+            cx,
+        )
+    });
     until(&shell, cx, "its agent gone from the count", |cx| {
         label(cx, counts.clone()).as_deref() == Some("No task")
     });
-    // Open, its row was in the bot's own list while it ran (#2124): the rail lists what it counts.
-    cx.update(|window, cx| window.click(toggle.clone(), cx));
     settle(&shell, cx);
-    assert!(
-        present(cx, "rail-agents-none".into())
-            || present(cx, flottille_window::bot_tasks::AGENTS_HEADING.into())
-    );
+    assert!(present(cx, "rail-agents-none".into()));
 }
 
 #[gpui_kit::test]

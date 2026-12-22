@@ -12775,20 +12775,55 @@ impl Render for SessionRail {
                 (key, turning(id, open, window, cx))
             })
             .collect();
-        // The "⋯" of each of a bot's agents, made once and dropped with it.
+        // The "⋯" of each of a bot's agents, made once and dropped with it; one of another machine
+        // has the same, its actions sent to that machine.
         if self.bot.is_some() {
-            // Those of this machine: one of another is stopped there, from its own page.
-            let keep: Vec<String> = self
-                .bot_agents(cx)
-                .into_iter()
-                .filter(|id| self.agents.iter().any(|agent| &agent.id == id))
-                .collect();
+            let keep = self.bot_agents(cx);
             self.bot_agent_menus.retain(|id, _| keep.contains(id));
+            let shell = self.page.upgrade().map(|page| page.read(cx).shell.clone());
+            let elsewhere = cx
+                .try_global::<crate::model::RemoteAgents>()
+                .map(|launched| launched.0.clone())
+                .unwrap_or_default();
             for id in keep {
-                if !self.bot_agent_menus.contains_key(&id) {
-                    let menu = cx.new(|cx| bot_agent_menu(&self.page, &id, cx));
-                    self.bot_agent_menus.insert(id, menu);
+                if self.bot_agent_menus.contains_key(&id) {
+                    continue;
                 }
+                let page = self.page.clone();
+                let (open, stop): (Act, Act) = match elsewhere.iter().find(|found| found.key == id)
+                {
+                    Some(found) => {
+                        let (machine, launch) = remote_launch(found);
+                        let (shell, stops) = (shell.clone(), shell.clone());
+                        let (there, agent) = (machine.clone(), launch.agent.clone());
+                        let open: Act = Rc::new(move |cx: &mut App| {
+                            show_remote(&shell, &page, &machine, &launch, cx)
+                        });
+                        // Stopped on its machine, by the Stop the page sends one of this machine.
+                        let stop: Act = Rc::new(move |cx: &mut App| {
+                            let Some(shell) = stops.as_ref().and_then(|s| s.upgrade()) else {
+                                return;
+                            };
+                            let (there, session) = (there.clone(), agent.clone());
+                            shell.update(cx, |shell, _| {
+                                shell.reach_of(there).0.send(Command::Stop { session });
+                            });
+                        });
+                        (open, stop)
+                    }
+                    None => {
+                        let (a, b, stops) = (id.clone(), id.clone(), page.clone());
+                        let open: Act = Rc::new(move |cx: &mut App| {
+                            page.update(cx, |page, cx| page.select(&a, cx)).ok();
+                        });
+                        let stop: Act = Rc::new(move |cx: &mut App| {
+                            stops.update(cx, |page, cx| page.stop_agent(&b, cx)).ok();
+                        });
+                        (open, stop)
+                    }
+                };
+                let menu = cx.new(|cx| bot_agent_menu(&id, open, stop, cx));
+                self.bot_agent_menus.insert(id, menu);
             }
         }
         let agent_menu = self.agent_menu.clone();
@@ -12852,16 +12887,42 @@ impl Render for SessionRail {
             let here = (live.iter().any(|now| now.key == found.key)
                 || !self.remote_seen.contains_key(&found.key))
                 && !arriving.contains(&found.key);
-            // A bot's rail lists its agents alone, without the bot's row to tie them to.
-            let tied = match bot {
-                true => None,
-                false => Some((&lines_of(&found.key), depth)),
-            };
+            // A bot's agent of another machine has the row of one of this machine: machines are
+            // one.
+            if bot {
+                let (shell, page) = (shell.clone(), self.page.clone());
+                let (machine, launch) = remote_launch(found);
+                let mark = crate::machines::mark(
+                    format!("rail-remote-{}-mark", found.agent),
+                    &found.icon,
+                    &found.colour,
+                    REMOTE_MARK,
+                    window,
+                    cx,
+                )
+                .into_any_element();
+                return Some(bot_agent_row(
+                    BotAgentRow {
+                        id: found.key.clone(),
+                        name: found.title.clone().into(),
+                        said: format!("{} · {}", found.machine, found.state).into(),
+                        mark,
+                        selected: found.key == self.selected,
+                        present: here,
+                        menu: self.bot_agent_menus.get(&found.key).cloned(),
+                        open: Rc::new(move |cx: &mut App| {
+                            show_remote(&shell, &page, &machine, &launch, cx)
+                        }),
+                    },
+                    window,
+                    cx,
+                ));
+            }
             Some(remote_row(
                 found,
                 here,
                 None,
-                tied,
+                Some((&lines_of(&found.key), depth)),
                 (shell.clone(), self.page.clone()),
                 window,
                 cx,
@@ -12877,105 +12938,28 @@ impl Render for SessionRail {
             let mark = self.marks[&agent.id].clone();
             let page = self.page.clone();
             let target = agent.id.clone();
-            // A bot's agent, as the prototype draws it: its mark, its short name over the whole
-            // width, then what it runs on and does, and its "⋯" at the right end.
+            // A bot's agent, as the prototype draws it (`bot_agent_row`).
             if bot {
                 let id = agent.id.clone();
-                let name = SharedString::from(agent.name.clone());
-                let said = SharedString::from(second_line(agent));
-                let own_menu = self.bot_agent_menus.get(&id).cloned();
-                let row = div()
-                    .id(ElementId::Name(format!("rail-row-{id}").into()))
-                    .flex()
-                    .items_start()
-                    .gap(space::SM)
-                    .px(space::SM)
-                    .py(space::XS)
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .id(ElementId::Name(format!("rail-mark-{id}").into()))
-                            .mt(px(2.))
-                            .flex_none()
-                            .child(mark)
-                            .test_support(),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .id(ElementId::Name(format!("rail-name-{id}").into()))
-                                    .medium()
-                                    .text_size(px(13.))
-                                    .aria_label(name.clone())
-                                    .child(name)
-                                    .test_support(),
-                            )
-                            .child(
-                                div()
-                                    .id(ElementId::Name(format!("rail-said-{id}").into()))
-                                    .mono(11.5)
-                                    .text_color(p.faint)
-                                    .aria_label(said.clone())
-                                    .child(changing(
-                                        ElementId::Name(format!("rail-said-{id}-fade").into()),
-                                        said,
-                                        |said| div().child(said).into_any_element(),
-                                    ))
-                                    .test_support(),
-                            ),
-                    )
-                    .on_click(move |_, _, cx| {
-                        if let Some(page) = page.upgrade() {
-                            page.update(cx, |page, cx| page.select(&target, cx));
-                        }
-                    });
-                let (row, lit) = match &own_menu {
-                    Some(menu) => with_menu(row, menu, window, cx),
-                    None => (row, 0.),
-                };
-                // Its "⋯": its click is its own, never the row's; it shows on hover, and while
-                // its menu is open.
-                let more = own_menu.map(|menu| {
-                    div()
-                        .id(ElementId::Name(format!("rail-agent-more-{id}").into()))
-                        .flex_none()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(
-                            Button::icon(
-                                ElementId::Name(format!("rail-agent-more-{id}-button").into()),
-                                Icon::More,
-                                "Agent actions",
-                            )
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                menu.update(cx, |menu, cx| menu.open(window, cx));
-                            }),
-                        )
-                        .test_support()
-                });
-                let drawn = selectable(row, id == self.selected, move |d, hover, chosen| {
-                    d.bg(mix(p.hover.opacity(hover.max(lit)), p.card2, chosen))
-                        .children(
-                            more.map(|more| div().flex_none().opacity(hover.max(lit)).child(more)),
-                        )
-                })
-                .into_any_element();
                 let present = !self.leaving.contains_key(&id) && !arriving.contains(&id);
-                return presence(
-                    ElementId::Name(format!("rail-agent-item-{id}").into()),
-                    present,
-                    div()
-                        .id(ElementId::Name(format!("rail-agent-{id}").into()))
-                        .child(drawn)
-                        .test_support(),
-                )
-                .into_any_element();
+                return bot_agent_row(
+                    BotAgentRow {
+                        id: id.clone(),
+                        name: agent.name.clone().into(),
+                        said: second_line(agent).into(),
+                        mark: mark.into_any_element(),
+                        selected: id == self.selected,
+                        present,
+                        menu: self.bot_agent_menus.get(&id).cloned(),
+                        open: Rc::new(move |cx: &mut App| {
+                            if let Some(page) = page.upgrade() {
+                                page.update(cx, |page, cx| page.select(&target, cx));
+                            }
+                        }),
+                    },
+                    window,
+                    cx,
+                );
             }
             let kid = agent.depth > 0;
             let runs = agent.runs_on.clone();
@@ -13318,43 +13302,22 @@ impl Render for SessionRail {
                         page.update(cx, |page, cx| page.select(&target, cx));
                     }
                 });
-            // A bot's agent has its own "⋯", as the prototype's: on a right click, and its button
-            // beside it on hover and while its menu is open.
-            let own_menu = bot
-                .then(|| self.bot_agent_menus.get(&agent.id).cloned())
-                .flatten();
-            let (row, lit) = match (&own_menu, fold.is_none() && !kid && endable) {
-                (Some(menu), _) => with_menu(row, menu, window, cx),
-                (None, true) => with_menu(row, &agent_menu, window, cx),
-                (None, false) => (row, 0.),
-            };
-            // A bot's agents stand at the rail's edge, with no row of the bot's to tie them to.
-            let (depth, tie) = match bot {
-                true => (0, &Lines::default()),
-                false => (agent.depth, tie),
+            let (row, lit) = match fold.is_none() && !kid && endable {
+                true => with_menu(row, &agent_menu, window, cx),
+                false => (row, 0.),
             };
             let drawn = tied(
                 &agent.id,
-                depth,
+                agent.depth,
                 // A child's row always has its second line.
-                (kid && !bot).then(|| Turn {
+                kid.then(|| Turn {
                     second: 1.,
                     glyph: self.marks[&agent.id].read(cx).drawn(cx),
                 }),
                 tie,
                 p,
                 selectable(row, agent.id == self.selected, move |d, hover, chosen| {
-                    // Its "⋯" stands at its right, over nothing of its words.
                     d.bg(mix(p.hover.opacity(hover.max(lit)), p.card2, chosen))
-                        .relative()
-                        .children(own_menu.map(|menu| {
-                            div()
-                                .absolute()
-                                .top(px(4.))
-                                .right(px(4.))
-                                .opacity(hover.max(lit))
-                                .child(menu)
-                        }))
                 }),
                 cx,
             )
@@ -13532,7 +13495,7 @@ impl Render for SessionRail {
             // A task shown from its card: the rail scrolls it into sight once it is drawn, its
             // line a little under the top.
             let now = cx.background_executor().now();
-            match tasks.read(cx).scroll_target(now) {
+            match tasks.update(cx, |tasks, _| tasks.scroll_target(now)) {
                 Some(Some(line)) => {
                     let view = self.scroll.bounds();
                     let margin = px(8.);
@@ -14960,10 +14923,11 @@ fn agent_menu(
     )
 }
 
+/// What an entry of a menu, or a click, does.
+type Act = Rc<dyn Fn(&mut App)>;
+
 /// The "⋯" of one of a bot's agents in its rail: its conversation opens, or it stops.
-fn bot_agent_menu(page: &WeakEntity<SessionPage>, agent: &str, cx: &mut Context<Menu>) -> Menu {
-    let (opens, stops) = (page.clone(), page.clone());
-    let (a, b) = (agent.to_owned(), agent.to_owned());
+fn bot_agent_menu(agent: &str, open: Act, stop: Act, cx: &mut Context<Menu>) -> Menu {
     // Its list opens on a right click, and from the row's "⋯" button: no trigger of its own.
     Menu::new(
         ElementId::Name(format!("rail-agent-menu-{agent}").into()),
@@ -14975,18 +14939,164 @@ fn bot_agent_menu(page: &WeakEntity<SessionPage>, agent: &str, cx: &mut Context<
         ElementId::Name(format!("rail-agent-menu-{agent}-open").into()),
         "Open its conversation",
         None,
-        move |_, cx| {
-            opens.update(cx, |page, cx| page.select(&a, cx)).ok();
-        },
+        move |_, cx| open(cx),
     )
     .entry(
         ElementId::Name(format!("rail-agent-menu-{agent}-stop").into()),
         "Stop",
         None,
-        move |_, cx| {
-            stops.update(cx, |page, cx| page.stop_agent(&b, cx)).ok();
+        move |_, cx| stop(cx),
+    )
+}
+
+/// A bot's agent in its rail, of this machine or another: what [`bot_agent_row`] draws.
+struct BotAgentRow {
+    /// Its row's key: its id, or the key of a launch of another machine.
+    id: String,
+    name: SharedString,
+    /// What it runs on and does (`laptop · running` for one of another machine).
+    said: SharedString,
+    mark: AnyElement,
+    selected: bool,
+    /// Drawn: false while it unfolds in or folds away.
+    present: bool,
+    menu: Option<Entity<Menu>>,
+    /// What a click on it does: its conversation opens.
+    open: Act,
+}
+
+/// A bot's agent, as the prototype draws it, whatever machine it runs on: its mark, its whole
+/// name over the row's width, what it runs on and does under it, and its "⋯" at the right end on
+/// hover and while its menu is open, its list on a right click too.
+fn bot_agent_row(row: BotAgentRow, window: &mut Window, cx: &mut App) -> AnyElement {
+    let p = palette(cx);
+    let BotAgentRow {
+        id,
+        name,
+        said,
+        mark,
+        selected,
+        present,
+        menu,
+        open,
+    } = row;
+    let line = div()
+        .id(ElementId::Name(format!("rail-row-{id}").into()))
+        .flex()
+        .items_start()
+        .gap(space::SM)
+        .px(space::SM)
+        .py(space::XS)
+        .rounded(px(8.))
+        .cursor_pointer()
+        .child(
+            div()
+                .id(ElementId::Name(format!("rail-mark-{id}").into()))
+                .mt(px(2.))
+                .flex_none()
+                .child(mark)
+                .test_support(),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("rail-name-{id}").into()))
+                        .medium()
+                        .text_size(px(13.))
+                        .aria_label(name.clone())
+                        .child(name)
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("rail-said-{id}").into()))
+                        .mono(11.5)
+                        .text_color(p.faint)
+                        .aria_label(said.clone())
+                        .child(changing(
+                            ElementId::Name(format!("rail-said-{id}-fade").into()),
+                            said,
+                            |said| div().child(said).into_any_element(),
+                        ))
+                        .test_support(),
+                ),
+        )
+        .on_click(move |_, _, cx| open(cx));
+    let (line, lit) = match &menu {
+        Some(menu) => with_menu(line, menu, window, cx),
+        None => (line, 0.),
+    };
+    // Its "⋯": its click is its own, never the row's.
+    let more = menu.map(|menu| {
+        div()
+            .id(ElementId::Name(format!("rail-agent-more-{id}").into()))
+            .flex_none()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                Button::icon(
+                    ElementId::Name(format!("rail-agent-more-{id}-button").into()),
+                    Icon::More,
+                    "Agent actions",
+                )
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    menu.update(cx, |menu, cx| menu.open(window, cx));
+                }),
+            )
+            .test_support()
+    });
+    let drawn = selectable(line, selected, move |d, hover, chosen| {
+        d.bg(mix(p.hover.opacity(hover.max(lit)), p.card2, chosen))
+            .children(more.map(|more| div().flex_none().opacity(hover.max(lit)).child(more)))
+    })
+    .into_any_element();
+    presence(
+        ElementId::Name(format!("rail-agent-item-{id}").into()),
+        present,
+        div()
+            .id(ElementId::Name(format!("rail-agent-{id}").into()))
+            .child(drawn)
+            .test_support(),
+    )
+    .into_any_element()
+}
+
+/// The machine of a launch of another machine, `None` when it runs here, and its launch as the
+/// page shows it.
+fn remote_launch(remote: &crate::model::RemoteAgent) -> (Option<String>, Launch) {
+    (
+        (!remote.here).then(|| remote.machine.clone()),
+        Launch {
+            key: remote.key.clone(),
+            agent: remote.agent.clone(),
+            launcher: remote.caller.clone(),
+            title: remote.title.clone(),
+            lasting: remote.kind != "child",
         },
     )
+}
+
+/// Shows the launch of another machine in its launcher's page, read on its machine (#1537).
+fn show_remote(
+    shell: &Option<WeakEntity<Shell>>,
+    page: &WeakEntity<SessionPage>,
+    machine: &Option<String>,
+    launch: &Launch,
+    cx: &mut App,
+) {
+    if let (Some(shell), Some(page)) = (shell, page.upgrade()) {
+        let (machine, launch) = (machine.clone(), launch.clone());
+        shell
+            .update(cx, |shell, cx| {
+                shell.show_launch(&page, machine, launch, cx)
+            })
+            .ok();
+    }
 }
 
 /// The rail's Workspace "⋯" menu, for a ticket linked or not.

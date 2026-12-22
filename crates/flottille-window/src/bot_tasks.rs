@@ -464,19 +464,39 @@ fn rail_session_row(
                         .text_color(p.faint)
                         .aria_label(facts);
                     let mut first = true;
+                    // A long project's name gives way too, after the model: the pull request
+                    // stays in sight.
                     if let Some(project) = session.project.clone() {
-                        line = line.child(div().flex_none().child(project));
+                        line = line.child(
+                            div()
+                                .id(part("project"))
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(project)
+                                .test_support(),
+                        );
                         first = false;
                     }
                     if let Some(model) = session.model.clone() {
                         if !first {
                             line = line.child(sep());
                         }
-                        line = line.child(div().min_w_0().overflow_hidden().text_ellipsis().child(
-                            changing(part("model"), model, |model| {
-                                div().child(model).into_any_element()
-                            }),
-                        ));
+                        // Four times the project's give: a factor under one would leave the
+                        // line too long once the model is gone.
+                        line = line.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .map(|mut d| {
+                                    d.style().flex_shrink = Some(4.);
+                                    d
+                                })
+                                .child(changing(part("model"), model, |model| {
+                                    div().child(model).into_any_element()
+                                })),
+                        );
                         first = false;
                     }
                     if !first {
@@ -810,8 +830,8 @@ pub struct TaskList {
     rings: HashMap<u64, std::time::Instant>,
     /// Where each task's line was last drawn, in the window: the rail scrolls one into sight.
     drawn: std::rc::Rc<std::cell::RefCell<HashMap<u64, gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    /// The task shown from its card, and when: the rail scrolls to it once its folds have ended.
-    scroll_to: Option<(u64, std::time::Instant)>,
+    /// The task shown from its card: the rail scrolls to it once its line stays in its place.
+    scroll_to: Option<Reveal>,
     /// The machine the bot runs on, `None` for this one: its sessions' links open there.
     machine: Option<String>,
 }
@@ -863,7 +883,11 @@ impl TaskList {
     /// The task `task`, shown from its card in the conversation: unfolded, its line rings.
     pub fn reveal(&mut self, task: u64, cx: &mut Context<Self>) {
         self.unfolded.insert(task);
-        self.scroll_to = Some((task, cx.background_executor().now()));
+        self.scroll_to = Some(Reveal {
+            task,
+            at: cx.background_executor().now(),
+            seen: None,
+        });
         if !cx.reduce_motion() {
             self.rings.insert(task, cx.background_executor().now());
         }
@@ -879,17 +903,32 @@ impl TaskList {
             .then(|| status.read(cx).state())
     }
 
-    /// The task shown from its card, where its line is drawn, once it is: the rail scrolls to it.
+    /// The task shown from its card, where its line is drawn once it stays there: the rail
+    /// scrolls to it. `Some(None)` while it still moves (what opens around it unfolds, its rows
+    /// one after another), `None` when there is nothing to scroll to, its task gone included.
     pub fn scroll_target(
-        &self,
+        &mut self,
         now: std::time::Instant,
     ) -> Option<Option<gpui_kit::Bounds<gpui_kit::Pixels>>> {
-        let (task, at) = self.scroll_to?;
-        // Once what opens around it has unfolded: its place is then where it stays.
-        if now.saturating_duration_since(at) < PANEL {
-            return Some(None);
+        let reveal = self.scroll_to.as_mut()?;
+        let task = reveal.task;
+        if !self.tasks.open.iter().any(|open| open.id == task) || now > reveal.at + REVEAL_MOST {
+            self.scroll_to = None;
+            return None;
         }
-        Some(self.drawn.borrow().get(&task).copied())
+        let drawn = self.drawn.borrow().get(&task).copied();
+        // Its place is where it stays from one frame to a later one, once the fold had its time.
+        let settled = match (drawn, reveal.seen) {
+            (Some(line), Some((seen, then))) => line == seen && now > then,
+            _ => false,
+        };
+        if drawn != reveal.seen.map(|(seen, _)| seen) {
+            reveal.seen = drawn.map(|line| (line, now));
+        }
+        match settled && now.saturating_duration_since(reveal.at) >= PANEL {
+            true => Some(drawn),
+            false => Some(None),
+        }
     }
 
     /// The rail scrolled to the task shown from its card.
@@ -925,6 +964,17 @@ impl TaskList {
 
 /// How long a task's line rings once it was shown from its card, as the prototype's does.
 pub const RING: std::time::Duration = std::time::Duration::from_millis(1300);
+
+/// A task shown from its card, until the rail scrolled to it: when, and where its line was last
+/// seen and since when.
+struct Reveal {
+    task: u64,
+    at: std::time::Instant,
+    seen: Option<(gpui_kit::Bounds<gpui_kit::Pixels>, std::time::Instant)>,
+}
+
+/// How long the rail waits for the line of a task shown from its card to stay in its place.
+const REVEAL_MOST: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How far a ring is drawn `t` of the way through it, 0 to 1: it comes in over its first quarter
 /// and fades out over the rest.
@@ -1637,64 +1687,71 @@ pub fn card(
                 // The kit's `awaiting` takes all the width it is given: its own column keeps the
                 // title's room (#2044).
                 .child(
-                    div().flex_none().w(px(CARD_STATE_W)).child(awaiting(
-                        ElementId::Name(format!("task-card-{id}-state-awaiting").into()),
-                        pending,
-                        div().flex().justify_end().child(
-                            Skeleton::new(card_state_pending_id(id))
-                                .w(px(64.))
-                                .h(px(12.)),
-                        ),
-                        changing(card_state_fade_id(id), state, move |state| {
-                            div()
-                                .flex()
-                                .justify_end()
-                                .child(
-                                    div()
-                                        .id(card_state_id(id))
-                                        .flex_none()
-                                        .whitespace_nowrap()
-                                        .text_size(px(12.))
-                                        .text_color(colour)
-                                        .aria_label(state.clone())
-                                        .child(state)
-                                        .test_support(),
-                                )
-                                .into_any_element()
-                        }),
-                    )),
-                )
-                // Where an open task is, in the header: `in the rail →`, as the prototype's; its
-                // words fade in and out as the task opens or ends.
-                .child(div().flex_none().child(changing(
-                    ElementId::Name(format!("task-card-{id}-rail-shown").into()),
-                    match open {
-                        true => words::TASK_IN_THE_RAIL,
-                        false => "",
-                    },
-                    move |said| {
-                        match said.is_empty() {
-                            true => div().into_any_element(),
-                            false => div()
-                                .id(card_rail_id(id))
-                                .flex()
-                                .items_center()
-                                .gap(space::XS)
-                                .mono(11.5)
-                                .whitespace_nowrap()
-                                .text_color(p.faint)
-                                .aria_label(said.clone())
-                                .child(said)
-                                .child(
-                                    icon(Icon::Lucide("arrow-right"))
-                                        .size(px(11.))
-                                        .text_color(p.faint),
-                                )
-                                .test_support()
-                                .into_any_element(),
-                        }
-                    },
-                ))),
+                    div()
+                        .flex_none()
+                        .w(px(CARD_STATE_W))
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .child(awaiting(
+                            ElementId::Name(format!("task-card-{id}-state-awaiting").into()),
+                            pending,
+                            div().flex().justify_end().child(
+                                Skeleton::new(card_state_pending_id(id))
+                                    .w(px(64.))
+                                    .h(px(12.)),
+                            ),
+                            changing(card_state_fade_id(id), state, move |state| {
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .child(
+                                        div()
+                                            .id(card_state_id(id))
+                                            .flex_none()
+                                            .whitespace_nowrap()
+                                            .text_size(px(12.))
+                                            .text_color(colour)
+                                            .aria_label(state.clone())
+                                            .child(state)
+                                            .test_support(),
+                                    )
+                                    .into_any_element()
+                            }),
+                        ))
+                        // Where an open task is, under its state in the header: `in the rail
+                        // →`, as the prototype's, the title keeping its width; its words fade in
+                        // and out as the task opens or ends.
+                        .child(changing(
+                            ElementId::Name(format!("task-card-{id}-rail-shown").into()),
+                            match open {
+                                true => words::TASK_IN_THE_RAIL,
+                                false => "",
+                            },
+                            move |said| match said.is_empty() {
+                                true => div().into_any_element(),
+                                false => div()
+                                    .id(card_rail_id(id))
+                                    .flex_none()
+                                    .mt(space::XS)
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::XS)
+                                    .mono(11.5)
+                                    .whitespace_nowrap()
+                                    .text_color(p.faint)
+                                    .aria_label(said.clone())
+                                    .child(said)
+                                    .child(
+                                        icon(Icon::Lucide("arrow-right"))
+                                            .size(px(11.))
+                                            .text_color(p.faint),
+                                    )
+                                    .test_support()
+                                    .into_any_element(),
+                            },
+                        )),
+                ),
         )
         // A card with no session says no line of them: it unfolds with its first.
         .child(presence(
