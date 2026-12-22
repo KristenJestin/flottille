@@ -30,9 +30,10 @@ use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, Focusable as _,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Role,
-    ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement as _, Styled,
-    Subscription, Task, TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, Role, ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled, Subscription, Task, TestSupportExt as _, Transformation, WeakEntity, Window, div, px,
+    radians,
 };
 
 use crate::a11y::Told as _;
@@ -104,6 +105,8 @@ pub struct QuestionCard {
     growth: Growth,
     /// Where its questions are scrolled.
     sight: Sight,
+    /// The pointer went down on it and is not up yet: what is selected in it, maybe.
+    pressed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -131,7 +134,10 @@ impl QuestionCard {
                     &field,
                     window,
                     move |this: &mut Self, _, event, window, cx| match event {
-                        InputEvent::Change => cx.notify(),
+                        InputEvent::Change => {
+                            this.sight.seek();
+                            cx.notify()
+                        }
                         // `Enter` breaks the line in the field; `Ctrl+Enter` moves on or sends,
                         // and the field that gives way with its question does not keep the focus.
                         InputEvent::PressEnter {
@@ -186,6 +192,7 @@ impl QuestionCard {
             _pulse: None,
             growth: Growth::default(),
             sight: Sight::default(),
+            pressed: false,
             _subscriptions: subscriptions,
         }
     }
@@ -205,8 +212,8 @@ impl QuestionCard {
         &self.fields[n]
     }
 
-    /// How tall its body is drawn, for the card that takes its place.
-    pub fn body(&self) -> Pixels {
+    /// How tall its body is drawn, for the card that takes its place; none before it is.
+    pub fn body(&self) -> Option<Pixels> {
         self.growth.drawn()
     }
 
@@ -558,9 +565,9 @@ impl QuestionCard {
             if question.multiple {
                 row = row.square();
             }
-            self.sight.keep(row)
+            self.sight.keep_field(row, &self.fields[n])
         });
-        let field = |part: &str, label: &'static str, field: Stateful<Div>| {
+        let field = |part: &str, label: &'static str, field: Stateful<Div>, state| {
             let frame = div()
                 .id(id(format!("{part}-{n}-frame")))
                 .px(space::MD)
@@ -573,11 +580,12 @@ impl QuestionCard {
                 .line_height(px(20.))
                 .child(field)
                 .test_support();
-            self.sight.keep(div().ml(space::XXL).child(Field::new(
+            let field = div().ml(space::XXL).child(Field::new(
                 id(format!("{part}-{n}-field")),
                 label,
                 gpui_design_system::growing(id(format!("{part}-{n}-height")), frame),
-            )))
+            ));
+            self.sight.keep_field(field, state)
         };
         let several = question.multiple.then(|| {
             div()
@@ -629,7 +637,7 @@ impl QuestionCard {
                 presence(
                     id(format!("question-{n}-words")),
                     open && question.options.is_empty(),
-                    field("answer", "Your answer", answer_field),
+                    field("answer", "Your answer", answer_field, &self.fields[n]),
                 )
                 .space(space::SM),
             )
@@ -637,7 +645,7 @@ impl QuestionCard {
                 presence(
                     id(format!("note-{n}-open")),
                     open && self.note_open(n),
-                    field("note", "Note with your choice", note_field),
+                    field("note", "Note with your choice", note_field, &self.notes[n]),
                 )
                 .space(space::SM),
             )
@@ -923,6 +931,12 @@ impl QuestionCard {
             .relative()
             .track_focus(&self.focus)
             .on_scroll_wheel(cx.listener(Self::wheel))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pressed = true))
+            .capture_any_mouse_up(cx.listener(|this, _, _, _| this.pressed = false))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.pressed = false),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
                 // A field takes its own `Ctrl+Enter` (its `PressEnter`): the card's is the one
@@ -977,7 +991,9 @@ impl QuestionCard {
     /// conversation behind only once they cannot go that way.
     fn wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
         let by = event.delta.pixel_delta(window.line_height()).y;
-        if by == px(0.) {
+        // A selection that reaches an edge turns the wheel by itself: that is no wish to see what
+        // is behind.
+        if by == px(0.) || self.pressed {
             return;
         }
         let inside = self.sight.scroll.bounds().contains(&event.position);

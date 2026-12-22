@@ -18,8 +18,8 @@ use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, Entity, Focusable as _, Pixels, ScrollDelta, ScrollWheelEvent, TestAppContext,
-    VisualTestContext, point, px, size,
+    Bounds, Entity, Focusable as _, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollWheelEvent,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use serde_json::json;
 
@@ -46,6 +46,11 @@ struct Asked<'a> {
 }
 
 fn asked(cx: &mut TestAppContext) -> Asked<'_> {
+    asked_by("ask me", cx)
+}
+
+/// The same, asked by the turn that `message` starts.
+fn asked_by<'a>(message: &str, cx: &'a mut TestAppContext) -> Asked<'a> {
     let user = User::with_fake_agent();
     let lines = |what: &str| {
         (1..=40)
@@ -53,7 +58,16 @@ fn asked(cx: &mut TestAppContext) -> Asked<'_> {
             .collect::<Vec<_>>()
             .join("\n\n")
     };
+    let one = |question: &str, options: [&str; 3]| {
+        let options: Vec<_> = options.map(|label| json!({"label": label})).into();
+        json!({"mcp": {"tool": "ask", "arguments": {"questions": [
+            {"question": question, "options": options}]}}})
+    };
     user.fake_script(json!({"turns": [
+        {"when": "two asks", "do": [
+            one("Which database?", ["Postgres", "SQLite", "None"]),
+            one("Which cache?", ["Redis", "Memory", "None"]),
+            {"hold": "release"}]},
         {"when": "ask me", "do": [
             {"say": lines("a long look at the code")},
             {"mcp": {"tool": "ask", "arguments": {"questions": [
@@ -86,7 +100,7 @@ fn asked(cx: &mut TestAppContext) -> Asked<'_> {
     }
     user.call("agent.mode", json!({"agent": id, "mode": "full"}))
         .unwrap();
-    user.call("agent.send", json!({"agent": id, "message": "ask me"}))
+    user.call("agent.send", json!({"agent": id, "message": message}))
         .unwrap();
 
     let env = Environment {
@@ -564,4 +578,215 @@ fn the_conversation_keeps_its_height_over_a_card_that_grows(cx: &mut TestAppCont
             );
         }
     }
+}
+
+#[gpui_kit::test]
+fn a_selection_in_the_card_leaves_the_conversation_where_it_is(cx: &mut TestAppContext) {
+    let mut t = asked(cx);
+    t.resize(900., 1.25);
+    let was = t.conversation_offset();
+    let text = t.bounds("question-0-text");
+    let none = Modifiers::default();
+    let from = text.origin + point(px(4.), px(8.));
+    t.cx.simulate_mouse_down(from, MouseButton::Left, none);
+    // Down past the card, then up over it: the text turns the wheel at each of its edges.
+    for to in [
+        point(from.x + px(60.), text.bottom() + px(60.)),
+        point(from.x + px(60.), text.top() - px(60.)),
+    ] {
+        t.cx.simulate_mouse_move(to, Some(MouseButton::Left), none);
+        for _ in 0..40 {
+            frame(16, t.cx);
+        }
+        // The wheel a selection turns by itself, where it began.
+        t.wheel(from, 40.);
+        t.wheel(from, -40.);
+        t.wheel(from, 40.);
+        rest(t.cx);
+        assert_eq!(t.conversation_offset(), was);
+    }
+    t.cx.simulate_mouse_up(from, MouseButton::Left, none);
+    // Let go, the wheel is the user's again.
+    t.wheel(from, 40.);
+    rest(t.cx);
+    assert!(near(was - t.conversation_offset(), 40.));
+}
+
+#[gpui_kit::test]
+fn the_next_ask_unfolds_after_a_folded_card(cx: &mut TestAppContext) {
+    let mut t = asked_by("two asks", cx);
+    let whole = f32::from(t.card().size.height);
+    t.click("question-fold");
+    rest(t.cx);
+    let folded = f32::from(t.card().size.height);
+    // Answered from elsewhere, the folded card gives way to the next ask's.
+    let id = t.page.read_with(t.cx, |page, _| page.id().to_owned());
+    t.user
+        .call(
+            "agent.answer",
+            json!({"agent": id, "question": t.ask, "answers": [{"choices": ["SQLite"]}]}),
+        )
+        .unwrap();
+    std::fs::write(t.user.path("fake/release"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        t.shell
+            .update_in(t.cx, |shell, window, cx| shell.poll(window, cx));
+        // The clock holds still: the move starts at the frame the next card comes.
+        frame(0, t.cx);
+        let shown = t.page.read_with(t.cx, |page, cx| {
+            let dock = page.ask_dock().read(cx);
+            dock.shown().map(|card| card.read(cx).seq())
+        });
+        if let Some(shown) = shown.filter(|shown| *shown != t.ask) {
+            t.ask = shown;
+            break;
+        }
+        assert!(Instant::now() < deadline, "the next card never came");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut heights = Vec::new();
+    for _ in 0..PANEL.as_millis() / 8 + 2 {
+        heights.push(f32::from(t.card().size.height));
+        frame(8, t.cx);
+    }
+    rest(t.cx);
+    assert!(near(t.card().size.height.into(), whole), "{heights:?}");
+    assert!(near(heights[0], folded), "from the folded one: {heights:?}");
+    assert!(
+        heights
+            .windows(2)
+            .all(|w| w[0] <= w[1] && w[1] - w[0] <= (whole - folded) / 10. + PIXEL),
+        "{heights:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_field_too_tall_for_the_scroll_is_followed_by_its_caret(cx: &mut TestAppContext) {
+    let mut t = asked(cx);
+    t.resize(599., 1.25);
+    let over = t.bounds("question-0-area-scroll").center();
+    t.wheel(over, -1000.);
+    rest(t.cx);
+    t.click("note-0-add");
+    for n in 0..6 {
+        t.cx.simulate_input(&format!("line {n}"));
+        t.cx.simulate_keystrokes("enter");
+    }
+    rest(t.cx);
+    let field = t.page.read_with(t.cx, |page, cx| {
+        let dock = page.ask_dock().read(cx);
+        dock.shown().unwrap().read(cx).note(0).clone()
+    });
+    let caret = |t: &mut Asked| {
+        field.read_with(t.cx, |field, _| {
+            field.prepaint_caret_geometry().unwrap().cursor_bounds()
+        })
+    };
+    let in_sight = |t: &mut Asked, when: &str| {
+        let (caret, scroll) = (caret(t), t.bounds("question-0-area-scroll"));
+        assert!(
+            caret.top() >= scroll.top() && caret.bottom() <= scroll.bottom(),
+            "{when}: {caret:?} in {scroll:?}"
+        );
+    };
+    in_sight(&mut t, "at the end");
+    for _ in 0..6 {
+        t.cx.simulate_keystrokes("up");
+    }
+    rest(t.cx);
+    in_sight(&mut t, "at the top");
+
+    // Scrolled away, then written in again: it comes back.
+    t.wheel(over, 1000.);
+    rest(t.cx);
+    let scroll = t.bounds("question-0-area-scroll");
+    assert!(caret(&mut t).top() > scroll.bottom(), "out of sight");
+    t.cx.simulate_input("x");
+    rest(t.cx);
+    in_sight(&mut t, "written in");
+}
+
+#[gpui_kit::test]
+fn the_wheel_goes_as_fast_over_the_header_as_over_the_questions(cx: &mut TestAppContext) {
+    let mut t = asked(cx);
+    t.resize(599., 1.25);
+    let first = |t: &mut Asked| f32::from(t.bounds("question-0-option-0").top());
+    let mut ways = Vec::new();
+    for part in ["question-title", "question-0-area-scroll"] {
+        let (over, was) = (t.bounds(part).center(), first(&mut t));
+        // A trackpad turns several times between two frames.
+        for _ in 0..5 {
+            t.cx.update(|window, cx| {
+                let turn = ScrollWheelEvent {
+                    position: over,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-8.))),
+                    ..Default::default()
+                };
+                window.dispatch_event(gpui_kit::PlatformInput::ScrollWheel(turn), cx);
+            });
+        }
+        rest(t.cx);
+        ways.push(was - first(&mut t));
+        t.wheel(over, 1000.);
+        rest(t.cx);
+    }
+    assert!(near(ways[0], 40.) && near(ways[1], 40.), "{ways:?}");
+}
+
+/// How many times the page, its conversation and the card were rendered as `tick` was called 45
+/// times, each followed by a frame.
+fn renders(
+    t: &mut Asked,
+    tick: impl Fn(&Entity<SessionPage>, &mut VisualTestContext),
+) -> [usize; 3] {
+    let read = |t: &mut Asked| {
+        t.page.read_with(t.cx, |page, cx| {
+            [
+                page.renders(),
+                page.conversation().read(cx).renders(),
+                page.ask_dock().read(cx).renders(),
+            ]
+        })
+    };
+    let page = t.page.clone();
+    let before = read(t);
+    for _ in 0..45 {
+        tick(&page, t.cx);
+        frame(66, t.cx);
+    }
+    let after = read(t);
+    [0, 1, 2].map(|n| after[n] - before[n])
+}
+
+#[gpui_kit::test]
+fn a_conversation_drawn_again_under_a_card_draws_the_page_no_more_than_before(
+    cx: &mut TestAppContext,
+) {
+    let mut t = asked(cx);
+    for _ in 0..400 {
+        frame(16, t.cx);
+    }
+    // A reply that streams: the conversation says that it changed.
+    let streams = renders(&mut t, |page, cx| {
+        let conversation = page.read_with(cx, |page, _| page.conversation().clone());
+        conversation.update(cx, |_, cx| cx.notify());
+    });
+    let [page, conversation, card] = streams;
+    assert!(conversation >= 45, "{streams:?}");
+    assert!(page <= conversation && card <= conversation, "{streams:?}");
+    // A label that pulses: a row of it does. The page is drawn half as often, as it was before
+    // the card was laid out first (#2235).
+    let pulses = renders(&mut t, |page, cx| {
+        let row = page.read_with(cx, |page, cx| {
+            page.conversation().read(cx).rows().last().unwrap().clone()
+        });
+        row.update(cx, |_, cx| cx.notify());
+    });
+    let [page, conversation, card] = pulses;
+    assert!(conversation >= 45, "{pulses:?}");
+    assert!(
+        page * 2 <= conversation + 1 && card <= conversation,
+        "{pulses:?}"
+    );
 }

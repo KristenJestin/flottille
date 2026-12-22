@@ -5,7 +5,8 @@
 //! can correct itself for ever.
 //!
 //! - [`Stage`] is the column between the page's header and its composer: the card at its bottom,
-//!   the conversation in what is left;
+//!   the conversation in what is left. What it lays out so is drawn again by the view that holds
+//!   it: that view is a small one (`ask_dock.rs`, `Talk`), not the page;
 //! - [`Dock`] is the card with the steps above it, going down into the composer as it leaves;
 //! - [`Sheet`] is the inside of the card: its header, its questions, which scroll once the room is
 //!   short, and its footer. The one easing of the card's height is here.
@@ -14,11 +15,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_design_system::motion::{Motion, PANEL};
+use gpui_kit::base::input::TextareaState;
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, ScrollHandle, Size, Style, Window, point,
-    px, relative, size,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, Entity,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, ScrollHandle, Size, Style,
+    Window, point, px, relative, size,
 };
+
+use crate::ask_dock::AskDock;
 
 /// What the conversation keeps while an ask waits: past it, the questions of the card scroll.
 pub const CONVERSATION: Pixels = px(160.);
@@ -28,7 +32,7 @@ const LEAST: Pixels = px(72.);
 const AROUND: Pixels = px(16.);
 
 /// What a card may take of the page.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Room {
     pub width: Pixels,
     /// The height that leaves the conversation its own.
@@ -86,7 +90,7 @@ fn clip(bounds: Bounds<Pixels>, top: Pixels, bottom: Pixels) -> Option<ContentMa
 pub struct Stage {
     conversation: AnyElement,
     lines: AnyElement,
-    dock: Option<Fitted>,
+    dock: Entity<AskDock>,
     /// The widest the dock gets, in the middle of the column.
     widest: Pixels,
 }
@@ -95,13 +99,13 @@ impl Stage {
     pub fn new(
         conversation: impl IntoElement,
         lines: impl IntoElement,
-        dock: Fitted,
+        dock: Entity<AskDock>,
         widest: Pixels,
     ) -> Self {
         Self {
             conversation: conversation.into_any_element(),
             lines: lines.into_any_element(),
-            dock: Some(dock),
+            dock,
             widest,
         }
     }
@@ -117,7 +121,7 @@ impl IntoElement for Stage {
 
 impl Element for Stage {
     type RequestLayoutState = ();
-    type PrepaintState = Option<AnyElement>;
+    type PrepaintState = AnyElement;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -135,7 +139,7 @@ impl Element for Stage {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let mut style = tall(px(0.));
-        style.flex_grow = 1.;
+        style.size.height = relative(1.).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -147,7 +151,7 @@ impl Element for Stage {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<AnyElement> {
+    ) -> AnyElement {
         let Size { width, height } = bounds.size;
         let whole = (height - natural(&mut self.lines, width, window, cx)).max(px(0.));
         let room = Room {
@@ -155,7 +159,11 @@ impl Element for Stage {
             height: (whole - CONVERSATION).max(px(0.)),
             whole,
         };
-        let mut dock = (self.dock.take()?)(room);
+        // Written only when it changes: a dock that has the room it had is not drawn again.
+        if self.dock.read(cx).room() != room {
+            self.dock.update(cx, |dock, _| dock.set_room(room));
+        }
+        let mut dock = self.dock.clone().into_any_element();
         let docked = natural(&mut dock, room.width, window, cx);
         let left = (whole - docked).max(px(0.));
         let space = size(width, left).map(AvailableSpace::Definite);
@@ -171,7 +179,7 @@ impl Element for Stage {
             );
             dock.prepaint_at(at, window, cx);
         });
-        Some(dock)
+        dock
     }
 
     fn paint(
@@ -180,7 +188,7 @@ impl Element for Stage {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        dock: &mut Option<AnyElement>,
+        dock: &mut AnyElement,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -188,9 +196,7 @@ impl Element for Stage {
         window.with_content_mask(mask, |window| {
             self.conversation.paint(window, cx);
             self.lines.paint(window, cx);
-            if let Some(dock) = dock {
-                dock.paint(window, cx);
-            }
+            dock.paint(window, cx);
         });
     }
 }
@@ -199,8 +205,9 @@ impl Element for Stage {
 /// composer. Leaving, it goes down into the composer, `open` from 1 to 0.
 pub struct Dock {
     pub above: AnyElement,
-    /// The steps, and how far they are unfolded; none for a card that has none.
-    pub steps: Option<(AnyElement, f32)>,
+    /// The steps, how far they are unfolded, and how much of their height the card leaves them:
+    /// all of it while the card has steps. None when none show.
+    pub steps: Option<(AnyElement, f32, f32)>,
     pub card: Option<Fitted>,
     pub room: Room,
     pub open: f32,
@@ -244,12 +251,12 @@ impl Element for Dock {
     ) -> (LayoutId, Option<Docked>) {
         let width = self.room.width;
         let above = natural(&mut self.above, width, window, cx);
-        // The card has the room the steps leave once unfolded, from the first frame: were it
+        // As the card folds or unfolds, it has the room its steps leave once unfolded: were it
         // theirs as they unfold, the header would go up and down by two movements.
         let (steps, shown) = match &mut self.steps {
-            Some((steps, open)) => {
+            Some((steps, open, left)) => {
                 let height = natural(steps, width, window, cx);
-                (height, window.pixel_snap(height * *open))
+                (height * *left, window.pixel_snap(height * *open))
             }
             None => (px(0.), px(0.)),
         };
@@ -280,7 +287,7 @@ impl Element for Dock {
         self.above.prepaint_at(bounds.origin, window, cx);
         if let Some(docked) = docked {
             let at = point(bounds.left(), bounds.top() + docked.top);
-            if let Some((steps, _)) = &mut self.steps {
+            if let Some((steps, ..)) = &mut self.steps {
                 let from = point(bounds.left(), bounds.top() + docked.steps);
                 window.with_content_mask(clip(bounds, from.y, at.y), |window| {
                     steps.prepaint_at(from, window, cx);
@@ -306,7 +313,7 @@ impl Element for Dock {
         self.above.paint(window, cx);
         if let Some(docked) = docked {
             let top = bounds.top() + docked.top;
-            if let Some((steps, _)) = &mut self.steps {
+            if let Some((steps, ..)) = &mut self.steps {
                 let mask = clip(bounds, bounds.top() + docked.steps, top);
                 window.with_content_mask(mask, |window| steps.paint(window, cx));
             }
@@ -324,8 +331,8 @@ pub struct Growth {
     motion: Motion,
     /// The body as the last frame drew it, unfolded and as it was: what the next change starts
     /// from, and nothing else.
-    unfolded: Rc<Cell<Pixels>>,
-    drawn: Rc<Cell<Pixels>>,
+    unfolded: Rc<Cell<Option<Pixels>>>,
+    drawn: Rc<Cell<Option<Pixels>>>,
 }
 
 impl Default for Growth {
@@ -340,21 +347,20 @@ impl Default for Growth {
 }
 
 impl Growth {
-    /// The body as it is drawn.
-    pub fn drawn(&self) -> Pixels {
+    /// The body as it is drawn, nothing for a folded card; none before it is.
+    pub fn drawn(&self) -> Option<Pixels> {
         self.drawn.get()
     }
 
     /// The content changes now: the body goes to its new height from the one it has.
     pub fn change(&mut self, cx: &App) {
-        self.change_from(self.unfolded.get(), cx);
+        if let Some(from) = self.unfolded.get() {
+            self.change_from(from, cx);
+        }
     }
 
     /// The content comes in the place of another, `from` tall.
     pub fn change_from(&mut self, from: Pixels, cx: &App) {
-        if from <= px(0.) {
-            return;
-        }
         self.from = from;
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
@@ -375,13 +381,13 @@ impl Growth {
 #[derive(Clone, Default)]
 pub struct Sight {
     pub scroll: ScrollHandle,
-    /// The top and the bottom of what has the focus, as it was drawn.
-    focused: Rc<Cell<Option<(Pixels, Pixels)>>>,
+    /// What has the focus, as it was drawn.
+    focused: Rc<Cell<Option<Focused>>>,
     /// Where it was in the content, how tall the scroll was and how far it could go: the scroll
     /// follows once one of them changes, and leaves the user's own scroll alone.
-    followed: Rc<Cell<Option<[Pixels; 4]>>>,
+    followed: Rc<Cell<Option<[Pixels; 6]>>>,
     glide: Rc<Cell<Option<Motion>>>,
-    /// Where the last frame drew the content.
+    /// Where the content is: as the last frame drew it, then as each turn of the wheel moves it.
     at: Rc<Cell<Pixels>>,
 }
 
@@ -398,8 +404,23 @@ impl Sight {
     pub fn keep(&self, element: impl IntoElement) -> Kept {
         Kept {
             element: element.into_any_element(),
+            field: None,
             focused: self.focused.clone(),
         }
+    }
+
+    /// [`keep`](Self::keep) for an element that holds `field`: one too tall for the scroll is
+    /// followed by its caret.
+    pub fn keep_field(&self, element: impl IntoElement, field: &Entity<TextareaState>) -> Kept {
+        Kept {
+            field: Some(field.clone()),
+            ..self.keep(element)
+        }
+    }
+
+    /// The user writes: what has the focus comes back into sight, wherever they scrolled.
+    pub fn seek(&self) {
+        self.followed.set(None);
     }
 
     /// The user turns the wheel by `by` over the card, the scroll itself under the pointer or not
@@ -413,10 +434,13 @@ impl Sight {
         } else {
             at < px(-0.5)
         };
+        let to = if goes { at + by } else { at };
+        let to = to.clamp(last.min(px(0.)), px(0.));
+        // Turned again before the next frame, it goes on from there.
+        self.at.set(to);
+        // The scroll under the pointer has moved by itself.
         if !goes || !inside {
-            let to = if goes { at + by } else { at };
-            self.scroll
-                .set_offset(point(px(0.), to.clamp(last.min(px(0.)), px(0.))));
+            self.scroll.set_offset(point(px(0.), to));
         }
         goes
     }
@@ -439,14 +463,15 @@ impl Sight {
     fn follow(&self, window: &mut Window, cx: &App) {
         let at = self.scroll.offset().y;
         self.at.set(at);
-        let Some((top, bottom)) = self.focused.get() else {
+        let Some(focused) = self.focused.get() else {
             self.followed.set(None);
             return;
         };
         let area = self.scroll.bounds();
-        let (top, bottom) = (top - area.top() - at, bottom - area.top() - at);
+        let inside = |(top, bottom)| (top - area.top() - at, bottom - area.top() - at);
+        let (whole, caret) = (inside(focused.whole), inside(focused.caret));
         let (height, last) = (area.size.height, self.scroll.max_offset().y);
-        let now_at = [top, bottom, height, last];
+        let now_at = [whole.0, whole.1, caret.0, caret.1, height, last];
         if self.followed.get().is_some_and(|before| {
             before
                 .iter()
@@ -456,7 +481,11 @@ impl Sight {
             return;
         }
         self.followed.set(Some(now_at));
-        // Its bottom comes first, where the caret of a field too tall for the scroll is.
+        // All of it, or the line of the caret when the scroll cannot hold it.
+        let (top, bottom) = match whole.1 - whole.0 + AROUND * 2. <= height {
+            true => whole,
+            false => caret,
+        };
         let to = at
             .max(AROUND - top)
             .min(height - AROUND - bottom)
@@ -478,7 +507,15 @@ impl Sight {
 /// An element the scroll keeps in sight: see [`Sight::keep`].
 pub struct Kept {
     element: AnyElement,
-    focused: Rc<Cell<Option<(Pixels, Pixels)>>>,
+    field: Option<Entity<TextareaState>>,
+    focused: Rc<Cell<Option<Focused>>>,
+}
+
+/// The top and the bottom of an element that has the focus, and of the line of its caret.
+#[derive(Clone, Copy)]
+struct Focused {
+    whole: (Pixels, Pixels),
+    caret: (Pixels, Pixels),
 }
 
 impl IntoElement for Kept {
@@ -521,7 +558,14 @@ impl Element for Kept {
         cx: &mut App,
     ) {
         if self.element.prepaint(window, cx).is_some() {
-            self.focused.set(Some((bounds.top(), bounds.bottom())));
+            let whole = (bounds.top(), bounds.bottom());
+            let caret = self
+                .field
+                .as_ref()
+                .and_then(|field| field.read(cx).prepaint_caret_geometry())
+                .map(|caret| caret.cursor_bounds())
+                .map_or(whole, |caret| (caret.top(), caret.bottom()));
+            self.focused.set(Some(Focused { whole, caret }));
         }
     }
 
@@ -608,7 +652,7 @@ impl Element for Sheet {
                 let whole = natural(&mut questions, width, window, cx) + footer;
                 // The room is never eased: what the page takes back, it has in the same frame.
                 let unfolded = self.growth.at(whole, window, cx).min(most + footer);
-                self.growth.unfolded.set(unfolded);
+                self.growth.unfolded.set(Some(unfolded));
                 body = match self.keeps_footer {
                     true => footer + (unfolded - footer).max(px(0.)) * self.open,
                     false => unfolded * self.open,
@@ -623,7 +667,7 @@ impl Element for Sheet {
                 laid.footer = Some(px(0.));
             }
         }
-        self.growth.drawn.set(body);
+        self.growth.drawn.set(Some(body));
         (window.request_layout(tall(header + body), [], cx), laid)
     }
 
