@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -24,10 +25,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -38,11 +42,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -50,14 +62,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.flottille.app.face.Expression
 import org.flottille.app.face.Face
 import org.flottille.app.face.FaceSize
-import org.flottille.app.face.faceShadeOf
 import org.flottille.app.face.Head
+import org.flottille.app.face.faceShadeOf
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
@@ -233,8 +246,9 @@ internal fun runningAgents(children: List<org.flottille.core.Child>, bot: String
 
 /**
  * A bot's rail, the window's, as a sheet from its page's header (`docs/bots.md`, "Its rail"): its
- * open tasks, what waits for the user first, then its agents; each section folded under its
- * heading and its count at first, and each task folded under its line.
+ * open tasks, what waits for the user first, then its agents. Its sections are unfolded at first and
+ * all in sight at once, each scrolling inside past its share of the sheet; each task is folded under
+ * its line. A section the user folds stays so for that bot.
  */
 @Composable
 internal fun BotRail(
@@ -247,8 +261,8 @@ internal fun BotRail(
     val palette = LocalPalette.current
     val open = tasks.filter { it.open }.withIndex().sortedWith(compareBy<IndexedValue<Task>>({ railRank(it.value) }, { it.index })).map { it.value }
     val agents = runningAgents(children, bot)
-    Column(Modifier.fillMaxWidth().testTag("bot-rail")) {
-        RailSection("Tasks", open.size, "rail-tasks") {
+    val sections = listOf(
+        RailPart("Tasks", open.size, "rail-tasks") {
             AnimatedVisibility(
                 visible = open.isEmpty(),
                 enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
@@ -259,8 +273,8 @@ internal fun BotRail(
             Column(Modifier.fillMaxWidth().testTag("bot-tasks"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Unfolding(open, id = { "${it.id}" }) { TaskLine(it, onOpen, onLink) }
             }
-        }
-        RailSection("Agents", agents.size, "rail-agents") {
+        },
+        RailPart("Agents", agents.size, "rail-agents") {
             AnimatedVisibility(
                 visible = agents.isEmpty(),
                 enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
@@ -269,41 +283,123 @@ internal fun BotRail(
                 Label("No agent running.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
             }
             Unfolding(agents, id = { it.agent }) { AgentLine(it) }
+        },
+    )
+    RailSections(sections, bot, Modifier.fillMaxWidth().padding(horizontal = Space.Lg).testTag("bot-rail"))
+}
+
+/** A section of the rail: its name, how many it holds and what is under it. */
+private class RailPart(val title: String, val count: Int, val tag: String, val content: @Composable () -> Unit)
+
+/**
+ * The height each list is drawn at when they share [room], from what each would take and how far it
+ * is unfolded, 0 to 1 (the window's `rail_layout::shares`): none passes one same height, the greatest
+ * that fits, so a short list leaves its room to the others and one that folds gives its own as it goes.
+ */
+internal fun railShares(room: Float, lists: List<Pair<Float, Float>>): List<Float> {
+    var left = room.coerceAtLeast(0f)
+    var open = lists.map { it.second }.sum()
+    var most = Float.POSITIVE_INFINITY
+    for ((wanted, unfolded) in lists.filter { it.second > 0f }.sortedBy { it.first }) {
+        if (wanted * open > left) {
+            most = left / open
+            break
+        }
+        left -= wanted * unfolded
+        open -= unfolded
+    }
+    return lists.map { (wanted, unfolded) -> minOf(wanted, most) * unfolded }
+}
+
+/** The sections one under the other, sharing the height there is; which are folded is kept on the phone, for each bot. */
+@Composable
+private fun RailSections(sections: List<RailPart>, bot: String, modifier: Modifier) {
+    val context = LocalContext.current
+    val folds = remember(context) { Folds(context, "rail-sections") }
+    val opens = sections.map { folds.isOpen("${it.tag}:$bot", default = true) }
+    val unfolded = sections.mapIndexed { at, part ->
+        animateFloatAsState(if (opens[at]) 1f else 0f, Motion.spec(Motion.PANEL), label = "${part.tag} unfolded")
+    }
+    Layout(
+        content = {
+            sections.forEachIndexed { at, part ->
+                // Folded, nothing of it is drawn.
+                val drawn by remember(unfolded[at]) { derivedStateOf { unfolded[at].value > 0f } }
+                Box(Modifier.layoutId(at to false)) {
+                    RailHeading(part, opens[at]) { folds.toggle("${part.tag}:$bot", default = true) }
+                }
+                if (opens[at] || drawn) {
+                    val scroll = rememberScrollState()
+                    Column(
+                        Modifier
+                            .layoutId(at to true)
+                            .testTag("${part.tag}-body")
+                            .graphicsLayer { alpha = unfolded[at].value }
+                            .edges(scroll, LocalPalette.current.bg)
+                            .verticalScroll(scroll),
+                    ) { part.content() }
+                }
+            }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val width = constraints.maxWidth
+        val headings = sections.indices.map { at ->
+            measurables.first { it.layoutId == at to false }.measure(Constraints.fixedWidth(width))
+        }
+        val lists = sections.indices.map { at -> measurables.find { it.layoutId == at to true } }
+        val room = if (constraints.hasBoundedHeight) (constraints.maxHeight - headings.sumOf { it.height }).toFloat() else Float.POSITIVE_INFINITY
+        val shares = railShares(room, lists.mapIndexed { at, list -> (list?.maxIntrinsicHeight(width) ?: 0).toFloat() to unfolded[at].value })
+        val drawn = lists.mapIndexed { at, list -> list?.measure(Constraints.fixed(width, shares[at].toInt())) }
+        layout(width, headings.sumOf { it.height } + drawn.sumOf { it?.height ?: 0 }) {
+            var top = 0
+            headings.forEachIndexed { at, heading ->
+                heading.place(0, top)
+                top += heading.height
+                drawn[at]?.place(0, top)
+                top += drawn[at]?.height ?: 0
+            }
         }
     }
 }
 
-/** A section of the rail: its heading, its count and a chevron; a tap unfolds what it holds, folded at first. */
+/** The rows fade into [surface] at an edge that hides some of them, the more so the more it hides. */
+private fun Modifier.edges(scroll: ScrollState, surface: Color): Modifier = drawWithContent {
+    drawContent()
+    val edge = 16.dp.toPx()
+    val above = (scroll.value / edge).coerceIn(0f, 1f)
+    val below = ((scroll.maxValue - scroll.value) / edge).coerceIn(0f, 1f)
+    val clear = surface.copy(alpha = 0f)
+    if (above > 0f) {
+        drawRect(Brush.verticalGradient(listOf(surface.copy(alpha = above), clear), 0f, edge), size = Size(size.width, edge))
+    }
+    if (below > 0f) {
+        val top = size.height - edge
+        drawRect(Brush.verticalGradient(listOf(clear, surface.copy(alpha = below)), top, size.height), Offset(0f, top), Size(size.width, edge))
+    }
+}
+
+/** The heading of a section: its name, its count, which stays when it is folded, and a chevron; a tap folds or unfolds it. */
 @Composable
-private fun RailSection(title: String, count: Int, tag: String, content: @Composable () -> Unit) {
+private fun RailHeading(part: RailPart, unfolded: Boolean, onToggle: () -> Unit) {
     val palette = LocalPalette.current
-    var unfolded by remember(tag) { mutableStateOf(false) }
     val source = remember { MutableInteractionSource() }
     val turn by animateFloatAsState(if (unfolded) 90f else 0f, Motion.spec(Motion.PANEL), label = "section chevron")
-    Column(Modifier.fillMaxWidth().padding(horizontal = Space.Lg)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(pressed(source), RoundedCornerShape(8.dp))
-                .testTag(tag)
-                .semantics { stateDescription = if (unfolded) "Unfolded" else "Folded" }
-                .clickable(interactionSource = source, indication = null, role = Role.Button) { unfolded = !unfolded }
-                .padding(horizontal = Space.Sm, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
-            Label(title.uppercase(), style = Type.Small.copy(fontWeight = FontWeight.Medium), color = palette.mute)
-            Crossfade(if (count == 0) "" else "$count", animationSpec = Motion.spec(Motion.HOVER), label = "section count") {
-                Label(it, Modifier.testTag("$tag-count"), style = Type.Small, color = palette.faint)
-            }
-        }
-        AnimatedVisibility(
-            visible = unfolded,
-            enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
-            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-        ) {
-            Column(Modifier.fillMaxWidth().testTag("$tag-body")) { content() }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(pressed(source), RoundedCornerShape(8.dp))
+            .testTag(part.tag)
+            .semantics { stateDescription = if (unfolded) "Unfolded" else "Folded" }
+            .clickable(interactionSource = source, indication = null, role = Role.Button) { onToggle() }
+            .padding(horizontal = Space.Sm, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.rotate(turn)) { Glyph(Icons.Chevron, palette.faint, size = 12.dp) }
+        Label(part.title.uppercase(), style = Type.Small.copy(fontWeight = FontWeight.Medium), color = palette.mute)
+        Crossfade(if (part.count == 0) "" else "${part.count}", animationSpec = Motion.spec(Motion.HOVER), label = "section count") {
+            Label(it, Modifier.testTag("${part.tag}-count"), style = Type.Small, color = palette.faint)
         }
     }
 }
