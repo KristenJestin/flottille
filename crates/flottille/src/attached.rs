@@ -112,6 +112,16 @@ pub fn keep(paths: &Paths, agent: &str, files: &[FileUpload]) -> Result<Vec<Writ
     Ok(written)
 }
 
+/// Keeps `bytes`, a file `named` so, in the agent's folder as a file of a message is, as it came:
+/// the name `agent.file` serves it by.
+pub fn keep_one(paths: &Paths, agent: &str, named: &str, bytes: &[u8]) -> std::io::Result<String> {
+    let folder = paths.images(agent);
+    ensure_private_dir(&folder).map_err(|error| std::io::Error::other(error.to_string()))?;
+    let name = attached::file_name(&new_id()?, 1, named);
+    write(&folder.join(&name), bytes)?;
+    Ok(name)
+}
+
 /// The names and the bytes of the files, within the bounds of a message.
 fn checked(files: &[FileUpload]) -> Result<Vec<(String, Vec<u8>)>, Failure> {
     const MIB: usize = 1024 * 1024;
@@ -221,7 +231,7 @@ fn readable(extension: &str, bytes: Vec<u8>) -> Result<String, Vec<u8>> {
     }
 }
 
-fn is_pdf(bytes: &[u8]) -> bool {
+pub fn is_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 

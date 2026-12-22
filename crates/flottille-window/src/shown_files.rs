@@ -308,6 +308,25 @@ pub fn open_attached(agent: &str, file: &str, named: &str, cx: &mut App) {
     open_served(served, false, cx, |_| {});
 }
 
+/// Opens the file its machine keeps under the event `shown` of the bot `bot`, called `name` (the
+/// proof of a task, #2224), as a file the user attached is: a copy on this machine, handed to the
+/// system's default handler. One a desktop would run is not opened.
+pub fn open_kept(bot: &str, shown: u64, name: &str, cx: &mut App) {
+    let name = copy_name(name);
+    if let Some(why) = flottille_core::shown::runs_by_name(Path::new(&name)) {
+        return crate::tunnels::failed(&why, cx);
+    }
+    let served = Served {
+        asked: json!({"agent": bot, "shown": shown}),
+        agent: bot.to_owned(),
+        key: shown.to_string(),
+        name,
+        fragment: None,
+    };
+    // The machine shown is the one of its bot.
+    open_served(served, false, cx, |_| {});
+}
+
 /// The name a copy of an attached file ends with: the user's, never a path, and its end alone
 /// when it is too long for a file's name.
 fn copy_name(named: &str) -> String {

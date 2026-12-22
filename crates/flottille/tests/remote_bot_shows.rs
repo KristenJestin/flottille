@@ -9,8 +9,9 @@ use crate::common::mcp::{Answer, Mcp};
 use crate::remote_asks::offline;
 use crate::remote_bot_reads::{machines, played, site};
 use crate::remote_bot_scope::{bot, no_request, passed};
-use crate::remote_deliveries::off;
-use crate::remote_launch::{Machine, done, eventually, refused};
+use crate::remote_bot_sessions::task_for;
+use crate::remote_deliveries::{off, script};
+use crate::remote_launch::{Machine, done, eventually, id_in, refused};
 
 use flottille_core::store::Store;
 use serde_json::{Value, json};
@@ -328,4 +329,141 @@ fn an_address_takes_no_project() {
     );
     assert!(events(&pc, &ada, "agent.link_shown").is_empty());
     assert_eq!(played(&server, "web"), 0, "{}", server.log());
+}
+
+/// The task of `bot`, done with `proof`, as `bot.tasks` says it.
+fn proved(pc: &Machine, bot: &str, mcp: &Mcp, proof: &str) -> Value {
+    let task = task_for(mcp, "Check the site");
+    passed(&mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": task, "state": "done", "proof": proof}),
+    ));
+    let listed = pc.user.call("bot.tasks", json!({"bot": bot})).unwrap();
+    listed["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|kept| kept["id"] == task)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_file_of_another_machine_proves_a_task_and_is_kept_here() {
+    let (_hub, pc, server) = machines();
+    let logo = site(&server).join("logo.svg");
+    std::fs::write(&logo, "<svg>one</svg>").unwrap();
+    // An invented value, shaped as a token.
+    let token = format!("ghp_{}", "InventedValue1".repeat(3));
+    let log = site(&server).join("check.log");
+    std::fs::write(&log, format!("signed in with {token}\n")).unwrap();
+    let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    passed(&mcp.call("fs_list", json!({"project": "site", "path": "."})));
+    let said = proved(&pc, &ada, &mcp, log.to_str().unwrap());
+    let kept = json!({"seq": said["proof_file"]["shown"]});
+    let text = String::from_utf8(file(&pc, &ada, &kept).unwrap()).unwrap();
+    assert!(text.starts_with("signed in with "), "{text}");
+    assert!(!text.contains(&token), "{text}");
+
+    let done = proved(&pc, &ada, &mcp, logo.to_str().unwrap());
+
+    assert_eq!(done["proof"], "logo.svg");
+    std::fs::remove_file(&logo).unwrap();
+    off(&server);
+    let kept = json!({"seq": done["proof_file"]["shown"]});
+    assert_eq!(file(&pc, &ada, &kept).unwrap(), b"<svg>one</svg>");
+}
+
+#[test]
+fn a_report_and_a_run_of_another_machine_prove_a_task_as_those_of_this_one() {
+    let (_hub, pc, server) = machines();
+    script(
+        &server,
+        json!([{"when": "Check the site.", "do": [
+            {"mcp": {"tool": "run", "arguments": {"line": "echo the site answers"}}},
+            {"mcp": {"tool": "report", "arguments": {"text": "The site is up."}}},
+            {"say": "Reported."}
+        ]}]),
+    );
+    let started = server
+        .user
+        .call(
+            "agent.run",
+            json!({"project": "site", "message": "Check the site.", "gate_mode": "full"}),
+        )
+        .unwrap();
+    let session = started["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("the session's report", || {
+        !events(&server, &session, "agent.reported").is_empty()
+    });
+    let (ada, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+
+    let done = proved(&pc, &ada, &mcp, &session);
+    let said = done["proof"].as_str().unwrap();
+    assert!(said.starts_with("Report of «"), "{said}");
+    let kept = json!({"seq": done["proof_file"]["shown"]});
+    assert_eq!(file(&pc, &ada, &kept).unwrap(), b"The site is up.");
+
+    let runs = server
+        .user
+        .call("run.list", json!({"tree": session, "ended": true}))
+        .unwrap();
+    let run = runs["commands"][0]["run"].as_str().unwrap();
+    let done = proved(&pc, &ada, &mcp, run);
+    assert_eq!(done["proof"], "Run of «echo the site answers», exit code 0");
+    let kept = json!({"seq": done["proof_file"]["shown"]});
+    let text = String::from_utf8(file(&pc, &ada, &kept).unwrap()).unwrap();
+    assert!(text.contains("the site answers"), "{text}");
+
+    // A session of a project out of the bot's scope is no proof, there as here.
+    let task = task_for(&mcp, "Check the app");
+    pc.user
+        .call("bot.set", json!({"bot": ada, "scope": ["app"]}))
+        .unwrap();
+    let answer = mcp.call(
+        "bot_task",
+        json!({"action": "update", "task": task, "state": "done", "proof": session}),
+    );
+    assert!(
+        refused(&answer).contains("is no session nor run of your scope"),
+        "{}",
+        answer.text
+    );
+}
+
+#[test]
+fn what_a_bot_s_agent_did_on_another_machine_proves_a_task() {
+    let (_hub, pc, server) = machines();
+    script(
+        &server,
+        json!([{"when": "Read the README and say what is missing.", "do": [
+            {"mcp": {"tool": "report", "arguments": {"text": "The licence is missing."}}},
+            {"say": "Done."}]}]),
+    );
+    let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "project": "site", "title": "Read the README",
+            "brief": "Read the README and say what is missing."}),
+    );
+    let agent = id_in(passed(&answer));
+    eventually("the agent's report", || {
+        !events(&server, &agent, "agent.reported").is_empty()
+    });
+
+    let done = proved(&pc, &ada, &mcp, &agent);
+    let kept = json!({"seq": done["proof_file"]["shown"]});
+    assert_eq!(file(&pc, &ada, &kept).unwrap(), b"The licence is missing.");
+
+    // What it ran there itself is its own as well.
+    let ran = mcp.call(
+        "run",
+        json!({"project": "site", "line": "echo the site answers"}),
+    );
+    let run = passed(&ran)
+        .split_once("run ")
+        .and_then(|(_, rest)| rest.split(':').next())
+        .unwrap_or_else(|| panic!("no run in {}", ran.text));
+    let done = proved(&pc, &ada, &mcp, run);
+    assert_eq!(done["proof"], "Run of «echo the site answers», exit code 0");
 }

@@ -938,6 +938,11 @@ too.
 - **A file the user attached to a message** (#2132) is served the same way, named by its agent and
   the name its marker says (`agent.file {agent, name}`): a click on its chip opens a copy on the
   machine of the window, as on the session's own.
+- **The proof of a bot's task that is no link** (#2224) is served the same way, by the number of the
+  `bot.task_proof` event that keeps it: a copy in the bot's folder on the bot's machine, whichever
+  machine it came from. A report or a run of another machine is asked of it by its id (`task-proof`,
+  a daemon's own call), judged there in the scope the call carries; a machine of before does not
+  know it, and the proof is refused.
 - `agent.file` is a `read` method: a `viewer` sees what a session showed as it sees the
   conversation.
 - **Bounds**: a chunk is at most 512 KiB (in base64 it fits a link's 1 MiB frame), a file at
