@@ -4,9 +4,10 @@ on:
   pull_request:
   push:
     # A feature branch (`feat/**`, `fix/**`) has no push run: its pull request's run judges its
-    # commits, and publishes its alpha once `verify` passed on it (`changes`, `publish`), so that
-    # the suite runs once per commit, not twice. A stable line's (stable/X.Y) and the next
-    # version's (next/X.Y) pushes are published as their pre-releases, -rc.N and -next.N.
+    # commits, and publishes its alpha when it holds the label `alpha`, once `verify` passed on it
+    # (`changes`, `publish`), so that the suite runs once per commit, not twice. A stable line's
+    # (stable/X.Y) and the next version's (next/X.Y) pushes are published as their pre-releases,
+    # -rc.N and -next.N.
     branches: [main, dev, "stable/*", "next/*"]
   workflow_dispatch:
 
@@ -104,21 +105,31 @@ jobs:
       browser: ${{ steps.browser.outputs.browser }}
       site: ${{ steps.site.outputs.site }}
     steps:
-      # A feature branch's pull request publishes the branch's alpha, once `verify` passed (`build`,
-      # `publish`): it has no push run to do it. Only a branch of this repository, named
-      # `feat/...` or `fix/...` as the pushes that published were: a fork's token cannot write, and
-      # another branch (`ci/...`, `docs/...`) never had an alpha. A failure here says nothing
-      # (`alpha` stays empty): nothing is published.
+      # A feature branch's pull request that holds the label `alpha` publishes the branch's alpha,
+      # once `verify` passed (`build`, `publish`): it has no push run to do it. Only when asked:
+      # those are four jobs more per push, for a build few install. Only a branch of this
+      # repository, named `feat/...` or `fix/...` as the pushes that published were: a fork's token
+      # cannot write, and another branch (`ci/...`, `docs/...`) never had an alpha. The labels are
+      # those of now, not the event's: running all the jobs again picks up a label added after the
+      # push. Labels that cannot be read publish nothing.
       - name: Does this pull request publish an alpha
         id: alpha
         env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           alpha=false
           if [ "$EVENT_NAME" = pull_request ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] && [[ $HEAD_REF == feat/* || $HEAD_REF == fix/* ]]; then
-            alpha=true
+            if ! labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name'); then
+              echo "::warning::The labels could not be read: no alpha is published. Run all the jobs again for one."
+            elif grep -qxF alpha <<< "$labels"; then
+              alpha=true
+            else
+              echo "::notice::No label alpha: no alpha is published. Add it and run all the jobs again for one."
+            fi
           fi
           echo "alpha=$alpha" >> "$GITHUB_OUTPUT"
       - if: github.event_name == 'pull_request'
@@ -164,10 +175,11 @@ jobs:
           if [ -z "$files" ]; then rust=true; fi
           if [ "$rust" = false ]; then echo "::notice::Only apps/android/ and site/ changed: the Rust suite does not run."; fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
-      # The Android job (`android`) runs for a pull request that changes the app, the mobile core,
-      # what the core is built from, or the window's face, which the phone's face is held to
-      # (`FaceFixtureTest`, #2027); every push runs it. A failure here says nothing
-      # (`android` stays empty): it then runs.
+      # The Android job (`android`) runs for a pull request that changes the phone's own code: the
+      # app, the mobile core, or the window's face, which the phone's face is held to
+      # (`FaceFixtureTest`, #2027). What the core is built from (`flottille-link`, `Cargo.lock`)
+      # is judged by the push of dev: every push runs the job, and a red one publishes nothing. A
+      # failure here says nothing (`android` stays empty): it then runs.
       - name: Does the Android job have to run
         id: android
         if: github.event_name == 'pull_request'
@@ -179,7 +191,7 @@ jobs:
           android=false
           while IFS= read -r path; do
             case "$path" in
-              apps/android/* | crates/flottille-mobile/* | crates/flottille-link/* | crates/flottille-window/src/face/* | Cargo.lock | .github/workflows/ci.yml)
+              apps/android/* | crates/flottille-mobile/* | crates/flottille-window/src/face/* | .github/workflows/ci.yml)
                 android=true
                 break
                 ;;
@@ -906,7 +918,8 @@ jobs:
             echo "::warning::Flaky tests passed on a retry: see the summary of this run."
           fi
 
-  # The packages (docs/releases.md): main is stable, dev beta, a feature branch its own alpha.
+  # The packages (docs/releases.md): main is stable, dev beta, a feature branch its own alpha, when
+  # its pull request holds the label `alpha`.
   # `build` runs the branch's code with a token that can only read; `publish`, once `verify`
   # passed on the pushed commit, runs none of it and alone may write the releases and the tags.
   # main is built when the `Release` workflow (release.yml) starts this one on it: the ref it moved
