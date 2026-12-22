@@ -2921,6 +2921,18 @@ pub(crate) fn runs_still(daemon: &Daemon, machine: &str) -> bool {
         .is_some_and(|(remote, key)| remote.role_of(&key) == Some(flottille_link::Role::Runner))
 }
 
+/// The calls of `agent` other machines hold for the user, each named with its machine: its answer
+/// comes back from there. None of a machine that left.
+pub(crate) fn held_elsewhere(daemon: &Daemon, agent: &str) -> Vec<String> {
+    daemon
+        .read(|store| store.awaited_of(agent))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(machine, _)| runs_still(daemon, machine))
+        .map(|(machine, number)| format!("approval #{number} on {}", name_of(daemon, &machine)))
+        .collect()
+}
+
 /// Whether the machine of key `machine` takes a watch held here for its session `session`
 /// (`bot_tasks::OF_A_SESSION`): one that says `goes_on_until` of its sessions does. 0.7.1 would
 /// give it to the session as a message, so that a machine that did not say it yet is not told.
@@ -3319,9 +3331,13 @@ pub(crate) fn launched(daemon: &Daemon) -> Result<Value, String> {
 }
 
 fn machine_name(daemon: &Daemon, launch: &Launch) -> String {
+    name_of(daemon, &launch.machine)
+}
+
+fn name_of(daemon: &Daemon, machine: &str) -> String {
     crate::link::remote_of(daemon)
         .ok()
-        .zip(key_of(&launch.machine))
+        .zip(key_of(machine))
         .and_then(|(remote, key)| remote.name_of(&key))
         .unwrap_or_else(|| "another machine".to_owned())
 }
