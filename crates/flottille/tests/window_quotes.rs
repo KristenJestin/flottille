@@ -62,7 +62,8 @@ fn script() -> Value {
     let long: String = (0..150)
         .map(|n| format!("Paragraph {n} of a long answer about the preview server.\n\n"))
         .collect();
-    json!({"turns": [
+    // It takes pictures: one may follow a chip.
+    json!({"images": true, "turns": [
         {"when": "lead the work", "do": [{"say": REPLY}]},
         {"when": "write a lot", "do": a_lot},
         {"when": "write long", "do": [{"say": long}]},
@@ -518,12 +519,22 @@ fn a_draft_and_a_message_taken_back_keep_the_places_of_their_chips(cx: &mut Test
             .map(|m| m.delivery.clone())
             .unwrap()
     });
+    let waiting = page.read_with(cx, |page, cx| {
+        page.queued()
+            .read(cx)
+            .messages()
+            .iter()
+            .find(|m| m.delivery == delivery)
+            .map(|m| m.text.clone())
+            .unwrap()
+    });
+    assert_eq!(
+        waiting, "I agree with [Quote 1] but not [Quote 2].",
+        "the waiting message keeps its chips where they stand"
+    );
     assert!(
-        has(
-            gpui_kit::ElementId::NamedInteger(format!("queued-{delivery}-tokens-token").into(), 0),
-            cx
-        ),
-        "the waiting message shows its chips where they stand"
+        has(format!("queued-{delivery}-text"), cx),
+        "drawn as its words with their chips"
     );
     assert!(!has(format!("queued-{delivery}-quote-0"), cx));
     page.update(cx, |page, cx| {
@@ -654,9 +665,13 @@ fn a_command_after_a_chip_is_a_command(cx: &mut TestAppContext) {
         .into_iter()
         .find(|p| p.contains("[command ship]"))
         .unwrap();
-    let quote = sent.find(&format!("> {REPLY}")).expect("the passage");
-    let command = sent.find("Push the branch").expect("the command's text");
-    assert!(quote < command, "the passage, then the command: {sent}");
+    // The command's instructions come first, as for any command; then the message as written,
+    // the passage where its chip was and the command where it was typed.
+    assert!(sent.contains("Push the branch"), "{sent}");
+    assert!(
+        sent.ends_with(&format!("> {REPLY}\nthen [command ship]")),
+        "the passage, then the command, in their order: {sent}"
+    );
 }
 
 #[gpui_kit::test]
