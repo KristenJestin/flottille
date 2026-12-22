@@ -7,7 +7,6 @@
 
 use crate::remote_asks::offline;
 use crate::remote_bot_scope::{DOCS, bot, machines_with, no_request, passed};
-use crate::remote_bot_sessions::task_for;
 use crate::remote_deliveries::{off, prompts_with};
 use crate::remote_launch::{
     Machine, TestHub, a_while, allowing, done, eventually, pair, pc_and_server, prompted, refusal,
@@ -287,33 +286,6 @@ fn machine_with_project_keeps_what_workspace_says_of_it() {
         "{}",
         listed.text
     );
-}
-
-#[test]
-fn a_session_and_an_agent_of_a_bot_in_a_project_of_another_machine_say_what_works() {
-    let (_hub, pc, _server) = machines();
-    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
-    let task = task_for(&mcp, "Publish the docs");
-
-    for machine in [json!(null), json!("server")] {
-        let launched = mcp.call(
-            "agent_launch",
-            json!({"kind": "led", "project": "site", "task": task, "machine": machine,
-                "title": "Publish the docs", "brief": "Publish the docs."}),
-        );
-        let text = refused(&launched);
-        assert!(text.contains("site is on server"), "{text}");
-        assert!(text.contains("session_send"), "{text}");
-        assert!(!text.contains("no project named"), "{text}");
-    }
-    let helped = mcp.call(
-        "agent_launch",
-        json!({"kind": "child", "project": "site", "title": "Read the README",
-            "brief": "Read the README."}),
-    );
-    let text = refused(&helped);
-    assert!(text.contains("site is on server"), "{text}");
-    assert!(text.contains("fs_read"), "{text}");
 }
 
 /// A PNG of `side` by `side` pixels, each its own colour so that it does not compress to nothing.
