@@ -1736,7 +1736,10 @@ mod tests {
         // on demand, and the gate's lists on a command or a write are in their guides: 11,500 and
         // 47,219, 72,719 in all. A change that grows them past the bound is
         // seen here: weigh what it adds against what every call of every bot pays for it.
-        const BOUND: usize = 73_000;
+        // Raised from 73,000 to 74,500 for the approved pull requests of 0.7 that all add to this
+        // text (#2126 at 73,045 once dev was merged in): a ticket brings it back down once they
+        // are all in.
+        const BOUND: usize = 74_500;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));
