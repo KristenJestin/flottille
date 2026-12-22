@@ -336,7 +336,13 @@ fn an_ask_answered_by_a_message_is_recorded() {
     let id = root(&user, "app", "ASK-USER now");
     eventually("the question", || question_of(&user, &id).is_some());
 
-    send(&user, &id, "Yes, keep it until March");
+    // Its card in front of the user as they wrote it.
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": "Yes, keep it until March",
+            "seen": [question_of(&user, &id).unwrap()]}),
+    )
+    .unwrap();
 
     let answer = entry_once(&user, "answer", |_| true);
     assert_eq!(answer["title"], "Keep the old endpoint?", "{answer}");

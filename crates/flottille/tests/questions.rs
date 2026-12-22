@@ -384,13 +384,16 @@ fn a_question_answered_before_the_upgrade_is_not_open() {
     send(&user, &id, "ask first");
     eventually("the first question", || open_of(&user, &id).len() == 1);
     eventually("its turn's end", || state(&user, &id) == "idle");
-    send(&user, &id, "Postgres.");
+    let first = open_seqs(&user, &id);
+    seen(&user, &id, "Postgres.", &first);
     eventually("the answer taken", || open_of(&user, &id).is_empty());
     eventually("its turn's end", || state(&user, &id) == "idle");
-    // An older version stored no `agent.answered`.
-    // Deleted with the daemon running: the test goes on with the same daemon and its session.
+    // An older version stored no `agent.answered`, nor what card was in front (#2219).
+    // Changed with the daemon running: the test goes on with the same daemon and its session.
     let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute("UPDATE deliveries SET seen = NULL WHERE kind = 'user'", [])
+        .unwrap();
     db.execute(
         "DELETE FROM agent_events WHERE seq IN (SELECT seq FROM events WHERE name = 'agent.answered')",
         [],
@@ -631,8 +634,117 @@ fn a_single_question_ask_still_works_as_before() {
     eventually("no longer open", || open_seqs(&user, &id).is_empty());
 }
 
+/// A message written with the cards of the asks `seqs` in front of the user.
+fn seen(user: &User, id: &str, message: &str, seqs: &[u64]) {
+    user.call(
+        "agent.send",
+        json!({"agent": id, "message": message, "seen": seqs}),
+    )
+    .unwrap();
+}
+
 #[test]
-fn a_message_of_the_user_still_answers_every_open_ask() {
+fn a_message_written_before_a_question_was_seen_leaves_it_open() {
+    let user = User::with_fake_agent();
+    let (id, _) = root(
+        &user,
+        json!({"turns": [
+            {"when": "ship it", "do": [three_questions(), {"say": "Asked."}]},
+            {"when": "Also check the logs.", "do": [{"say": "Checked."}]}
+        ]}),
+    );
+    send(&user, &id, "ship it");
+    eventually("the ask", || open_seqs(&user, &id).len() == 1);
+    eventually("its turn's end", || state(&user, &id) == "idle");
+    let asked = open_seqs(&user, &id);
+
+    // Written after it was asked, its card never in front of the user.
+    send(&user, &id, "Also check the logs.");
+    let read = || {
+        prompts(&user)
+            .into_iter()
+            .find(|p| p.contains("Also check the logs."))
+    };
+    eventually("the message read", || read().is_some());
+    eventually("its turn's end", || state(&user, &id) == "idle");
+
+    assert_eq!(open_seqs(&user, &id), asked);
+    assert_eq!(root_of_tree(&user, &id)["needs_user"], true);
+    let rows = user.call("notifications.list", json!({})).unwrap();
+    assert!(
+        rows["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["kind"] == "question" && row["resolved"] == false),
+        "still in the bell: {rows}"
+    );
+    // A phone drops every ask of the session on an answer that names none.
+    assert_eq!(events_of(&user, &id, "agent.answered"), 0);
+    let read = read().unwrap();
+    assert!(read.contains("Your question still waits"), "{read}");
+    assert!(read.contains("Title of the pull request?"), "{read}");
+}
+
+#[test]
+fn a_message_with_one_card_in_front_leaves_the_other_ask_open() {
+    let user = User::with_fake_agent();
+    let (id, _) = root(
+        &user,
+        json!({"turns": [
+            {"when": "ask twice", "do": [ask("Q1: which chart?"), ask("Q2: which colour?"),
+                {"say": "Asked."}]},
+            {"when": "Bars", "do": [{"say": "Fine."}]}
+        ]}),
+    );
+    send(&user, &id, "ask twice");
+    eventually("both asks", || open_seqs(&user, &id).len() == 2);
+    eventually("its turn's end", || state(&user, &id) == "idle");
+    let seqs = open_seqs(&user, &id);
+
+    seen(&user, &id, "Bars", &seqs[..1]);
+
+    eventually("the first closed", || open_seqs(&user, &id) == [seqs[1]]);
+    let answered = Store::open_read_only(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_agent_events(&id, "agent.answered", 10)
+        .unwrap();
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(answered[0].data["asked"], seqs[0], "{answered:?}");
+}
+
+#[test]
+fn a_single_question_takes_options() {
+    let user = User::with_fake_agent();
+    let (id, mcp) = root(&user, json!({}));
+
+    let asked = mcp.call(
+        "ask",
+        json!({"question": "Who reviews it?", "multiple": true,
+            "options": [{"label": "Alice"}, {"label": "Bob", "description": "Back on Monday"}]}),
+    );
+
+    assert!(!asked.error, "{}", asked.text);
+    let entry = root_of_tree(&user, &id)["questions"][0].clone();
+    let question = &entry["questions"][0];
+    assert_eq!(question["question"], "Who reviews it?", "{entry}");
+    assert_eq!(question["multiple"], true, "{entry}");
+    assert_eq!(question["options"][1]["label"], "Bob", "{entry}");
+    let refused = mcp.call(
+        "ask",
+        json!({"questions": [{"question": "Which one?"}],
+            "options": [{"label": "A"}, {"label": "B"}]}),
+    );
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused.text.contains("options and multiple go with"),
+        "{}",
+        refused.text
+    );
+}
+
+#[test]
+fn a_message_with_the_cards_in_front_answers_their_asks() {
     let user = User::with_fake_agent();
     let (id, _) = root(
         &user,
@@ -645,7 +757,8 @@ fn a_message_of_the_user_still_answers_every_open_ask() {
     send(&user, &id, "ask twice");
     eventually("both asks", || open_seqs(&user, &id).len() == 2);
     eventually("its turn's end", || state(&user, &id) == "idle");
-    send(&user, &id, "Bars, blue");
+    let both = open_seqs(&user, &id);
+    seen(&user, &id, "Bars, blue", &both);
     eventually("none open", || open_seqs(&user, &id).is_empty());
 }
 

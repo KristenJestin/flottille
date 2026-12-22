@@ -46,6 +46,9 @@ use crate::session::{MarkdownText, SessionPage};
 pub const ANSWER_WAITS: &str =
     "Your answer is sent: it waits under the conversation until the agent's turn ends.";
 
+/// What the agent reads as the answer to each question of an ask the user closed with its cross.
+pub const CLOSED: &str = "Closed without an answer: go on without it.";
+
 /// The most lines a field grows to before it scrolls.
 const MOST_LINES: usize = 8;
 
@@ -476,6 +479,24 @@ impl QuestionCard {
         self.answered = answered;
     }
 
+    /// Closes the ask with no answer, from its cross: the agent is told so, as the answer of each
+    /// question.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.sending || self.is_sent(cx) {
+            return;
+        }
+        self.sending = true;
+        let answer = Answer {
+            text: CLOSED.to_owned(),
+            ..Answer::default()
+        };
+        let (seq, answers) = (self.seq, vec![answer; self.questions.len()]);
+        self.page
+            .update(cx, |page, cx| page.answer_question(seq, answers, cx))
+            .ok();
+        cx.notify();
+    }
+
     /// Sends the answers to the root, once every question has one.
     pub fn send(&mut self, cx: &mut Context<Self>) {
         if !self.is_ready(cx) || self.sending || self.is_sent(cx) {
@@ -754,6 +775,21 @@ impl QuestionCard {
             .child(tipped(frame, tip, 28., window, cx))
     }
 
+    /// The cross that ends the header: it closes the question with no answer.
+    fn close_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = ElementId::Name(format!("{}-question-close", self.prefix()).into());
+        // As tall as the header's line, as the fold beside it.
+        div().flex_none().h(px(20.)).flex().items_center().child(
+            Button::icon(id, Icon::Close, "Close without an answer").on_click(cx.listener(
+                |this, _, _, cx| {
+                    // The header around it folds on a click.
+                    cx.stop_propagation();
+                    this.close(cx);
+                },
+            )),
+        )
+    }
+
     /// "n of m answered", faint: it fades back in when the count changes.
     fn count(&self, cx: &App) -> impl IntoElement {
         let p = palette(cx);
@@ -804,6 +840,11 @@ impl Render for QuestionCard {
                     .test_support(),
             )
             .child(self.fold_control(window, cx))
+            .child(presence(
+                id("question-close-open"),
+                !sent,
+                self.close_control(cx),
+            ))
             .into_any_element();
         // The time is the header's, before the fold that ends it; a click on what is left of the
         // header folds the card as the control does.

@@ -205,6 +205,29 @@ fn waiting(daemon: &Daemon, due: &Due) -> Vec<Waiting> {
     waiting
 }
 
+/// What an agent reads beside a message of the user's that left the questions `open` waiting
+/// (#2219); `None` when none is.
+pub fn still_waits(open: &[serde_json::Value]) -> Option<String> {
+    let text = open.first()?["question"].as_str().unwrap_or_default();
+    let mut text: String = match text.chars().count() > WORDS_CHARS {
+        true => format!("{}…", text.chars().take(WORDS_CHARS).collect::<String>()),
+        false => text.to_owned(),
+    };
+    if open.len() > 1 {
+        text = format!("{text}\n(and {} more)", open.len() - 1);
+    }
+    Some(format!(
+        "Your question still waits: the user's message does not answer it, and its answer comes \
+         apart: {text}"
+    ))
+}
+
+/// The id of what [`still_waits`] says with the user's message `message`: it names the ask, as a
+/// reminder's does, and is dropped as one once that ask is answered.
+pub fn still_id(seq: u64, message: &str) -> String {
+    format!("{}-{message}", ask_id(seq))
+}
+
 fn ask_id(seq: u64) -> String {
     format!("{KIND}-ask-{seq}")
 }

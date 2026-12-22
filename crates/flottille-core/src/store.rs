@@ -1937,6 +1937,16 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE tool_results ADD COLUMN request INTEGER;
 "#,
     ),
+    (
+        "delivery_seen",
+        r#"
+    -- The asks whose card was in front of the user as they wrote a message (#2219), as JSON: it
+    -- answers those alone. Null for a message of before, which answered every ask asked before it
+    -- and still does, so that no ask it closed opens again.
+    ALTER TABLE deliveries ADD COLUMN seen TEXT DEFAULT '[]';
+    UPDATE deliveries SET seen = NULL WHERE kind = 'user';
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -2003,8 +2013,8 @@ pub struct KeptDraft {
     pub quotes: Vec<crate::quote::Quote>,
 }
 
-const DELIVERY_COLUMNS: &str =
-    "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands, quotes";
+const DELIVERY_COLUMNS: &str = "id, agent, kind, body, urgency, state, created_at, sent_at, images, typed, commands, quotes, \
+    seen";
 
 /// The kind and the time of the last delivery a launch on another machine sent here.
 pub type Heard = (String, u64);
@@ -4029,8 +4039,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let stored = transaction.execute(
             "INSERT OR IGNORE INTO deliveries (id, agent, kind, body, urgency, state, created_at, \
-             images, typed, commands, quotes) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8, ?9, \
-             ?10 WHERE \
+             images, typed, commands, quotes, seen) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, \
+             ?8, ?9, ?10, ?11 WHERE \
              EXISTS (SELECT 1 FROM agents WHERE id = ?2 AND state NOT IN ('ended', 'failed'))",
             params![
                 delivery.id,
@@ -4042,7 +4052,8 @@ impl Store {
                 serde_json::to_string(&delivery.images)?,
                 delivery.typed,
                 serde_json::to_string(&delivery.commands)?,
-                serde_json::to_string(&delivery.quotes)?
+                serde_json::to_string(&delivery.quotes)?,
+                serde_json::to_string(delivery.seen.as_deref().unwrap_or_default())?
             ],
         )?;
         if stored == 0 {
@@ -4102,6 +4113,24 @@ impl Store {
              ORDER BY created_at DESC, rowid DESC LIMIT ?3"
         ))?;
         let rows = statement.query_map(params![agent, kind, limit as u64], delivery_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The agent's deliveries of `kind` written since `since` that may answer an ask, the newest
+    /// first: of the user's messages, the answers from a card, those written with a card in front
+    /// and those of before that was kept. Every one of them, however many were written since.
+    pub fn answering_deliveries(
+        &self,
+        agent: &str,
+        kind: &str,
+        since: u64,
+    ) -> Result<Vec<Delivery>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {DELIVERY_COLUMNS} FROM deliveries WHERE agent = ?1 AND kind = ?2 \
+             AND created_at >= ?3 AND (kind != 'user' OR seen IS NULL OR seen != '[]' \
+             OR substr(id, 1, 7) = 'answer-') ORDER BY created_at DESC, rowid DESC"
+        ))?;
+        let rows = statement.query_map(params![agent, kind, since], delivery_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -8178,6 +8207,9 @@ fn delivery_row(row: &rusqlite::Row) -> rusqlite::Result<Delivery> {
         typed: row.get(9)?,
         commands: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
         quotes: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
+        seen: row
+            .get::<_, Option<String>>(12)?
+            .map(|seen| serde_json::from_str(&seen).unwrap_or_default()),
     })
 }
 
@@ -11084,6 +11116,7 @@ mod tests {
             typed: None,
             commands: Vec::new(),
             quotes: Vec::new(),
+            seen: None,
         }
     }
 

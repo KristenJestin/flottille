@@ -276,6 +276,10 @@ pub struct Delivery {
     /// `body` holds them as the agent read them, and `typed` the user's own text.
     #[serde(default)]
     pub quotes: Vec<crate::quote::Quote>,
+    /// The asks whose card was in front of the user as they wrote it, which it answers (#2219);
+    /// `None` for one stored before that was kept, which answers every ask asked before it.
+    #[serde(default)]
+    pub seen: Option<Vec<u64>>,
 }
 
 pub const BETWEEN_TURNS: &str = "between-turns";

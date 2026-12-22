@@ -866,6 +866,7 @@ impl SessionPage {
         let drawer = cx.new(|_| Drawer::new("rail-drawer", Side::Right, px(RAIL), rail.clone()));
         let shown = opened.id.clone();
         ask_dock.update(cx, |dock, cx| dock.attach(page.clone(), cx));
+        reply.update(cx, |reply, _| reply.dock = ask_dock.downgrade());
         let project = opened.project.clone();
         let conversation = cx.new(|cx| {
             ConversationView::new(page, &shown, THE_CONVERSATION.into(), None, project, cx)
@@ -15299,6 +15300,8 @@ pub struct Pending {
     pub since: Option<u64>,
     /// The id its delivery takes, chosen here: its record is known by it whenever it comes.
     pub delivery: String,
+    /// The ask whose card was in front of the user as they sent it.
+    pub seen: Vec<u64>,
 }
 
 impl Pending {
@@ -15331,6 +15334,8 @@ pub struct Reply {
     asks: crate::actions::Actions,
     /// It writes to a bot (`bot.send`), not to a session.
     to_bot: bool,
+    /// The dock of its page's asks: the one in front as a message is sent is answered by it.
+    dock: WeakEntity<crate::ask_dock::AskDock>,
     /// The root agent: fixed when the composer is made, the only agent it writes to.
     session: String,
     project: String,
@@ -15478,6 +15483,7 @@ impl Reply {
         let reply = Self {
             asks,
             to_bot: false,
+            dock: WeakEntity::new_invalid(),
             keeping: Keeping::new(DraftKey::Session {
                 machine,
                 agent: session.clone(),
@@ -16495,8 +16501,21 @@ impl Reply {
         }
         let key = self.next_pending;
         self.next_pending += 1;
+        // A bot's questions wait for their card, whatever is written to it. A machine that is off
+        // may be of before a message said this, and would refuse it once back.
+        let off = crate::machines::held(cx).is_some_and(|held| held.offline);
+        let seen = self
+            .dock
+            .upgrade()
+            .filter(|_| !self.to_bot && !off)
+            .and_then(|dock| {
+                // The card shown, unfolded and not answered yet.
+                let card = dock.read(cx).shown()?.read(cx);
+                (!card.is_folded() && !card.is_sent(cx)).then(|| card.seq())
+            });
         self.pending.push(Pending {
             key,
+            seen: seen.into_iter().collect(),
             text: message,
             quotes,
             images: self.attached.take(cx),
@@ -16548,6 +16567,7 @@ impl Reply {
             to_bot: self.to_bot,
             quotes: pending.quotes.clone(),
             delivery: pending.delivery.clone(),
+            seen: pending.seen.clone(),
         };
         self.asks.send(command);
         cx.notify();

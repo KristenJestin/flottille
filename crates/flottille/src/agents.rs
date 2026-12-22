@@ -325,6 +325,10 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             };
             say_where(&mut message, &written);
             quote(&mut message, asked.quotes);
+            // A bot's conversation goes on while its questions wait: its messages answer none.
+            if !crate::bots::is_bot(daemon, &agent.id) {
+                message.seen = asked.seen;
+            }
             // Before the delivery wakes the agent: the turn it starts takes the choice.
             if let Some(compact) = asked.compact {
                 crate::compaction::choose(daemon, &agent.id, compact);
@@ -3550,6 +3554,7 @@ mod tests {
             typed: Some("/look".into()),
             commands: vec!["look".into()],
             quotes: Vec::new(),
+            seen: None,
         }
     }
 

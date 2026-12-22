@@ -2316,11 +2316,15 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
     ))
 }
 
-/// `ask`'s arguments: one question, or up to four (`docs/tools.md`, "ask").
+/// `ask`'s arguments: one question with its options, or up to four (`docs/tools.md`, "ask").
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Asking {
     question: Option<String>,
+    #[serde(default)]
+    options: Vec<question::Choice>,
+    #[serde(default)]
+    multiple: bool,
     questions: Option<Vec<question::Question>>,
 }
 
@@ -2335,8 +2339,14 @@ fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
         }
         (Some(one), None) => vec![question::Question {
             question: one,
-            ..question::Question::default()
+            options: asked.options,
+            multiple: asked.multiple,
         }],
+        (None, Some(_)) if asked.multiple || !asked.options.is_empty() => {
+            return Err(refused(
+                "refused: options and multiple go with question: with questions, each has its own",
+            ));
+        }
         (None, Some(several)) => several,
         (None, None) => return Err(refused("refused: the question is empty")),
     };
@@ -3951,9 +3961,10 @@ pub fn open_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Fail
 }
 
 /// The questions the root asked the user (`agent.asked`) that nothing answered since: a question
-/// is answered once the root took a message of the user written after it was asked, and none
-/// asked before the root's session was replaced or resumed waits any more, but across a bot's
-/// compaction, whose new session waits on them. The store alone says
+/// is answered once the root took the answer of its card, a message of the user written with its
+/// card in front of them ([`answers`]), or a message of the bot that leads the session, written
+/// after it; and none asked before the root's session was replaced or resumed waits any more, but
+/// across a bot's compaction, whose new session waits on them. The store alone says
 /// it, whatever version wrote it: `agent.answered` only tells a client to read again.
 pub fn unanswered(daemon: &Daemon, id: &str) -> Result<Vec<Value>, Failure> {
     unanswered_to(daemon, id, "user")
@@ -3962,23 +3973,50 @@ pub fn unanswered(daemon: &Daemon, id: &str) -> Result<Vec<Value>, Failure> {
 /// The same, of the questions the root asked `to` (`user`, or `pilot`, which answers with
 /// `session_send`).
 pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, Failure> {
-    let answers = match to {
-        "pilot" => "session",
-        _ => "user",
-    };
+    unanswered_without(daemon, id, to, &[])
+}
+
+/// Whether `delivery`, a message of the user's, answers the ask of `seq` asked of them at `at`:
+/// the answer of its card, or a message written with that card in front of them (#2219). One
+/// stored before that was kept answers every ask asked before it, as it did.
+pub fn answers(delivery: &approval::Delivery, seq: u64, at: u64) -> bool {
+    match (question::answered_ask(&delivery.id), &delivery.seen) {
+        (Some(asked), _) => asked == seq && delivery.created_at > at,
+        (None, Some(seen)) => seen.contains(&seq),
+        (None, None) => delivery.created_at > at,
+    }
+}
+
+/// [`unanswered_to`], as if the deliveries `without` had not been taken.
+pub fn unanswered_without(
+    daemon: &Daemon,
+    id: &str,
+    to: &str,
+    without: &[&str],
+) -> Result<Vec<Value>, Failure> {
     let limit = daemon.read(|store| store.questions_closed_at(id))?;
-    let mut taken = daemon.read(|store| store.last_deliveries_of(id, answers, 64))?;
-    // The user answers a question to the pilot from its card too, that ask alone (#1537).
+    let mut asked = daemon.read(|store| store.last_agent_events(id, "agent.asked", 50))?;
+    asked.reverse();
+    let since = asked.iter().map(|event| event.at).min().unwrap_or(0);
+    // The bot that leads the session answers what it asked of the user too: it passes on what
+    // the user told it (#2219).
+    let bot = match to {
+        "user" => daemon
+            .read(|store| store.agent(id))?
+            .and_then(|session| crate::bot_sessions::bot_of(daemon, &session)),
+        _ => None,
+    };
+    let mut taken = daemon.read(|store| store.answering_deliveries(id, "user", since))?;
     if to == "pilot" {
-        taken.extend(
-            daemon
-                .read(|store| store.last_deliveries_of(id, "user", 64))?
-                .into_iter()
-                .filter(|delivery| question::answered_ask(&delivery.id).is_some()),
-        );
+        // The user answers a question to the pilot from its card too, that ask alone (#1537).
+        taken.retain(|delivery| question::answered_ask(&delivery.id).is_some());
+    }
+    if to == "pilot" || bot.is_some() {
+        taken.extend(daemon.read(|store| store.answering_deliveries(id, "session", since))?);
     }
     let taken: Vec<_> = taken
         .into_iter()
+        .filter(|delivery| !without.contains(&delivery.id.as_str()))
         // A pilot's answer still queued, the session busy, answers too: it reaches the session
         // whatever becomes of the pilot's machine.
         .filter(|delivery| {
@@ -3988,25 +4026,20 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
         // Given again by a compaction, a message is no answer: it was written before.
         .filter(|delivery| !flottille_core::prompt::is_replay(&delivery.id))
         .collect();
-    // When the newest answer the root took was written: a message of the user's, or for a
-    // question to its pilot, a `session_send` of that pilot, whose key names it. An answer from
-    // a question's card answers that ask alone.
-    let answered = |pilot: Option<&str>, seq: u64| {
-        taken
-            .iter()
-            .filter(|delivery| {
-                to != "pilot"
-                    || delivery.kind == "user"
-                    || pilot.is_some_and(|pilot| written_by(&delivery.id, pilot))
-            })
-            .filter(|delivery| {
-                question::answered_ask(&delivery.id).is_none_or(|asked| asked == seq)
-            })
-            .map(|delivery| delivery.created_at)
-            .max()
+    // A `session_send` of its pilot, whose key names it, answers what was asked before it.
+    let answered = |event: &flottille_core::protocol::Event| {
+        let pilot = match to {
+            "pilot" => event.data["pilot"].as_str(),
+            _ => bot.as_deref(),
+        };
+        taken.iter().any(|delivery| match delivery.kind.as_str() {
+            "user" => answers(delivery, event.seq, event.at),
+            _ => {
+                delivery.created_at > event.at
+                    && pilot.is_some_and(|pilot| written_by(&delivery.id, pilot))
+            }
+        })
     };
-    let mut asked = daemon.read(|store| store.last_agent_events(id, "agent.asked", 50))?;
-    asked.reverse();
     // The questions moved to the user were asked of them again: the pilot's are closed.
     let moved = asked
         .iter()
@@ -4018,10 +4051,7 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
         .into_iter()
         .filter(|event| event.seq > limit && event.data["to"] == to)
         .filter(|event| to != "pilot" || event.seq > moved)
-        .filter(|event| {
-            answered(event.data["pilot"].as_str(), event.seq)
-                .is_none_or(|written| written <= event.at)
-        })
+        .filter(|event| !answered(event))
         .map(|event| {
             json!({"seq": event.seq, "at": event.at, "question": event.data["question"],
                 "questions": question::of(&event.data)})

@@ -436,8 +436,9 @@ The decisions waiting for the user are the bot's own questions: its `ask`, as an
 entry of the inbox, a row of the notification centre that needs the user (`notifications.list`),
 the phone told of it by its kind and ids only (`docs/remote.md`, "Notifications"). It is answered
 with `agent.answer` naming the bot's id, as any ask, and the answer is the bot's next prompt, each
-question quoted with its answer. A message the user writes to the bot answers every ask open, as
-for a session. The reminder of what is unanswered reaches it once after its delay
+question quoted with its answer. A message the user writes to the bot answers none, whatever was in
+front of them: its conversation goes on while its questions wait, each closed by its card or by the
+card's cross, and the bot reads beside the message that they still wait (#2219). The reminder of what is unanswered reaches it once after its delay
 (`docs/design.md` §5.2).
 
 ## Its notebook

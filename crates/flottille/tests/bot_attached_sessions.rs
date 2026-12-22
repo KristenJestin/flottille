@@ -220,6 +220,53 @@ fn a_users_session_attached_to_a_bots_task_reports_to_the_bot_and_not_to_the_use
 }
 
 #[test]
+fn an_answer_passed_on_closes_the_question_in_the_bell() {
+    let user = user();
+    script(&user);
+    let (bot, mcp) = bot(&user);
+    let task = task(&mcp);
+    // The user's own session asks them, then the bot takes it.
+    let session = users_session(&user);
+    send(&user, &session, "Ask now.");
+    let bell = |resolved: bool| {
+        user.call("notifications.list", json!({})).unwrap()["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row["kind"] == "question"
+                    && row["session"] == session.as_str()
+                    && row["resolved"] == resolved
+            })
+    };
+    eventually("the question in the bell", || bell(false));
+    attach(&mcp, task, &session);
+    eventually("the bot its pilot", || {
+        shown(&user, &session)["led_by"] == bot.as_str()
+    });
+    assert!(bell(false), "still the user's to answer");
+
+    // The user told the bot, which passes it on.
+    let sent = mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Yes, the timeout too."}),
+    );
+
+    assert!(!sent.error, "{}", sent.text);
+    eventually("no longer in the bell", || bell(true) && !bell(false));
+    let tree = user.call("agent.tree", json!({"agent": session})).unwrap();
+    assert!(
+        tree["agents"].as_array().unwrap().iter().all(|entry| {
+            entry["questions"]
+                .as_array()
+                .is_none_or(|open| open.is_empty())
+        }),
+        "{tree}"
+    );
+    assert_eq!(shown(&user, &session)["waiting_on_answer"], false);
+}
+
+#[test]
 fn attaching_it_again_tells_it_nothing_more() {
     let user = user();
     script(&user);
