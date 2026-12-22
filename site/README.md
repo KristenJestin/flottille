@@ -364,3 +364,5 @@ To set in the Cloudflare dashboard, once:
   changes: run `tools/brand.sh` in the brand folder, then `bun run brand:social <path-to-brand>`.
 - The film's first act shows Specs as on Flottille's `feat/specs` branch: check it against the
   release that ships it. The screenshots of the fallback are older than the window: retake them.
+
+<!-- Throwaway: shows the label alpha at work (#2195). Never merged. -->
