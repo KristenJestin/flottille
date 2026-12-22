@@ -1465,9 +1465,10 @@ fn follow_bell(
     if last.is_none() {
         *last = Some(started["after"].as_u64().unwrap_or(0));
     }
-    // What a page of the machine is behind of, when its own link stops (#2143).
+    // What a page of the machine is behind of, when its own link stops (#2143): the events
+    // received, never the last one stored there, which may be one no watch is sent (a bot's
+    // compaction) and would leave its pages behind for good.
     let hear = |seq: u64| seen.last_seq.fetch_max(seq, Ordering::Relaxed);
-    hear(last.unwrap_or(0));
     // Only a provider's own events: a session's start says no change of the providers here.
     let providers_of = |event: &Event| event.name.starts_with("provider.");
     let about = |event: &Event| event.name.starts_with("notifications.");
@@ -1811,6 +1812,75 @@ fn spoken(bound: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The daemon's end of a connection, answering every request (a watch after `after`), and
+    /// writing the events the test gives it.
+    fn scripted(after: u64) -> (Connect, std::sync::mpsc::Sender<Value>) {
+        let (window, daemon) = UnixStream::pair().unwrap();
+        let (events, given) = std::sync::mpsc::channel::<Value>();
+        let mut writer = daemon.try_clone().unwrap();
+        let written = Arc::new(Mutex::new(daemon.try_clone().unwrap()));
+        let answering = written.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(daemon).lines() {
+                let Ok(line) = line else { break };
+                let request: Value = serde_json::from_str(&line).unwrap_or_default();
+                let result = match request["method"].as_str() {
+                    Some("events.watch") => json!({"after": after}),
+                    Some("notifications.list") => json!({"notifications": []}),
+                    _ => json!({}),
+                };
+                let answer = json!({"id": request["id"], "result": result});
+                use std::io::Write;
+                let mut out = answering.lock().unwrap();
+                let _ = writeln!(out, "{answer}");
+            }
+        });
+        std::thread::spawn(move || {
+            use std::io::Write;
+            for event in given {
+                let _out = written.lock().unwrap();
+                let _ = writeln!(writer, "{}", json!({"event": event}));
+            }
+        });
+        let window = Mutex::new(Some(window));
+        let connect: Connect = Arc::new(move || {
+            window
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| std::io::Error::other("one connection only"))
+        });
+        (connect, events)
+    }
+
+    #[test]
+    fn what_a_bell_hears_starts_at_the_events_it_receives_never_the_last_stored() {
+        // The last event stored there, 50, is one no watch is sent: a bot's compaction.
+        let (connect, events) = scripted(50);
+        let (sender, _taken) = unbounded();
+        let heard = Arc::new(Seen::default());
+        spawn_bell_into(connect, Updates::from(sender), heard.clone());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            heard.last_seq.load(Ordering::Relaxed),
+            0,
+            "nothing received yet"
+        );
+
+        events
+            .send(json!({"seq": 51, "at": 0, "name": "agent.told", "data": {}}))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while heard.last_seq.load(Ordering::Relaxed) != 51 {
+            assert!(
+                Instant::now() < deadline,
+                "the event received is never heard"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     fn event(name: &str, data: Value) -> Event {
         Event {
