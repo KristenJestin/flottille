@@ -4313,7 +4313,12 @@ pub(crate) async fn forward_in_project(
         session: format!("the project {project}"),
         woken: false,
     };
-    older_project(forward_to(daemon, grant, tool, args, aim).await, name)
+    // The machine it names is this one's to read: there, the project is its own.
+    let mut args = args.clone();
+    if let Some(args) = args.as_object_mut() {
+        args.remove("machine");
+    }
+    older_project(forward_to(daemon, grant, tool, &args, aim).await, name)
 }
 
 /// What `outcome`, the answer of `name` to a call in a project of its own, says to the bot: a
