@@ -139,6 +139,21 @@ pub struct Ghost {
     pub view: Option<Value>,
 }
 
+/// A call of an agent of this machine sent to another, until its answer is handed to that agent
+/// (`docs/remote.md`, "A call whose answer is lost").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedCall {
+    pub id: String,
+    /// The key of the machine it was sent to, as hex, and its name then.
+    pub machine: String,
+    pub name: String,
+    pub agent: String,
+    pub tool: String,
+    /// It only reads: made again, it does nothing twice.
+    pub reads: bool,
+    pub at: u64,
+}
+
 /// A message kept for another machine until it takes it (`outbox`): a delivery for one of its
 /// agents, or a message to a session there (`docs/remote.md`, "Deliveries across machines").
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1901,6 +1916,25 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
         named   TEXT NOT NULL,
         PRIMARY KEY (machine, id)
     ) STRICT;
+"#,
+    ),
+    (
+        "calls_asked",
+        r#"
+    -- The calls of this machine's agents sent to another (#2171), kept before they are sent and
+    -- until their answer is handed: what became of one whose answer never came is asked, whatever
+    -- was cut or restarted. `reads` says that nothing of it is done twice.
+    CREATE TABLE asked_calls (
+        id      TEXT PRIMARY KEY,
+        machine TEXT NOT NULL,
+        name    TEXT NOT NULL,
+        agent   TEXT NOT NULL,
+        tool    TEXT NOT NULL,
+        reads   INTEGER NOT NULL,
+        at      INTEGER NOT NULL
+    ) STRICT;
+    -- The request whose call, once allowed, gave the result: its answer names it.
+    ALTER TABLE tool_results ADD COLUMN request INTEGER;
 "#,
     ),
 ];
@@ -4395,13 +4429,112 @@ impl Store {
         Ok(known)
     }
 
-    /// Keeps what a call was answered ([`Store::serve_call`]); `None` for one that was not played
-    /// after all, forgotten.
+    /// What [`Store::serve_call`] knows of a call, which it records nothing of.
+    pub fn call_served(&self, caller: &str, id: &str) -> Result<Option<Option<String>>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT answer FROM served_calls WHERE caller = ?1 AND id = ?2",
+                params![caller, id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// What a call its machine asks about was answered, `None` when this daemon stopped before it
+    /// was. One that never came is answered `{"never": true}` from now on, and is not played should
+    /// it come.
+    pub fn call_state(&mut self, caller: &str, id: &str) -> Result<Option<String>> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO served_calls (caller, id, answer, at) \
+             VALUES (?1, ?2, '{\"never\":true}', ?3)",
+            params![caller, id, now_ms() as i64],
+        )?;
+        Ok(self.call_served(caller, id)?.flatten())
+    }
+
+    /// Keeps `call`, about to be sent to its machine.
+    pub fn keep_asked(&mut self, call: &AskedCall) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO asked_calls (id, machine, name, agent, tool, reads, at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                call.id,
+                call.machine,
+                call.name,
+                call.agent,
+                call.tool,
+                call.reads,
+                call.at as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The calls whose answer was not handed yet, to the machine of key `machine` or to all.
+    pub fn asked_calls(&self, machine: Option<&str>) -> Result<Vec<AskedCall>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, machine, name, agent, tool, reads, at FROM asked_calls \
+             WHERE ?1 IS NULL OR machine = ?1 ORDER BY at, rowid",
+        )?;
+        let rows = statement.query_map(params![machine], |row| {
+            Ok(AskedCall {
+                id: row.get(0)?,
+                machine: row.get(1)?,
+                name: row.get(2)?,
+                agent: row.get(3)?,
+                tool: row.get(4)?,
+                reads: row.get(5)?,
+                at: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether the call `id` still waits for its answer to be handed.
+    pub fn asked_call(&self, id: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM asked_calls WHERE id = ?1)",
+            params![id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn forget_asked(&mut self, id: &str) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM asked_calls WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Says the result `id` is that of the call request `request` held.
+    pub fn result_for(&self, id: &str, request: u64) -> Result<()> {
+        self.connection.execute(
+            "UPDATE tool_results SET request = ?2 WHERE id = ?1",
+            params![id, request as i64],
+        )?;
+        Ok(())
+    }
+
+    /// The cut result of the call of `agent` request `request` held, if it was cut.
+    pub fn result_of_request(&self, request: u64, agent: &str) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id FROM tool_results WHERE request = ?1 AND agent = ?2",
+                params![request as i64, agent],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Keeps what a call was answered ([`Store::serve_call`]), recorded now when it was not; `None`
+    /// for one that was not played after all, forgotten.
     pub fn served_call(&mut self, caller: &str, id: &str, answer: Option<&str>) -> Result<()> {
         match answer {
             Some(answer) => self.connection.execute(
-                "UPDATE served_calls SET answer = ?3 WHERE caller = ?1 AND id = ?2",
-                params![caller, id, answer],
+                "INSERT INTO served_calls (caller, id, answer, at) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT (caller, id) DO UPDATE SET answer = ?3",
+                params![caller, id, answer, now_ms() as i64],
             )?,
             None => self.connection.execute(
                 "DELETE FROM served_calls WHERE caller = ?1 AND id = ?2",

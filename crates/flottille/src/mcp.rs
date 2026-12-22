@@ -3409,6 +3409,8 @@ pub(crate) struct Played {
     pub(crate) error: bool,
     pub(crate) word: &'static str,
     pub(crate) request: Option<u64>,
+    /// The id its whole result is kept under, when it was cut.
+    pub(crate) result: Option<String>,
 }
 
 /// A call of an agent of another machine, stood in for by `grant` (`across::session_call`),
@@ -3841,11 +3843,7 @@ async fn played_through(
         (outcome, _) => outcome,
     };
     // That of a call in a project is cut here too when that machine's limit let through more.
-    let cut_there = shaped
-        && (holder.is_none()
-            || matches!(&outcome, Outcome::Done(text)
-                if crate::results::named_in(text).is_some()));
-    let (outcome, cut) = match cut_there {
+    let (outcome, cut) = match shaped && holder.is_none() {
         true => (outcome, None),
         false => cut_long(daemon, grant, tool, reads_a_result, outcome),
     };
@@ -3902,6 +3900,7 @@ async fn played_through(
         error,
         word,
         request,
+        result: cut.map(|cut| cut.id),
     }
 }
 
@@ -4822,6 +4821,11 @@ pub async fn performed(
         Some(request),
         cut.as_ref(),
     );
+    if let Some(cut) = &cut
+        && let Err(error) = daemon.read(|store| store.result_for(&cut.id, request))
+    {
+        eprintln!("flottille daemon: request #{request}: its result: {error}");
+    }
     outcome
 }
 

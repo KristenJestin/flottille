@@ -17,7 +17,7 @@ use std::time::Duration;
 use flottille_core::agent::Agent;
 use flottille_core::approval::{self, Request};
 use flottille_core::secrets::Secrets;
-use flottille_core::store::{Launch, LaunchFilter, Outgoing, now_ms};
+use flottille_core::store::{AskedCall, Launch, LaunchFilter, Outgoing, now_ms};
 use flottille_link::{Call, Deliver, LinkError, MachineMessage, Message, PublicKey, Received};
 use serde_json::{Value, json};
 
@@ -123,12 +123,15 @@ fn playing_slow_deliver() -> bool {
             .is_some_and(|file| std::path::Path::new(&file).exists())
 }
 
-/// Whether a test has the link cut once a call was played, before it is answered: in a test build,
-/// once each time the file `FLOTTILLE_TEST_CUT_ANSWER_FILE` names is made, which it removes.
-fn cutting_answer() -> bool {
+/// Whether a test has the link cut at `point` of the next call: `before` it is played, `during`
+/// it, or `after`, before it is answered. In a test build, once each time the file
+/// `FLOTTILLE_TEST_CUT_ANSWER_FILE` names is made, which holds the point and which it removes.
+fn cutting(point: &str) -> bool {
     cfg!(debug_assertions)
-        && std::env::var_os("FLOTTILLE_TEST_CUT_ANSWER_FILE")
-            .is_some_and(|file| std::fs::remove_file(file).is_ok())
+        && std::env::var_os("FLOTTILLE_TEST_CUT_ANSWER_FILE").is_some_and(|file| {
+            std::fs::read_to_string(&file).is_ok_and(|said| said.trim() == point)
+                && std::fs::remove_file(&file).is_ok()
+        })
 }
 
 /// The calls of this machine's agents sent to another machine whose answer is not back yet, by
@@ -1440,31 +1443,7 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     continue;
                 }
             };
-            let again = match &message {
-                MachineMessage::Call(call) if call.tool == AGAIN => Some(call.clone()),
-                _ => None,
-            };
-            if let Some(call) = &again
-                && now_ms().saturating_sub(outgoing.at) > ASKED_AGAIN_FOR.as_millis() as u64
-            {
-                // That machine may have forgotten it, and would play it a second time.
-                let unknown = Ok(json!({"unknown": true}));
-                answered_again(daemon, machine, &name, call, unknown).await;
-                forget(daemon, &outgoing.id);
-                continue;
-            }
-            let sent = link.send(&Message::Machine(message)).await;
-            if let Some(call) = &again
-                && match &sent {
-                    Ok(answer) => !answer["later"].is_string(),
-                    Err(error) => matches!(error, LinkError::Declined { .. }),
-                }
-            {
-                answered_again(daemon, machine, &name, call, sent).await;
-                forget(daemon, &outgoing.id);
-                continue;
-            }
-            match sent {
+            match link.send(&Message::Machine(message)).await {
                 // Not taken now (that machine is stopping, or cannot store it): kept, in order.
                 Ok(answer) if answer["later"].is_string() => {
                     eprintln!(
@@ -1928,6 +1907,11 @@ fn delivered_stood_in(
         crate::bot_handoff::told(daemon, &deliver.agent, &deliver.body);
         return Ok(json!({}));
     }
+    // A call asked about while it ran there ended: it says what became of it now.
+    if deliver.kind == CALL_ENDED {
+        ask_about(daemon, machine);
+        return Ok(json!({}));
+    }
     if deliver.kind == WATCH_TOLD {
         crate::bot_tasks::watch_told(daemon, &deliver.agent, machine, &deliver.body);
         return Ok(json!({}));
@@ -1978,18 +1962,16 @@ pub(crate) async fn serve_call(
         // What a call's answer left here for its caller, and the watches of a bot's task that
         // ended on its machine.
         Ok(daemon) if call.tool == KEPT => kept_here(&daemon, &from, &call),
+        Ok(daemon) if call.tool == STATE => states_here(&daemon, &from, &call),
         Ok(daemon) if call.tool == TASK_ENDED => task_ended_there(&daemon, &from, &call),
         Ok(daemon) => {
-            let answer = match call.tool == AGAIN {
-                true => again_here(&daemon, &remote, &from, &call).await,
-                false => served_once(&daemon, &remote, &from, *call).await,
-            };
-            if cutting_answer() {
-                if let Some(name) = remote.name_of(&from)
-                    && let Ok((link, _)) = remote.link_to(&name)
-                {
-                    link.close("cut by a test");
-                }
+            if cutting("before") {
+                cut(&remote, &from);
+                return;
+            }
+            let answer = served_once(&daemon, &remote, &from, *call).await;
+            if cutting("after") {
+                cut(&remote, &from);
                 return;
             }
             answer
@@ -3677,7 +3659,11 @@ async fn session_call(
         }
     }
     let mut answer = json!({"text": text, "outcome": played.word, "request": played.request});
-    // Read back by its caller's machine (`KEPT`): a link carries no picture whole.
+    // Read back by its caller's machine (`KEPT`): a link carries no picture whole, and a cut
+    // result's text says how to read it by an id kept here.
+    if let Some(result) = &played.result {
+        answer["result"] = json!(result);
+    }
     if !pictures.is_empty() {
         answer["pictures"] = json!(pictures);
     }
@@ -3686,21 +3672,32 @@ async fn session_call(
 
 // A call whose answer is lost, and what an answer leaves here.
 
-/// The tool a machine sends a call again with when its link was cut before the answer came: the
-/// call, whole, is its arguments (#2171). No agent's tool, its daemon's. A machine of before does
-/// not know it, and plays nothing.
-const AGAIN: &str = "call-again";
+/// The tool a machine asks with what became of calls of its agents whose answer never came: the
+/// link was cut, or one of the two daemons restarted (#2171). It plays nothing, and is answered at
+/// once. No agent's tool, its daemon's; a machine of before does not know it.
+const STATE: &str = "call-state";
 
-/// How long what a call was answered is kept for the call sent again, and how long its caller's
-/// machine may send it again: an hour less, so that a call is never sent to a machine that forgot
-/// it, which would play it twice.
+/// The kind of what a machine tells another once a call it was asked about while it ran has ended:
+/// the other asks again, and is given its answer.
+const CALL_ENDED: &str = "call-ended";
+
+/// How long what a call was answered is kept here for its caller's machine to ask, and how long
+/// that machine asks: an hour less, so that a call forgotten here is never taken for one that never
+/// came.
 const ANSWERS_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
-const ASKED_AGAIN_FOR: Duration = Duration::from_secs(23 * 60 * 60);
+const ASKED_FOR: Duration = Duration::from_secs(23 * 60 * 60);
 
-/// The calls that write being played here for agents of other machines, by their caller stood in
-/// for here and their id: one sent again meanwhile waits for its answer.
+/// The most calls one question names, and about how much of their answers one answer carries, in
+/// bytes: what is left out is asked next.
+const MOST_ASKED: usize = 100;
+const STATES_ROOM: usize = 512 * 1024;
+
+/// The calls being played here for agents of other machines, by their caller stood in for here and
+/// their id: the same one, come twice, waits for its answer.
 type Playing = BTreeMap<(String, String), tokio::sync::watch::Receiver<Option<Value>>>;
 static PLAYING: Mutex<Playing> = Mutex::new(BTreeMap::new());
+/// Those of them their machine asked about meanwhile: it is told once they end.
+static ASKED_WHILE_PLAYED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 
 /// A call of [`PLAYING`], until it was answered or given up.
 struct Played((String, String));
@@ -3714,26 +3711,29 @@ impl Drop for Played {
     }
 }
 
-/// Whether a call only reads: played again, it does nothing twice.
+/// Whether a call only reads: made again, it does nothing twice.
 fn only_reads(call: &Call) -> bool {
     serde_json::from_str::<Value>(&call.arguments)
         .is_ok_and(|args| crate::routines::reads(&call.tool, &args))
 }
 
 /// [`session_call`], once however often `call` comes: one that writes is recorded by its id before
-/// it is played, with its answer after, which is what it is answered when it comes again, across a
-/// restart of this daemon too. One the daemon stopped in the middle of is never played again.
+/// it is played, with its answer after, which is what its machine is told when it asks what became
+/// of it (`STATE`), across a restart of this daemon too. One that reads is recorded only when it is
+/// held: nothing else of it is lost.
 async fn served_once(
     daemon: &Arc<Daemon>,
     remote: &Arc<Remote>,
     from: &PublicKey,
     call: Call,
 ) -> Result<Value, Refused> {
-    if only_reads(&call) || !an_id(&call.id) || !agent_word(&call.caller) {
+    if !an_id(&call.id) || !agent_word(&call.caller) {
         return session_call(daemon, remote, from, call).await;
     }
-    let caller = format!("{}@{}", call.caller, hex(from.as_bytes()));
-    let id = call.id.clone();
+    let writes = !only_reads(&call);
+    let machine = hex(from.as_bytes());
+    let caller = format!("{}@{machine}", call.caller);
+    let (id, agent) = (call.id.clone(), call.caller.clone());
     let key = (caller.clone(), id.clone());
     let first = {
         let mut playing = PLAYING.lock().unwrap();
@@ -3742,11 +3742,11 @@ async fn served_once(
             None => {
                 let (sender, receiver) = tokio::sync::watch::channel(None);
                 playing.insert(key.clone(), receiver);
-                Ok((sender, Played(key)))
+                Ok((sender, Played(key.clone())))
             }
         }
     };
-    let (sender, _playing) = match first {
+    let (sender, playing) = match first {
         Ok(first) => first,
         Err(mut answer) => {
             return match answer.wait_for(Option::is_some).await {
@@ -3755,230 +3755,508 @@ async fn served_once(
             };
         }
     };
-    let known = daemon
-        .write(|store| store.serve_call(&caller, &id).map(|known| (known, None)))
-        .map_err(|error| Refused::Now(error.to_string()))?;
+    let known = match writes {
+        true => daemon.write(|store| store.serve_call(&caller, &id).map(|known| (known, None))),
+        false => daemon.read(|store| store.call_served(&caller, &id)),
+    }
+    .map_err(|error| Refused::Now(error.to_string()))?;
     match known {
         None => {}
         Some(Some(answer)) => {
-            return Ok(serde_json::from_str(&answer).unwrap_or_default());
+            let answer: Value = serde_json::from_str(&answer).unwrap_or_default();
+            return match answer["never"] == true {
+                // Its caller was told it was not done.
+                true => Err("this call was asked about before it came: it is not done"
+                    .to_owned()
+                    .into()),
+                false => Ok(answer),
+            };
         }
-        Some(None) => {
-            return Ok(json!({"outcome": "failed", "text": format!(
-                "Flottille stopped on {} while it was doing this call of {}, and cannot tell \
-                 whether it took effect: check before you call again",
-                own_name(daemon).unwrap_or_else(|| "that machine".to_owned()),
-                call.tool
-            )}));
-        }
+        Some(None) => return Err(format!("this daemon stopped while it did call {id}").into()),
+    }
+    if writes {
+        held_playing(remote, from).await;
     }
     let answer = session_call(daemon, remote, from, call).await;
-    let kept = answer.as_ref().ok().map(Value::to_string);
-    if let Err(error) = daemon.write(|store| {
-        store
-            .served_call(&caller, &id, kept.as_deref())
-            .map(|()| ((), None))
-    }) {
+    let kept = match &answer {
+        Ok(answer) => Some(answer.clone()),
+        Err(Refused::Never(why)) => {
+            Some(json!({"outcome": "refused", "text": format!("refused: {why}")}))
+        }
+        // Not played: it never came, as far as its caller goes.
+        Err(Refused::Now(_)) => None,
+    };
+    let held = kept
+        .as_ref()
+        .is_some_and(|answer| answer["request"].is_u64());
+    if (writes || held)
+        && let Err(error) = daemon.write(|store| {
+            store
+                .served_call(&caller, &id, kept.as_ref().map(Value::to_string).as_deref())
+                .map(|()| ((), None))
+        })
+    {
         eprintln!("flottille daemon: the answer of call {id} of {caller} is not kept: {error}");
     }
-    if let Ok(answer) = &answer {
-        sender.send_replace(Some(answer.clone()));
+    if let Some(answer) = kept {
+        sender.send_replace(Some(answer));
+    }
+    // Kept before it is no longer said to run: asked about at any time, it is one or the other.
+    drop(playing);
+    if ASKED_WHILE_PLAYED.lock().unwrap().remove(&key) {
+        tell_ended(daemon, &machine, &agent, &id);
     }
     answer
 }
 
-/// A call sent again (`AGAIN`): answered what it was the first time, or played now when it never
-/// came. A refusal of the call itself is its answer: refused, this would read as a machine that
-/// does not know it.
-async fn again_here(
-    daemon: &Arc<Daemon>,
-    remote: &Arc<Remote>,
-    from: &PublicKey,
-    again: &Call,
-) -> Result<Value, Refused> {
-    let call: Call = serde_json::from_str(&again.arguments)
-        .map_err(|_| "a call sent again is a call".to_owned())?;
-    if call.caller != again.caller {
-        return Err("a call is sent again for its own caller".to_owned().into());
+/// For the tests of what happens while a call is played: in a test build, the link is cut when
+/// `FLOTTILLE_TEST_CUT_ANSWER_FILE` says `during`, and the call waits while the file
+/// `FLOTTILLE_TEST_HELD_PLAY_FILE` names exists, `<file>.reached` saying it does.
+async fn held_playing(remote: &Remote, from: &PublicKey) {
+    if cutting("during") {
+        cut(remote, from);
     }
-    match served_once(daemon, remote, from, call).await {
-        Err(Refused::Never(why)) => {
-            Ok(json!({"outcome": "refused", "text": format!("refused: {why}")}))
-        }
-        answer => answer,
-    }
-}
-
-/// What became of a call whose link was cut before its answer came.
-enum Again {
-    /// Its answer, asked again once the machine was back.
-    Answered(Result<Value, LinkError>),
-    /// The machine is not back yet: its answer is handed to the caller when it comes.
-    Later,
-    /// Nothing can say what became of it.
-    Unknown,
-}
-
-/// The callers that wait for the answer of a call sent again, by the id it is sent under.
-type Waiting = BTreeMap<String, tokio::sync::oneshot::Sender<Result<Value, LinkError>>>;
-static WAITING: Mutex<Waiting> = Mutex::new(BTreeMap::new());
-
-/// How long a caller waits for the answer of its call sent again, before it goes on and is handed
-/// it as a message.
-const AGAIN_WAIT: Duration = Duration::from_secs(20);
-
-/// `call`, sent to the machine of `aim` whose link was cut before it answered: kept and sent again
-/// under its own id once that machine links (`AGAIN`), so that it is never played twice, and its
-/// answer waited for a moment.
-async fn asked_again(daemon: &Arc<Daemon>, aim: &Aim<'_>, call: &Call) -> Again {
-    let Ok(arguments) = serde_json::to_string(call) else {
-        return Again::Unknown;
-    };
-    let id = format!("again-{}", call.id);
-    let message = MachineMessage::Call(Box::new(Call {
-        id: id.clone(),
-        caller: call.caller.clone(),
-        tool: AGAIN.to_owned(),
-        arguments,
-        ..Call::default()
-    }));
-    // The call is quoted in it: one near what a link carries no longer fits.
-    if serde_json::to_vec(&message).map_or(usize::MAX, |frame| frame.len())
-        > flottille_link::FRAME_LIMIT - 1024
+    if cfg!(debug_assertions)
+        && let Some(file) =
+            std::env::var_os("FLOTTILLE_TEST_HELD_PLAY_FILE").map(std::path::PathBuf::from)
+        && file.exists()
     {
-        return Again::Unknown;
+        let _ = std::fs::write(file.with_extension("reached"), "");
+        while file.exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
-    let (sender, mut answer) = tokio::sync::oneshot::channel();
-    WAITING.lock().unwrap().insert(id.clone(), sender);
+}
+
+/// Cuts the link to the machine of `from`, for a test.
+fn cut(remote: &Remote, from: &PublicKey) {
+    if let Some(name) = remote.name_of(from)
+        && let Ok((link, _)) = remote.link_to(&name)
+    {
+        link.close("cut by a test");
+    }
+}
+
+/// Tells the machine of key `machine` that the call `id` of its agent `agent`, which it asked about
+/// while it ran, has ended: kept until that machine takes it.
+fn tell_ended(daemon: &Arc<Daemon>, machine: &str, agent: &str, id: &str) {
+    let name = crate::link::remote_of(daemon)
+        .ok()
+        .zip(key_of(machine))
+        .and_then(|(remote, key)| remote.name_of(&key))
+        .unwrap_or_else(|| "another machine".to_owned());
+    let message = MachineMessage::Deliver(Box::new(Deliver {
+        id: id.to_owned(),
+        launch: STOOD_IN.to_owned(),
+        agent: agent.to_owned(),
+        kind: CALL_ENDED.to_owned(),
+        body: String::new(),
+        urgency: approval::BETWEEN_TURNS.to_owned(),
+        ended: false,
+    }));
     if let Err(why) = keep(
         daemon,
-        aim.machine,
-        "",
-        aim.name,
-        id.clone(),
+        machine,
+        STOOD_IN,
+        &name,
+        format!("{CALL_ENDED}-{id}"),
         &message,
         false,
         true,
     ) {
-        eprintln!(
-            "flottille daemon: a call to {} is not sent again: {why}",
-            aim.name
-        );
-        WAITING.lock().unwrap().remove(&id);
-        return Again::Unknown;
+        eprintln!("flottille daemon: {name} is not told that call {id} ended: {why}");
     }
+}
+
+/// What became of the calls a `STATE` of the machine of `from` names, `[id, caller]` each: `done`
+/// with its answer, `running` (it is told when it ends), `interrupted` by a stop of this daemon,
+/// or `never` come, which is recorded, so that it is not played should it come after all. Those
+/// whose answers do not fit are left out.
+fn states_here(daemon: &Daemon, from: &PublicKey, call: &Call) -> Result<Value, Refused> {
+    let asked: Vec<(String, String)> = serde_json::from_str::<Value>(&call.arguments)
+        .ok()
+        .and_then(|args| serde_json::from_value(args["calls"].clone()).ok())
+        .filter(|calls: &Vec<_>| calls.len() <= MOST_ASKED)
+        .ok_or_else(|| {
+            format!("a question names {MOST_ASKED} calls at most, each with its id and caller")
+        })?;
+    let mut states = serde_json::Map::new();
+    let mut size = 0;
+    for (id, caller) in asked {
+        if !an_id(&id) || !agent_word(&caller) {
+            return Err("a call and its caller are named by short words"
+                .to_owned()
+                .into());
+        }
+        let key = (format!("{caller}@{}", hex(from.as_bytes())), id);
+        let running = {
+            let playing = PLAYING.lock().unwrap();
+            let running = playing.contains_key(&key);
+            if running {
+                ASKED_WHILE_PLAYED.lock().unwrap().insert(key.clone());
+            }
+            running
+        };
+        let state = if running {
+            json!({"state": "running"})
+        } else {
+            let known = daemon
+                .write(|store| store.call_state(&key.0, &key.1).map(|known| (known, None)))
+                .map_err(|error| Refused::Now(error.to_string()))?;
+            match known {
+                None => json!({"state": "interrupted"}),
+                Some(answer) => {
+                    let answer: Value = serde_json::from_str(&answer).unwrap_or_default();
+                    match answer["never"] == true {
+                        true => json!({"state": "never"}),
+                        false => json!({"state": "done", "answer": answer}),
+                    }
+                }
+            }
+        };
+        let room = state.to_string().len();
+        if !states.is_empty() && size + room > STATES_ROOM {
+            break;
+        }
+        size += room;
+        states.insert(key.1, state);
+    }
+    Ok(json!({"calls": states}))
+}
+
+/// What became of a call of an agent of this machine.
+enum Became {
+    /// It was answered this.
+    Answered(Value),
+    /// It never came there, and is not done.
+    Never,
+    /// That machine's daemon stopped while it did it.
+    Interrupted,
+    /// Nobody can say: a machine of before, one that left, or that never came back.
+    Unsaid,
+}
+
+/// Where a call this process sent stands: its link carries it, or its caller waits for what became
+/// of it. One in neither was sent before a restart, or its caller went on: its answer is a message.
+enum Mine {
+    Live,
+    Waiting(tokio::sync::oneshot::Sender<Became>),
+}
+static MINE: Mutex<BTreeMap<String, Mine>> = Mutex::new(BTreeMap::new());
+
+/// A call of [`MINE`], recorded in the store before it was sent (`Store::keep_asked`): forgotten
+/// there once its answer is its caller's (`settled`). Given up before, what became of it is asked.
+struct Sending {
+    daemon: Arc<Daemon>,
+    machine: String,
+    id: String,
+    settled: bool,
+}
+
+impl Sending {
+    fn settled(mut self) {
+        self.settled = true;
+        forget_asked(&self.daemon, &self.id);
+    }
+
+    /// Its caller goes on without its answer, asked for already.
+    fn left(mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        MINE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+        if !self.settled && tokio::runtime::Handle::try_current().is_ok() {
+            ask_about(&self.daemon, &self.machine);
+        }
+    }
+}
+
+fn forget_asked(daemon: &Daemon, id: &str) {
+    let _ = daemon.write(|store| store.forget_asked(id).map(|()| ((), None)));
+}
+
+/// How long a caller waits for what became of its call once the link was cut, before it goes on
+/// and is handed it as a message.
+const STATE_WAIT: Duration = Duration::from_secs(20);
+
+/// What became of the call of `sending`, whose link was cut before its answer came: asked once its
+/// machine links, and waited for a moment. `None` when it is not known yet.
+async fn became(sending: &Sending) -> Option<Became> {
+    let (sender, mut answer) = tokio::sync::oneshot::channel();
+    MINE.lock()
+        .unwrap()
+        .insert(sending.id.clone(), Mine::Waiting(sender));
+    ask_about(&sending.daemon, &sending.machine);
     let wait = match playing_short_live_wait() {
         true => Duration::ZERO,
-        false => AGAIN_WAIT,
+        false => STATE_WAIT,
     };
-    if let Ok(Ok(answer)) = tokio::time::timeout(wait, &mut answer).await {
-        return Again::Answered(answer);
+    if let Ok(Ok(became)) = tokio::time::timeout(wait, &mut answer).await {
+        return Some(became);
     }
-    // Taken meanwhile, its answer is on its way to this wait.
-    if WAITING.lock().unwrap().remove(&id).is_some() {
-        return Again::Later;
+    {
+        let mut mine = MINE.lock().unwrap();
+        if matches!(mine.get(&sending.id), Some(Mine::Waiting(_))) {
+            mine.remove(&sending.id);
+            return None;
+        }
     }
-    match answer.await {
-        Ok(answer) => Again::Answered(answer),
-        Err(_) => Again::Later,
+    // Said meanwhile, it is on its way to this wait.
+    answer.await.ok()
+}
+
+/// Asks the machine of key `machine` what became of the calls it did not answer, while it is
+/// linked: when a link to it is made, when a call's link is cut, when it says one ended. On the
+/// side: it holds back no message kept for that machine, and no call.
+pub(crate) fn ask_about(daemon: &Arc<Daemon>, machine: &str) {
+    let (daemon, machine) = (daemon.clone(), machine.to_owned());
+    tokio::spawn(async move {
+        asked_about(&daemon, &machine).await;
+    });
+}
+
+/// [`ask_about`], done: whether that machine answered for every call.
+async fn asked_about(daemon: &Arc<Daemon>, machine: &str) -> bool {
+    loop {
+        let calls: Vec<AskedCall> = {
+            let kept = daemon
+                .read(|store| store.asked_calls(Some(machine)))
+                .unwrap_or_default();
+            let mine = MINE.lock().unwrap();
+            kept.into_iter()
+                .filter(|call| !matches!(mine.get(&call.id), Some(Mine::Live)))
+                .filter(|call| now_ms().saturating_sub(call.at) < ASKED_FOR.as_millis() as u64)
+                .take(MOST_ASKED)
+                .collect()
+        };
+        if calls.is_empty() {
+            return true;
+        }
+        let Some((remote, name, link)) = crate::link::remote_of(daemon).ok().and_then(|remote| {
+            let name = remote.name_of(&key_of(machine)?)?;
+            let (link, _) = remote.link_to(&name).ok()?;
+            Some((remote, name, link))
+        }) else {
+            return false;
+        };
+        let named: Vec<(&str, &str)> = calls
+            .iter()
+            .map(|call| (call.id.as_str(), call.agent.as_str()))
+            .collect();
+        let message = Message::Machine(MachineMessage::Call(Box::new(Call {
+            id: format!(
+                "state-{}",
+                flottille_core::agent::new_id().unwrap_or_default()
+            ),
+            tool: STATE.to_owned(),
+            arguments: json!({"calls": named}).to_string(),
+            ..Call::default()
+        })));
+        let answer = match tokio::time::timeout(KEPT_WAIT, remote.send(&link, &message)).await {
+            Ok(Ok(answer)) if !answer["later"].is_string() => answer,
+            // A machine of before does not know the question.
+            Ok(Err(LinkError::Declined { .. })) => {
+                for call in &calls {
+                    settle(daemon, &name, call, Became::Unsaid).await;
+                }
+                return true;
+            }
+            // Its link went: asked when the next one is made. Otherwise it is slow, or stopping.
+            Ok(Err(_)) if remote.link_to(&name).is_err() => return false,
+            _ => {
+                ask_again_later(daemon, machine);
+                return false;
+            }
+        };
+        let mut settled = 0;
+        let mut left_out = false;
+        for call in &calls {
+            let state = &answer["calls"][&call.id];
+            let became = match state["state"].as_str() {
+                Some("done") => Became::Answered(state["answer"].clone()),
+                Some("never") => Became::Never,
+                Some("interrupted") => Became::Interrupted,
+                // It says when it ends.
+                Some(_) => continue,
+                None => {
+                    left_out = true;
+                    continue;
+                }
+            };
+            settled += 1;
+            settle(daemon, &name, call, became).await;
+        }
+        if !left_out || settled == 0 {
+            return !left_out;
+        }
     }
 }
 
-/// Whether a call of `caller` to the machine of key `machine` waits to be sent again: the answer of
-/// a request it holds may come before it says which request that is.
-fn asking_again(daemon: &Daemon, machine: &str, caller: &str) -> bool {
-    daemon
-        .read(|store| store.outgoing(Some(machine)))
-        .unwrap_or_default()
-        .into_iter()
-        .any(|kept| {
-            matches!(
-                serde_json::from_value::<MachineMessage>(kept.message),
-                Ok(MachineMessage::Call(call)) if call.tool == AGAIN && call.caller == caller
-            )
-        })
+fn ask_again_later(daemon: &Arc<Daemon>, machine: &str) {
+    let (daemon, machine) = (Arc::downgrade(daemon), machine.to_owned());
+    tokio::spawn(async move {
+        tokio::time::sleep(RETRY).await;
+        if let Some(daemon) = daemon.upgrade() {
+            ask_about(&daemon, &machine);
+        }
+    });
 }
 
-/// The kind of the message that hands an agent the answer of a call whose link was cut.
+/// The kind of the message that hands an agent what became of a call it no longer waits for.
 pub(crate) const ANSWERED_LATE: &str = "call-answered";
 
-/// The answer `sent` of `name` to `again`, a call sent again: given to its caller when it still
-/// waits, handed to it as a message otherwise.
-async fn answered_again(
-    daemon: &Arc<Daemon>,
-    machine: &str,
-    name: &str,
-    again: &Call,
-    sent: Result<Value, LinkError>,
-) {
-    if let Some(waiting) = WAITING.lock().unwrap().remove(&again.id) {
-        let _ = waiting.send(sent);
+/// What became of `call` on `name`, given to its caller: to its call when it still waits, as a
+/// message otherwise, once.
+async fn settle(daemon: &Arc<Daemon>, name: &str, call: &AskedCall, became: Became) {
+    {
+        let mut mine = MINE.lock().unwrap();
+        match mine.remove(&call.id) {
+            Some(Mine::Waiting(waiting)) => {
+                mine.insert(call.id.clone(), Mine::Live);
+                let _ = waiting.send(became);
+                return;
+            }
+            Some(live) => {
+                mine.insert(call.id.clone(), live);
+                return;
+            }
+            None => {}
+        }
+    }
+    // Settled meanwhile by another answer to the same question.
+    if !matches!(daemon.read(|store| store.asked_call(&call.id)), Ok(true)) {
         return;
     }
-    let (Ok(call), Ok(Some(caller))) = (
-        serde_json::from_str::<Call>(&again.arguments),
-        daemon.read(|store| store.agent(&again.caller)),
-    ) else {
+    // A bot removed meanwhile is told nothing.
+    let Ok(Some(caller)) = daemon.read(|store| store.agent(&call.agent)) else {
+        forget_asked(daemon, &call.id);
         return;
     };
+    let answered = matches!(became, Became::Answered(_));
     let aim = Aim {
-        machine,
+        machine: &call.machine,
         name,
-        agent: &call.agent,
-        launch: &call.launch,
+        agent: "",
+        launch: "",
         session: format!("your call of {}", call.tool),
         woken: false,
     };
-    let (outcome, pictures) = crate::mcp::with_pictures(taken(
-        daemon,
-        &aim,
-        &caller.id,
-        &call,
-        sent,
-        &place_known(daemon, &caller),
-    ))
-    .await;
+    let place = place_known(daemon, &caller);
+    let (outcome, pictures) =
+        crate::mcp::with_pictures(said(daemon, &aim, call, became, &place)).await;
     let (Outcome::Done(text)
     | Outcome::Held(text)
     | Outcome::Refused(text)
     | Outcome::Failed(text)
     | Outcome::Invalid(text)) = outcome;
-    let body = masked_for(
-        daemon,
-        &caller,
-        &format!(
+    let body = match answered {
+        true => format!(
             "The link to {name} was cut before it answered your call of {}. Its answer:\n\n{text}",
             call.tool
         ),
-        false,
-    );
+        false => text,
+    };
+    hand(daemon, &caller, call, &body, pictures);
+}
+
+/// Hands `caller` what became of `call`, `body`, and forgets the call.
+fn hand(daemon: &Arc<Daemon>, caller: &Agent, call: &AskedCall, body: &str, pictures: Vec<String>) {
     deliveries::deliver_message(
         daemon,
         &caller.id,
         ANSWERED_LATE,
-        Some(again.id.clone()),
-        &crate::commands::Message::plain(&body),
+        Some(format!("{ANSWERED_LATE}-{}", call.id)),
+        &crate::commands::Message::plain(&masked_for(daemon, caller, body, false)),
         approval::URGENT,
         pictures,
     );
+    forget_asked(daemon, &call.id);
 }
 
-/// The answer `sent` of the machine of `aim` to `call` of `caller`, as `caller` is given it: the
+/// Drops the calls nobody can say anything of any more, each said once to its caller: their
+/// machine did not come back in time, or is no longer one of the user's.
+pub(crate) fn drop_asked(daemon: &Arc<Daemon>) {
+    let calls = daemon
+        .read(|store| store.asked_calls(None))
+        .unwrap_or_default();
+    if calls.is_empty() {
+        return;
+    }
+    let trusted: Option<Vec<String>> = crate::link::remote_of(daemon)
+        .ok()
+        .and_then(|remote| remote.trusted_keys())
+        .map(|keys| keys.iter().map(|key| hex(key.as_bytes())).collect());
+    for call in calls {
+        let late = now_ms().saturating_sub(call.at) >= ASKED_FOR.as_millis() as u64;
+        let left = trusted
+            .as_ref()
+            .is_some_and(|trusted| !trusted.contains(&call.machine));
+        if !(late || left) || MINE.lock().unwrap().contains_key(&call.id) {
+            continue;
+        }
+        match daemon.read(|store| store.agent(&call.agent)) {
+            Ok(Some(caller)) => {
+                let body = unsaid(&call.name, &call);
+                hand(daemon, &caller, &call, &body, Vec::new());
+            }
+            Ok(None) => forget_asked(daemon, &call.id),
+            Err(_) => {}
+        }
+    }
+}
+
+/// What the caller of `call` is told when nobody can say what became of it.
+fn unsaid(name: &str, call: &AskedCall) -> String {
+    let tool = &call.tool;
+    match call.reads {
+        true => format!(
+            "refused: the link to {name} was cut before it answered your call of {tool}: call again \
+             if it is still wanted, once {name} is back"
+        ),
+        false => format!(
+            "refused: the link to {name} was cut before it answered your call of {tool}, and it \
+             cannot say what became of it: it may have been done. Check before you call again"
+        ),
+    }
+}
+
+/// What became of `call`, as its caller is told it.
+async fn said(
+    daemon: &Arc<Daemon>,
+    aim: &Aim<'_>,
+    call: &AskedCall,
+    became: Became,
+    place: &Place,
+) -> Outcome {
+    let (name, tool) = (aim.name, &call.tool);
+    match became {
+        Became::Answered(answer) => taken(daemon, aim, &call.agent, Ok(answer), place).await,
+        Became::Never => Outcome::Refused(format!(
+            "refused: the link to {name} was cut before your call of {tool} reached it: it was not \
+             done. Call again if it is still wanted"
+        )),
+        Became::Interrupted => Outcome::Failed(format!(
+            "Flottille stopped on {name} while it was doing your call of {tool}, and cannot tell \
+             whether it took effect: check before you call again"
+        )),
+        Became::Unsaid => Outcome::Refused(unsaid(name, call)),
+    }
+}
+
+/// The answer `sent` of the machine of `aim` to a call of `caller`, as `caller` is given it: the
 /// request it is held for awaited, and what it left there brought here.
 async fn taken(
     daemon: &Arc<Daemon>,
     aim: &Aim<'_>,
     caller: &str,
-    call: &Call,
     sent: Result<Value, LinkError>,
     place: &Place,
 ) -> Outcome {
-    let sent = match sent {
-        // A machine of before does not know a call sent again, and played nothing for it.
-        Err(LinkError::Declined { .. }) => return unknown(aim, call),
-        Ok(answer) if answer["unknown"] == true => return unknown(aim, call),
-        sent => sent,
-    };
     let Ok(answer) = &sent else {
         return answered(sent, aim, place);
     };
@@ -3992,26 +4270,8 @@ async fn taken(
                 .map(|()| ((), None))
         });
     }
-    let pictures: Vec<String> =
-        serde_json::from_value(answer["pictures"].clone()).unwrap_or_default();
-    let text = answer["text"].as_str().unwrap_or_default().to_owned();
-    let left_out = brought(daemon, aim.machine, aim.name, caller, &text, &pictures).await;
+    let left_out = brought(daemon, aim.machine, aim.name, caller, answer).await;
     with_lines(answered(sent, aim, place), &left_out)
-}
-
-/// What an agent is told of `call`, which the machine of `aim` cannot say what became of: nothing
-/// was lost of a read.
-fn unknown(aim: &Aim, call: &Call) -> Outcome {
-    let name = aim.name;
-    Outcome::Refused(match only_reads(call) {
-        true => format!(
-            "refused: the link to {name} was cut before it answered: call again once {name} is back"
-        ),
-        false => format!(
-            "refused: the link to {name} was cut before it answered, and it cannot say what became \
-             of this call: it may have been done. Check before you call again"
-        ),
-    })
 }
 
 fn with_lines(outcome: Outcome, lines: &[String]) -> Outcome {
@@ -4053,7 +4313,10 @@ fn kept_here(daemon: &Daemon, from: &PublicKey, call: &Call) -> Result<Value, Re
             .filter(|delivery| delivery.agent == caller)
             .map(|delivery| delivery.images)
             .unwrap_or_default();
-        return Ok(json!({"pictures": pictures}));
+        let result = daemon
+            .read(|store| store.result_of_request(number, &caller))
+            .map_err(failed)?;
+        return Ok(json!({"pictures": pictures, "result": result}));
     }
     let bytes = if let Some(name) = args["picture"].as_str() {
         if name.contains('/') || name.starts_with('.') {
@@ -4147,24 +4410,24 @@ async fn read_there(
 }
 
 /// What an answer of `name` left there for `caller`, brought here as if its call had been played
-/// here: the whole text of a result `text` was cut from, under the same id, which `run_status`
-/// reads, and `pictures`, given to the call in progress. The lines that say what could not be.
+/// here: the whole text of the `result` it was cut from, under the same id, which `run_status`
+/// reads, and its `pictures`, given to the call in progress. The lines that say what could not be.
 async fn brought(
     daemon: &Arc<Daemon>,
     machine: &str,
     name: &str,
     caller: &str,
-    text: &str,
-    pictures: &[String],
+    answer: &Value,
 ) -> Vec<String> {
     let mut left_out = Vec::new();
-    if let Some(id) = crate::results::named_in(text)
-        && matches!(
-            daemon.read(|store| store.kept_result(&id, caller)),
-            Ok(None)
-        )
+    let pictures: Vec<String> =
+        serde_json::from_value(answer["pictures"].clone()).unwrap_or_default();
+    if let Some(id) = answer["result"].as_str()
+        && crate::results::is_id(id)
+        && an_id(id)
+        && matches!(daemon.read(|store| store.kept_result(id, caller)), Ok(None))
     {
-        match read_there(daemon, name, caller, ("result", &id)).await {
+        match read_there(daemon, name, caller, ("result", id)).await {
             Ok(whole) => {
                 let whole = String::from_utf8_lossy(&whole).into_owned();
                 let whole = match agent_here(daemon, caller) {
@@ -4172,7 +4435,7 @@ async fn brought(
                     _ => whole,
                 };
                 if let Err(error) =
-                    daemon.read(|store| store.keep_result(&id, caller, "run_status", &whole))
+                    daemon.read(|store| store.keep_result(id, caller, "run_status", &whole))
                 {
                     eprintln!("flottille daemon: agent {caller}: the result {id}: {error}");
                 }
@@ -4220,6 +4483,18 @@ async fn brought(
     left_out
 }
 
+/// Whether a call of `agent` to the machine of key `machine` has no answer yet, and none waits for
+/// it on its link.
+fn asking(daemon: &Daemon, machine: &str, agent: &str) -> bool {
+    let calls = daemon
+        .read(|store| store.asked_calls(Some(machine)))
+        .unwrap_or_default();
+    let mine = MINE.lock().unwrap();
+    calls
+        .iter()
+        .any(|call| call.agent == agent && !matches!(mine.get(&call.id), Some(Mine::Live)))
+}
+
 /// The answer of a request of `name` its agent here waits for, `deliver`: what it left there
 /// brought here, its pictures by their names in the agent's folder. Refused for now when that
 /// machine cannot be read, which sends it again.
@@ -4238,28 +4513,30 @@ async fn answer_brought(
     else {
         return Ok(Vec::new());
     };
-    let awaited = daemon
-        .read(|store| store.awaits(&machine, number, &deliver.agent))
-        .unwrap_or(false);
-    if !awaited {
+    let awaits = || {
+        daemon
+            .read(|store| store.awaits(&machine, number, &deliver.agent))
+            .unwrap_or(false)
+    };
+    // It may answer a call whose own answer was lost: that is asked first, which says the request.
+    if !awaits() && asking(daemon, &machine, &deliver.agent) && !asked_about(daemon, &machine).await
+    {
+        return Err(Refused::Now(format!(
+            "what became of the calls of agent {} is not known yet",
+            deliver.agent
+        )));
+    }
+    if !awaits() {
         return Ok(Vec::new());
     }
-    let pictures: Vec<String> =
-        match kept_there(daemon, name, &deliver.agent, &json!({"request": number})).await {
-            Ok(answer) => serde_json::from_value(answer["pictures"].clone()).unwrap_or_default(),
-            // A machine of before keeps none, and one that does not answer holds nothing back.
-            Err(LinkError::Declined { .. } | LinkError::Unreachable { .. }) => Vec::new(),
-            Err(error) => return Err(Refused::Now(error.to_string())),
-        };
-    let (_, names) = crate::mcp::with_pictures(brought(
-        daemon,
-        &machine,
-        name,
-        &deliver.agent,
-        &deliver.body,
-        &pictures,
-    ))
-    .await;
+    let left = match kept_there(daemon, name, &deliver.agent, &json!({"request": number})).await {
+        Ok(answer) => answer,
+        // A machine of before keeps none, and one that does not answer holds nothing back.
+        Err(LinkError::Declined { .. } | LinkError::Unreachable { .. }) => return Ok(Vec::new()),
+        Err(error) => return Err(Refused::Now(error.to_string())),
+    };
+    let (_, names) =
+        crate::mcp::with_pictures(brought(daemon, &machine, name, &deliver.agent, &left)).await;
     Ok(names)
 }
 
@@ -4449,6 +4726,20 @@ fn removed_launch(
                 .and_then(|id| daemon.read(|store| store.workspace_by_id(id)).ok())
                 .is_some_and(|made| made.name == asked && made.project == launch.project)
         })
+}
+
+/// Whether the call of the bot `caller` (its stand-in here for one of another machine) removes the
+/// workspace of a session it launched on another machine than its own: that session's, it needs no
+/// project named.
+pub(crate) fn removes_a_launch_s(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> bool {
+    match is_stand_in(caller) {
+        true => daemon
+            .read(|store| store.agent(caller))
+            .ok()
+            .flatten()
+            .is_some_and(|agent| removed_launch(daemon, &agent, "", tool, args).is_some()),
+        false => removal_aimed(daemon, caller, tool, args).is_some_and(|aimed| aimed.is_ok()),
+    }
 }
 
 /// The grant of the caller stood in for as `agent`, for `tool` with `args`: [`stand_in_grant`],
@@ -4759,10 +5050,32 @@ async fn forward_to(
     // sent again, one that comes after none is refused.
     before_live(daemon, aim.machine).await;
     let _sent = Calling::sent(&remote, aim.machine, &caller.id);
+    // Kept before it is sent: whatever is cut or restarted, what became of it is asked.
+    let asked = AskedCall {
+        id: call.id.clone(),
+        machine: aim.machine.to_owned(),
+        name: name.to_owned(),
+        agent: caller.id.clone(),
+        tool: tool.to_owned(),
+        reads: only_reads(&call),
+        at: now_ms(),
+    };
+    MINE.lock().unwrap().insert(asked.id.clone(), Mine::Live);
+    let sending = Sending {
+        daemon: daemon.clone(),
+        machine: asked.machine.clone(),
+        id: asked.id.clone(),
+        settled: false,
+    };
+    if let Err(error) = daemon.write(|store| store.keep_asked(&asked).map(|()| ((), None))) {
+        return Outcome::Failed(format!(
+            "this call was not sent to {name}: it cannot be kept here: {error}"
+        ));
+    }
     let sent = remote
         .send(
             &link,
-            &Message::Machine(MachineMessage::Call(Box::new(call.clone()))),
+            &Message::Machine(MachineMessage::Call(Box::new(call))),
         )
         .await;
     if sent
@@ -4773,29 +5086,23 @@ async fn forward_to(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    let sent = match sent {
+    let outcome = match sent {
         // Sent, and cut before its answer came: that machine may have done it.
-        Err(LinkError::Closed(_)) => match asked_again(daemon, &aim, &call).await {
-            Again::Answered(sent) => sent,
-            Again::Unknown => return unknown(&aim, &call),
-            Again::Later => {
+        Err(LinkError::Closed(_)) => match became(&sending).await {
+            Some(became) => said(daemon, &aim, &asked, became, &grant.place).await,
+            None => {
+                sending.left();
                 return Outcome::Held(format!(
-                    "The link to {name} was cut before it answered, and {name} may have done this \
-                     call. Flottille asks it again, under the same call, once {name} is back: it \
-                     is never done twice, and its answer is handed to you as a message. Do not \
-                     call it again; go on meanwhile."
+                    "The link to {name} was cut before it answered this call, which it may have \
+                     done. Flottille asks it what became of it once {name} is back, and hands you \
+                     the answer as a message. Do not call it again meanwhile; go on."
                 ));
             }
         },
-        Err(LinkError::Declined { reason, .. }) => {
-            return here(
-                Outcome::Refused(format!("refused by {name}: {reason}")),
-                &grant.place,
-            );
-        }
-        sent => sent,
+        sent => taken(daemon, &aim, &caller.id, sent, &grant.place).await,
     };
-    taken(daemon, &aim, &caller.id, &call, sent, &grant.place).await
+    sending.settled();
+    outcome
 }
 
 /// The call of `tool` with `args` that `caller`, which has `tools`, makes of `agent` on another
@@ -5263,8 +5570,7 @@ fn delivered_answer(
     };
     let body = delivered_body(daemon, &agent, &deliver.body);
     // Looked at before what is awaited: a call answered meanwhile has recorded its wait.
-    let calling = remote.calling.any(machine, &deliver.agent)
-        || asking_again(daemon, machine, &deliver.agent);
+    let calling = remote.calling.any(machine, &deliver.agent);
     let awaited = daemon
         .write(|store| {
             store
@@ -5377,20 +5683,24 @@ mod tests {
 
     #[test]
     fn a_machine_that_cannot_say_what_became_of_a_write_says_to_check() {
-        let call = |tool: &str, action: &str| Call {
-            tool: tool.to_owned(),
-            arguments: json!({"action": action}).to_string(),
-            ..Call::default()
+        let call = |reads: bool| AskedCall {
+            id: "call-1".into(),
+            machine: "aa".into(),
+            name: "server".into(),
+            agent: "a1".into(),
+            tool: "tickets".into(),
+            reads,
+            at: 0,
         };
 
-        let wrote = text_of(unknown(&aim(), &call("tickets", "create")));
-        let read = text_of(unknown(&aim(), &call("tickets", "show")));
+        let wrote = unsaid("server", &call(false));
+        let read = unsaid("server", &call(true));
 
         assert!(
             wrote.ends_with("it may have been done. Check before you call again"),
             "{wrote}"
         );
-        assert!(read.contains("call again once"), "{read}");
+        assert!(read.contains("call again if it is still wanted"), "{read}");
         assert!(!read.contains("may have been done"), "{read}");
     }
 

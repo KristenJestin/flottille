@@ -5,11 +5,16 @@
 //! HOME and XDG folders and fake agents, the fake `gh` on the server.
 
 use crate::remote_asks::offline;
-use crate::remote_bot_reads::{machines, site};
-use crate::remote_bot_scope::{DOCS, bot, no_request, passed};
+use crate::remote_bot_reads::{machines, played, site};
+use crate::remote_bot_scope::{DOCS, bot, machines_with, no_request, passed};
 use crate::remote_bot_sessions::task_for;
 use crate::remote_deliveries::{off, on, prompts_with, script};
-use crate::remote_launch::{Machine, a_while, done, eventually, prompted, refused};
+use crate::remote_launch::{
+    Machine, a_while, allowing, done, eventually, id_in, pc_and_server_with, prompted, refused,
+    runner_user, server_user, sign_in,
+};
+
+use std::time::{Duration, Instant};
 
 use flottille_core::store::Store;
 use serde_json::{Value, json};
@@ -52,13 +57,54 @@ fn created(server: &Machine) -> usize {
         .count()
 }
 
-/// The link of the server is cut once the next call is played there, before it is answered.
-fn cut_the_next_answer(server: &Machine) {
-    std::fs::write(server.user.path("cut-answer"), "").unwrap();
+/// The link of the server is cut at `point` of the next call there: `before` it is played,
+/// `during` it, or `after`, before it is answered.
+fn cut_the_next_call(server: &Machine, point: &str) {
+    std::fs::write(server.user.path("cut-answer"), point).unwrap();
 }
 
 fn was_cut(server: &Machine) -> bool {
     !server.user.path("cut-answer").exists()
+}
+
+/// The next call that writes on the server waits, once it runs, until [`release`].
+fn hold_the_next_write(server: &Machine) {
+    std::fs::write(server.user.path("held-play"), "").unwrap();
+}
+
+fn is_held(server: &Machine) -> bool {
+    server.user.path("held-play.reached").exists()
+}
+
+fn release(server: &Machine) {
+    std::fs::remove_file(server.user.path("held-play")).unwrap();
+}
+
+/// The agents of `pc` wait no time for a machine whose link was cut: what became of their call is
+/// a message.
+fn waiting_no_time(pc: &Machine) {
+    std::fs::write(pc.user.path("short-live-wait"), "").unwrap();
+}
+
+/// The calls of `pc`'s agents whose answer was not handed yet.
+fn asked(pc: &Machine) -> usize {
+    store(pc).asked_calls(None).unwrap().len()
+}
+
+fn store(machine: &Machine) -> Store {
+    Store::open_read_only(&machine.user.path("state/flottille/flottille.db")).unwrap()
+}
+
+/// What the bot of `pc` was handed of a call it no longer waited for, once it was.
+fn handed(pc: &Machine) -> String {
+    prompted(pc, "[flottille:call-answered]");
+    a_while();
+    assert_eq!(prompts_with(pc, "[flottille:call-answered]"), 1);
+    assert_eq!(asked(pc), 0);
+    pc.prompts()
+        .into_iter()
+        .find(|prompt| prompt.contains("[flottille:call-answered]"))
+        .unwrap()
 }
 
 fn create() -> Value {
@@ -71,7 +117,7 @@ fn a_write_whose_answer_is_lost_is_done_once_and_answered() {
     let (_hub, pc, server) = machines();
     on_github(&server);
     let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
-    cut_the_next_answer(&server);
+    cut_the_next_call(&server, "after");
 
     let made = mcp.call("tickets", create());
 
@@ -85,7 +131,7 @@ fn a_held_write_whose_answer_is_lost_is_one_card_and_its_answer_reaches_the_bot(
     let (_hub, pc, server) = machines();
     on_github(&server);
     let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
-    cut_the_next_answer(&server);
+    cut_the_next_call(&server, "after");
 
     let held = mcp.call("tickets", create());
 
@@ -106,38 +152,226 @@ fn a_held_write_whose_answer_is_lost_is_one_card_and_its_answer_reaches_the_bot(
 }
 
 #[test]
-fn an_answer_lost_with_a_restart_is_handed_to_the_bot_once_the_machine_is_back() {
+fn a_write_cut_before_it_arrives_is_not_done_and_said_so() {
     let (_hub, pc, server) = machines();
     on_github(&server);
     let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
-    // The bot waits no time for the machine to be back: it is told at once.
-    std::fs::write(pc.user.path("short-live-wait"), "").unwrap();
-    cut_the_next_answer(&server);
+    cut_the_next_call(&server, "before");
+
+    let made = mcp.call("tickets", create());
+
+    assert!(was_cut(&server));
+    let text = refused(&made);
+    assert!(text.contains("it was not done"), "{text}");
+    assert!(text.contains("Call again if it is still wanted"), "{text}");
+    a_while();
+    assert_eq!(created(&server), 0);
+    assert_eq!(asked(&pc), 0);
+    // Wanted still, it is another call.
+    passed(&mcp.call("tickets", create()));
+    assert_eq!(created(&server), 1);
+}
+
+#[test]
+fn a_write_cut_while_it_runs_is_answered_when_it_ends() {
+    let (_hub, pc, server) = machines();
+    on_github(&server);
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    waiting_no_time(&pc);
+    hold_the_next_write(&server);
+    cut_the_next_call(&server, "during");
 
     let made = mcp.call("tickets", create());
 
     let text = done(&made);
-    assert!(text.contains("handed to you as a message"), "{text}");
-    off(&server);
-    offline(&pc, "server");
-    on(&server);
-    prompted(&pc, "Its answer:");
+    assert!(text.contains("hands you the answer as a message"), "{text}");
+    eventually("the call under way", || is_held(&server));
+    // Linked again and asked while it still runs: nothing is said yet.
+    server.wait_for("pc");
+    pc.wait_for("server");
     a_while();
-    assert_eq!(prompts_with(&pc, "Its answer:"), 1);
-    let answer = pc
-        .prompts()
-        .into_iter()
-        .find(|prompt| prompt.contains("Its answer:"))
-        .unwrap();
+    assert_eq!(prompts_with(&pc, "[flottille:call-answered]"), 0);
+    release(&server);
+    let answer = handed(&pc);
     assert!(answer.contains("issues/7"), "{answer}");
     assert_eq!(created(&server), 1);
+}
+
+#[test]
+fn another_agent_s_call_is_not_delayed_by_one_that_was_cut() {
+    let (_hub, pc, server, night, _docs) = machines_with(server_user(allowing()).with_fake_gh());
+    on_github(&server);
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let (_root, other) = pc.root("full");
+    waiting_no_time(&pc);
+    hold_the_next_write(&server);
+    cut_the_next_call(&server, "during");
+    done(&mcp.call("tickets", create()));
+    eventually("the call under way", || is_held(&server));
+    server.wait_for("pc");
+    pc.wait_for("server");
+
+    let began = Instant::now();
+    let read = other.call("session_read", json!({"session": night}));
+
+    done(&read);
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(server.user.path("held-play").exists());
+    release(&server);
+    handed(&pc);
+}
+
+#[test]
+fn this_machine_s_daemon_restarted_while_a_call_waits_its_answer_is_handed() {
+    let (_hub, pc, server) = machines();
+    on_github(&server);
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    hold_the_next_write(&server);
+    mcp.call_given_up("tickets", create(), || is_held(&server));
+
+    off(&pc);
+    offline(&server, "pc");
+    release(&server);
+    eventually("the ticket made", || created(&server) == 1);
+    on(&pc);
+
+    let answer = handed(&pc);
+    assert!(answer.contains("issues/7"), "{answer}");
+    assert_eq!(created(&server), 1);
+}
+
+#[test]
+fn the_other_s_daemon_restarted_in_the_middle_of_a_call_says_to_check() {
+    let (_hub, pc, server) = machines();
+    on_github(&server);
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    waiting_no_time(&pc);
+    hold_the_next_write(&server);
+    cut_the_next_call(&server, "during");
+    done(&mcp.call("tickets", create()));
+    eventually("the call under way", || is_held(&server));
+
+    off(&server);
+    release(&server);
+    on(&server);
+
+    let answer = handed(&pc);
+    assert!(answer.contains("check before you call again"), "{answer}");
+    assert_eq!(created(&server), 0);
+}
+
+#[test]
+fn a_bot_put_in_ask_meanwhile_has_nothing_done_with_its_old_mode() {
+    let (_hub, pc, server) = machines();
+    on_github(&server);
+    let (id, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    waiting_no_time(&pc);
+    cut_the_next_call(&server, "before");
+    done(&mcp.call("tickets", create()));
+    pc.user
+        .call("bot.set", json!({"bot": id, "mode": "ask"}))
+        .unwrap();
+
+    let answer = handed(&pc);
+
+    assert!(answer.contains("it was not done"), "{answer}");
+    assert_eq!(created(&server), 0);
+    // Called again, it is held as the bot's calls are now.
+    let again = mcp.call("tickets", create());
+    assert!(done(&again).contains("request #"), "{}", again.text);
+    assert_eq!(created(&server), 0);
+}
+
+#[test]
+fn a_bot_removed_meanwhile_leaves_no_call_behind() {
+    let (_hub, pc, server) = machines();
+    on_github(&server);
+    let (id, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    waiting_no_time(&pc);
+    hold_the_next_write(&server);
+    cut_the_next_call(&server, "during");
+    done(&mcp.call("tickets", create()));
+    eventually("the call under way", || is_held(&server));
+    assert_eq!(asked(&pc), 1);
+
+    pc.user.call("bot.remove", json!({"bot": id})).unwrap();
+    release(&server);
+
+    eventually("the ticket made", || created(&server) == 1);
+    a_while();
+    assert_eq!(asked(&pc), 0);
+    assert_eq!(prompts_with(&pc, "[flottille:call-answered]"), 0);
+}
+
+#[test]
+fn a_held_call_approved_while_this_machine_is_off_is_answered_once() {
+    let (_hub, pc, server) = machines();
+    on_github(&server);
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    waiting_no_time(&pc);
+    cut_the_next_call(&server, "after");
+    done(&mcp.call("tickets", create()));
+    off(&pc);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:#?}");
+    server
+        .user
+        .call("approval.approve", json!({"number": requests[0]["number"]}))
+        .unwrap();
+    eventually("the ticket made", || created(&server) == 1);
+
+    on(&pc);
+
+    prompted(&pc, "Flottille has now done it");
+    a_while();
+    assert_eq!(prompts_with(&pc, "Flottille has now done it"), 1);
+    assert_eq!(created(&server), 1);
+    assert_eq!(asked(&pc), 0);
+}
+
+#[test]
+fn a_machine_that_never_comes_back_is_said_once() {
+    let pc_user = runner_user().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    sign_in(&pc_user);
+    let (_hub, pc, server) = pc_and_server_with(
+        "runner",
+        pc_user,
+        server_user(allowing()).with_fake_gh(),
+        Some(""),
+    );
+    let folder = site(&server);
+    server.user.git_init(&folder);
+    server
+        .user
+        .call("project.add", json!({"folder": folder, "name": "site"}))
+        .unwrap();
+    on_github(&server);
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    waiting_no_time(&pc);
+    hold_the_next_write(&server);
+    cut_the_next_call(&server, "during");
+    done(&mcp.call("tickets", create()));
+    eventually("the call under way", || is_held(&server));
+    off(&server);
+    offline(&pc, "server");
+
+    pc.user
+        .call("test.advance", json!({"ms": 24 * 60 * 60 * 1000}))
+        .unwrap();
+
+    let answer = handed(&pc);
+    assert!(answer.contains("it may have been done"), "{answer}");
 }
 
 #[test]
 fn a_message_by_title_whose_answer_is_lost_is_delivered_once() {
     let (_hub, pc, server) = machines();
     let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
-    cut_the_next_answer(&server);
+    cut_the_next_call(&server, "after");
 
     let sent = mcp.call(
         "session_send",
@@ -248,8 +482,7 @@ fn open_task(pc: &Machine, bot: &str) -> Value {
 }
 
 fn watches_on(machine: &Machine) -> usize {
-    Store::open_read_only(&machine.user.path("state/flottille/flottille.db"))
-        .unwrap()
+    store(machine)
         .subscriptions()
         .unwrap()
         .into_iter()
@@ -295,4 +528,78 @@ fn a_watch_on_another_machine_is_listed_by_its_task_and_ends_with_it() {
     eventually("the watch ended there", || watches_on(&server) == 0);
     let history = pc.user.call("bot.tasks", json!({"bot": id})).unwrap()["history"][0].clone();
     assert_eq!(history["watches"], json!([]), "{history:#}");
+}
+
+#[test]
+fn a_bot_removed_leaves_its_routine_on_another_machine_unowned_and_its_watch_ended() {
+    let (_hub, pc, server) = machines();
+    on_github(&server);
+    server
+        .user
+        .call("items.refresh", json!({"project": "site"}))
+        .unwrap();
+    let (id, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let task = task_for(&mcp, "Bring the docs up to date");
+    passed(&mcp.call(
+        "routine",
+        json!({"action": "create", "project": "site", "name": "pages",
+            "schedule": "every day 07:00", "prompt": "List the pages to review"}),
+    ));
+    passed(&mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "in_project": "site", "ticket": "#5", "task": task,
+            "events": ["commented"]}),
+    ));
+    assert_eq!(watches_on(&server), 1);
+
+    pc.user.call("bot.remove", json!({"bot": id})).unwrap();
+
+    eventually("its watch ended there", || watches_on(&server) == 0);
+    let routine = || {
+        server
+            .user
+            .call("routine.show", json!({"routine": "pages"}))
+            .unwrap()["routine"]
+            .clone()
+    };
+    eventually("its routine the user's", || routine()["bot"].is_null());
+    assert_eq!(routine()["paused"], false, "{:#}", routine());
+}
+
+#[test]
+fn a_bot_of_several_projects_removes_the_workspace_of_its_session_by_its_machine() {
+    let (_hub, pc, server) = machines();
+    pc.wait_for_offer("server", 12);
+    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let task = task_for(&mcp, "Finish the export");
+    let launched = mcp.call(
+        "agent_launch",
+        json!({"kind": "led", "machine": "server", "project": "app", "task": task,
+            "title": "Finish the export", "brief": "Finish the export."}),
+    );
+    let session = id_in(done(&launched));
+    prompted(&server, "Finish the export.");
+    let workspace = server.agent(&session)["workspace"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    done(&mcp.call("agent_stop", json!({"agent_id": session})));
+    eventually("the session ended", || {
+        server.agent(&session)["state"] == "ended"
+    });
+
+    let removed = mcp.call(
+        "workspace",
+        json!({"action": "remove", "name": workspace, "machine": "server"}),
+    );
+
+    // It holds work that is on no remote: the user's card there, never a project to name.
+    let text = done(&removed);
+    if text.contains("request #") {
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{requests:#?}");
+        assert_eq!(requests[0]["tool"], "workspace");
+        assert_eq!(requests[0]["call"]["name"], workspace.as_str());
+    }
+    assert_eq!(played(&server, "workspace"), 1, "{}", server.log());
 }

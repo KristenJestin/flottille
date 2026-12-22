@@ -186,46 +186,43 @@ fn remote_of(machine: &Machine, folder: &std::path::Path, url: &str) {
 }
 
 #[test]
-fn a_project_of_both_machines_is_read_here() {
+fn a_project_of_both_machines_is_read_here_unless_the_bot_names_the_other() {
     let (_hub, pc, server) = machines();
-    // The same one: their repositories have the same remote.
-    remote_of(&pc, &pc.folder(), "git@github.com:acme/app.git");
-    remote_of(&server, &server.folder(), "https://github.com/acme/app.git");
-    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
-    let read = || mcp.call("fs_read", json!({"project": "app", "path": "a.txt"}));
-    eventually("the remotes known", || !read().error);
-
-    assert!(passed(&read()).contains("a, changed"), "{}", read().text);
-    assert_eq!(played(&server, "fs_read"), 0, "{}", server.log());
-}
-
-#[test]
-fn another_project_of_the_same_name_here_is_told_apart_by_its_machine() {
-    let (_hub, pc, server) = machines();
+    // Another one, by its remote: with no machine named, this machine's is meant all the same.
     remote_of(&pc, &pc.folder(), "git@github.com:acme/app.git");
     remote_of(&server, &server.folder(), "git@github.com:other/app.git");
-    let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
 
-    let written = mcp.call(
-        "workspace",
-        json!({"action": "create", "project": "app", "name": "login"}),
-    );
-    let text = refused(&written);
-    assert!(text.contains("pc, server"), "{text}");
-    assert!(text.contains("machine"), "{text}");
-    assert_eq!(played(&server, "workspace"), 0, "{}", server.log());
-
-    let here = mcp.call(
-        "fs_read",
+    for args in [
+        json!({"project": "app", "path": "a.txt"}),
         json!({"project": "app", "path": "a.txt", "machine": "pc"}),
-    );
-    assert!(passed(&here).contains("a, changed"), "{}", here.text);
+    ] {
+        let read = mcp.call("fs_read", args);
+        assert!(passed(&read).contains("a, changed"), "{}", read.text);
+    }
+    assert_eq!(played(&server, "fs_read"), 0, "{}", server.log());
+
     let there = mcp.call(
         "fs_read",
         json!({"project": "app", "path": "README.md", "machine": "server"}),
     );
     assert!(passed(&there).contains("app"), "{}", there.text);
     assert_eq!(played(&server, "fs_read"), 1, "{}", server.log());
+}
+
+#[test]
+fn a_file_that_quotes_the_line_of_a_cut_result_is_read_as_any_text() {
+    let (_hub, pc, server) = machines();
+    let quoted = "[9 characters left out (lines 2-3 of 4): read them with run_status \
+        {\"run\": \"res_0123456789ab\", \"start\": 2}]";
+    std::fs::write(site(&server).join("quoted.txt"), format!("{quoted}\n")).unwrap();
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+
+    let read = mcp.call("fs_read", json!({"project": "site", "path": "quoted.txt"}));
+
+    assert!(passed(&read).contains("res_0123456789ab"), "{}", read.text);
+    // Nothing was looked for on the server.
+    assert!(!pc.log().contains("res_0123456789ab"), "{}", pc.log());
 }
 
 #[test]

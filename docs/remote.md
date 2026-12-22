@@ -1481,19 +1481,30 @@ know, nor say, on which machine a session runs. The machine is where it runs, no
   machine has not is sent to the machine whose list holds it (one linked now before one that is
   off) as a `call` whose `agent` is the caller, and played there in that project's main checkout
   through the code that plays that machine's own bots' calls (`docs/bots.md`, "Its scope").
-  Machines that list different projects of that name ("The same project"), this one included, are
-  the bot's to tell apart, with `machine`. A machine of before (0.7.1) does not know a project in
+  With no `machine` named, a project this machine has is this machine's, always. When it has none
+  and several others list different projects of that name ("The same project"), they are the bot's
+  to tell apart, with `machine`. A machine of before (0.7.1) does not know a project in
   such a call: it refuses the call, and the bot is told that machine needs updating. A routine
   such a call makes is owned by the bot's stand-in, whose wake goes to the bot; a watch it makes
   for a task of the bot is told to the bot's machine as it opens and ends (`watch-told`), which
   ends it with the task (`task-ended`, a kept call).
-- **A call whose answer is lost** (the link cut once it was sent) may have been done. The caller's
-  machine keeps it (`outbox`) and sends it again under its own id once that machine links
-  (`call-again`, the call whole in it). A machine keeps what it answered each call that writes for
-  a day, in its store, and answers that again: a write is done once, a held call is one card. The
-  agent waits 20 s for it, then goes on and is handed the answer as a message (`call-answered`).
-  What cannot be asked (a machine of before, a day gone by, a daemon that stopped in the middle of
-  the call) is said: it may have been done, check before you call again.
+- **A call whose answer is lost** (the link cut once it was sent, either daemon restarted) is
+  never played again: what became of it is asked. The caller's machine keeps each call it sends
+  (its id, its tool, its agent, its machine; none of its arguments) in its store before it sends
+  it, until its answer is handed. Whenever it links to that machine it asks it, in one message for
+  all of them (`call-state`), beside the messages kept for it and every live call, which wait for
+  none of it. A machine keeps the id of each call that writes before it plays it, and what it
+  answered for a day, and answers at once:
+  - done, with that answer (a held call's says its request, whose own answer then comes as ever);
+  - still running: it tells the other when it ends (`call-ended`), which asks again;
+  - its daemon stopped in the middle of it: `check before you call again`;
+  - never come: `it was not done. Call again if it is still wanted`, which the agent does in its
+    mode and scope of now. A call that would come after that answer is not played.
+
+  The agent waits 20 s for it, then goes on and is handed it as a message (`call-answered`). A
+  machine that did not come back in 23 h, that left the user's machines, or of before, cannot say:
+  the agent is told once that it may have been done, to check before it calls again. A bot removed
+  leaves none.
 - **What an answer leaves there is brought here**, held or not: its pictures and the whole text of
   a result that was cut, read back in parts (`call-kept`, only by the caller's own machine) and
   kept with the agent, as if the call had been played here.

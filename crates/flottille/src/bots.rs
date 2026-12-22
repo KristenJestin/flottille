@@ -702,7 +702,11 @@ pub fn refusal(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
         return Some(why);
     }
     // A call of a project names it when its scope has more than one: no hidden default.
-    if TAKE_A_PROJECT.contains(&tool) && project_named(tool, args).is_none() {
+    // The workspace of a session it launched on another machine is that session's.
+    if TAKE_A_PROJECT.contains(&tool)
+        && project_named(tool, args).is_none()
+        && !crate::across::removes_a_launch_s(daemon, caller, tool, args)
+    {
         return Some(match projects_in(daemon, &scope).as_slice() {
             [] => NO_PROJECT_YET.to_owned(),
             projects => format!("refused: name the project: one of {}", projects.join(", ")),
@@ -763,9 +767,9 @@ enum Where {
 }
 
 /// Where the call of the bot `caller` that names a project of its scope is played: on the machine
-/// it names (`machine`), otherwise on the one that has the project, this one first. Machines that
-/// have different projects of that name (`docs/remote.md`, "The same project") are the bot's to
-/// tell apart: refused, naming them. `None` for any other call, for a project no machine has or
+/// it names (`machine`), otherwise on this one when it has the project, else on the one that does.
+/// Other machines that have different projects of that name (`docs/remote.md`, "The same project")
+/// are the bot's to tell apart: refused, naming them. `None` for any other call, for a project no machine has or
 /// whose file cannot be used, and for a caller of another machine, whose own sends its calls.
 fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<Where> {
     if !in_a_project(tool) || !is_bot(daemon, caller) {
@@ -811,26 +815,17 @@ fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             names()
         )));
     }
+    if here {
+        return Some(Where::Here);
+    }
     let mut remotes = holders.iter().map(|holder| &holder.remotes);
-    let same = match here {
-        true => {
-            let own = crate::link::remotes_here(daemon, project);
-            holders.is_empty() || !own.is_empty() && remotes.all(|remotes| *remotes == own)
-        }
-        false => {
-            let first = remotes.next()?;
-            holders.len() == 1 || !first.is_empty() && remotes.all(|remotes| remotes == first)
-        }
-    };
-    if !same {
+    let first = remotes.next()?;
+    if holders.len() > 1 && (first.is_empty() || remotes.any(|remotes| remotes != first)) {
         return Some(Where::Refused(format!(
             "refused: {project} is not known to be the same project on {}: their repositories' \
              remotes differ, or one has none. Say which one with machine",
             names()
         )));
-    }
-    if here {
-        return Some(Where::Here);
     }
     let holder = holders
         .iter()
@@ -1745,6 +1740,7 @@ pub fn with_defaults(daemon: &Daemon, caller: &str, tool: &str, mut args: Value)
     }
     if TAKE_A_PROJECT.contains(&tool)
         && project_named(tool, &args).is_none()
+        && !crate::across::removes_a_launch_s(daemon, caller, tool, &args)
         && let Some(scope) = scope_of(daemon, caller)
         && let [only] = projects_in(daemon, &scope).as_slice()
         && let Some(given) = args.as_object_mut()

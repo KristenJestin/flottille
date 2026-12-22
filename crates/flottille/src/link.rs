@@ -825,6 +825,8 @@ impl Remote {
         if let Some(daemon) = self.daemon() {
             let machine: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
             crate::across::send_kept(&daemon, &machine);
+            // And what became of the calls it did not answer.
+            crate::across::ask_about(&daemon, &machine);
             // What its led sessions asked the user while it was off, told once.
             crate::across::relinked(&daemon, &machine);
         }
@@ -4264,21 +4266,6 @@ pub(crate) struct Holder {
 pub(crate) fn holders_of(daemon: &Daemon, project: &str) -> Vec<Holder> {
     remote_of(daemon)
         .map(|remote| remote.holders_of(daemon, project))
-        .unwrap_or_default()
-}
-
-/// The remotes this machine lists its project `project` by to the others; none when it says
-/// nothing it could be told by.
-pub(crate) fn remotes_here(daemon: &Daemon, project: &str) -> Vec<String> {
-    let Ok(remote) = remote_of(daemon) else {
-        return Vec::new();
-    };
-    let listed = remote.projects.borrow();
-    listed
-        .iter()
-        .flat_map(|list| &list.projects)
-        .find(|listed| listed.name == project)
-        .map(|listed| listed.remotes.clone())
         .unwrap_or_default()
 }
 

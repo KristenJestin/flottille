@@ -156,11 +156,11 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   to the machine that lists it and is played there as it is here, in that project's main
   checkout, judged by that machine's gate in the bot's scope and mode; its answer comes back as a
   local one (its pictures too, and a long result kept here for `run_status`), and a call held
-  there is a card of the user's as any, played once allowed. A project that several machines have,
-  this one included, is one when its repositories have the same remotes (`docs/remote.md`, "The
-  same project"): the one here is read here. Otherwise they are different projects of one name,
-  and the call is refused, naming the machines, until the bot says which with `machine`, which
-  every one of these tools takes beside `project`. While its machine is off the call is refused, saying so
+  there is a card of the user's as any, played once allowed. A name
+  alone is the bot's own machine's project when it has one. When it has none and several others
+  do, they are one project when their repositories have the same remotes (`docs/remote.md`, "The
+  same project"); otherwise the call is refused, naming the machines, until the bot says which
+  with `machine`, which every one of these tools takes beside `project`. While its machine is off the call is refused, saying so
   (`refused: server is offline since 22:14: the project site runs there, and cannot be reached
   now; call again once server is back`). A bot has `forge` and `tickets` as soon as its scope
   covers a project of another machine: whether that project declares a forge or a tracker, its

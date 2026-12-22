@@ -41,18 +41,6 @@ pub fn is_id(run: &str) -> bool {
     run.starts_with(PREFIX)
 }
 
-/// The id of the cut result `text` says how to read, as the line of `shorten` names it.
-pub(crate) fn named_in(text: &str) -> Option<String> {
-    let marker = format!("read them with run_status {{\"run\": \"{PREFIX}");
-    let rest = &text[text.find(&marker)? + marker.len()..];
-    let id: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric())
-        .take(64)
-        .collect();
-    (!id.is_empty()).then(|| format!("{PREFIX}{id}"))
-}
-
 /// `$XDG_CONFIG_HOME/flottille/tool-results.toml`.
 pub(crate) fn config(paths: &Paths) -> PathBuf {
     paths.config.join("tool-results.toml")
