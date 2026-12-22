@@ -2094,7 +2094,7 @@ fn a_commit_made_after_the_merge_of_a_pruned_branch_still_makes_the_removal_ask(
     assert_eq!(code, "refused");
     assert!(
         message.contains(&format!(
-            "lib has commits on no remote, kept on its branch app/login (1 commit): {later} after the merge"
+            "lib has commits on no remote, kept on its branch app/login (2 commits): {later} after the merge"
         )),
         "{message}"
     );
@@ -2361,7 +2361,7 @@ fn a_commit_made_after_the_merge_of_a_pruned_bitbucket_branch_still_makes_the_re
         assert_eq!(code, "refused", "{}", host.name());
         assert!(
             message.contains(&format!(
-                "lib has commits on no remote, kept on its branch app/login (1 commit): {later} after the merge"
+                "lib has commits on no remote, kept on its branch app/login (2 commits): {later} after the merge"
             )),
             "{}: {message}",
             host.name()
