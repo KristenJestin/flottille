@@ -12,7 +12,7 @@ use crate::remote_launch::{
 
 use crate::common::mcp::{Mcp, server_of};
 use flottille_core::store::Store;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The bot Ada of `pc`, in Full, once it answered its first message: its id and
 /// its MCP session.
@@ -324,6 +324,52 @@ fn a_bot_of_another_machine_is_named_as_a_bot_in_session_read() {
 }
 
 #[test]
+fn a_bot_of_another_machine_s_message_names_it_by_its_name_alone_as_on_one_machine() {
+    let (_hub, pc, server) = pc_and_server(server_user(allowing()), Some(""));
+    script(
+        &server,
+        json!([{"when": "Finish the export.", "times": 1, "do": [{"say": "Working on it."}]}]),
+    );
+    let (ada, session, ada_mcp) = launched_by_bot_with(&pc, &server, "Finish the export.");
+    eventually("its first turn there", || {
+        server.agent(&session)["state"] == "idle"
+    });
+
+    done(&ada_mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Keep the CSV header."}),
+    ));
+
+    let written = || {
+        Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_deliveries_of(&session, "session", 8)
+            .unwrap()
+            .into_iter()
+            .map(|delivery| delivery.body)
+            .find(|body| body.contains("Keep the CSV header."))
+    };
+    eventually("Ada's message there", || written().is_some());
+    let written = written().unwrap();
+    assert!(
+        written.starts_with("Ada wrote to this session:"),
+        "{written}"
+    );
+    assert!(!written.contains(&ada), "{written}");
+    // The session works for Ada: it is not told who she is.
+    assert!(!written.contains("is the user's bot"), "{written}");
+    // Its first message there names it so too.
+    let first = Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries_of(&session, "launched", 8)
+        .unwrap()
+        .remove(0)
+        .body;
+    assert!(first.starts_with("Ada started this session"), "{first}");
+    assert!(!first.contains(&ada), "{first}");
+}
+
+#[test]
 fn a_session_a_bot_of_another_machine_launched_works_for_the_bot_and_is_not_told_about_the_user() {
     // pc never offers its bots by itself here: only what goes with the launch can name Ada.
     let pc_user = runner_user().with_env("FLOTTILLE_TEST_HOLD_BOTS_OFFER", "1");
@@ -456,6 +502,12 @@ fn advance(machines: &[&Machine], ms: u64) {
 }
 
 /// The wakes about a task that has not moved stored for the bot on `pc`.
+/// A scripted report: a led session's turn that neither reports nor asks is reminded, a turn of
+/// its own that would move the task.
+fn reported(text: &str) -> Value {
+    json!({"mcp": {"tool": "report", "arguments": {"text": text}}})
+}
+
 fn stale_wakes(pc: &Machine, bot: &str) -> Vec<String> {
     Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
         .unwrap()
@@ -492,9 +544,9 @@ fn turns_there(server: &Machine, session: &str) -> usize {
         .len()
 }
 
-/// The bot of `pc`, its task "Finish the export" in progress, and the session it handed for it on
+/// The bot of `pc`, its task "Finish the export" in progress, and the session it leads for it on
 /// `server`, its first turn ended: the session's id there and the task's id.
-fn handed_for_a_task(pc: &Machine, server: &Machine, mcp: &Mcp) -> (String, u64) {
+fn led_for_a_task(pc: &Machine, server: &Machine, mcp: &Mcp) -> (String, u64) {
     let task = task_for(mcp, "Finish the export");
     let moved = mcp.call(
         "bot_task",
@@ -503,7 +555,7 @@ fn handed_for_a_task(pc: &Machine, server: &Machine, mcp: &Mcp) -> (String, u64)
     assert!(!moved.error, "{}", moved.text);
     let answer = launched(
         mcp,
-        json!({"kind": "handed", "machine": "server", "task": task,
+        json!({"kind": "led", "machine": "server", "task": task,
             "title": "Finish the export", "brief": "Finish the export."}),
     );
     let session = id_in(done(&answer));
@@ -542,13 +594,13 @@ fn a_turn_of_a_session_on_another_machine_attached_to_a_task_counts_as_movement(
     script(
         &server,
         json!([
-            {"when": "Finish the export.", "do": [{"say": "On it."}]},
-            {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+            {"when": "Finish the export.", "do": [reported("On it."), {"say": "On it."}]},
+            {"when": "Cover the logout.", "do": [reported("Covered."), {"say": "Covered."}]}
         ]),
     );
     pc.wait_for_offer("server", 12);
     let (bot, mcp) = bot(&pc);
-    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+    let (session, _) = led_for_a_task(&pc, &server, &mcp);
 
     advance(&[&pc, &server], 2 * DAY);
     another_turn(&pc, &server, &session);
@@ -566,13 +618,13 @@ fn a_session_on_another_machine_that_ended_keeps_its_last_turn_as_the_task_s_mov
     script(
         &server,
         json!([
-            {"when": "Finish the export.", "do": [{"say": "On it."}]},
-            {"when": "Cover the logout.", "do": [{"say": "Covered."}]}
+            {"when": "Finish the export.", "do": [reported("On it."), {"say": "On it."}]},
+            {"when": "Cover the logout.", "do": [reported("Covered."), {"say": "Covered."}]}
         ]),
     );
     pc.wait_for_offer("server", 12);
     let (bot, mcp) = bot(&pc);
-    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+    let (session, _) = led_for_a_task(&pc, &server, &mcp);
     advance(&[&pc, &server], 2 * DAY);
     another_turn(&pc, &server, &session);
     // Its turn seen, then it ends there and leaves the list.
@@ -602,13 +654,13 @@ fn a_session_running_on_a_machine_that_went_off_counts_from_its_last_turn() {
     script(
         &server,
         json!([
-            {"when": "Finish the export.", "do": [{"say": "On it."}]},
+            {"when": "Finish the export.", "do": [reported("On it."), {"say": "On it."}]},
             {"when": "Cover the logout.", "do": [{"hang": true}]}
         ]),
     );
     pc.wait_for_offer("server", 12);
     let (bot, mcp) = bot(&pc);
-    let (session, _) = handed_for_a_task(&pc, &server, &mcp);
+    let (session, _) = led_for_a_task(&pc, &server, &mcp);
     server
         .user
         .call(

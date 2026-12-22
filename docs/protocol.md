@@ -3866,7 +3866,10 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pull", "ticket", "proof", "reason", "handoff", "stuck_days", "created_at", "updated_at"}`;
+"pulls", "tickets", "watches", "proof", "reason", "handoff", "stuck_days", "created_at",
+"updated_at"}`; `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
+them, in that order, and `watches` the bot's subscriptions that belong to it (`{"id", "source",
+"named"}`, `named` as `subscriptions` says it; `docs/bots.md`, "Its tasks");
 `handoff` is what the last session its bot stopped before its work was done left it, `null` when
 none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
 "at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is
@@ -3992,7 +3995,7 @@ for a run with no list. The texts are masked and have no control character.
 `{"project"?}`: `{"routines": [...], "zone"}`, by name, each with `last`, its last run, null before
 the first, `running` whether a run of it is under way (one running, or one whose work goes on in
 a session still open), whatever came after it (a run due meanwhile is skipped and is then the
-last), and `unread` its results with something to say not opened: what a project's Routines group
+last), and `unread` its results with something to say not opened: what a project's Routines tab
 counts (#1893). `routine.show` and the routine of `routine.changed`, `routine.ran` and
 `routine.opened` say both too; `zone` is the IANA name of the time zone of the daemon's machine, which a routine
 without its own runs in, null when the machine's has none.

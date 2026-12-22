@@ -47,7 +47,7 @@ pub struct Snapshot {
     /// section.
     pub bots: Vec<Bot>,
     /// What each project's routines hold for the user (#1893), by machine: `None` for the one
-    /// this was read from. A project's group in the sidebar says it.
+    /// this was read from. The sidebar says nothing of it (#2111).
     pub routines: Vec<Routines>,
 }
 
@@ -2099,8 +2099,8 @@ impl Snapshot {
             .collect();
     }
 
-    /// What the routines of `project` hold, on the machine `machine` or on every machine: the
-    /// words of its group in the sidebar, none when nothing runs and every result was opened.
+    /// What the routines of `project` hold, on the machine `machine` or on every machine, none
+    /// when nothing runs and every result was opened.
     pub fn routines_said(&self, project: &str, machine: Option<&str>) -> Option<String> {
         let mut waiting = flottille_core::routine::Waiting::default();
         let read = self.this_machine.as_deref().unwrap_or_default();
