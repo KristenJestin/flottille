@@ -958,9 +958,11 @@ servers are Flottille's HTTP one alone). One bridge runs one session.
   `warning`. Any other item is a breach of bare mode (above).
 - **Usage during a turn**: each `thread/tokenUsage/updated` is a `usage_update` at once, at most
   one a second; Codex gives the window's size with every one.
-- **A prompt** is its text blocks, parted by a blank line, sent as one `turn/start` with the model,
-  the effort (left out when the model has none) and `environments: []`; any other block is
-  refused. `turn/completed` ends it: first a
+- **A prompt** is its text and image blocks, in their order (`initialize` says `image: true`; texts
+  that follow each other are one, parted by a blank line; an image is Codex's `image` input, its
+  bytes in a `data:` URL), sent as one `turn/start` with the model, the effort (left out when the
+  model has none) and `environments: []`; any other block is refused. The image a tool shows needs
+  nothing of the bridge: Codex reads it in the MCP result. `turn/completed` ends it: first a
   `usage_update` (the context of the last request and the model's context window, as
   `thread/tokenUsage/updated` said; unless the last one sent during the turn said the same), then the answer with the turn's tokens, what it used with its model (`_meta.flottille.usage`, `docs/reference/acp.md`, "What a turn used"), and its stop reason:
   `cancelled` for an interrupted turn, `end_turn` otherwise. A failed turn ends `end_turn` too,
