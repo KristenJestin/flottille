@@ -61,10 +61,11 @@ fun Blocked.waitLine(now: Long, zone: ZoneId): String {
 
 /**
  * An account's usage limits on one line, as the window says them: `5-hour limit: 67% used, resets
- * at 13:00 · Weekly limit: 11% used, resets on 28 Dec 2026, 09:00`; `null` when there is none.
+ * at 13:00 · Weekly limit: 11% used, resets on 28 Dec 2026, 09:00`; `null` when there is none. A
+ * window whose reset has passed since it was read is left out.
  */
 fun limitsLine(limits: List<StartLimit>, now: Long, zone: ZoneId): String? =
-    limits.joinToString(" · ") { limit ->
+    limits.filter { (it.resetsAt ?: Long.MAX_VALUE) > now }.joinToString(" · ") { limit ->
         val at = limit.resetsAt ?: return@joinToString limit.said
         val local = Instant.ofEpochMilli(at).atZone(zone)
         val today = local.toLocalDate() == Instant.ofEpochMilli(now).atZone(zone).toLocalDate()

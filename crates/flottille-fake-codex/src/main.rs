@@ -31,7 +31,8 @@
 //!
 //! `account`, when given, replaces the account `account/read` answers (`null`: not signed in);
 //! `models` the models `model/list` answers (`MODELS`); `limits`, when given, is the `rateLimits`
-//! `account/rateLimits/read` answers (without it, the request is refused). A prompt plays the first turn whose
+//! `account/rateLimits/read` answers (without it, the request is refused,
+//! or fails with the code `limits_error`). A prompt plays the first turn whose
 //! `when` is in its text; a prompt matching none is answered `ok`. A turn whose `error` is given
 //! (`{"message", "codexErrorInfo"}`) ends `failed` with it. A turn's `then` is the steps of a
 //! turn Codex starts on its own once that one completed (its id `own-<n>`). With `answer_late`,
@@ -464,7 +465,13 @@ impl Reader {
             };
             let reply = match answer {
                 Ok(result) => json!({"id": id, "result": result}),
-                Err(message) => json!({"id": id, "error": {"code": -32600, "message": message}}),
+                Err(message) => {
+                    let code = match method {
+                        "account/rateLimits/read" => self.script["limits_error"].as_i64(),
+                        _ => None,
+                    };
+                    json!({"id": id, "error": {"code": code.unwrap_or(-32600), "message": message}})
+                }
             };
             send(&self.out, reply);
             if method == "initialize"

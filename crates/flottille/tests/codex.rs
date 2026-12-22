@@ -348,3 +348,59 @@ fn a_codex_that_gives_no_limits_shows_none() {
     let said = listed_text(&user);
     assert!(!said.contains("limit"), "{said}");
 }
+
+/// A Codex session that said hello, its account's limits read or not by its end.
+fn said_hello(user: &User) {
+    let (id, after) = run(user, "hello");
+    events_until(user, &id, after, "agent.turn_ended");
+}
+
+#[test]
+fn a_failed_read_of_the_limits_keeps_those_known_and_a_refused_one_says_there_is_none() {
+    let (user, _) = user_with_codex();
+    let known = json!([{"minutes": 300, "used_percent": 67, "resets_at": null}]);
+    user.codex_script(json!({"limits": {"limitId": "codex",
+        "primary": {"usedPercent": 67, "windowDurationMins": 300, "resetsAt": null}}}));
+    said_hello(&user);
+    assert_eq!(limits(&user, "codex"), known);
+
+    // Another session, whose read fails.
+    user.codex_script(json!({"limits_error": -32603}));
+    said_hello(&user);
+    assert_eq!(sent(&user, "account/rateLimits/read").len(), 2);
+    assert_eq!(
+        limits(&user, "codex"),
+        known,
+        "the failed read says nothing"
+    );
+
+    // One whose read is refused: the account has none.
+    user.codex_script(json!({}));
+    said_hello(&user);
+    assert_eq!(limits(&user, "codex"), Value::Null);
+}
+
+#[test]
+fn the_limits_go_when_codex_is_signed_in_or_out() {
+    let (user, _) = with_codex(User::with_fake_codex().with_sign_in_programs(&["codex"]));
+    user.sign_in_script(
+        "codex",
+        json!({"limits": {"limitId": "codex",
+            "primary": {"usedPercent": 67, "windowDurationMins": 300, "resetsAt": null}}}),
+    );
+    said_hello(&user);
+    assert!(limits(&user, "codex").is_array());
+
+    user.call("signin.sign_out", json!({"program": "codex"}))
+        .unwrap();
+    assert_eq!(limits(&user, "codex"), Value::Null, "signed out");
+
+    said_hello(&user);
+    assert!(limits(&user, "codex").is_array());
+    user.call("signin.start", json!({"program": "codex"}))
+        .unwrap();
+    user.approve_sign_in("codex");
+    eventually("the limits of the account before are gone", || {
+        limits(&user, "codex").is_null()
+    });
+}

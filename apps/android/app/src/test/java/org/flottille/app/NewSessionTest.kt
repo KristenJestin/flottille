@@ -316,6 +316,11 @@ class NewSessionTest {
             ),
         )
         assertEquals(null, limitsLine(emptyList(), now, zone))
+        // A window that has reset since is left out.
+        assertEquals(
+            "Weekly limit: 11% used",
+            limitsLine(listOf(StartLimit("5-hour limit: 67% used", now), StartLimit("Weekly limit: 11% used")), now, zone),
+        )
     }
 
     @Test

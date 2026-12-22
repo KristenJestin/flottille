@@ -1396,3 +1396,18 @@ fn a_bridge_stopped_while_it_reads_the_catalogue_ends_at_once() {
     assert!(stopped.elapsed() < Duration::from_secs(3));
     assert!(starts(&user).is_empty());
 }
+
+#[test]
+fn a_session_of_one_question_reads_no_limits() {
+    for (one_question, reads) in [(true, 0), (false, 1)] {
+        let user = User::with_fake_codex();
+        let mut bridge = Bridge::start(&user);
+        let mut params = new_session(&user, &[]);
+        params["_meta"]["flottille"] = json!({"one_question": one_question});
+        let (opened, _) = bridge.request("session/new", params);
+        let session = opened.unwrap()["sessionId"].as_str().unwrap().to_owned();
+        bridge.prompt(&session, "allow it?").0.unwrap();
+
+        assert_eq!(sent(&user, "account/rateLimits/read").len(), reads);
+    }
+}

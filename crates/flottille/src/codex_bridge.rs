@@ -31,6 +31,8 @@ use crate::{VERSION, claude, codex};
 /// The least time between two usage updates of a turn.
 const USAGE_EVERY: Duration = Duration::from_secs(1);
 const NOT_FOUND: i64 = -32601;
+/// What `codex` answers a request it does not take.
+const REFUSED: i64 = -32600;
 const INVALID: i64 = -32602;
 const INTERNAL: i64 = -32603;
 /// ACP's "resource not found": the session asked for is gone, and only then does the daemon give
@@ -162,6 +164,8 @@ struct Opening {
     /// The thread to resume; `None` for a new one.
     resume: Option<String>,
     params: Value,
+    /// A session of one question (`judge.rs`), over once answered: it reads no limits.
+    one_question: bool,
 }
 
 enum Waiting {
@@ -348,6 +352,7 @@ impl Bridge {
                 id: id.clone(),
                 resume,
                 params: codex::thread(cwd, &instructions, server),
+                one_question: params["_meta"]["flottille"]["one_question"] == true,
             },
         });
         Ok(None)
@@ -953,8 +958,13 @@ impl Bridge {
                         self.fail(turn.id, (INTERNAL, error)).await;
                     }
                 }
-                // An account on an API key, for one, has no limits to give.
+                // Refused, there is none to give: an account on an API key, an older Codex. A read
+                // that failed (the network) says nothing: what is known stays.
                 Waiting::Limits => {
+                    let code = message["error"]["code"].as_i64();
+                    if !code.is_some_and(|code| [REFUSED, NOT_FOUND].contains(&code)) {
+                        return;
+                    }
                     if let Some(codex) = &mut self.codex {
                         codex.limits = json!({});
                     }
@@ -1043,6 +1053,9 @@ impl Bridge {
                     answer["sessionId"] = codex.thread.clone().into();
                 }
                 self.answer(opening.id, answer).await;
+                if opening.one_question {
+                    return;
+                }
                 // No parameters: an older Codex takes none, not even an empty object.
                 self.request("account/rateLimits/read", Value::Null, Waiting::Limits)
                     .await;

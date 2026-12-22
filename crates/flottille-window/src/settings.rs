@@ -21,7 +21,8 @@ use gpui_design_system::theme::Shade;
 use gpui_design_system::{
     Button, Chosen, EmptyLine, Field, Fold, Icon, ListCard, Listing, Menu, ModelChoice, Section,
     Segmented, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type as _, awaiting,
-    enter, hoverable, icon, palette, presence, presence_of, space, tipped, toast, turning,
+    changing, enter, hoverable, icon, palette, presence, presence_of, space, tipped, toast,
+    turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -3277,14 +3278,19 @@ impl SettingsPage {
             {
                 let id = format!("provider-limits-{}", provider.name);
                 move |limits| {
-                    div()
-                        .id(ElementId::Name(id.clone().into()))
-                        .aria_label(limits.clone())
-                        .text_size(px(12.5))
-                        .text_color(p.mute)
-                        .child(limits)
-                        .test_support()
-                        .into_any_element()
+                    let id = id.clone();
+                    // Its numbers move while it stays: they fade.
+                    changing(format!("{id}-change"), limits, move |limits| {
+                        div()
+                            .id(ElementId::Name(id.into()))
+                            .aria_label(limits.clone())
+                            .text_size(px(12.5))
+                            .text_color(p.mute)
+                            .child(limits)
+                            .test_support()
+                            .into_any_element()
+                    })
+                    .into_any_element()
                 }
             },
         )

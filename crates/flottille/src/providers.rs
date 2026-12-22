@@ -1040,6 +1040,14 @@ pub fn limited(daemon: &Daemon, provider: &'static Provider, limits: &Value) {
     }
 }
 
+/// The user signed the program `name` in or out: the limits known are those of the account it had.
+pub fn forget_limits(daemon: &Daemon, name: &str) {
+    let known = daemon.provider_limits.lock().unwrap().remove(name);
+    if known.is_some_and(|limits| limits != json!([])) {
+        let _ = daemon.emit("provider.limits_read", json!({"name": name}));
+    }
+}
+
 /// The windows last said of the provider's account, while it is enabled, less those that reset
 /// since: what was used of them says nothing of the new ones. `None` when there is none.
 fn limits(daemon: &Daemon, check: &Check) -> Option<Vec<Value>> {

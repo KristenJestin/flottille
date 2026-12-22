@@ -116,7 +116,7 @@ model whose efforts are not known while it lists, and reads the providers again.
 ### `provider.limits_read`
 
 A session's agent said the usage limits of its provider's account, and they are not those said
-before (`limits` of `provider.list`, `docs/protocol.md`). The window reads the providers again.
+before, or the user signed the provider in or out and those known are gone (`limits` of `provider.list`, `docs/protocol.md`). The window reads the providers again.
 
 | Field | |
 |---|---|

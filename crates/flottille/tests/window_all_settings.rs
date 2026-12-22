@@ -645,6 +645,12 @@ fn codex_runner(five_hour: u64, weekly: u64) -> User {
     let user = User::with_fake_codex().with_env("FLOTTILLE_TEST_OFFER_MS", "300");
     user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    codex_limits(&user, five_hour, weekly);
+    user
+}
+
+/// The windows the next Codex session of `user` says.
+fn codex_limits(user: &User, five_hour: u64, weekly: u64) {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
@@ -653,7 +659,6 @@ fn codex_runner(five_hour: u64, weekly: u64) -> User {
     user.codex_script(json!({"limits": {"limitId": "codex",
         "primary": window(five_hour, 300, 3600),
         "secondary": window(weekly, 10_080, 5 * 86_400)}}));
-    user
 }
 
 /// A Codex session of `machine` that said hello.
@@ -690,6 +695,18 @@ fn codexs_usage_windows_are_shown_as_claudes(cx: &mut TestAppContext) {
         }
     };
     until(&shell, cx, "pc's limits are shown", says(67, 11));
+    settle(&shell, cx);
+
+    // Its numbers move while it stays: the line fades to them, never jumps.
+    codex_limits(&pc.user, 70, 12);
+    codex_session(&pc);
+    let faded = std::cell::Cell::new(false);
+    let drawn = || gpui_design_system::seen::seen("provider-limits-codex-change");
+    until(&shell, cx, "pc's new limits are shown", |cx| {
+        faded.set(faded.get() || drawn().is_some_and(|t| 0. < t && t < 1.));
+        says(70, 12)(cx) && drawn() == Some(1.)
+    });
+    assert!(faded.get(), "the line moved, not a jump");
 
     // On another one, its own, on the same row.
     choose(&shell, "server", cx);

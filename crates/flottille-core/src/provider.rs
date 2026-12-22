@@ -457,7 +457,8 @@ pub fn known(name: &str) -> bool {
 /// The usage limits of a provider's account on one line, as every client says them (`limits` of
 /// `provider.list`): `5-hour limit: 67% used, resets at 13:00 · Weekly limit: 11% used, resets on
 /// 28 Dec 2026, 09:00`, in the machine's local time, the day said when it is not today's. `None`
-/// for a provider that gives none.
+/// for a provider that gives none. A window whose reset has passed is left out: a client may show
+/// what it read a while ago.
 pub fn limits_said(limits: &serde_json::Value, now: u64) -> Option<String> {
     limits_said_in(limits, now, &jiff::tz::TimeZone::system())
 }
@@ -474,6 +475,7 @@ fn limits_said_in(
     let said: Vec<String> = limits
         .as_array()?
         .iter()
+        .filter(|window| window["resets_at"].as_u64().is_none_or(|at| at > now))
         .filter_map(|window| {
             let used = flottille_protocol::words::limit_said(window)?;
             let resets = window["resets_at"].as_u64().and_then(local).map(|at| {
@@ -519,6 +521,15 @@ mod tests {
             Some("5-hour limit: 2% used")
         );
         assert_eq!(said(serde_json::json!([])), None);
+        // The one that has reset is left out, the other stays.
+        assert_eq!(
+            said(serde_json::json!([
+                {"minutes": 300, "used_percent": 67, "resets_at": NOW},
+                {"minutes": 10_080, "used_percent": 11, "resets_at": NOW + 1}
+            ]))
+            .as_deref(),
+            Some("Weekly limit: 11% used, resets at 10:00")
+        );
         assert_eq!(said(serde_json::Value::Null), None);
     }
 
