@@ -578,6 +578,48 @@ fn a_page_of_escaped_messages_stays_under_the_result_limit_and_ends_with_its_cur
 }
 
 #[test]
+fn session_read_shows_a_report() {
+    let user = user();
+    project(&user, "app");
+    let (_, mcp) = root(&user, "app", "lead the work");
+    let (session, session_mcp) = root(&user, "app", "M1");
+    let report = format!(
+        "The login is fixed.\n\n```sh\ncargo test login\n```\n{}\nThe last line.",
+        "\nOne more point was checked.".repeat(200)
+    );
+    ok(session_mcp.call("report", json!({"text": report})));
+
+    let page = ok(mcp.call("session_read", json!({"session": session})));
+
+    assert_eq!(messages(&page), ["M1", "R1", report.as_str()], "{page}");
+    assert!(page.contains("in its report"), "{page}");
+}
+
+#[test]
+fn a_long_message_is_read_whole_by_parts() {
+    let user = user();
+    let long: String = (0..6_000).map(|n| format!("line {n}\n")).collect();
+    user.fake_script(json!({"turns": [{"when": "M1", "do": [{"say": long}]}]}));
+    project(&user, "app");
+    let (_, mcp) = root(&user, "app", "lead the work");
+    let (session, _) = root(&user, "app", "M1");
+
+    let mut page = ok(mcp.call("session_read", json!({"session": session})));
+
+    let shown = messages(&page).remove(1);
+    let mut read = shown.split_once('‹').expect("a cut").0.to_owned();
+    while page.contains("more characters of this message: session_read") {
+        page = ok(mcp.call(
+            "session_read",
+            json!({"session": session, "cursor": cursor(&page)}),
+        ));
+        assert!(page.chars().count() <= 40_000, "a part over the limit");
+        read.push_str(&messages(&page)[0]);
+    }
+    assert!(read == long, "{} of {}", read.len(), long.len());
+}
+
+#[test]
 fn a_secret_of_the_reader_s_place_is_masked_in_each_message_before_it_is_cut() {
     let user = user();
     project(&user, "app");

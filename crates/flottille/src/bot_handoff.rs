@@ -140,6 +140,12 @@ fn asked_of(daemon: &Daemon, session: &str) -> Option<Asked> {
     })
 }
 
+/// The event that asked `session` for its handoff, if one did: no end of a turn after it wakes the
+/// session's lead (`turn_ended`).
+pub fn asked_at(daemon: &Daemon, session: &str) -> Option<u64> {
+    last(daemon, session, ASKED).map(|event| event.seq)
+}
+
 /// The handoff asked of `session` that it has not written nor given up yet.
 fn waiting(daemon: &Daemon, session: &str) -> Option<Asked> {
     let asked = asked_of(daemon, session)?;
