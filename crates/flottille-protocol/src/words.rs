@@ -164,14 +164,21 @@ pub fn woken_by(body: &str) -> String {
     };
     // A ticket's news names its ticket (`News of the ticket ABC-123 of api.`), a pull request's
     // its number.
-    // A deadline names it too: `… your subscription to commented of ticket ABC-123 …`.
-    let ticket = body
-        .lines()
-        .find_map(|line| {
-            line.split_once("News of the ticket ")
-                .or_else(|| line.split_once(" of ticket "))
-                .map(|(_, rest)| rest)
-        })
+    // A deadline names it too, in its own sentence (`… your subscription to commented of ticket
+    // ABC-123 …`). Both are the first line: what the forge says below it, a comment's words, is
+    // never read for it.
+    let first = body.lines().next().unwrap_or_default();
+    let deadline = [
+        "Nothing came in ",
+        "Its deadline, ",
+        "Your subscription to ",
+    ]
+    .iter()
+    .any(|start| first.starts_with(start));
+    let ticket = first
+        .split_once("News of the ticket ")
+        .or_else(|| deadline.then(|| first.split_once(" of ticket ")).flatten())
+        .map(|(_, rest)| rest)
         .and_then(|rest| rest.split([' ', '.', ',', ':']).next())
         .filter(|key| !key.is_empty())
         .map(str::to_owned);
@@ -579,5 +586,19 @@ mod task_words {
             woken_by(body),
             "nothing came for the commented of ABC-123 after 30 min"
         );
+    }
+
+    #[test]
+    fn a_comment_on_a_pull_request_saying_of_ticket_still_names_the_pull_request() {
+        let body = "News of the pull request #12 of api.
+
+            A comment by maya: this is part of ticket ABC-9
+";
+        assert_eq!(woken_by(body), "a comment on #12 by maya");
+        let body = "News of the pull request #12 of api.
+
+            A comment by maya: News of the ticket ABC-9, see there
+";
+        assert_eq!(woken_by(body), "a comment on #12 by maya");
     }
 }
