@@ -1038,6 +1038,79 @@ fn a_withdrawn_answer_lets_the_question_be_answered_again() {
     eventually("no longer open", || open_seqs(&user, &id).is_empty());
 }
 
+/// Whether the bell says that the question of the session waits.
+fn in_the_bell(user: &User) -> bool {
+    let rows = user.call("notifications.list", json!({})).unwrap();
+    let rows = rows["notifications"].as_array().unwrap().clone();
+    rows.iter()
+        .any(|row| row["kind"] == "question" && row["resolved"] == false)
+}
+
+#[test]
+fn a_question_answered_mid_turn_stops_waiting_for_the_user_until_it_is_taken_back() {
+    let user = User::with_fake_agent();
+    let (id, _) = root(
+        &user,
+        asks_and_holds(json!({"mcp": {"tool": "ask", "arguments": {"question": "Colour?"}}})),
+    );
+    send(&user, &id, "go");
+    eventually("the ask, in the bell", || {
+        open_seqs(&user, &id).len() == 1 && in_the_bell(&user)
+    });
+    let seq = open_seqs(&user, &id)[0];
+    let answered = user
+        .call(
+            "agent.answer",
+            json!({"agent": id, "question": seq, "answers": [{"text": "Red"}]}),
+        )
+        .unwrap();
+
+    // The turn holds: the answer waits for the agent, no more for the user.
+    let tree = root_of_tree(&user, &id);
+    assert_eq!(tree["needs_user"], false, "{tree}");
+    assert_eq!(tree["questions"], json!([]));
+    assert_eq!(
+        tree["answering"],
+        json!([{"question": seq, "delivery": answered["delivery"]}])
+    );
+    assert_eq!(tree["attention"]["state"], "running", "{tree}");
+    eventually("out of the bell", || !in_the_bell(&user));
+
+    user.call(
+        "agent.unqueue",
+        json!({"agent": id, "delivery": answered["delivery"]}),
+    )
+    .unwrap();
+    let tree = root_of_tree(&user, &id);
+    assert_eq!(tree["needs_user"], true, "{tree}");
+    assert_eq!(tree["answering"], json!([]));
+    assert_eq!(open_seqs(&user, &id), [seq]);
+    eventually("in the bell again", || in_the_bell(&user));
+    release(&user);
+}
+
+#[test]
+fn a_question_answered_mid_turn_leaves_the_other_waiting() {
+    let user = User::with_fake_agent();
+    let (id, _) = root(
+        &user,
+        json!({"turns": [{"when": "go", "do": [
+            ask("Q1: which chart?"), ask("Q2: which colour?"), {"hold": "release"}]}]}),
+    );
+    send(&user, &id, "go");
+    eventually("both asks", || open_seqs(&user, &id).len() == 2);
+    let seqs = open_seqs(&user, &id);
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": seqs[0], "answers": [{"text": "Bars"}]}),
+    )
+    .unwrap();
+    let tree = root_of_tree(&user, &id);
+    assert_eq!(tree["needs_user"], true, "{tree}");
+    assert_eq!(open_seqs(&user, &id), [seqs[1]]);
+    release(&user);
+}
+
 #[test]
 fn a_several_question_ask_moved_to_the_user_keeps_its_questions_and_options() {
     let user = User::with_fake_agent();

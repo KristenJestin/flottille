@@ -58,6 +58,9 @@ pub struct TreeAgent {
     pub needs_user: bool,
     /// The questions it asked the user that wait for the answer, the oldest first.
     pub questions: Vec<OpenQuestion>,
+    /// The asks the user answered from their card whose answers the agent has not taken yet, each
+    /// with the delivery that holds them.
+    pub answering: Vec<(u64, String)>,
     /// An ended root the daemon can start again on its own session (`agent.resume`).
     pub resumable: bool,
     /// An agent that ended whose process is still stopping: it cannot be resumed yet.
@@ -174,6 +177,12 @@ impl TreeAgent {
             waiting_on: text(&entry["waiting_on"]),
             needs_user: entry["needs_user"] == true,
             questions: OpenQuestion::of_entry(entry),
+            answering: entry["answering"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|given| Some((given["question"].as_u64()?, text(&given["delivery"])?)))
+                .collect(),
             resumable: agent["resumable"] == true,
             stopping: agent["stopping"] == true,
             images: agent["images"].as_bool(),

@@ -14,7 +14,8 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::link::Connect;
-use flottille_window::question_card::{ANSWER_WAITS, QuestionCard};
+use flottille_window::question_card::QuestionCard;
+use flottille_window::queued::{WAITS, queued_button};
 use flottille_window::session::SessionPage;
 use flottille_window::state::AgentState;
 use flottille_window::tree::session_id;
@@ -92,6 +93,13 @@ fn script() -> Value {
             ]}}},
             {"say": "Asked four. Meanwhile, a long look at the code follows."},
             {"say": "Still looking."}]},
+        {"when": "ask two and work", "do": [
+            {"mcp": {"tool": "ask", "arguments": {"questions": [
+                {"question": FOUR[0], "options": [{"label": "Postgres"}, {"label": "SQLite"}]},
+                {"question": FOUR[1], "options": [{"label": "Redis"}, {"label": "None"}]}
+            ]}}},
+            {"hold": "release"},
+            {"say": "Done for now."}]},
         {"when": "ask two by two", "do": [
             {"mcp": {"tool": "ask", "arguments": {"questions": [
                 {"question": FOUR[0]}, {"question": FOUR[1]}
@@ -309,6 +317,11 @@ fn blocks(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<Block> 
     })
 }
 
+/// The line that says where the answers of the ask `ask` are, while the agent has not taken them.
+fn waits_of(ask: u64) -> String {
+    format!("queued-ask-{ask}-waits")
+}
+
 /// The rows of the questions of the conversation, in order, with their texts.
 fn questions(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<(usize, String)> {
     blocks(page, cx)
@@ -475,15 +488,14 @@ fn answering_the_card_delivers_the_answer_and_folds_it(cx: &mut TestAppContext) 
     until(&shell, cx, "the answer went", |cx| {
         answer.read_with(cx, |a, cx| a.is_sent(cx))
     });
-    settle(cx);
-    assert_eq!(
-        label(format!("ask-{ask}-answer-waits"), cx).as_deref(),
-        Some(ANSWER_WAITS)
-    );
-    assert!(has(format!("ask-{ask}-question-text"), cx), "still open");
+    until(&shell, cx, "the answer waits as a message", |cx| {
+        settle(cx);
+        label(waits_of(ask), cx).as_deref() == Some(WAITS)
+            && !has(format!("ask-{ask}-question-text"), cx)
+    });
 
-    // The turn ends, the agent takes the answer: the card folds to it, the row and the bell
-    // no longer say it.
+    // The turn ends, the agent takes the answer: it shows as a message of the user, the row and
+    // the bell no longer say it.
     release(&user);
     until(&shell, cx, "the answer is taken", |cx| {
         blocks(&page, cx)
@@ -493,7 +505,7 @@ fn answering_the_card_delivers_the_answer_and_folds_it(cx: &mut TestAppContext) 
     until(&shell, cx, "the card folds to its answer", |cx| {
         settle(cx);
         !has(format!("ask-{ask}-question-text"), cx)
-            && label(format!("row-{at}-answered-0-answer"), cx).as_deref() == Some("Drop it.")
+            && label(format!("ask-{ask}-answered-0-answer"), cx).as_deref() == Some("Drop it.")
             && mark_of(&shell, &id, cx) != Some(AgentState::NeedsYou)
             && bell_of(&shell, &id, cx).is_empty()
     });
@@ -723,7 +735,7 @@ fn two_asks_waiting_are_two_cards_answered_apart(cx: &mut TestAppContext) {
         |cx| {
             settle(cx);
             !has(format!("ask-{first_ask}-question-text"), cx)
-                && has(format!("row-{first}-answered-0-answer"), cx)
+                && has(format!("ask-{first_ask}-answered-0-answer"), cx)
         },
     );
     assert!(
@@ -744,7 +756,7 @@ fn two_asks_waiting_are_two_cards_answered_apart(cx: &mut TestAppContext) {
     until(&shell, cx, "the second folds to its answer", |cx| {
         settle(cx);
         !has(format!("ask-{second_ask}-question-text"), cx)
-            && label(format!("row-{second}-answered-0-answer"), cx).as_deref() == Some("Blue.")
+            && label(format!("ask-{second_ask}-answered-0-answer"), cx).as_deref() == Some("Blue.")
     });
 }
 
@@ -1003,16 +1015,16 @@ fn a_long_answer_stays_inside_its_answered_card(cx: &mut TestAppContext) {
     until(&shell, cx, "the card folds to its answers", |cx| {
         settle(cx);
         !has(format!("ask-{ask}-question-text"), cx)
-            && has(format!("row-{at}-answered-2-answer"), cx)
+            && has(format!("ask-{ask}-answered-2-answer"), cx)
     });
     settle(cx);
-    guard::assert_stays_inside(&shell, cx, format!("row-{at}-question"));
+    guard::assert_stays_inside(&shell, cx, format!("ask-{ask}-answered-0"));
     // The words are the user's own: they wrap, whole.
     let (note, spaced) = cx.update(|window, _| {
         (
-            window.find(format!("row-{at}-answered-0-note")).bounds(),
+            window.find(format!("ask-{ask}-answered-0-note")).bounds(),
             window
-                .find(format!("row-{at}-answered-1-headline"))
+                .find(format!("ask-{ask}-answered-1-headline"))
                 .bounds(),
         )
     });
@@ -1028,7 +1040,7 @@ fn a_long_answer_stays_inside_its_answered_card(cx: &mut TestAppContext) {
 fn long_ask_answered<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
-) -> (Entity<Shell>, usize, &'a mut VisualTestContext) {
+) -> (Entity<Shell>, u64, &'a mut VisualTestContext) {
     let id = session(user, "full", "long ask");
     let (shell, page, cx) = open_session(user, &id, cx);
     guard::narrow(cx);
@@ -1049,29 +1061,29 @@ fn long_ask_answered<'a>(
     until(&shell, cx, "the card folds to its answers", |cx| {
         settle(cx);
         !has(format!("ask-{ask}-question-text"), cx)
-            && has(format!("row-{at}-answered-1-answer"), cx)
+            && has(format!("ask-{ask}-answered-1-answer"), cx)
     });
     settle(cx);
-    (shell, at, cx)
+    (shell, ask, cx)
 }
 
 #[gpui_kit::test]
 fn a_long_question_and_an_unbroken_answer_stay_inside_the_folded_card(cx: &mut TestAppContext) {
     let user = user();
-    let (shell, at, cx) = long_ask_answered(&user, cx);
-    guard::assert_stays_inside(&shell, cx, format!("row-{at}-question"));
+    let (shell, ask, cx) = long_ask_answered(&user, cx);
+    guard::assert_stays_inside(&shell, cx, format!("ask-{ask}-answered-0"));
     // Both ends of the first question's rows are drawn and inside the card.
-    let card = bounds(format!("row-{at}-question"), cx);
+    let card = bounds(format!("ask-{ask}-answered-0"), cx);
     for part in ["answered-0-question", "answered-0-headline"] {
         let part = bounds(format!("row-{at}-{part}"), cx);
         assert!(part.right() <= card.right(), "{part:?} in {card:?}");
     }
-    let headline = bounds(format!("row-{at}-answered-0-headline"), cx);
+    let headline = bounds(format!("ask-{ask}-answered-0-headline"), cx);
     assert!(
         headline.size.height > px(36.),
         "the unbroken word wraps on lines: {headline:?}"
     );
-    let question = bounds(format!("row-{at}-answered-0-question"), cx);
+    let question = bounds(format!("ask-{ask}-answered-0-question"), cx);
     assert!(question.size.height < px(24.), "one line: {question:?}");
     at_rest(cx);
 }
@@ -1079,8 +1091,8 @@ fn a_long_question_and_an_unbroken_answer_stay_inside_the_folded_card(cx: &mut T
 #[gpui_kit::test]
 fn the_whole_long_question_of_a_folded_card_shows_on_hover(cx: &mut TestAppContext) {
     let user = user();
-    let (_shell, at, cx) = long_ask_answered(&user, cx);
-    let line = format!("row-{at}-answered-0-question");
+    let (_shell, ask, cx) = long_ask_answered(&user, cx);
+    let line = format!("ask-{ask}-answered-0-question");
     assert!(!has(format!("{line}-tooltip"), cx), "no tooltip at rest");
 
     cx.update(|window, cx| window.hover(line.clone(), cx));
@@ -1109,9 +1121,9 @@ fn a_question_that_fits_has_no_tooltip_in_a_folded_card(cx: &mut TestAppContext)
     click(format!("ask-{ask}-answer-send"), cx);
     until(&shell, cx, "the card folds to its answers", |cx| {
         settle(cx);
-        has(format!("row-{at}-answered-2-answer"), cx)
+        has(format!("ask-{ask}-answered-2-answer"), cx)
     });
-    let line = format!("row-{at}-answered-0-question");
+    let line = format!("ask-{ask}-answered-0-question");
     cx.update(|window, cx| window.hover(line.clone(), cx));
     settle(cx);
     assert!(!has(format!("{line}-tooltip"), cx), "it fits: no tooltip");
@@ -1138,7 +1150,7 @@ fn a_long_question_stays_inside_its_open_card(cx: &mut TestAppContext) {
         guard::assert_stays_inside(&shell, cx, format!("ask-{ask}-question-text"));
         guard::assert_stays_inside(&shell, cx, "ask-dock");
     }
-    guard::assert_stays_inside(&shell, cx, format!("row-{at}-question"));
+    guard::assert_stays_inside(&shell, cx, format!("ask-{ask}-answered-0"));
 }
 
 #[gpui_kit::test]
@@ -1715,27 +1727,27 @@ fn the_card_folds_to_its_answers_with_the_notes(cx: &mut TestAppContext) {
     until(&shell, cx, "the card folds to its answers", |cx| {
         settle(cx);
         !has(format!("ask-{ask}-question-text"), cx)
-            && has(format!("row-{at}-answered-2-answer"), cx)
+            && has(format!("ask-{ask}-answered-2-answer"), cx)
     });
     assert_eq!(
-        label(format!("row-{at}-answered-0-question"), cx).as_deref(),
+        label(format!("ask-{ask}-answered-0-question"), cx).as_deref(),
         Some(PUSH)
     );
     assert_eq!(
-        label(format!("row-{at}-answered-0-answer"), cx).as_deref(),
+        label(format!("ask-{ask}-answered-0-answer"), cx).as_deref(),
         Some("Yes\nSquash it first.")
     );
     assert_eq!(
-        label(format!("row-{at}-answered-1-answer"), cx).as_deref(),
+        label(format!("ask-{ask}-answered-1-answer"), cx).as_deref(),
         Some("Export orders as CSV")
     );
     assert_eq!(
-        label(format!("row-{at}-answered-2-answer"), cx).as_deref(),
+        label(format!("ask-{ask}-answered-2-answer"), cx).as_deref(),
         Some("Alice, Carol")
     );
-    assert!(label(format!("row-{at}-answered-title"), cx).is_some());
+    assert!(label(format!("ask-{ask}-answered-title"), cx).is_some());
     assert_eq!(
-        label(format!("row-{at}-answered-tag"), cx).as_deref(),
+        label(format!("ask-{ask}-answered-tag"), cx).as_deref(),
         Some("answered")
     );
     // No bubble of the user repeats the quoted text.
@@ -1763,6 +1775,7 @@ fn an_answer_sent_stays_sent_when_the_page_is_opened_again(cx: &mut TestAppConte
             .is_some_and(|(at, _)| card_shows(&page, *at, cx))
     });
     let at = questions(&page, cx)[0].0;
+    let ask = seq_of(&page, at, cx);
     let sent = answer(&shell, &page, at, "Drop it.", cx);
     until(&shell, cx, "the answer went", |cx| {
         sent.read_with(cx, |a, cx| a.is_sent(cx))
@@ -1774,23 +1787,14 @@ fn an_answer_sent_stays_sent_when_the_page_is_opened_again(cx: &mut TestAppConte
         session_page(&shell, cx).read_with(cx, |p, _| p.id() == other)
     });
     cx.update(|window, cx| window.click(session_id(&id), cx));
-    until(&shell, cx, "this page again, its card", |cx| {
-        let page = session_page(&shell, cx);
-        page.read_with(cx, |p, _| p.id() == id)
-            && questions(&page, cx)
-                .first()
-                .is_some_and(|(at, _)| card_shows(&page, *at, cx))
+    until(&shell, cx, "this page again, its answer waiting", |cx| {
+        settle(cx);
+        session_page(&shell, cx).read_with(cx, |p, _| p.id() == id)
+            && label(waits_of(ask), cx).as_deref() == Some(WAITS)
     });
-    settle(cx);
-    let page = session_page(&shell, cx);
-    let ask = seq_of(&page, questions(&page, cx)[0].0, cx);
-    assert_eq!(
-        label(format!("ask-{ask}-answer-waits"), cx).as_deref(),
-        Some(ANSWER_WAITS)
-    );
     assert!(
-        !has(format!("ask-{ask}-answer-0-frame"), cx),
-        "no field to answer again"
+        !has(format!("ask-{ask}-question-text"), cx),
+        "no card to answer again"
     );
     release(&user);
 }
@@ -1812,6 +1816,7 @@ fn a_card_answered_before_a_restart_stays_answered(cx: &mut TestAppContext) {
             .is_some_and(|(at, _)| card_shows(&page, *at, cx))
     });
     let at = questions(&page, cx)[0].0;
+    let ask = seq_of(&page, at, cx);
     let sent = answer(&shell, &page, at, "Drop it.", cx);
     until(&shell, cx, "the answer went", |cx| {
         sent.read_with(cx, |a, cx| a.is_sent(cx))
@@ -1824,23 +1829,14 @@ fn a_card_answered_before_a_restart_stays_answered(cx: &mut TestAppContext) {
         session_page(&shell, cx).read_with(cx, |p, _| p.id() == other)
     });
     cx.update(|window, cx| window.click(session_id(&id), cx));
-    until(&shell, cx, "this page again, its card", |cx| {
-        let page = session_page(&shell, cx);
-        page.read_with(cx, |p, _| p.id() == id)
-            && questions(&page, cx)
-                .first()
-                .is_some_and(|(at, _)| card_shows(&page, *at, cx))
+    until(&shell, cx, "this page again, its answer waiting", |cx| {
+        settle(cx);
+        session_page(&shell, cx).read_with(cx, |p, _| p.id() == id)
+            && label(waits_of(ask), cx).as_deref() == Some(WAITS)
     });
-    settle(cx);
-    let page = session_page(&shell, cx);
-    let ask = seq_of(&page, questions(&page, cx)[0].0, cx);
-    assert_eq!(
-        label(format!("ask-{ask}-answer-waits"), cx).as_deref(),
-        Some(ANSWER_WAITS)
-    );
     assert!(
-        !has(format!("ask-{ask}-answer-0-frame"), cx),
-        "no field to answer again"
+        !has(format!("ask-{ask}-question-text"), cx),
+        "no card to answer again"
     );
     release(&user);
 }
@@ -2237,12 +2233,12 @@ fn once_answered_the_dock_folds_and_the_conversation_shows_the_answers(cx: &mut 
             settle(cx);
             !has("ask-dock", cx)
                 && !has(format!("row-{at}-question-line"), cx)
-                && label(format!("row-{at}-answered-0-answer"), cx).as_deref() == Some("Drop it.")
+                && label(format!("ask-{ask}-answered-0-answer"), cx).as_deref() == Some("Drop it.")
         },
     );
     let (conversation, answered) = (
         bounds(format!("conversation-{id}"), cx),
-        bounds(format!("row-{at}-answered-0-answer"), cx),
+        bounds(format!("ask-{ask}-answered-0-answer"), cx),
     );
     assert!(
         conversation.contains(&answered.origin),
@@ -3214,4 +3210,179 @@ fn the_cross_of_a_card_closes_the_question_without_an_answer(cx: &mut TestAppCon
             && bell_of(&shell, &id, cx).is_empty()
     });
     at_rest(cx);
+}
+
+/// The window on a session that asked two questions and works on, both answered from the card, a
+/// note with the first: the session and the number of the ask.
+fn two_answered<'a>(
+    user: &User,
+    cx: &'a mut TestAppContext,
+) -> (
+    String,
+    Entity<Shell>,
+    Entity<SessionPage>,
+    u64,
+    &'a mut VisualTestContext,
+) {
+    let id = session(user, "full", "ask two and work");
+    let (shell, page, cx) = open_session(user, &id, cx);
+    until(&shell, cx, "the docked card", |cx| {
+        questions(&page, cx)
+            .first()
+            .is_some_and(|(at, _)| card_shows(&page, *at, cx))
+    });
+    settle(cx);
+    let at = questions(&page, cx)[0].0;
+    let ask = seq_of(&page, at, cx);
+    note(&shell, &page, at, 0, "The big one.", cx);
+    click(format!("ask-{ask}-question-0-option-0"), cx);
+    settle(cx);
+    click(format!("ask-{ask}-question-1-option-1"), cx);
+    settle(cx);
+    click(format!("ask-{ask}-answer-send"), cx);
+    (id, shell, page, ask, cx)
+}
+
+#[gpui_kit::test]
+fn an_answered_card_leaves_the_dock_at_once(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, shell, page, ask, cx) = two_answered(&user, cx);
+    // The clock holds still meanwhile: the move starts at the frame the answer is known.
+    until(&shell, cx, "the dock lets the card go", |cx| {
+        docked(&page, cx).is_none()
+    });
+    assert_eq!(state_of(&user, &id), "working", "its step is not over");
+    let mut heights = Vec::new();
+    for _ in 0..30 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        heights.push(match has("ask-dock", cx) {
+            true => f32::from(bounds("ask-dock".into(), cx).size.height),
+            false => 0.,
+        });
+    }
+    assert!(
+        heights.windows(2).all(|w| w[1] <= w[0]) && heights.last() == Some(&0.),
+        "in one movement: {heights:?}"
+    );
+    let line = |n: usize| format!("queued-ask-{ask}-answered-{n}-answer");
+    assert_eq!(
+        label(line(0), cx).as_deref(),
+        Some("Postgres\nThe big one.")
+    );
+    assert_eq!(label(line(1), cx).as_deref(), Some("None"));
+    let (answers, composer) = (
+        bounds(format!("queued-ask-{ask}"), cx),
+        bounds("reply".into(), cx),
+    );
+    assert!(answers.bottom() <= composer.top(), "where a message waits");
+    until(&shell, cx, "the row and the bell let it go", |cx| {
+        mark_of(&shell, &id, cx) != Some(AgentState::NeedsYou)
+            && bell_of(&shell, &id, cx).is_empty()
+    });
+    at_rest(cx);
+
+    // The agent takes them: the line goes, the answers are the user's last message.
+    release(&user);
+    until(&shell, cx, "the agent took the answers", |cx| {
+        settle(cx);
+        !has(format!("queued-ask-{ask}"), cx) && has(format!("ask-{ask}-answered-0-answer"), cx)
+    });
+    assert!(!has(waits_of(ask), cx));
+    at_rest(cx);
+}
+
+#[gpui_kit::test]
+fn its_state_is_said_once(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, shell, _, ask, cx) = two_answered(&user, cx);
+    until(&shell, cx, "the answers wait", |cx| {
+        settle(cx);
+        label(waits_of(ask), cx).as_deref() == Some(WAITS)
+            && has(queued_button(&format!("ask-{ask}"), "edit"), cx)
+    });
+    for gone in [
+        "question-text",
+        "question-tag",
+        "question-count",
+        "question-step",
+        "question-line",
+        "answered-0-answer",
+    ] {
+        assert!(!has(format!("ask-{ask}-{gone}"), cx), "{gone}");
+    }
+    for which in ["send-now", "edit", "cancel"] {
+        assert!(has(queued_button(&format!("ask-{ask}"), which), cx));
+    }
+    release(&user);
+}
+
+#[gpui_kit::test]
+fn edit_brings_the_card_back_with_its_choices(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, shell, page, ask, cx) = two_answered(&user, cx);
+    for which in ["edit", "cancel"] {
+        let button = queued_button(&format!("ask-{ask}"), which);
+        until(&shell, cx, "the answers wait", |cx| {
+            settle(cx);
+            has(button.clone(), cx)
+        });
+        cx.update(|window, cx| window.click(button.clone(), cx));
+        until(&shell, cx, "the card is back", |cx| {
+            settle(cx);
+            docked(&page, cx).is_some()
+                && has(format!("ask-{ask}-question-text"), cx)
+                && !has(format!("queued-ask-{ask}"), cx)
+        });
+        let card = docked_card(&shell, &page, cx);
+        let answers = card.read_with(cx, |card, cx| card.answers(cx));
+        assert_eq!(answers[0].choices, ["Postgres"]);
+        assert_eq!(answers[0].text, "The big one.");
+        assert_eq!(answers[1].choices, ["None"]);
+        if which == "edit" {
+            assert!(cx.update(|window, cx| card.read(cx).has_focus(window)));
+        }
+        until(&shell, cx, "the question waits again", |cx| {
+            mark_of(&shell, &id, cx) == Some(AgentState::NeedsYou)
+                && bell_of(&shell, &id, cx).len() == 1
+        });
+        click(format!("ask-{ask}-answer-send"), cx);
+    }
+    release(&user);
+}
+
+#[gpui_kit::test]
+fn edit_after_the_window_started_again_brings_the_card_back_with_its_choices(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let id = session(&user, "full", "ask two and work");
+    let asked = || {
+        let tree = user.call("agent.tree", json!({"agent": id})).unwrap();
+        tree["agents"][0]["questions"][0]["seq"].as_u64()
+    };
+    eventually("the ask", || asked().is_some());
+    let ask = asked().unwrap();
+    // Answered from another client: this window never had the card.
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": ask, "answers": [
+            {"choices": ["SQLite"], "text": "Small enough."}, {"text": "A file."}]}),
+    )
+    .unwrap();
+    let (shell, page, cx) = open_session(&user, &id, cx);
+    let button = queued_button(&format!("ask-{ask}"), "edit");
+    until(&shell, cx, "the answers wait", |cx| {
+        settle(cx);
+        has(button.clone(), cx)
+    });
+    assert!(docked(&page, cx).is_none());
+    cx.update(|window, cx| window.click(button.clone(), cx));
+    let card = docked_card(&shell, &page, cx);
+    let answers = card.read_with(cx, |card, cx| card.answers(cx));
+    assert_eq!(answers[0].choices, ["SQLite"]);
+    assert_eq!(answers[0].text, "Small enough.");
+    assert_eq!(answers[1].text, "A file.");
+    release(&user);
 }

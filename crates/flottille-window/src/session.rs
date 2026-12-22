@@ -4016,14 +4016,15 @@ impl SessionPage {
                     answers,
                     ..
                 } = &view.model.blocks()[at]
-                    && self.asking(*seq)
+                    && (self.asking(*seq) || self.given_to(*seq).is_some())
+                    && !view.model.took_answers(*seq)
                 {
                     waiting.push(crate::ask_dock::Waiting {
                         at,
                         seq: *seq,
                         questions: questions.clone(),
                         when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
-                        answered: answers.is_some(),
+                        answers: answers.clone(),
                     });
                 }
             }
@@ -4046,7 +4047,7 @@ impl SessionPage {
                         seq: asked.seq,
                         questions: asked.questions.clone(),
                         when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
-                        answered: false,
+                        answers: None,
                     });
                 }
             }
@@ -4172,6 +4173,40 @@ impl SessionPage {
     fn asking(&self, seq: u64) -> bool {
         self.shown_questions()
             .is_some_and(|questions| questions.iter().any(|q| q.seq == seq))
+    }
+
+    /// The delivery that holds the answers the user gave to the ask of `seq`, while the agent has
+    /// not taken them.
+    fn given_to(&self, seq: u64) -> Option<&str> {
+        let shown = self.tree.iter().find(|a| a.id == self.shown)?;
+        let mut answering = shown.answering.iter();
+        answering
+            .find(|(asked, _)| *asked == seq)
+            .map(|(_, delivery)| delivery.as_str())
+    }
+
+    /// The answers given from the cards of the dock that wait for the agent, as the messages of
+    /// the user that wait show them.
+    fn given_answers(
+        &self,
+        asks: &crate::ask_dock::Asks,
+        cx: &App,
+    ) -> Option<Vec<crate::queued::GivenAnswers>> {
+        let given = asks.waiting.as_ref()?.iter().filter_map(|waiting| {
+            let seq = waiting.seq;
+            Some(crate::queued::GivenAnswers {
+                seq,
+                delivery: self
+                    .given_to(seq)
+                    .map(str::to_owned)
+                    .or_else(|| crate::question_card::sent_as(&asks.session, seq, cx)),
+                title: asks.title.clone(),
+                when: waiting.when.clone(),
+                questions: waiting.questions.clone(),
+                answers: waiting.answers.clone()?,
+            })
+        });
+        Some(given.collect())
     }
 
     /// The questions of the agent shown the user may answer: the root's to the user, or those an
@@ -4539,6 +4574,11 @@ impl Render for SessionPage {
         self.ask_launched_reply(window, cx);
         self.sync_watches(window, cx);
         let asks = self.asks(cx);
+        if let Some(given) = self.given_answers(&asks, cx) {
+            let dock = self.ask_dock.downgrade();
+            self.queued
+                .update(cx, |queued, cx| queued.set_answers(given, dock, cx));
+        }
         let p = palette(cx);
         let narrow = self.layout == Layout::Narrow;
         // Narrower than the composer by a step on each side: it stands on it, apart.
@@ -6934,8 +6974,9 @@ impl ConversationView {
                 .card()
                 .is_some_and(|card| card.decision.is_none()),
             Block::Command(card) => card.ending == Ending::Running,
-            // Answered from its card, it stays in sight, folded to its answers.
-            Block::Question { answers, .. } => self.rows[at].read(cx).asking || answers.is_some(),
+            // Answered, it is what the user answered that shows, as a message of theirs.
+            Block::Question { answers, .. } => self.rows[at].read(cx).asking && answers.is_none(),
+            Block::GivenAnswers { answers, .. } => !answers.is_empty(),
             // Waiting for the pilot, which the user may answer first.
             Block::Asked { moved, .. } => !moved && self.rows[at].read(cx).asking,
             // Its line stays in sight once answered too: it is the conversation's one record of
@@ -11000,7 +11041,21 @@ impl Row {
                 questions,
                 answers,
                 ..
-            } => self.render_question(*seq, questions, answers.as_deref(), window, cx),
+            } => self.render_question(*seq, questions.len(), answers.is_none(), cx),
+            Block::GivenAnswers {
+                seq,
+                questions,
+                answers,
+            } => crate::question_card::answered_card(
+                &format!("ask-{seq}"),
+                &self.title(cx),
+                SharedString::from(self.when.map(clock).unwrap_or_default()),
+                questions,
+                answers,
+                window,
+                cx,
+            )
+            .into_any_element(),
             Block::Asked { moved, .. } => self.render_asked(*moved, cx),
             Block::VaultAsk(ask) => self.render_vault_ask((**ask).clone(), cx),
             Block::ConnectionReview(review) => self.render_connection_review(review.clone(), cx),
@@ -11234,22 +11289,18 @@ impl Row {
     }
 
     /// An ask of the agent to the user: while it waits, one line where it was asked, its card
-    /// being docked above the composer (`ask_dock.rs`), a link that brings the focus there; once
-    /// the agent took the answers given from the card, the card folded to them (an ask answered
-    /// by a message of the user folds away).
+    /// being docked above the composer (`ask_dock.rs`), a link that brings the focus there. Once
+    /// answered it folds away: the answers show as a message of the user.
     fn render_question(
         &mut self,
         seq: u64,
-        questions: &[flottille_core::question::Question],
-        answers: Option<&[flottille_core::question::Answer]>,
-        window: &mut Window,
+        questions: usize,
+        open: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
         let id = |part: &str| ElementId::Name(format!("row-{}-{part}", self.at).into());
-        let title = self.title(cx);
-        let when = SharedString::from(self.when.map(clock).unwrap_or_default());
-        let asked = match questions.len() {
+        let asked = match questions {
             1 => "Asked you a question".to_owned(),
             n => format!("Asked you {n} questions"),
         };
@@ -11284,17 +11335,9 @@ impl Row {
                 .border_color(mix(p.line, p.wait_line, t))
                 .text_color(mix(p.mute, p.text, t))
         });
-        let answered = answers.map(|answers| {
-            crate::question_card::answered_card(
-                self.at, &title, when, questions, answers, window, cx,
-            )
-        });
         div()
             .id(id("question"))
-            .child(presence(id("question-open"), self.asking, line))
-            .when_some(answered, |d, answered| {
-                d.child(presence(id("question-answered"), !self.asking, answered))
-            })
+            .child(presence(id("question-open"), self.asking && open, line))
             .test_support()
             .into_any_element()
     }
@@ -17421,6 +17464,7 @@ mod tests {
             lasting: false,
             asks: None,
             launcher_questions: Vec::new(),
+            answering: Vec::new(),
             attention: None,
             workspace: None,
             project: String::new(),

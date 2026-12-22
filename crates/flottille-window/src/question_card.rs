@@ -9,14 +9,15 @@
 //! every question is answered). The steps are the dock's to draw, above the part
 //! that scrolls. One Answer for the
 //! whole card, once every question has a choice or words: the daemon sends the agent one message
-//! quoting each question with its answer under it (`agent.answer`). Once the agent took it, the
-//! card folds to its answers: each question on one line, what the user chose and wrote under it.
+//! quoting each question with its answer under it (`agent.answer`). Answered, the card leaves the
+//! dock for the place of a message of the user, folded to its answers: each question on one line,
+//! what the user chose and wrote under it. Taken back before the agent read them, it returns.
 //! A control at the right end of the header, after the time, folds the card to that header, as
 //! does a click on the header's empty space (its title, its `asks you` tag and its
 //! count) while the user reads the message above it; what was chosen and written stays, and the
 //! footer stays as long as every question is answered, so that Answer is one click away.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 use std::time::Duration;
 
@@ -41,26 +42,28 @@ use crate::commands::{spaced, stack};
 use crate::dock_layout::{Capped, Fitted, Growth, Room, Sheet, Sight};
 use crate::session::{MarkdownText, SessionPage};
 
-/// What a question's card says once its answer was sent while the agent works: a message of the
-/// user waits for the end of the agent's turn (or "Send now" under the conversation), and the
-/// card folds to its answers once the agent took it.
-pub const ANSWER_WAITS: &str =
-    "Your answer is sent: it waits under the conversation until the agent's turn ends.";
-
 /// The most lines a field grows to before it scrolls.
 const MOST_LINES: usize = 8;
 
-/// The asks whose answer the user sent, by session: the window keeps them, so that a page opened
-/// again, or a history read again, does not ask for an answer twice.
+/// The asks whose answer the user sent, by session, with the delivery that holds it: the window
+/// keeps them, so that a page opened again, or a history read again, does not ask for an answer
+/// twice.
 #[derive(Default)]
-struct SentAnswers(HashSet<(String, u64)>);
+struct SentAnswers(HashMap<(String, u64), Option<String>>);
 
 impl gpui_kit::Global for SentAnswers {}
 
 /// The answer to the ask `seq` of `session` was taken by the daemon.
-pub fn answers_sent(session: &str, seq: u64, cx: &mut App) {
+pub fn answers_sent(session: &str, seq: u64, delivery: Option<String>, cx: &mut App) {
     let sent = &mut cx.default_global::<SentAnswers>().0;
-    sent.insert((session.to_owned(), seq));
+    sent.insert((session.to_owned(), seq), delivery);
+}
+
+/// The delivery of the answer sent from this window to the ask `seq` of `session`: what a machine
+/// of before #2240 does not say in its tree.
+pub fn sent_as(session: &str, seq: u64, cx: &App) -> Option<String> {
+    let sent = &cx.try_global::<SentAnswers>()?.0;
+    sent.get(&(session.to_owned(), seq))?.clone()
 }
 
 /// What a window that was started again knows: nothing but what the daemon's history says.
@@ -428,18 +431,62 @@ impl QuestionCard {
         self.answered_count(cx) == self.questions.len()
     }
 
-    /// Whether the answer went: the fields give way to a line saying it waits. The window's
-    /// memory says it, and so does the ask's history once the answers were kept with it.
+    /// Whether the answer went. The window's memory says it, and so does the ask's history once the
+    /// answers were kept with it: the card leaves the dock then.
     pub fn is_sent(&self, cx: &App) -> bool {
         self.answered
             || cx
                 .try_global::<SentAnswers>()
-                .is_some_and(|sent| sent.0.contains(&(self.session.clone(), self.seq)))
+                .is_some_and(|sent| sent.0.contains_key(&(self.session.clone(), self.seq)))
     }
 
-    /// Whether the ask's history holds the answers given from this card.
-    pub fn set_answered(&mut self, answered: bool) {
-        self.answered = answered;
+    /// The answers the ask's history holds, given from this card or before it was made: they are
+    /// what it shows if it comes back. Without them, once they were there, it asks again.
+    pub fn set_given(
+        &mut self,
+        given: Option<&[Answer]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.answered == given.is_some() {
+            return;
+        }
+        self.answered = given.is_some();
+        match given {
+            // Made after they were given: nothing was chosen in it.
+            Some(answers) if self.answered_count(cx) == 0 => self.fill(answers, window, cx),
+            Some(_) => {}
+            None => {
+                let sent = &mut cx.default_global::<SentAnswers>().0;
+                sent.remove(&(self.session.clone(), self.seq));
+                self.sending = false;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Chooses and writes what `answers` say.
+    fn fill(&mut self, answers: &[Answer], window: &mut Window, cx: &mut Context<Self>) {
+        for (n, answer) in answers.iter().enumerate().take(self.questions.len()) {
+            self.chosen[n].clone_from(&answer.choices);
+            if answer.text.is_empty() || answer.text == flottille_core::question::CLOSED {
+                continue;
+            }
+            // Words beside a choice are its note, but where several may be picked they may be
+            // "Something else…" too: they come back as the note, whole.
+            let field = match answer.choices.is_empty() {
+                true => {
+                    self.other[n] = !self.questions[n].options.is_empty();
+                    self.fields[n].clone()
+                }
+                false => {
+                    self.noting[n] = true;
+                    self.notes[n].clone()
+                }
+            };
+            let text = answer.text.clone();
+            field.update(cx, |field, cx| field.set_value(text, window, cx));
+        }
     }
 
     /// Closes the ask with no answer, from its cross: the agent is told so, as the answer of each
@@ -498,13 +545,7 @@ impl QuestionCard {
         cx.notify();
     }
 
-    fn block(
-        &self,
-        n: usize,
-        open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn block(&self, n: usize, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let prefix = self.prefix();
         let id = |part: String| ElementId::Name(format!("{prefix}-{part}").into());
@@ -654,7 +695,7 @@ impl QuestionCard {
             .child(
                 presence(
                     id(format!("question-{n}-words")),
-                    open && question.options.is_empty(),
+                    question.options.is_empty(),
                     field("answer", "Your answer", answer_field, &self.fields[n]),
                 )
                 .space(space::SM),
@@ -662,7 +703,7 @@ impl QuestionCard {
             .child(
                 presence(
                     id(format!("note-{n}-open")),
-                    open && self.note_open(n),
+                    self.note_open(n),
                     field("note", "Note with your choice", note_field, &self.notes[n]),
                 )
                 .space(space::SM),
@@ -670,7 +711,7 @@ impl QuestionCard {
             .child(
                 presence(
                     id(format!("note-{n}-ask")),
-                    open && self.can_note(n) && !self.noting[n],
+                    self.can_note(n) && !self.noting[n],
                     div().ml(space::XXL).flex().child(
                         Button::quiet(id(format!("note-{n}-add")), "+ Add a note").on_click({
                             let card = card.clone();
@@ -698,7 +739,7 @@ impl QuestionCard {
             .flex()
             .flex_col()
             .child(top)
-            .child(presence(id(format!("question-{n}-inputs")), open, inputs).space(space::SM))
+            .child(div().pt(space::SM).child(inputs))
             .test_support()
     }
 
@@ -856,7 +897,7 @@ impl QuestionCard {
             .title_text()
             .child(header);
         let current = self.current;
-        let question = self.block(current, !sent, window, cx).into_any_element();
+        let question = self.block(current, window, cx).into_any_element();
         let (area, page) = (id(&format!("question-{current}-area")), id("question-page"));
         let (scroll, above) = (self.sight.scroll.clone(), line());
         let questions = move |most: Pixels| {
@@ -931,22 +972,14 @@ impl QuestionCard {
             )
             .child(
                 Button::primary(id("answer-send"), "Answer")
-                    .disabled(!ready || self.sending)
+                    .disabled(!ready || sent || self.sending)
                     .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
             );
-        let waits = div()
-            .id(id("answer-waits"))
-            .text_size(px(12.5))
-            .text_color(p.faint)
-            .reads(ANSWER_WAITS)
-            .child(ANSWER_WAITS)
-            .test_support();
         let footer = div()
             .id(id("answer-footer"))
             .px(space::LG)
             .py(space::MD)
-            .child(presence(id("answer-open"), !sent, send))
-            .child(presence(id("answer-sent"), sent, waits))
+            .child(send)
             .test_support();
         let footer = div().w_full().flex().flex_col().child(line()).child(footer);
         let open = fade(
@@ -1167,10 +1200,10 @@ pub(crate) fn heading(prefix: &str, part: &str, said: String) -> impl IntoElemen
         .test_support()
 }
 
-/// The card of an ask once the agent took its answers, folded to them: each question on one
-/// line, a check and what the user chose under it, the note under that.
+/// The card of an ask the user answered, folded to its answers: each question on one line, what
+/// the user chose under it, the note under that. `prefix` starts the ids of its elements.
 pub fn answered_card(
-    at: usize,
+    prefix: &str,
     title: &str,
     when: SharedString,
     questions: &[Question],
@@ -1179,10 +1212,10 @@ pub fn answered_card(
     cx: &mut App,
 ) -> Card {
     let p = palette(cx);
-    let id = |part: String| ElementId::Name(format!("row-{at}-{part}").into());
+    let id = |part: String| ElementId::Name(format!("{prefix}-{part}").into());
     let mut card = Card::new()
         .title(head(
-            &format!("row-{at}"),
+            prefix,
             "answered",
             title,
             "answered",

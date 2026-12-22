@@ -1764,6 +1764,8 @@ pub enum Outcome {
     QuestionAnswered {
         session: String,
         seq: u64,
+        /// The delivery that holds them, once the machine took them.
+        delivery: Option<String>,
         refused: Option<String>,
     },
     /// A file left out of a message was deleted, or not: nothing shows it.
@@ -4694,18 +4696,19 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             seq,
             answers,
         } => {
-            let refused = match ask_alone(
+            let (delivery, refused) = match ask_alone(
                 connect,
                 "agent.answer",
                 json!({"agent": session, "question": seq, "answers": answers}),
                 bounds.quick,
             ) {
-                Ok(Ok(_)) => None,
-                Ok(Err(why)) | Err(why) => Some(why),
+                Ok(Ok(taken)) => (taken["delivery"].as_str().map(str::to_owned), None),
+                Ok(Err(why)) | Err(why) => (None, Some(why)),
             };
             Outcome::QuestionAnswered {
                 session,
                 seq,
+                delivery,
                 refused,
             }
         }

@@ -30,8 +30,9 @@ pub struct Waiting {
     pub questions: Vec<Question>,
     /// When it was asked, as the card says it.
     pub when: SharedString,
-    /// The history holds the answers given from its card.
-    pub answered: bool,
+    /// The answers given from its card, which the agent has not taken yet: the card is out of the
+    /// dock, kept as it was for when they are taken back.
+    pub answers: Option<Vec<flottille_core::question::Answer>>,
 }
 
 /// What the page says about its asks, for the dock.
@@ -51,6 +52,10 @@ pub struct AskDock {
     page: WeakEntity<SessionPage>,
     /// The cards of the asks that wait, oldest first.
     cards: Vec<Entity<QuestionCard>>,
+    /// The cards answered, whose answers the agent has not taken yet.
+    given: Vec<Entity<QuestionCard>>,
+    /// The ask whose answers the user takes back: its card has the focus once it is back.
+    taken_back: Option<u64>,
     /// The card last shown, drawn while the dock folds away.
     last: Option<Entity<QuestionCard>>,
     /// A page was just opened on the dock: an ask that waited takes the focus once, as the
@@ -77,6 +82,8 @@ impl AskDock {
         Self {
             page: WeakEntity::new_invalid(),
             cards: Vec::new(),
+            given: Vec::new(),
+            taken_back: None,
             last: None,
             opening: true,
             open: Motion::settled(0.),
@@ -92,14 +99,20 @@ impl AskDock {
     pub fn attach(&mut self, page: WeakEntity<SessionPage>, cx: &mut Context<Self>) {
         self.page = page.clone();
         self.opening = true;
-        for card in &self.cards {
+        for card in self.cards.iter().chain(&self.given) {
             card.update(cx, |card, _| card.attach(page.clone()));
         }
     }
 
-    /// The card of the ask `seq`, while it waits.
+    /// The card of the ask `seq`, while it waits, or while its answers do.
     pub fn card(&self, seq: u64, cx: &App) -> Option<&Entity<QuestionCard>> {
-        self.cards.iter().find(|card| card.read(cx).seq() == seq)
+        let mut cards = self.cards.iter().chain(&self.given);
+        cards.find(|card| card.read(cx).seq() == seq)
+    }
+
+    /// The user takes back the answers of the ask `seq`: its card has the focus once it is back.
+    pub fn take_back(&mut self, seq: u64) {
+        self.taken_back = Some(seq);
     }
 
     /// The card shown, the oldest ask that waits.
@@ -139,6 +152,7 @@ impl AskDock {
         match asks.waiting {
             Some(waiting) => {
                 let mut cards = Vec::with_capacity(waiting.len());
+                let mut given = Vec::new();
                 for waiting in &waiting {
                     let card = match self.card(waiting.seq, cx) {
                         Some(card) => card.clone(),
@@ -154,12 +168,22 @@ impl AskDock {
                         }
                     };
                     card.update(cx, |card, cx| {
-                        card.set_answered(waiting.answered);
+                        card.set_given(waiting.answers.as_deref(), window, cx);
                         card.set_header(&asks.title, waiting.when.clone(), cx);
                     });
-                    cards.push(card);
+                    match waiting.answers {
+                        Some(_) => given.push(card),
+                        None => cards.push(card),
+                    }
                 }
                 self.cards = cards;
+                self.given = given;
+                if let Some(back) = self.taken_back
+                    && let Some(card) = self.cards.iter().find(|card| card.read(cx).seq() == back)
+                {
+                    self.taken_back = None;
+                    card.clone().update(cx, |card, cx| card.summon(window, cx));
+                }
             }
             None => {
                 if let Some(asking) = &asks.asking {

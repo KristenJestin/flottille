@@ -7380,6 +7380,20 @@ impl Store {
             .optional()?)
     }
 
+    /// The notification of `source` waits for its answer again, read as it was: its number when it
+    /// was resolved.
+    pub fn reopen_notification(&self, source: &str) -> Result<Option<u64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "UPDATE notifications SET resolved = 0 WHERE source = ?1 AND resolved = 1 \
+                 RETURNING id",
+                [source],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// The sources of the notifications of `kind` still waiting for their answer.
     pub fn unresolved_notifications(&self, kind: &str) -> Result<Vec<String>> {
         let mut statement = self.connection.prepare(

@@ -2102,9 +2102,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   what was chosen or written is kept, the card going down into the composer as one sheet; once every question has an answer the footer stays, so
   Answer is one click away. The fold is the card's own, and a new card comes unfolded. Before it, a cross ("Close without an
   answer") closes the ask with no answer (`docs/tools.md`, "Answering an ask"), off once an answer
-  went; on a narrow window the header leaves the time out for them. Once the agent took the answers, the dock
-  folds away and the line becomes the card folded to the answers (each question and what was
-  chosen). Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
+  went; on a narrow window the header leaves the time out for them. Answered, the card leaves the dock
+  at once, whether the agent works or not, for the place of a message of the user: the card folded to the answers (each question on one line, what was
+  chosen and written under it). While the agent has not taken them, it stands where a message waits, under the conversation, with that message's line ("Queued · after
+  this step") and its Send now, Edit and Cancel; Edit and Cancel bring the card back to the dock with its choices and its words, Edit
+  giving it the focus. The state is said there alone: the row and the bell stop saying that a question waits. Once the agent took them, the line goes and the answers are a
+  message of the conversation, where they were. Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")
   gives the card the focus unless the user has begun to write in the composer meanwhile, one asked
   later never takes it from the composer, and once a card that held the focus is answered the

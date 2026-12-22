@@ -1752,7 +1752,7 @@ across a bot's compaction (`questions_kept`).
 | `message` | With `asked`: the delivery of the user's message that answered it. |
 | `by` | `agent` when the agent said that `message` answered `asked` (`ask`, `answered`); absent otherwise. |
 | `answered` | Without `asked`, when the agent took what answered its last asks: each one, as an event with `asked` says it. |
-| `answers` | With `agent.answer`: one per question, in order, `{"choices"?, "text"?}`, the words masked. The window's card shows them, folded, once the agent took them. |
+| `answers` | With `agent.answer`: one per question, in order, `{"choices"?, "text"?}`, the words masked. The window shows them as a message of the user, until `delivery.withdrawn` names the answer (`answer-<asked>-…`). |
 
 #### `agent.stuck`
 
