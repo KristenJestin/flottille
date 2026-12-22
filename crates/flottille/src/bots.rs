@@ -832,12 +832,10 @@ fn whereabouts(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Optio
             let own = crate::link::remotes_here(daemon, project);
             holders.is_empty() || !own.is_empty() && remotes.all(|remotes| *remotes == own)
         }
-        false => match remotes.next() {
-            None => return None,
-            Some(first) => {
-                holders.len() == 1 || !first.is_empty() && remotes.all(|remotes| remotes == first)
-            }
-        },
+        false => {
+            let first = remotes.next()?;
+            holders.len() == 1 || !first.is_empty() && remotes.all(|remotes| remotes == first)
+        }
     };
     if !same {
         return Some(Where::Refused(format!(
