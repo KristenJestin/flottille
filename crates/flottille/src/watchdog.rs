@@ -1,11 +1,13 @@
 //! The daemon's watchdog (`docs/reference/daemon.md`): a thread of its own, off the runtime,
 //! that notices when the daemon stopped answering and writes to its log why it can see: the
 //! locks held and waited for (`locks`), how long the runtime's thread has not run, the requests
-//! that wait. Once for each time it is stuck, then again once it answers.
+//! that wait. Once for each time it is stuck, then again once it answers. One client that does not
+//! read its answers is no stuck daemon: it is named, once.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::locks;
@@ -22,11 +24,39 @@ pub struct Watch {
     /// plus one; 0 when none waits. A probe, not a beat of the runtime's own: an idle daemon is
     /// woken once each quarter of the limit, not twice a second.
     probe: AtomicU64,
-    /// The requests read and not answered yet.
-    waiting: AtomicUsize,
-    /// When a request was last answered, or the first of those waiting came, in ms after
-    /// `started`.
-    progress: AtomicU64,
+    /// The requests read and not answered yet, by a number of their own, the oldest first. A
+    /// plain mutex, not one of the daemon's named locks: the watchdog reports those.
+    waiting: Mutex<BTreeMap<u64, Waiting>>,
+    next: AtomicU64,
+}
+
+/// A request read and not answered yet.
+#[derive(Clone)]
+struct Waiting {
+    method: String,
+    client: Arc<Client>,
+    /// When it was read, in ms after `started`.
+    since: u64,
+}
+
+/// Who holds a connection, as the log names it.
+pub struct Client {
+    pub pid: Option<u32>,
+    /// The device that signed the request, for a client of another machine.
+    pub device: Option<String>,
+}
+
+impl std::fmt::Display for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.device, self.pid) {
+            (Some(device), _) => write!(f, "a client of {device}"),
+            (None, Some(pid)) => {
+                let kind = crate::timings::client_of(self.pid, false);
+                write!(f, "{kind} (pid {pid})")
+            }
+            (None, None) => f.write_str("an unknown process"),
+        }
+    }
 }
 
 impl Default for Watch {
@@ -34,19 +64,18 @@ impl Default for Watch {
         Watch {
             started: Instant::now(),
             probe: AtomicU64::new(0),
-            waiting: AtomicUsize::new(0),
-            progress: AtomicU64::new(0),
+            waiting: Mutex::default(),
+            next: AtomicU64::new(0),
         }
     }
 }
 
 /// A request read and not answered yet: answered when it goes.
-pub struct Asked(Arc<Watch>);
+pub struct Asked(Arc<Watch>, u64);
 
 impl Drop for Asked {
     fn drop(&mut self) {
-        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
-        self.0.progress.store(self.0.now(), Ordering::SeqCst);
+        self.0.waiting().remove(&self.1);
     }
 }
 
@@ -55,12 +84,53 @@ impl Watch {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// A request was read; it is answered when the guard goes.
-    pub fn asked(self: &Arc<Watch>) -> Asked {
-        if self.waiting.fetch_add(1, Ordering::SeqCst) == 0 {
-            self.progress.store(self.now(), Ordering::SeqCst);
-        }
-        Asked(self.clone())
+    /// The requests that wait now, copied: the runtime takes that lock at each request, and never
+    /// waits while a client is named, which reads `/proc`.
+    fn asking(&self) -> Vec<(u64, Waiting)> {
+        self.waiting()
+            .iter()
+            .map(|(number, asked)| (*number, asked.clone()))
+            .collect()
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, BTreeMap<u64, Waiting>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `client` asked `method`; it is answered when the guard goes.
+    pub fn asked(self: &Arc<Watch>, method: &str, client: &Arc<Client>) -> Asked {
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
+        let asked = Waiting {
+            method: method.to_owned(),
+            client: client.clone(),
+            since: self.now(),
+        };
+        self.waiting().insert(number, asked);
+        Asked(self.clone(), number)
+    }
+
+    /// The requests that wait past `limit` while the runtime runs, each by its number: served on
+    /// the runtime's thread, they wait only for their client to read what it was written before.
+    fn unread(&self, limit: Duration) -> Vec<(u64, String)> {
+        let now = self.now();
+        self.asking()
+            .into_iter()
+            .map(|(number, asked)| {
+                let waited = Duration::from_millis(now.saturating_sub(asked.since));
+                (number, asked, waited)
+            })
+            .filter(|(_, _, waited)| *waited > limit)
+            .map(|(number, asked, waited)| {
+                let said = format!(
+                    "a client does not read its answers: {}, whose {} has waited for {}; \
+                     the others are answered",
+                    asked.client,
+                    asked.method,
+                    locks::seconds(waited)
+                );
+                (number, said)
+            })
+            .collect()
     }
 
     /// Why the daemon is stuck now, past `limit`; `None` while it answers.
@@ -71,23 +141,20 @@ impl Watch {
             0 => 0,
             sent => now.saturating_sub(sent - 1),
         };
-        let waiting = self.waiting.load(Ordering::SeqCst);
-        let unanswered = now.saturating_sub(self.progress.load(Ordering::SeqCst));
-        let ms = |ms: u64| locks::seconds(Duration::from_millis(ms));
-        if quiet > limit_ms {
-            Some(format!(
-                "the runtime's thread has not run for {}, {waiting} request(s) wait",
-                ms(quiet)
-            ))
-        } else if waiting > 0 && unanswered > limit_ms {
-            Some(format!(
-                "{waiting} request(s) wait and none was answered for {}; the runtime's thread \
-                 runs",
-                ms(unanswered),
-            ))
-        } else {
-            None
+        if quiet <= limit_ms {
+            return None;
         }
+        let waiting = self.asking();
+        let mut why = format!(
+            "the runtime's thread has not run for {}, {} request(s) wait",
+            locks::seconds(Duration::from_millis(quiet)),
+            waiting.len()
+        );
+        for (nth, (_, asked)) in waiting.iter().enumerate() {
+            let before = if nth == 0 { ": " } else { ", " };
+            why.push_str(&format!("{before}{} of {}", asked.method, asked.client));
+        }
+        Some(why)
     }
 }
 
@@ -127,10 +194,21 @@ pub fn start(watch: &Arc<Watch>, sessions: PathBuf) -> std::io::Result<()> {
         .name("flottille-watchdog".into())
         .spawn(move || {
             let mut said = false;
+            let mut unread_said = HashSet::new();
             loop {
                 std::thread::sleep(limit / 4);
                 watch.probe(&runtime);
-                match watch.stuck(limit) {
+                let stuck = watch.stuck(limit);
+                if stuck.is_none() {
+                    let unread = watch.unread(limit);
+                    for (number, why) in &unread {
+                        if !unread_said.contains(number) {
+                            eprintln!("flottille daemon: watchdog: {why}");
+                        }
+                    }
+                    unread_said = unread.into_iter().map(|(number, _)| number).collect();
+                }
+                match stuck {
                     Some(why) if !said => {
                         said = true;
                         eprint!("{}", report(&why, &runtime));
@@ -180,18 +258,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_daemon_that_answers_is_not_stuck_and_one_that_waits_past_the_limit_is() {
+    fn a_daemon_whose_runtime_runs_is_not_stuck_and_one_that_does_not_past_the_limit_is() {
         let watch = Arc::new(Watch::default());
         let limit = Duration::from_millis(50);
+        let laptop = Arc::new(Client {
+            pid: None,
+            device: Some("laptop".into()),
+        });
         assert_eq!(watch.stuck(limit), None);
 
-        let asked = watch.asked();
+        // A request that waits while the runtime runs: its client alone is named.
+        let asked = watch.asked("agent.list", &laptop);
+        assert!(watch.unread(limit).is_empty());
         std::thread::sleep(limit * 2);
-        let why = watch.stuck(limit).expect("a request waits past the limit");
-        assert!(why.starts_with("1 request(s) wait"), "{why}");
-
-        drop(asked);
         assert_eq!(watch.stuck(limit), None);
+        let unread = watch.unread(limit);
+        assert_eq!(unread.len(), 1);
+        assert!(
+            unread[0]
+                .1
+                .contains("a client of laptop, whose agent.list has waited"),
+            "{unread:?}"
+        );
 
         // A probe the runtime never runs.
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -201,9 +289,16 @@ mod tests {
         std::thread::sleep(limit * 2);
         let why = watch.stuck(limit).expect("the runtime did not run");
         assert!(why.starts_with("the runtime's thread has not run"), "{why}");
+        assert!(
+            why.ends_with("1 request(s) wait: agent.list of a client of laptop"),
+            "{why}"
+        );
         // It runs it.
         runtime.block_on(tokio::task::yield_now());
         assert_eq!(watch.stuck(limit), None);
+
+        drop(asked);
+        assert!(watch.unread(limit).is_empty());
     }
 
     #[test]
