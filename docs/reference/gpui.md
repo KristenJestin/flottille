@@ -442,9 +442,13 @@ agent-desktop snapshot --app flottille        # the tree, a ref for each element
 agent-desktop click @<snapshot>:<element>     # a session's row, a bot's row, Allow
 ```
 
-What AT-SPI does not carry, on Linux: that a button is disabled or something unfolded, setting a
-field's text (give the composer the focus, then type), and a row's menu. A conversation's list
-draws only what is near the view: older messages are told once they are scrolled to.
+What AT-SPI does not carry, on Linux: that a button is disabled or something unfolded, a row's
+menu, and **setting a field's text**. The composer is read there but not written: without the
+keyboard, which would take the user's focus, a message is sent with the command line
+(`flottille agent send`, `flottille bot send`) and its answer read in the window. Everything
+answered by a click (Allow, Deny, an option of a question) is answered in the window. A
+conversation's list draws only what is near the view: older messages are told once they are
+scrolled to.
 
 ## Pitfalls
 
