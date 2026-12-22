@@ -79,6 +79,12 @@ fn answer(addr: SocketAddr, path: &str) -> Vec<u8> {
     let (status, kind, body) = match path.split('?').next().unwrap() {
         "/guide.html" => html(GUIDE),
         "/join.html" => html(JOIN),
+        "/accents.html" => html(
+            "<!doctype html><html><head><title>R&D équipée — été, R&D : équipée</title></head>\
+             <body><article><h1>L'équipe</h1><p>L'équipe R&D : équipée — été comme hiver, elle a \
+             ici assez de mots pour être le contenu principal de la page.</p></article></body>\
+             </html>",
+        ),
         "/long.txt" => (
             "200 OK",
             "text/plain",
@@ -378,6 +384,21 @@ fn read_of_an_html_page_returns_its_main_content_as_markdown_without_navigation(
     );
     assert!(text.contains("Title: The guide"), "{text}");
     assert!(!text.contains("Site menu"), "{text}");
+}
+
+#[test]
+fn a_page_with_an_ampersand_before_an_accent_is_read() {
+    let web = Web::start();
+    let user = user_of(&web, says("ask"));
+    let (_, mcp) = session(&user, &format!("read {} first", web.url("/accents.html")));
+
+    let text = done(mcp.call("web", read(&web.url("/accents.html"))));
+
+    assert!(
+        text.contains("Title: R&D équipée — été, R&D : équipée"),
+        "{text}"
+    );
+    assert!(text.contains("été comme hiver"), "{text}");
 }
 
 #[test]
