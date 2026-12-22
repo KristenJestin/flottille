@@ -853,10 +853,10 @@ pub fn placed_there(
     }
 }
 
-/// Why a bot starts no session nor helper in a project only another machine has, and what does it
+/// Why a bot starts no session nor agent of its own in a project only another machine has, and what does it
 /// today: a launch there is not carried yet (#2185).
 fn starts_elsewhere(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> Option<String> {
-    if !matches!(tool, "agent_launch" | HELPER) || !is_bot(daemon, caller) {
+    if tool != "agent_launch" || !is_bot(daemon, caller) {
         return None;
     }
     let project = project_named(tool, args)?;
@@ -865,12 +865,12 @@ fn starts_elsewhere(daemon: &Daemon, caller: &str, tool: &str, args: &Value) -> 
     }
     let holders = crate::link::holders_of(daemon, project);
     let machine = &holders.first()?.name;
-    Some(match tool {
-        HELPER => format!(
-            "refused: {project} is on {machine}, and a helper reads on this machine only: read it \
-             yourself, with fs_read, fs_list and search, project {project}"
+    Some(match crate::tree::starts_session(args) {
+        false => format!(
+            "refused: {project} is on {machine}, and an agent of yours reads on this machine only: \
+             read it yourself, with fs_read, fs_list and search, project {project}"
         ),
-        _ => format!(
+        true => format!(
             "refused: {project} is on {machine}, and a bot starts a session only in a project of \
              its own machine: the user starts it there (flottille --machine {machine} agent start \
              {project} \"...\", or a new session in the window), then you write to it with \

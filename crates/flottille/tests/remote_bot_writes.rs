@@ -76,7 +76,7 @@ fn a_write_whose_answer_is_lost_is_done_once_and_answered() {
     let made = mcp.call("tickets", create());
 
     assert!(was_cut(&server));
-    assert!(passed(&made).contains("#7"), "{}", made.text);
+    assert!(passed(&made).contains("issues/7"), "{}", made.text);
     assert_eq!(created(&server), 1);
 }
 
@@ -129,7 +129,7 @@ fn an_answer_lost_with_a_restart_is_handed_to_the_bot_once_the_machine_is_back()
         .into_iter()
         .find(|prompt| prompt.contains("Its answer:"))
         .unwrap();
-    assert!(answer.contains("#7"), "{answer}");
+    assert!(answer.contains("issues/7"), "{answer}");
     assert_eq!(created(&server), 1);
 }
 

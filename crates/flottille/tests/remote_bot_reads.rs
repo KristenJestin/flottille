@@ -293,7 +293,7 @@ fn machine_with_project_keeps_what_workspace_says_of_it() {
 }
 
 #[test]
-fn a_launch_and_a_helper_in_a_project_of_another_machine_say_what_works() {
+fn a_session_and_an_agent_of_a_bot_in_a_project_of_another_machine_say_what_works() {
     let (_hub, pc, _server) = machines();
     let (_, mcp) = bot(&pc, "full", json!(["app", "site"]));
     let task = task_for(&mcp, "Publish the docs");
@@ -310,8 +310,9 @@ fn a_launch_and_a_helper_in_a_project_of_another_machine_say_what_works() {
         assert!(!text.contains("no project named"), "{text}");
     }
     let helped = mcp.call(
-        "helper",
-        json!({"project": "site", "brief": "Read the README."}),
+        "agent_launch",
+        json!({"kind": "child", "project": "site", "title": "Read the README",
+            "brief": "Read the README."}),
     );
     let text = refused(&helped);
     assert!(text.contains("site is on server"), "{text}");
@@ -362,6 +363,9 @@ fn a_picture_held_there_is_shown_to_the_bot_once_allowed() {
     let outside = server.user.path("Pictures/login.png");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
     std::fs::write(&outside, &picture).unwrap();
+    // The bot's agent takes images in its messages.
+    pc.user
+        .fake_script(json!({"images": true, "turns": [{"when": "", "do": [{"say": "Seen."}]}]}));
     let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
 
     let held = mcp.call(

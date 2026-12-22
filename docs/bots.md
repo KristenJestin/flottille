@@ -166,10 +166,10 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   covers a project of another machine: whether that project declares a forge or a tracker, its
   machine alone knows, and answers. A routine it makes there is its own and wakes it, and a watch
   made there for one of its tasks is listed by the task and ends with it.
-  **A session or a helper in such a project is not started from here yet** (#2185): the refusal
+  **A session or an agent of the bot in such a project is not started from here yet** (#2185): the refusal
   says what does it today (`refused: site is on server, and a bot starts a session only in a
   project of its own machine: the user starts it there (…), then you write to it with
-  session_send`; a helper: `read it yourself, with fs_read, fs_list and search`).
+  session_send`; an agent of its own: `read it yourself, with fs_read, fs_list and search`).
 - **The gate's requests stay the user's**: a bot has no `approval_answer`, and what the gate holds
   for the user (a session's own requests, every base call) reaches the user as ever.
 

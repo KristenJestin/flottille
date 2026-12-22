@@ -4030,6 +4030,9 @@ const KEPT: &str = "call-kept";
 
 /// How much of it one answer of `KEPT` carries, in bytes: in base64 it fits in what a link does.
 const KEPT_CHUNK: usize = 512 * 1024;
+/// How long one answer of `KEPT` is waited for: past it, what it is of goes without it. A machine
+/// that stopped answering never holds back the answer itself, which is here already.
+const KEPT_WAIT: Duration = Duration::from_secs(10);
 /// The most of one picture or one result that is brought back.
 const KEPT_MOST: usize = 16 * 1024 * 1024;
 
@@ -4100,12 +4103,14 @@ async fn kept_there(
         arguments: args.to_string(),
         ..Call::default()
     };
-    remote
-        .send(
-            &link,
-            &Message::Machine(MachineMessage::Call(Box::new(call))),
-        )
-        .await
+    let message = Message::Machine(MachineMessage::Call(Box::new(call)));
+    match tokio::time::timeout(KEPT_WAIT, remote.send(&link, &message)).await {
+        Ok(answer) => answer,
+        Err(_) => Err(LinkError::Unreachable {
+            peer: name.to_owned(),
+            why: format!("it did not answer in {} s", KEPT_WAIT.as_secs()),
+        }),
+    }
 }
 
 /// The bytes of `what` (a `picture` or a `result`) the machine named `name` kept for `caller`.
@@ -4242,8 +4247,8 @@ async fn answer_brought(
     let pictures: Vec<String> =
         match kept_there(daemon, name, &deliver.agent, &json!({"request": number})).await {
             Ok(answer) => serde_json::from_value(answer["pictures"].clone()).unwrap_or_default(),
-            // A machine of before keeps none.
-            Err(LinkError::Declined { .. }) => return Ok(Vec::new()),
+            // A machine of before keeps none, and one that does not answer holds nothing back.
+            Err(LinkError::Declined { .. } | LinkError::Unreachable { .. }) => Vec::new(),
             Err(error) => return Err(Refused::Now(error.to_string())),
         };
     let (_, names) = crate::mcp::with_pictures(brought(
