@@ -169,6 +169,12 @@ internal class Folds(context: Context, name: String = "sessions-folds") {
         prefs.edit().putBoolean(key, now).apply()
     }
 
+    fun forget(gone: (String) -> Boolean) {
+        val keys = open.keys.filter(gone)
+        prefs.edit().apply { keys.forEach { remove(it) } }.apply()
+        keys.forEach { open.remove(it) }
+    }
+
     companion object {
         fun project(project: String) = "project:$project"
 

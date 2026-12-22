@@ -205,12 +205,43 @@ class BotRailTest {
         rule.onNodeWithTag("rail-tasks").assertIsDisplayed()
     }
 
+    private fun tall(tag: String) = rule.onNodeWithTag(tag).getBoundsInRoot().let { (it.bottom - it.top).value }
+
     @Test
     fun a_short_section_leaves_its_room() {
-        assertEquals(listOf(300f, 100f), railShares(400f, listOf(1000f to 1f, 100f to 1f)))
-        assertEquals(listOf(200f, 200f), railShares(400f, listOf(1000f to 1f, 900f to 1f)))
-        assertEquals(listOf(120f, 100f), railShares(400f, listOf(120f to 1f, 100f to 1f)))
-        assertEquals(listOf(400f, 0f), railShares(400f, listOf(1000f to 1f, 900f to 0f)))
+        start(phone(many.copy(children = listOf(reader))))
+        tap("open-rail")
+        // The one agent takes its own height; the tasks have all the rest of the sheet.
+        val agents = tall("rail-agents-body")
+        assertEquals(tall("rail-agent:c1"), agents, 1f)
+        assertTrue("${tall("rail-tasks-body")} over $agents", tall("rail-tasks-body") > 4 * agents)
+        tap("rail-agents")
+        rule.onNodeWithTag("rail-agents-body").assertDoesNotExist()
+    }
+
+    @Test
+    fun the_heights_follow_a_task_that_unfolds_frame_by_frame() {
+        val sessions = (1..8).map { TaskSession("server", "t$it", "Session $it", "working", "working") }
+        start(phone(many.copy(tasks = listOf(export.copy(sessions = sessions)))))
+        tap("open-rail")
+        val before = tall("rail-agents-body")
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithTag("task:3").performClick()
+        val heights = mutableListOf(before)
+        repeat(40) {
+            rule.mainClock.advanceTimeByFrame()
+            heights += tall("rail-agents-body")
+        }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        val whole = before - tall("rail-agents-body")
+        // The agents give the room the task takes, a little each frame, and never take it back.
+        assertTrue("$heights", whole > 40f)
+        heights.zipWithNext().forEach { (from, to) ->
+            assertTrue("$from then $to of $heights", to <= from + 1f && from - to < whole * 0.6f)
+        }
+        assertTrue("$heights", heights.distinct().size > 4)
+        assertEquals(before - whole, heights.last(), 1f)
     }
 
     @Test
