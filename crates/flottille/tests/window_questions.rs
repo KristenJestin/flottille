@@ -3389,3 +3389,123 @@ fn edit_after_the_window_started_again_brings_the_card_back_with_its_choices(
     assert_eq!(answers[1].text, "A file.");
     release(&user);
 }
+
+/// The answer of the ask `ask` of the session `id`, given by another client, or taken back by it.
+fn answer_elsewhere(user: &User, id: &str, ask: u64, choice: &str) -> String {
+    let answered = user
+        .call(
+            "agent.answer",
+            json!({"agent": id, "question": ask, "answers": [
+                {"choices": [choice]}, {"choices": ["Redis"]}]}),
+        )
+        .unwrap();
+    answered["delivery"].as_str().unwrap().to_owned()
+}
+
+fn take_back_elsewhere(user: &User, id: &str, delivery: &str) {
+    user.call("agent.unqueue", json!({"agent": id, "delivery": delivery}))
+        .unwrap();
+}
+
+/// Edit on the answers of `ask` that wait: what its card holds once it is back.
+fn edited(
+    shell: &Entity<Shell>,
+    page: &Entity<SessionPage>,
+    ask: u64,
+    cx: &mut VisualTestContext,
+) -> Vec<flottille_core::question::Answer> {
+    let button = queued_button(&format!("ask-{ask}"), "edit");
+    until(shell, cx, "the answers wait", |cx| {
+        settle(cx);
+        has(button.clone(), cx)
+    });
+    cx.update(|window, cx| window.click(button, cx));
+    docked_card(shell, page, cx).read_with(cx, |card, cx| card.answers(cx))
+}
+
+#[gpui_kit::test]
+fn edit_brings_back_the_answers_given_elsewhere_over_a_draft(cx: &mut TestAppContext) {
+    let user = user();
+    let id = session(&user, "full", "ask two and work");
+    let (shell, page, cx) = open_session(&user, &id, cx);
+    let card = docked_card(&shell, &page, cx);
+    settle(cx);
+    let ask = card.read_with(cx, |card, _| card.seq());
+    let at = questions(&page, cx)[0].0;
+    // A draft: a choice with its note, the second question untouched.
+    click(format!("ask-{ask}-note-0-add"), cx);
+    settle(cx);
+    note(&shell, &page, at, 0, "The big one.", cx);
+    click(format!("ask-{ask}-question-0-option-0"), cx);
+    settle(cx);
+
+    answer_elsewhere(&user, &id, ask, "SQLite");
+
+    let answers = edited(&shell, &page, ask, cx);
+    assert_eq!(answers[0].choices, ["SQLite"]);
+    assert_eq!(answers[0].text, "", "the note was the draft's");
+    assert_eq!(answers[1].choices, ["Redis"]);
+    release(&user);
+}
+
+#[gpui_kit::test]
+fn edit_brings_back_the_last_answers_when_another_window_changed_them(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, shell, page, ask, cx) = two_answered(&user, cx);
+    until(&shell, cx, "the answers wait", |cx| {
+        docked(&page, cx).is_none()
+    });
+    let tree = user.call("agent.tree", json!({"agent": id})).unwrap();
+    let sent = tree["agents"][0]["answering"][0]["delivery"].clone();
+    take_back_elsewhere(&user, &id, sent.as_str().unwrap());
+    answer_elsewhere(&user, &id, ask, "SQLite");
+    until(&shell, cx, "the new answers wait", |cx| {
+        settle(cx);
+        label(format!("queued-ask-{ask}-answered-0-answer"), cx).as_deref() == Some("SQLite")
+    });
+
+    let answers = edited(&shell, &page, ask, cx);
+    assert_eq!(answers[0].choices, ["SQLite"]);
+    assert_eq!(answers[0].text, "");
+    assert_eq!(answers[1].choices, ["Redis"]);
+    release(&user);
+}
+
+#[gpui_kit::test]
+fn an_answer_taken_back_while_its_page_was_left_can_be_given_again(cx: &mut TestAppContext) {
+    let user = user();
+    let id = session(&user, "full", "ask two and work");
+    let other = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, page, cx) = open_session(&user, &id, cx);
+    let card = docked_card(&shell, &page, cx);
+    let ask = card.read_with(cx, |card, _| card.seq());
+    cx.update(|window, cx| window.click(session_id(&other), cx));
+    until(&shell, cx, "the other page", |cx| {
+        session_page(&shell, cx).read_with(cx, |p, _| p.id() == other)
+    });
+    // As if this window had sent it as it left the page: the card never knew that it was kept.
+    let sent = answer_elsewhere(&user, &id, ask, "SQLite");
+    cx.update(|_, cx| {
+        flottille_window::question_card::answers_sent(&id, ask, Some(sent.clone()), cx)
+    });
+    take_back_elsewhere(&user, &id, &sent);
+
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "this page again, its card", |cx| {
+        settle(cx);
+        let page = session_page(&shell, cx);
+        page.read_with(cx, |p, _| p.id() == id) && docked(&page, cx).is_some()
+    });
+    let page = session_page(&shell, cx);
+    let card = docked_card(&shell, &page, cx);
+    until(&shell, cx, "it can be answered", |cx| {
+        settle(cx);
+        !card.read_with(cx, |card, cx| card.is_sent(cx))
+    });
+    release(&user);
+}

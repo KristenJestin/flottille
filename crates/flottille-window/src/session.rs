@@ -4017,7 +4017,9 @@ impl SessionPage {
                     ..
                 } = &view.model.blocks()[at]
                     && (self.asking(*seq) || self.given_to(*seq).is_some())
-                    && !view.model.took_answers(*seq)
+                    // Taken once, then given back by a turn that failed: they are in the
+                    // conversation already, and the agent reads them again.
+                    && !(answers.is_some() && view.model.took_answers(*seq))
                 {
                     waiting.push(crate::ask_dock::Waiting {
                         at,
@@ -4025,6 +4027,8 @@ impl SessionPage {
                         questions: questions.clone(),
                         when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
                         answers: answers.clone(),
+                        taken_back: crate::question_card::sent_as(&self.opened.id, *seq, cx)
+                            .is_some_and(|sent| view.model.withdrew(&sent)),
                     });
                 }
             }
@@ -4048,6 +4052,7 @@ impl SessionPage {
                         questions: asked.questions.clone(),
                         when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
                         answers: None,
+                        taken_back: false,
                     });
                 }
             }

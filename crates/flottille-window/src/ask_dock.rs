@@ -33,6 +33,8 @@ pub struct Waiting {
     /// The answers given from its card, which the agent has not taken yet: the card is out of the
     /// dock, kept as it was for when they are taken back.
     pub answers: Option<Vec<flottille_core::question::Answer>>,
+    /// The answer this window sent was taken back: the ask waits for another.
+    pub taken_back: bool,
 }
 
 /// What the page says about its asks, for the dock.
@@ -168,7 +170,7 @@ impl AskDock {
                         }
                     };
                     card.update(cx, |card, cx| {
-                        card.set_given(waiting.answers.as_deref(), window, cx);
+                        card.set_given(waiting.answers.as_deref(), waiting.taken_back, window, cx);
                         card.set_header(&asks.title, waiting.when.clone(), cx);
                     });
                     match waiting.answers {

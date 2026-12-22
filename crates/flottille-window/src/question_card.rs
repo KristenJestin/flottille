@@ -97,6 +97,8 @@ pub struct QuestionCard {
     focus: FocusHandle,
     /// The history says the ask was answered (`agent.answered`): true after a restart too.
     answered: bool,
+    /// The answers the history holds, as they were last brought into the card.
+    given: Option<Vec<Answer>>,
     /// The question shown, from 0.
     current: usize,
     /// The card is folded to its header: its own, per ask, and a new card comes unfolded.
@@ -189,6 +191,7 @@ impl QuestionCard {
             sending: false,
             focus: cx.focus_handle(),
             answered: false,
+            given: None,
             current: 0,
             folded: false,
             pulsing: false,
@@ -440,52 +443,66 @@ impl QuestionCard {
                 .is_some_and(|sent| sent.0.contains_key(&(self.session.clone(), self.seq)))
     }
 
-    /// The answers the ask's history holds, given from this card or before it was made: they are
-    /// what it shows if it comes back. Without them, once they were there, it asks again.
+    /// The answers the ask's history holds, given from this card or from anywhere: they are what it
+    /// shows if it comes back. Without them, once they were there, or once the answer sent from
+    /// here was `taken_back`, it asks again.
     pub fn set_given(
         &mut self,
         given: Option<&[Answer]>,
+        taken_back: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.answered == given.is_some() {
-            return;
-        }
-        self.answered = given.is_some();
         match given {
-            // Made after they were given: nothing was chosen in it.
-            Some(answers) if self.answered_count(cx) == 0 => self.fill(answers, window, cx),
-            Some(_) => {}
-            None => {
+            Some(answers) => {
+                self.answered = true;
+                if self.given.as_deref() != Some(answers) {
+                    self.given = Some(answers.to_vec());
+                    if !flottille_core::question::closed(answers) && !self.says(answers, cx) {
+                        self.fill(answers, window, cx);
+                    }
+                }
+            }
+            None if self.answered || taken_back => {
+                self.answered = false;
+                self.given = None;
+                self.sending = false;
                 let sent = &mut cx.default_global::<SentAnswers>().0;
                 sent.remove(&(self.session.clone(), self.seq));
-                self.sending = false;
                 cx.notify();
             }
+            None => {}
         }
     }
 
-    /// Chooses and writes what `answers` say.
+    /// Whether what is chosen and written in the card is `answers`, as the history keeps them: a
+    /// secret is masked there, and stays whole here.
+    fn says(&self, answers: &[Answer], cx: &App) -> bool {
+        let here = self.answers(cx);
+        here.len() == answers.len()
+            && here.iter().zip(answers).all(|(here, kept)| {
+                here.choices == kept.choices
+                    && (here.text == kept.text
+                        || !here.text.is_empty()
+                            && kept.text.contains(flottille_core::secrets::MASK))
+            })
+    }
+
+    /// Chooses and writes what `answers` say, and nothing else.
     fn fill(&mut self, answers: &[Answer], window: &mut Window, cx: &mut Context<Self>) {
         for (n, answer) in answers.iter().enumerate().take(self.questions.len()) {
-            self.chosen[n].clone_from(&answer.choices);
-            if answer.text.is_empty() || answer.text == flottille_core::question::CLOSED {
-                continue;
-            }
             // Words beside a choice are its note, but where several may be picked they may be
             // "Something else…" too: they come back as the note, whole.
-            let field = match answer.choices.is_empty() {
-                true => {
-                    self.other[n] = !self.questions[n].options.is_empty();
-                    self.fields[n].clone()
-                }
-                false => {
-                    self.noting[n] = true;
-                    self.notes[n].clone()
-                }
+            let (words, note) = match answer.choices.is_empty() {
+                true => (answer.text.clone(), String::new()),
+                false => (String::new(), answer.text.clone()),
             };
-            let text = answer.text.clone();
-            field.update(cx, |field, cx| field.set_value(text, window, cx));
+            self.chosen[n].clone_from(&answer.choices);
+            self.other[n] = !words.is_empty() && !self.questions[n].options.is_empty();
+            self.noting[n] = !note.is_empty();
+            for (field, text) in [(&self.fields[n], words), (&self.notes[n], note)] {
+                field.update(cx, |field, cx| field.set_value(text, window, cx));
+            }
         }
     }
 

@@ -1113,6 +1113,9 @@ pub struct Conversation {
     /// The text of each `session_send` call, by its id, then, once held, by its request.
     sends: HashMap<String, String>,
     held_sends: HashMap<u64, String>,
+    /// The asks whose answers the agent took, and the answers taken back, by delivery.
+    taken: HashSet<u64>,
+    withdrawn: HashSet<String>,
     /// The commands whose end was told by a line, for a delivery pinned and then sent to say it
     /// once.
     ended_lines: HashSet<String>,
@@ -1235,6 +1238,8 @@ impl Conversation {
             turn: Vec::new(),
             sends: HashMap::new(),
             held_sends: HashMap::new(),
+            taken: HashSet::new(),
+            withdrawn: HashSet::new(),
             ended_lines: HashSet::new(),
             open_text: None,
             writing: false,
@@ -1897,9 +1902,9 @@ impl Conversation {
                     changes.push(Change::Changed(at));
                 }
                 // An agent at rest may take them before the daemon keeps them with the ask.
-                let taken = self.blocks.iter().rposition(
-                    |block| matches!(block, Block::GivenAnswers { seq, .. } if Some(*seq) == asked),
-                );
+                let taken = asked
+                    .filter(|asked| self.taken.contains(asked))
+                    .and_then(|asked| self.given_answers(asked));
                 if let Some(at) = taken
                     && let Block::GivenAnswers { answers, .. } = &mut self.blocks[at]
                 {
@@ -1910,25 +1915,36 @@ impl Conversation {
             }
             // Answers taken back before the agent read them: the ask waits again.
             "delivery.withdrawn" => {
-                let asked: Vec<u64> = data["deliveries"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|id| question::answered_ask(id.as_str()?))
-                    .collect();
                 let mut changes = Vec::new();
-                for at in asked
-                    .iter()
-                    .filter_map(|asked| self.found.questions.get(asked).copied())
-                {
-                    if let Block::Question { answers, .. } = &mut self.blocks[at]
+                for id in deliveries_of(data) {
+                    let Some(asked) = question::answered_ask(id) else {
+                        continue;
+                    };
+                    self.withdrawn.insert(id.to_owned());
+                    if let Some(&at) = self.found.questions.get(&asked)
+                        && let Block::Question { answers, .. } = &mut self.blocks[at]
                         && answers.take().is_some()
                     {
+                        changes.push(Change::Changed(at));
+                    }
+                    // Taken by a turn that failed, given back, then taken back.
+                    if self.taken.remove(&asked)
+                        && let Some(at) = self.given_answers(asked)
+                        && let Block::GivenAnswers { answers, .. } = &mut self.blocks[at]
+                    {
+                        answers.clear();
                         changes.push(Change::Changed(at));
                     }
                 }
                 changes
             }
+            // Answers the agent never took, its session over: they stay, as what was said.
+            "delivery.superseded" => deliveries_of(data)
+                .filter_map(question::answered_ask)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|asked| self.push_answers(asked))
+                .collect(),
             "agent.asked" if data["to"] == "pilot" => {
                 let mut changes = self.close(Some(event.at));
                 changes.extend(self.push(Block::Asked {
@@ -2433,14 +2449,28 @@ impl Conversation {
 
     /// Whether the agent took the answers of the ask `seq`.
     pub fn took_answers(&self, seq: u64) -> bool {
+        self.taken.contains(&seq)
+    }
+
+    /// Whether the answer `delivery` was taken back before the agent read it.
+    pub fn withdrew(&self, delivery: &str) -> bool {
+        self.withdrawn.contains(delivery)
+    }
+
+    /// The last block that shows the answers of the ask `seq`.
+    fn given_answers(&self, seq: u64) -> Option<usize> {
         self.blocks
             .iter()
-            .any(|block| matches!(block, Block::GivenAnswers { seq: taken, .. } if *taken == seq))
+            .rposition(|block| matches!(block, Block::GivenAnswers { seq: of, .. } if *of == seq))
     }
 
     /// The answers of the ask `seq`, taken by the agent, at the end of the conversation. An ask of
-    /// events not read yet has no words to show them under.
+    /// events not read yet has no words to show them under, and answers given back by a turn that
+    /// failed are taken twice.
     fn push_answers(&mut self, seq: u64) -> Vec<Change> {
+        if self.taken.contains(&seq) {
+            return Vec::new();
+        }
         let Some(&at) = self.found.questions.get(&seq) else {
             return Vec::new();
         };
@@ -2451,6 +2481,7 @@ impl Conversation {
             return Vec::new();
         };
         let (questions, answers) = (questions.clone(), answers.clone().unwrap_or_default());
+        self.taken.insert(seq);
         self.push(Block::GivenAnswers {
             seq,
             questions,
@@ -3233,6 +3264,12 @@ const ARGS: usize = 300;
 /// A call's arguments on one line, cut for its line.
 fn shown_args(value: &Value) -> String {
     cut_args(one_line(value))
+}
+
+/// The deliveries an event names.
+fn deliveries_of(data: &Value) -> impl Iterator<Item = &str> {
+    let ids = data["deliveries"].as_array().into_iter().flatten();
+    ids.filter_map(Value::as_str)
 }
 
 /// A call's arguments as its line shows them: a page read or a search says its URL or its words,
@@ -4614,6 +4651,59 @@ mod tests {
 
     /// A request another agent asked, between events 12 and 13.
     const PLACED: (u64, u64) = (1250, 7);
+
+    fn answers_after(deliveries: &[(&str, &[&str])]) -> Vec<Block> {
+        let mut events = vec![
+            event(
+                1,
+                "agent.asked",
+                json!({"to": "user", "question": "Which colour?", "questions": []}),
+            ),
+            event(
+                2,
+                "agent.answered",
+                json!({"asked": 1, "answers": [{"text": "Red"}]}),
+            ),
+        ];
+        for (n, (name, ids)) in deliveries.iter().enumerate() {
+            events.push(event(
+                3 + n as u64,
+                name,
+                json!({"text": "[flottille:user]\nRed", "deliveries": ids}),
+            ));
+        }
+        let mut c = Conversation::new("the conversation".into(), None);
+        for event in &events {
+            c.apply(event);
+        }
+        c.blocks()
+            .iter()
+            .filter(
+                |block| matches!(block, Block::GivenAnswers { answers, .. } if !answers.is_empty()),
+            )
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn answers_given_back_by_a_failed_turn_show_once() {
+        let prompted = ("agent.prompted", &["answer-1-a"][..]);
+        assert_eq!(answers_after(&[prompted, prompted]).len(), 1);
+        // Given back, then taken back: they are no message any more.
+        let withdrawn = ("delivery.withdrawn", &["answer-1-a"][..]);
+        assert_eq!(answers_after(&[prompted, withdrawn]).len(), 0);
+    }
+
+    #[test]
+    fn answers_the_agent_never_took_stay_once_its_session_is_over() {
+        let superseded = ("delivery.superseded", &["answer-1-a"][..]);
+        assert_eq!(
+            answers_after(&[]).len(),
+            0,
+            "they wait under the conversation"
+        );
+        assert_eq!(answers_after(&[superseded]).len(), 1);
+    }
 
     fn folded(events: &[Event]) -> Conversation {
         let mut c = Conversation::new("the conversation".into(), None);
