@@ -47,7 +47,7 @@ pub struct Snapshot {
     /// section.
     pub bots: Vec<Bot>,
     /// What each project's routines hold for the user (#1893), by machine: `None` for the one
-    /// this was read from. A project's group in the sidebar says it.
+    /// this was read from. The sidebar says nothing of it (#2111).
     pub routines: Vec<Routines>,
 }
 
@@ -207,8 +207,8 @@ impl Bot {
     }
 }
 
-/// What a bot is doing, as the prototype says it: its page's header in these words, its row's
-/// second line in them, lowercased.
+/// What a bot is doing, said once (#2112): by its face, or by its row's mark; its page's header
+/// names its machine while it is off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BotStatus {
     Working,
@@ -216,27 +216,6 @@ pub enum BotStatus {
     NeedsYou,
     /// Its machine, another, is off (`server is off`); `None`: it is offline here.
     Off(Option<String>),
-}
-
-impl BotStatus {
-    /// Its word: `Working`, `Idle`, `Needs you`, `server is off`.
-    pub fn word(&self) -> String {
-        match self {
-            Self::Working => "Working".to_owned(),
-            Self::Idle => "Idle".to_owned(),
-            Self::NeedsYou => "Needs you".to_owned(),
-            Self::Off(Some(machine)) => format!("{machine} is off"),
-            Self::Off(None) => "Offline".to_owned(),
-        }
-    }
-
-    /// Its word inside a line (`idle · 2 sessions`): lowercased, a machine's name kept.
-    pub fn in_line(&self) -> String {
-        match self {
-            Self::Off(Some(_)) => self.word(),
-            _ => self.word().to_lowercase(),
-        }
-    }
 }
 
 /// What the sessions a bot launched say of it: how many are open, whether one works and whether
@@ -249,12 +228,13 @@ pub struct Launched {
 }
 
 impl Launched {
-    /// `idle · 2 sessions`: its bot's state, then how many of its sessions are open, when any is.
-    pub fn line(&self, status: &BotStatus) -> String {
+    /// Its bot's row's second line: how many of its sessions are open (`2 sessions`), none at
+    /// none.
+    pub fn said(&self) -> Option<String> {
         match self.open {
-            0 => status.in_line(),
-            1 => format!("{} · 1 session", status.in_line()),
-            n => format!("{} · {n} sessions", status.in_line()),
+            0 => None,
+            1 => Some("1 session".to_owned()),
+            n => Some(format!("{n} sessions")),
         }
     }
 }
@@ -2113,8 +2093,8 @@ impl Snapshot {
             .collect();
     }
 
-    /// What the routines of `project` hold, on the machine `machine` or on every machine: the
-    /// words of its group in the sidebar, none when nothing runs and every result was opened.
+    /// What the routines of `project` hold, on the machine `machine` or on every machine, none
+    /// when nothing runs and every result was opened.
     pub fn routines_said(&self, project: &str, machine: Option<&str>) -> Option<String> {
         let mut waiting = flottille_core::routine::Waiting::default();
         let read = self.this_machine.as_deref().unwrap_or_default();
@@ -2911,27 +2891,20 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_s_status_says_the_prototype_s_words() {
+    fn a_bot_s_status_follows_its_state_and_what_waits_for_the_user() {
         let none = Launched::default();
-        let said = |bot: Bot, needs_you: bool, launched: Launched| {
-            let status = bot.status(needs_you, launched);
-            (status.word(), launched.line(&status))
-        };
+        assert_eq!(bot_in("at_rest", None).status(false, none), BotStatus::Idle);
         assert_eq!(
-            said(bot_in("at_rest", None), false, none),
-            ("Idle".into(), "idle".into())
+            bot_in("working", None).status(false, none),
+            BotStatus::Working
         );
         assert_eq!(
-            said(bot_in("working", None), false, none),
-            ("Working".into(), "working".into())
+            bot_in("at_rest", None).status(true, none),
+            BotStatus::NeedsYou
         );
         assert_eq!(
-            said(bot_in("at_rest", None), true, none),
-            ("Needs you".into(), "needs you".into())
-        );
-        assert_eq!(
-            said(bot_in("offline", Some("Server")), true, none),
-            ("Server is off".into(), "Server is off".into()),
+            bot_in("offline", Some("Server")).status(true, none),
+            BotStatus::Off(Some("Server".into())),
             "its machine's name as it is"
         );
     }
@@ -2958,16 +2931,17 @@ mod tests {
         };
         let status = bot_in("working", None).status(false, launched);
         assert_eq!(status, BotStatus::NeedsYou);
-        assert_eq!(launched.line(&status), "needs you · 2 sessions");
     }
 
     #[test]
-    fn a_bot_s_line_counts_its_open_sessions() {
-        let one = Launched {
-            open: 1,
+    fn a_bot_s_line_says_only_how_many_of_its_sessions_are_open() {
+        let open = |open| Launched {
+            open,
             ..Launched::default()
         };
-        assert_eq!(one.line(&BotStatus::Idle), "idle · 1 session");
+        assert_eq!(open(0).said(), None);
+        assert_eq!(open(1).said().as_deref(), Some("1 session"));
+        assert_eq!(open(2).said().as_deref(), Some("2 sessions"));
     }
 
     #[test]

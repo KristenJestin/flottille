@@ -335,7 +335,7 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 "user",
                 asked.delivery.clone(),
                 &message,
-                approval::BETWEEN_TURNS,
+                deliveries::user_urgency(daemon, &agent),
                 images.clone(),
             )
             .ok_or_else(|| {

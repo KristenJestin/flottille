@@ -11,6 +11,9 @@
 //!   `{"pid", "started": {"argv", "env", "cwd"}}`. Then every message it read
 //!   (`{"pid", "received": <the message>}`), and the answers to its own requests
 //!   (`{"pid", "answered": <the answer>}`);
+//!   For each turn, the request a model would get, `{"pid", "request": {"model", "tools"}}`: the
+//!   tools Codex offers it, read from the catalogue as the real one does (`offered`). A
+//!   `codex debug models` is `{"pid", "debug": {"argv", "codex_home"}}`;
 //! - `threads/<id>`, one empty file per thread `thread/start` made: `thread/resume` of a thread
 //!   that has none fails, as the real one does, and `thread/delete` removes it.
 //!
@@ -19,6 +22,12 @@
 //! ```json
 //! {"turns": [{"when": "hello", "do": [{"think": "a greeting"}, {"say": "Hello!"}]}]}
 //! ```
+//!
+//! `catalogue`, when given, is what `codex debug models` prints, as the server's (`"broken"`: it
+//! fails, `--bundled` too), after `catalogue_ms` milliseconds; without it, `--bundled` and it print the same, made of the models
+//! (`catalogue`). `unknown` lists the settings this Codex does not know: on its command line one
+//! stops it, in its `config.toml` it is ignored and named in a `configWarning`, the
+//! first three by name.
 //!
 //! `account`, when given, replaces the account `account/read` answers (`null`: not signed in);
 //! `models` the models `model/list` answers (`MODELS`). A prompt plays the first turn whose
@@ -83,6 +92,139 @@ fn models() -> Value {
     ])
 }
 
+/// The catalogue Codex ships: its models as `model/list` says them, each with the tools of
+/// Codex's own that the real ones have.
+fn catalogue(script: &Value) -> Value {
+    let listed = script.get("models").cloned().unwrap_or_else(models);
+    let models: Vec<Value> = listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|model| {
+            json!({"slug": model["model"], "display_name": model["displayName"],
+                "visibility": if model["hidden"] == true { "hide" } else { "list" },
+                "tool_mode": "code_mode_only", "apply_patch_tool_type": "freeform",
+                "experimental_supported_tools": ["clock"], "supports_search_tool": true})
+        })
+        .collect();
+    json!({"models": models})
+}
+
+/// `codex debug models [--bundled]`.
+fn debug_models(script: &Value, args: &[String], record: &Record) -> Option<i32> {
+    if !args.starts_with(&["debug".into(), "models".into()]) {
+        return None;
+    }
+    record.write(json!({"debug": {"argv": args,
+        "codex_home": std::env::var("CODEX_HOME").unwrap_or_default()}}));
+    let served = script.get("catalogue");
+    // The server's is slow to come; the one it ships is not.
+    if let Some(ms) = script["catalogue_ms"].as_u64()
+        && !args.contains(&"--bundled".to_owned())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    if served.is_some_and(|served| served == "broken") {
+        eprintln!("Error: failed to load the model catalog");
+        return Some(1);
+    }
+    match served.filter(|_| !args.contains(&"--bundled".to_owned())) {
+        Some(served) => println!("{served}"),
+        None => println!("{}", catalogue(script)),
+    }
+    Some(0)
+}
+
+/// The `config.toml` of its `CODEX_HOME`.
+fn configuration() -> toml::Table {
+    let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap_or_default());
+    std::fs::read_to_string(home.join("config.toml"))
+        .map(|text| text.parse().expect("config.toml is not TOML"))
+        .unwrap_or_default()
+}
+
+/// What Codex says of the settings of its `config.toml` that it does not know, as 0.179.0 does.
+fn ignored(script: &Value, configuration: &toml::Table) -> Option<Value> {
+    let known_there = |key: &str| {
+        let mut at = Some(&toml::Value::Table(configuration.clone())).cloned();
+        for part in key.split('.') {
+            at = at.and_then(|value| value.get(part).cloned());
+        }
+        at.is_some()
+    };
+    let mut lines: Vec<String> = unknown(script)
+        .filter(|key| known_there(key))
+        .map(|key| format!("\n  user (config.toml): `{key}` is ignored."))
+        .collect();
+    let count = lines.len();
+    // It names three.
+    if count > 3 {
+        lines.truncate(3);
+        lines.push(format!("\n  ... and {} more ignored settings.", count - 3));
+    }
+    (count > 0).then(|| {
+        json!({"details": null, "summary": format!("Codex is ignoring {} unrecognized \
+            configuration settings. Check for typos or deprecated settings.{}",
+            count, lines.concat())})
+    })
+}
+
+fn unknown(script: &Value) -> impl Iterator<Item = &str> {
+    let keys = script["unknown"].as_array().into_iter().flatten();
+    keys.filter_map(Value::as_str)
+}
+
+/// The tools Codex offers a model, by its catalogue, with the tools of the thread's MCP servers
+/// (`core/src/tools/spec_plan.rs`; the real 0.179.0 was seen to offer these).
+fn offered(script: &Value, model: &Value, servers: &Value) -> Vec<String> {
+    let catalogue = match configuration().get("model_catalog_json") {
+        Some(file) => {
+            let text = std::fs::read_to_string(file.as_str().unwrap()).unwrap();
+            serde_json::from_str(&text).unwrap()
+        }
+        None => catalogue(script),
+    };
+    let models = catalogue["models"].as_array().unwrap();
+    let model = models
+        .iter()
+        .find(|m| m["slug"] == *model)
+        .unwrap_or(&Value::Null);
+    let mut tools: Vec<String> = Vec::new();
+    if model["tool_mode"] != "direct" {
+        tools.extend(["exec".into(), "wait".into()]);
+    }
+    if !model["apply_patch_tool_type"].is_null() {
+        tools.push("apply_patch".into());
+    }
+    if model["supports_search_tool"] == true {
+        tools.push("tool_search".into());
+    }
+    let own = model["experimental_supported_tools"].as_array();
+    tools.extend(
+        own.into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+    for (server, settings) in servers.as_object().into_iter().flatten() {
+        let enabled = settings["enabled_tools"].as_array().into_iter().flatten();
+        tools.extend(enabled.map(|tool| format!("mcp__{server}__{}", tool.as_str().unwrap())));
+    }
+    if servers
+        .as_object()
+        .is_some_and(|servers| !servers.is_empty())
+    {
+        for tool in [
+            "list_mcp_resources",
+            "list_mcp_resource_templates",
+            "read_mcp_resource",
+        ] {
+            tools.push(tool.into());
+        }
+    }
+    tools
+}
+
 /// `codex login status`, `codex login --device-auth` and `codex logout`, as the sign-in every fake
 /// shares (`crates/flottille-fake-gh/src/sign_in.rs`) plays them, in Codex's words (its device
 /// code flow: the address, then the code, each on a line of its own); none for an app-server.
@@ -133,15 +275,25 @@ fn main() {
         std::process::exit(code);
     }
     let record = Record(dir.join("received.jsonl"));
+    let script = match std::fs::read_to_string(dir.join("script.json")) {
+        Ok(text) => serde_json::from_str(&text).expect("script.json is not JSON"),
+        Err(_) => json!({}),
+    };
+    if let Some(code) = debug_models(&script, &args, &record) {
+        std::process::exit(code);
+    }
+    let overrides = args.windows(2).filter(|pair| pair[0] == "-c");
+    for key in overrides.filter_map(|pair| pair[1].split('=').next()) {
+        if unknown(&script).any(|unknown| unknown == key) {
+            eprintln!("Error loading config.toml: unknown configuration field `{key}`");
+            std::process::exit(1);
+        }
+    }
     let env: Map<String, Value> = std::env::vars().map(|(k, v)| (k, v.into())).collect();
     let cwd = std::env::current_dir().unwrap();
     record.write(json!({"started": {"argv": args, "env": env, "cwd": cwd}}));
     let threads = dir.join("threads");
     std::fs::create_dir_all(&threads).unwrap();
-    let script = match std::fs::read_to_string(dir.join("script.json")) {
-        Ok(text) => serde_json::from_str(&text).expect("script.json is not JSON"),
-        Err(_) => json!({}),
-    };
 
     // A reader thread, so that an interrupt or an answer arrives while a turn plays.
     let (turns, incoming) = mpsc::channel::<Prompt>();
@@ -155,6 +307,8 @@ fn main() {
         out: out.clone(),
         interrupted: interrupted.clone(),
         next_turn: 0,
+        servers: Value::Null,
+        warning: ignored(&script, &configuration()),
     };
     std::thread::spawn(move || reader.run(turns, answers));
 
@@ -207,6 +361,10 @@ struct Reader {
     out: Arc<Mutex<std::io::Stdout>>,
     interrupted: Arc<Mutex<bool>>,
     next_turn: u64,
+    /// The MCP servers of the thread's configuration.
+    servers: Value,
+    /// The `configWarning` it says once `initialize` is answered.
+    warning: Option<Value>,
 }
 
 impl Reader {
@@ -226,6 +384,9 @@ impl Reader {
                 continue;
             }
             let params = &message["params"];
+            if method == "thread/start" || method == "thread/resume" {
+                self.servers = params["config"]["mcp_servers"].clone();
+            }
             let answer = match method {
                 "initialize" => Ok(json!({"userAgent": format!("codex/{VERSION}"),
                     "codexHome": std::env::var("CODEX_HOME").unwrap_or_default(),
@@ -255,6 +416,9 @@ impl Reader {
                 }
                 "turn/start" => {
                     self.next_turn += 1;
+                    let tools = offered(&self.script, &params["model"], &self.servers);
+                    self.record
+                        .write(json!({"request": {"model": params["model"], "tools": tools}}));
                     let turn = format!("turn-{}", self.next_turn);
                     *self.interrupted.lock().unwrap() = false;
                     let text: String = params["input"]
@@ -298,6 +462,14 @@ impl Reader {
                 Err(message) => json!({"id": id, "error": {"code": -32600, "message": message}}),
             };
             send(&self.out, reply);
+            if method == "initialize"
+                && let Some(warning) = self.warning.take()
+            {
+                send(
+                    &self.out,
+                    json!({"method": "configWarning", "params": warning}),
+                );
+            }
         }
         std::process::exit(0);
     }

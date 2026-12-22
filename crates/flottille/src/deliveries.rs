@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use flottille_core::agent::{AgentState, new_id};
+use flottille_core::agent::{Agent, AgentState, new_id};
 use flottille_core::approval::{self, Delivery};
 use flottille_core::paths::Paths;
 use flottille_core::protocol::Event;
@@ -33,7 +33,7 @@ pub const NOTE_FALLBACK_MS: u64 = 30_000;
 /// machine. A kind another machine's daemon may owe a caller does not go here: a child's news, a
 /// turn's end, an extension's result, and what follows a call that caller made there (its runs,
 /// their services, its subscriptions, its vault asks: #1605).
-pub(crate) const OWN_DAEMON_KINDS: [&str; 18] = [
+pub(crate) const OWN_DAEMON_KINDS: [&str; 19] = [
     "instructions",
     crate::memory::digest::KIND,
     "brief",
@@ -52,6 +52,7 @@ pub(crate) const OWN_DAEMON_KINDS: [&str; 18] = [
     crate::bot_tell::REMINDER,
     crate::bot_handoff::KIND,
     crate::bots::NOTEBOOK_KIND,
+    crate::bot_sessions::PILOT_KIND,
 ];
 
 const MARK: &str = "[flottille:";
@@ -537,6 +538,22 @@ fn discard_pasted(paths: &Paths, agent: &str, text: &str) {
     }
 }
 
+/// How a message of the user's to `agent` is delivered: between its turns, as a session's waits
+/// for its step to end; a bot's in a step is taken at once, the step cut as Send now cuts it
+/// (#2118, `docs/bots.md`). Never while it files its memory or hands its conversation over, which
+/// a cut would undo: the message waits for that, read first after it.
+pub fn user_urgency(daemon: &Daemon, agent: &Agent) -> &'static str {
+    let at_once = agent.state == AgentState::Working
+        && crate::bots::is_bot(daemon, &agent.id)
+        && !crate::compaction::holding(daemon, &agent.id)
+        && !crate::compaction::handing(daemon, &agent.id)
+        && !crate::compaction::bot::remembering(daemon, &agent.id);
+    match at_once {
+        true => approval::REDIRECT,
+        false => approval::BETWEEN_TURNS,
+    }
+}
+
 /// Hands the root a message that waits, at once: its turn is cancelled (the ACP cancel, as the
 /// window's Stop does), and the prompt that follows is this message alone, ahead of the other
 /// waiting ones, which stay queued in their order. Refused as `withdraw` is when the root took it.
@@ -669,7 +686,9 @@ fn take(daemon: &Daemon, agent: &str, before: &[String], kind: Option<&str>) -> 
     }
     // A message sent now is the whole prompt (after what starts a session): the others wait for
     // the next one, in their order.
-    if queued.iter().any(|d| d.urgency == approval::REDIRECT) {
+    // A bot's message taken at once reads first in a prompt that takes the rest too, as any
+    // message of the user's to it does.
+    if !user_first && queued.iter().any(|d| d.urgency == approval::REDIRECT) {
         queued.retain(|d| d.urgency == approval::REDIRECT || rank(d) < 4);
     }
     daemon.notes.unpin(agent);

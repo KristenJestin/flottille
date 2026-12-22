@@ -14,7 +14,7 @@ use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::conversation::Block;
 use flottille_window::tree::{session_detach_id, session_id, session_pin_id};
-use gpui_kit::test::{ClickOptions, TestWindowExt};
+use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{Entity, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 use serde_json::json;
 
@@ -146,6 +146,15 @@ fn present(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> bo
     cx.update(|window, _| window.try_find(id).is_some())
 }
 
+fn height(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> f32 {
+    let id = id.into();
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .map_or(0., |found| f32::from(found.bounds().size.height))
+    })
+}
+
 fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
     let id = id.into();
     cx.update(|window, _| {
@@ -171,24 +180,44 @@ fn a_row_of_a_session_a_bot_launched_has_no_avatar(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_bots_row_says_its_state_and_how_many_sessions_it_launched_are_open(cx: &mut TestAppContext) {
+fn the_bots_row_says_only_how_many_sessions_it_launched_are_open(cx: &mut TestAppContext) {
     let user = user();
     let (bot, mcp) = bot(&user);
     let (shell, cx) = window(&user, cx);
-    let line = gpui_kit::ElementId::Name(format!("bot-row-line-{bot}").into());
-    until(&shell, cx, "its row's second line", |cx| {
-        label(cx, line.clone()).as_deref() == Some("idle")
+    until(&shell, cx, "its row", |cx| {
+        present(cx, flottille_window::bots::bot_row_id(&bot))
     });
+    settle(&shell, cx);
+    let line = gpui_kit::ElementId::Name(format!("bot-row-line-{bot}").into());
+    let block = gpui_kit::ElementId::Name(format!("bot-row-line-block-{bot}").into());
+    assert!(
+        !present(cx, line.clone()),
+        "no second line while none is open"
+    );
 
     let session = launched(&user, &mcp);
 
     until(&shell, cx, "a session counted", |cx| {
-        label(cx, line.clone()).as_deref() == Some("idle · 1 session")
+        label(cx, line.clone()).as_deref() == Some("1 session")
     });
+    settle(&shell, cx);
+    let full = height(cx, block.clone());
+    assert!(full > 0.);
     user.call("agent.stop", json!({"agent": session})).unwrap();
-    until(&shell, cx, "none open", |cx| {
-        label(cx, line.clone()).as_deref() == Some("idle")
+    // The line folds away with the last.
+    until(&shell, cx, "the line starts to fold", |cx| {
+        height(cx, block.clone()) < full
     });
+    let mut heights = Vec::new();
+    for _ in 0..30 {
+        heights.push(height(cx, block.clone()));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it folds away: {heights:?}"
+    );
+    assert!(!present(cx, line), "none open");
 }
 
 #[gpui_kit::test]
@@ -268,4 +297,67 @@ fn the_bot_s_message_in_its_session_reads_from_the_bot(cx: &mut TestAppContext) 
         label(cx, format!("row-{at}-relayed-from")).as_deref(),
         Some("from Ada")
     );
+}
+
+#[gpui_kit::test]
+fn a_users_session_attached_to_a_bot_s_task_says_in_one_line_that_the_bot_leads_it_and_when_it_is_back(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Fix the login"}),
+    );
+    assert!(!added.error, "{}", added.text);
+    let task: u64 = added.text["Task ".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let session = user
+        .call(
+            "agent.run",
+            json!({"project": "app", "message": "Fix the login."}),
+        )
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eventually("its first turn", || {
+        user.call("agent.show", json!({"agent": session})).unwrap()["agent"]["state"] == "idle"
+    });
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| {
+        present(cx, session_id(&session))
+    });
+    cx.update(|window, cx| window.click(session_id(&session), cx));
+    settle(&shell, cx);
+
+    let attached = mcp.call(
+        "bot_task",
+        json!({"action": "attach", "task": task, "sessions": [session]}),
+    );
+    assert!(!attached.error, "{}", attached.text);
+
+    let line = "Ada leads this session now, for its task \"Fix the login\": its reports and \
+        questions go to Ada.";
+    until(&shell, cx, "the line saying the bot leads it", |cx| {
+        cx.update(|window, _| window.try_find_by_label(line).is_some())
+    });
+
+    let detached = mcp.call(
+        "bot_task",
+        json!({"action": "detach", "task": task, "sessions": [session]}),
+    );
+    assert!(!detached.error, "{}", detached.text);
+
+    until(&shell, cx, "the line saying it is back", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find_by_label("Ada no longer leads this session: it is the user's again.")
+                .is_some()
+        })
+    });
 }

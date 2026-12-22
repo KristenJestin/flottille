@@ -171,7 +171,7 @@ the session's Flottille tools, a custom system prompt, and the two MCP timeouts 
 OpenCode, set in its environment: every tool denied but Flottille's, its own agents disabled,
 its prompt the agent's instructions, and no configuration of the user's or the project's. For
 Codex, set by the bridge on `codex app-server`: its own folder, a list of switches that turn its
-tools off, no environment in any thread, the agent's instructions in place of Codex's, and
+tools off, a model catalogue that gives no model any, no environment in any thread, the agent's instructions in place of Codex's, and
 Flottille's server alone; Codex has no allowlist, so the bridge also fails a turn in which a tool
 of Codex's own starts.
 
@@ -1401,28 +1401,34 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   "For 1 hour" and "Until tomorrow" beside it, and a line that says until when (`Until 14:30`); the
   line cross-fades when it changes, and the panel keeps what arrived meanwhile. Settings has a
   **Notifications** tab (the desktop's status, then **What rings** with each kind's Ring / Centre
-  only / Off and its sound, **Sound** with its switch and volume, **Quiet hours** with the range
-  and the days), and a project's Settings a **Notifications** tab with each kind's level
-  ("As Settings: …", the general level, or Ring, Centre only, Off) for that project only;
+  only / Off, its sound and, under it while it is heard, which one, **Sound** with its switch, its
+  default sound and its volume, **Quiet hours** with the range and the days), and a project's
+  Settings a **Notifications** tab with each kind's level ("As Settings: …", the general level, or
+  Ring, Centre only, Off) for that project only;
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
   click on the field opens it over the page (the modal layer, near the top), its own text field
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
   the focus goes back to what had it. It finds, in groups with their headings, **Sessions** (by
   title; each with its project and place and its state as the tree shows it, `NEEDS YOU` or
-  running, else how long ago), **Projects** (a project and each of its workspaces, which open
-  the project's page) and **Actions** (New session, Add a project, Notifications, Settings
-  and each tab of it, each project's settings: one list in code, `actions()` of the switcher,
-  where a new screen adds its entry). It
+  running, else how long ago), **Bots** (by name and by the first words of their role, those of
+  every machine alike; each with its look and, on another machine, `bot on server` and that
+  machine's mark; it opens the bot's page, and a bot is never listed as a session), **Projects** (a
+  project and each of its workspaces, which open the project's page) and **Actions** (New
+  session, Add a project, New bot, Notifications, Settings and each tab of it, each project's
+  settings, each bot's: one list in code, `actions()` of the switcher, where a new screen adds
+  its entry). It
   matches each word typed, ignoring case, accents and ligatures, in the title (its letters in
   order, close together, are enough) or as a whole in the words around it (the project and
-  the place a session is in), the best match first and the most recently active among equal
-  ones, and draws what matched in the accent; the best match of all groups is the marked one.
-  With nothing typed it lists the recent sessions and the actions. While it is open, a read of
+  the place a session is in), a name typed whole first whatever its group, then the best match,
+  and the most recently active among equal ones, and draws what matched in the accent; the best
+  match of all groups is the marked one.
+  With nothing typed it lists the recent sessions, the bots whose page was opened since the window
+  started, the last one first, and the actions. While it is open, a read of
   the daemon changes what the results say (a state, how long ago) but not their order: nothing
   moves under the pointer until something is typed. The arrows move the marked result, Enter
   chooses it, and the pointer marks the row it is on and a click chooses it. Ctrl K waits while
   a dialog or a list is open. It searches what the window already holds from the daemon (the
-  tree, the projects), never the content of conversations (that needs an index);
+  tree, the bots, the projects), never the content of conversations (that needs an index);
 - left: the sidebar, each project and, under it, **its sessions in one flat list**, those of every
   machine of the user together (a session of another machine carries that machine's mark alone on
   its second line, never its name: its icon in its colour and the badge of its state, saying
@@ -1726,14 +1732,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   say, only when an item is new, never). A project without a routine says what one is and
   offers **New routine**. **A run is
   no row of the sidebar** (#1893): it lives in this tab (its history, its result page, and from
-  there **Open the session**), and the quick switcher and the "Ended" group leave it out too. A
-  folded **Routines** group ends the project's rows in the sidebar while one of its runs is under
-  way or has a result with something to say not opened, `Routines · 1 running · 1 result`, the
-  parts with a zero left out; a click opens this tab. When nothing runs and every result was
-  opened, the group folds away with its gap and is gone, never empty, never a "0". It counts the
-  runs of every machine that has the project (Machines are one), each machine's in its section
-  when the projects are shown by machine; the phone's Sessions tab says the same words, from the
-  same function (`flottille_protocol::routines`). Two exceptions: a run that asks the user
+  there **Open the session**), and the quick switcher and the "Ended" group leave it out too. The
+  sidebar says nothing of a project's routines (#2111): they are reached from the project's home,
+  this tab, which counts its results not opened. The phone's Sessions tab still ends a project's
+  rows with what its routines hold, `Routines · 1 running · 1 result`, the parts with a zero left
+  out (`flottille_protocol::routines`), counting the runs of every machine that has the project
+  (Machines are one). Two exceptions: a run that asks the user
   something or holds a request for them is a row while it does, as any session that needs them
   (its notification opens it), and a run the user writes to becomes theirs (`agent.claimed`): a
   row of the sidebar from then on, as any session they started. Its notifications stay as they
@@ -2083,7 +2087,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   sent while the root works stays under the
   conversation, above the composer, drawn as waiting (quieter, with its pictures as small
   thumbnails, and one short line, "Queued · after this step", whose tooltip says "Sent when the
-  agent finishes its step"), until the root reads it between its turns and it is a message like
+  agent finishes its step"; a bot's never waits so: it takes the message at once, `docs/bots.md`),
+  until the root reads it between its turns and it is a message like
   the others (the queued deliveries of `agent.tree`), with three buttons while it waits: Send now (stops the
   root's turn and hands it this message next), Edit (takes it back into the composer, text and
   pictures, after what is typed) and Cancel (takes it back); the daemon checks that the root has
@@ -2394,14 +2399,25 @@ window is closed.
   focus not said again for 75 seconds (a window that hangs) counts as away.
 - **Sound.** Each notification that rings plays, unless the sound is off (for all, or for its
   kind), a short sound at the volume the user set (0 to 100), in the window or out of it, once
-  for a notification: one for what needs the user (a request, a question), another for the rest.
-  They are Flottille's own, made from sine waves by a script and committed under `assets/sounds/`,
-  under the repository's licence, and the daemon plays them through the sound server (PulseAudio's
-  protocol, which PipeWire answers too), never by running `paplay` or `aplay`. The system
-  notification carries no sound hint, so the desktop plays no second one. No sound server: the
-  daemon says it once in its log, plays nothing and goes on. One client of the sound server serves
-  every sound; a sound that rings while another plays is dropped, not queued, and one that does
-  not end within 5 seconds is given up.
+  for a notification. The user chooses which: **Soft chime** (the default), **Glass**, **Pop**,
+  **Bell**, **Tick**, **The desktop's own**, or **None** (seen, not heard); a kind, or a bot's
+  message, may have its own in place of the default. One chosen in the window is heard once, at the
+  volume set, whatever the quiet hours. **The desktop's own** is offered where the notification
+  server says it plays sounds (`sound`): the notification then carries the hint `sound-name:
+  message-new-instant`, the desktop's volume and theme are what is heard, and the daemon plays
+  nothing; its preview is a `transient` notification. It is taken to last 2 seconds, during which no
+  other sound plays, and the window says the desktop's volume in place of its own. Where the desktop
+  shows nothing (a window is focused) or plays no sound, Soft chime stands in.
+  The choices are in `notification-sounds.toml` of the configuration folder, a file of their own
+  written once one is chosen: 0.7.1 refuses the whole of `notifications.toml` for a key it does not
+  know. A sound a file names and this version does not know is read as the default.
+  Flottille's sounds are its own, made from sine waves by a script and committed under
+  `assets/sounds/`, under the repository's licence, and the daemon plays them through the sound
+  server (PulseAudio's protocol, which PipeWire answers too), never by running `paplay` or `aplay`.
+  With a sound of Flottille's the system notification carries no sound hint, so the desktop plays no
+  second one. No sound server: the daemon says it once in its log, plays nothing and goes on. One
+  client of the sound server serves every sound; a sound that rings while another plays is dropped,
+  not queued, and one that does not end within 5 seconds is given up.
 - **Content.** The title (`Request #3 waits for you`), the project and the session, the excerpt:
   masked with the daemon's secrets too, never a secret. For a request whose call can be said
   whole, the call and why the gate held it instead (`notification::whole`), on lines of their

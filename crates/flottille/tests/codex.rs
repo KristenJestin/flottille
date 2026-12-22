@@ -234,3 +234,25 @@ fn a_root_failed_on_a_bare_mode_breach_is_not_resumable() {
     let (_, refusal) = user.call("agent.resume", json!({"agent": id})).unwrap_err();
     assert!(refusal.contains("bare mode"), "{refusal}");
 }
+
+#[test]
+fn the_switches_codex_ignores_are_a_warning_of_their_own_kind() {
+    let (user, _) = user_with_codex();
+    user.codex_script(json!({"unknown": ["features.goals"]}));
+    let (id, after) = run(&user, "hello");
+    events_until(&user, &id, after, "agent.turn_ended");
+
+    let listed = user.call("provider.list", json!({})).unwrap();
+
+    let codex = listed["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "codex")
+        .unwrap();
+    let kinds = codex["warning_kinds"].as_array().unwrap();
+    let at = kinds.iter().position(|kind| kind == "switches").unwrap();
+    let warning = codex["warnings"][at].as_str().unwrap();
+    assert!(warning.ends_with(": features.goals"), "{warning}");
+    assert_eq!(codex["ready"], true);
+}

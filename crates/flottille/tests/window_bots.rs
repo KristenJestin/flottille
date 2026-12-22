@@ -140,10 +140,8 @@ fn the_bots_section_sits_above_the_projects(cx: &mut TestAppContext) {
         "the Bots section at {bots}, the projects at {projects}"
     );
     assert!(present(cx, flottille_window::bots::new_bot_id()));
-    assert_eq!(
-        label(cx, flottille_window::bots::bot_state_id(&id)).as_deref(),
-        Some("idle")
-    );
+    // Its state is its mark's to say: no word (#2112).
+    assert!(!present(cx, flottille_window::bots::bot_state_id(&id)));
 }
 
 #[gpui_kit::test]
@@ -522,7 +520,7 @@ fn the_settings_rename_a_bot_and_send_only_what_changed(cx: &mut TestAppContext)
 }
 
 /// The window of `user` that signs as its device, for the requests to its other machines.
-fn window_signing<'a>(
+pub fn window_signing<'a>(
     machine: &crate::remote::Machine,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
@@ -540,9 +538,14 @@ fn window_signing<'a>(
     let (shell, cx) =
         cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
     cx.simulate_resize(size(px(1280.), px(1600.)));
-    // What the user's device asks another machine is signed with its key, as the binary signs it.
+    shell.update(cx, |shell, _| shell.sign_with(signer(machine)));
+    (shell, cx)
+}
+
+/// What signs a request to another machine with the key of the user's device, as the binary does.
+pub fn signer(machine: &crate::remote::Machine) -> flottille_window::link::Sign {
     let folder = machine.folder();
-    let sign: flottille_window::link::Sign = Arc::new(move |target, request| {
+    Arc::new(move |target, request| {
         let key = flottille_link::DeviceKey::load(&crate::remote::NoKeyring, &folder)
             .map_err(|error| std::io::Error::other(error.to_string()))?
             .ok_or_else(|| std::io::Error::other("no device key"))?;
@@ -556,9 +559,7 @@ fn window_signing<'a>(
         )
         .map_err(|error| std::io::Error::other(error.to_string()))?;
         serde_json::to_value(signed).map_err(std::io::Error::other)
-    });
-    shell.update(cx, |shell, _| shell.sign_with(sign));
-    (shell, cx)
+    })
 }
 
 fn add_app(user: &User) {

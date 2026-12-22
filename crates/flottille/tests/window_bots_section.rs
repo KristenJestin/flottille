@@ -1,8 +1,8 @@
 //! The Bots section and a bot's page header as the validated prototype draws them (#2042): the
 //! heading is the Projects heading with a "+" (New bot), the section never folds, says "No bot
-//! yet." while it is empty, and each row holds the bot's avatar at 28 px over two lines, its state
-//! in the prototype's words and how many sessions it launched are open, and its menu on a right
-//! click; the page's header holds a 40 px avatar, its state, a Settings button and the "⋯", whose
+//! yet." while it is empty, and each row holds the bot's avatar at 28 px over two lines, the mark
+//! of its state and how many sessions it launched are open, and its menu on a right click; the
+//! page's header holds a 40 px avatar, a Settings button and the "⋯", whose
 //! Remove bot… is a danger entry; the results name the bot, and a removal opens the next bot. On
 //! GPUI's test platform in front of a real daemon with its own temporary HOME and XDG folders, the
 //! fake agent and a throwaway repository. No window opens on a screen.
@@ -17,7 +17,7 @@ use flottille_window::Shell;
 use flottille_window::bots::{bot_row_id, new_bot_id};
 use flottille_window::link::Connect;
 use gpui_design_system::omarchy::Environment;
-use gpui_kit::test::{ClickOptions, TestWindowExt};
+use gpui_kit::test::{ClickOptions, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     ElementId, Entity, MouseButton, TestAppContext, VisualTestContext, point, px, size,
 };
@@ -307,44 +307,20 @@ fn a_bots_avatar_is_28_px_on_its_row_and_40_px_in_its_page_header(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn a_bot_at_rest_says_idle_on_its_row_and_its_header(cx: &mut TestAppContext) {
+fn a_bot_at_rest_says_no_state_on_its_row_or_its_header(cx: &mut TestAppContext) {
     let user = user();
     let id = made(&user, "Ada", true);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its page", |cx| present(cx, "bot-header"));
     settle(&shell, cx);
 
-    let state = flottille_window::bots::bot_state_id(&id);
-    assert_eq!(
-        label_in(cx, "bot-header", state.clone()).as_deref(),
-        Some("Idle")
-    );
-    assert_eq!(label_in(cx, "bots-section", state).as_deref(), Some("idle"));
-    assert_eq!(label(cx, row_line(&id)).as_deref(), Some("idle"));
-}
-
-#[gpui_kit::test]
-fn a_bot_in_a_turn_says_working_on_its_row_and_its_header(cx: &mut TestAppContext) {
-    let user = user();
-    let id = made(&user, "Ada", true);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "its page", |cx| present(cx, "bot-header"));
-    user.call("bot.send", json!({"bot": id, "message": "hello"}))
-        .unwrap();
-
-    let state = flottille_window::bots::bot_state_id(&id);
-    until(&shell, cx, "its header says it works", |cx| {
-        label_in(cx, "bot-header", state.clone()).as_deref() == Some("Working")
-    });
-    assert_eq!(
-        label_in(cx, "bots-section", state.clone()).as_deref(),
-        Some("working")
-    );
-
-    std::fs::write(user.path("fake").join("release"), "").unwrap();
-    until(&shell, cx, "idle again", |cx| {
-        label_in(cx, "bot-header", state.clone()).as_deref() == Some("Idle")
-    });
+    // At rest its row has no mark and no second line, its header no word (#2112).
+    assert!(!present(cx, flottille_window::bots::bot_state_id(&id)));
+    assert!(!present(cx, row_line(&id)));
+    assert!(!present(
+        cx,
+        ElementId::Name(format!("bot-row-{id}-mark").into())
+    ));
 }
 
 #[gpui_kit::test]
@@ -748,6 +724,56 @@ fn the_rows_off_ring_comes_and_goes_with_its_machine(cx: &mut TestAppContext) {
             server.user.status();
             pc.wait_for("server", "online");
         },
+    );
+}
+
+#[gpui_kit::test]
+fn a_bot_whose_machine_is_off_names_it_once_in_its_header(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    for user in [&pc.user, &server.user] {
+        let folder = user.path("work/app");
+        user.git_init(&folder);
+        std::fs::write(folder.join("README.md"), "app\n").unwrap();
+        user.git(&folder, &["add", "README.md"]);
+        user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+        user.call("project.add", json!({"folder": folder, "name": "app"}))
+            .unwrap();
+    }
+    let id = made(&server.user, "Ada", false);
+    let (shell, cx) = window_signing(&pc, cx);
+    until(&shell, cx, "the server's bot", |cx| {
+        present(cx, bot_row_id(&id))
+    });
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&id, window, cx));
+    until(&shell, cx, "its page", |cx| present(cx, "bot-header"));
+    settle(&shell, cx);
+    let state = flottille_window::bots::bot_state_id(&id);
+    assert!(
+        !present(cx, state.clone()),
+        "nothing while its machine is on"
+    );
+
+    let stopped = server.user.run(&["daemon", "stop"]);
+    assert!(stopped.status.success(), "{}", server.log());
+    pc.wait_for("server", "offline");
+    until(&shell, cx, "the header names the machine", |cx| {
+        label_in(cx, "bot-header", state.clone()).as_deref() == Some("server is off")
+    });
+    settle(&shell, cx);
+    let said = cx.update(|window, _| window.find_all_by_label("server is off").len());
+    assert_eq!(said, 1, "said once");
+    assert_eq!(
+        label_in(cx, "bots-section", state.clone()),
+        None,
+        "no word on its row"
+    );
+    assert!(
+        present(cx, ElementId::Name(format!("bot-row-{id}-off").into())),
+        "its ring"
     );
 }
 

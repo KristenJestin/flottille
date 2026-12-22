@@ -240,6 +240,12 @@ fun SessionPage(
     val machine = view.machines.firstOrNull { it.name == key.machine }
     val online = machine?.state == MachineState.Online
     val page = view.conversation?.takeIf { it.machine == key.machine && it.agent == key.agent }
+    // What the user sent the bot and its conversation does not show yet: it reads as being sent,
+    // never as queued, and the bot's face listens meanwhile (#2118).
+    val sending = remember(key) { mutableStateListOf<Sending>() }
+    var sent by remember(key) { mutableStateOf(0) }
+    val lastUser = page?.entries?.lastOrNull { it.kind == "user" }?.seq ?: 0L
+    LaunchedEffect(lastUser) { sending.removeAll { lastUser > it.after } }
     val readOnly = view.role == "viewer"
     val row = view.projects.firstNotNullOfOrNull { p -> p.sessions.firstOrNull { it.machine == key.machine && it.agent == key.agent } }
     // A root's menu, the user's: a child ends with its root, a viewer changes nothing.
@@ -438,6 +444,7 @@ fun SessionPage(
             Header(
                 phone = phone,
                 bot = bot,
+                listening = sending.isNotEmpty(),
                 page = page,
                 // Named as the window's header names it (#1661): what it is about, never its key.
                 title = bot?.name ?: row?.headerLine(view.leads(row)) ?: page?.title.orEmpty(),
@@ -523,6 +530,7 @@ fun SessionPage(
                 }
             }
 
+            if (bot != null) SendingMessages(sending)
             when {
                 page == null || readOnly || page.child -> Unit
                 page.ended -> Row(
@@ -541,6 +549,7 @@ fun SessionPage(
                     onToast = onToast,
                     waiting = requests.size + asks.size,
                     toBot = bot != null,
+                    onSent = { text -> sending += Sending(sent++, text, page.entries.maxOfOrNull { it.seq } ?: 0L) },
                 )
             }
         }
@@ -681,6 +690,7 @@ private fun pressedFill(source: MutableInteractionSource): androidx.compose.ui.g
 private fun Header(
     phone: Phone,
     bot: org.flottille.core.Bot?,
+    listening: Boolean,
     page: Conversation?,
     title: String,
     key: SessionKey,
@@ -701,7 +711,7 @@ private fun Header(
     ) {
         IconButton(Icons.Back, "Back", onBack, modifier = Modifier.testTag("page-back"))
         // Its face, alive here: a frame of it draws the face again and nothing else of the page.
-        if (bot != null) BotAvatar(phone, bot, size = 30.dp, modifier = Modifier.padding(start = Space.Xs), alive = true)
+        if (bot != null) BotAvatar(phone, bot, size = 30.dp, modifier = Modifier.padding(start = Space.Xs), alive = true, listening = listening)
         Column(Modifier.weight(1f).padding(start = Space.Xs)) {
             // What it is about changes: the words fade to the new ones, as its row's do.
             Crossfade(title.ifEmpty { "Session" }, animationSpec = Motion.spec(Motion.HOVER), label = "header words") {
@@ -714,9 +724,17 @@ private fun Header(
                 )
             }
             if (bot != null) {
-                // Its state: in a turn, at rest, offline; the words cross-fade as it changes.
-                Crossfade(botStateSaid(bot.state), animationSpec = Motion.spec(Motion.HOVER), label = "bot state") {
-                    BasicText(it, Modifier.testTag("bot-state"), style = Type.Small.copy(color = palette.faint), maxLines = 1)
+                // Its state is its face's or its row's to say (#2112): the header names its machine
+                // only while it is off, the line unfolding and folding away.
+                val off = bot.state == "offline"
+                var machine by remember { mutableStateOf(bot.machine) }
+                if (off) machine = bot.machine
+                AnimatedVisibility(
+                    visible = off,
+                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.PANEL)),
+                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
+                ) {
+                    BasicText("$machine is off", Modifier.testTag("bot-state"), style = Type.Small.copy(color = palette.faint), maxLines = 1)
                 }
             } else {
                 BasicText(
@@ -1240,6 +1258,51 @@ private fun TreeRows(title: String, agent: String, working: Boolean, children: L
     }
 }
 
+/** A message sent to a bot that its conversation does not show yet: [after], the last event shown as it was sent. */
+private data class Sending(val id: Int, val text: String, val after: Long)
+
+/**
+ * The messages sent to a bot and not read yet, above its composer: each drawn as the user's
+ * message, saying only "Sending…" (a bot is never queued, #2118). Each unfolds in, and folds away
+ * once its conversation shows it.
+ */
+@Composable
+private fun SendingMessages(sending: List<Sending>) {
+    val palette = LocalPalette.current
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp).padding(horizontal = Space.Lg)) {
+        items(sending, key = { "sending:${it.id}" }) { message ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = Space.Sm)
+                    .animateItem(
+                        fadeInSpec = Motion.spec(Motion.ENTER),
+                        placementSpec = Motion.spec(Motion.PANEL),
+                        fadeOutSpec = Motion.spec(Motion.HOVER),
+                    ),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Box(Modifier.fillMaxWidth(0.85f), contentAlignment = Alignment.CenterEnd) {
+                    Column(
+                        Modifier
+                            .background(palette.card2, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 4.dp, bottomStart = 16.dp))
+                            .testTag("sending:${message.id}")
+                            .padding(horizontal = Space.Md, vertical = 9.dp),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (message.text.isNotEmpty()) Label(message.text)
+                        Label(SENDING, style = Type.Small, color = palette.faint)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** What a message sent to a bot says until the bot read it, as the window's. */
+internal const val SENDING = "Sending…"
+
 @Composable
 private fun Composer(
     phone: Phone,
@@ -1252,6 +1315,7 @@ private fun Composer(
     onToast: (String) -> Unit,
     waiting: Int,
     toBot: Boolean = false,
+    onSent: (String) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -1279,6 +1343,7 @@ private fun Composer(
             try {
                 if (toBot) {
                     phone.sendBot(key.machine, key.agent, text.trim(), attached.toList(), kept.map { it.quote() })
+                    onSent(text.trim())
                 } else {
                     phone.send(key.machine, key.agent, text.trim(), attached.toList(), kept.map { it.quote() })
                 }
