@@ -423,12 +423,13 @@ fn a_scan_of_the_brief_is_not_shown_again_to_the_new_session() {
         .collect();
     assert_eq!(shown[0], 1, "shown with the message: {shown:?}");
     assert_eq!(shown.iter().sum::<usize>(), 1, "and never again: {shown:?}");
+    let told = prompts(&user)
+        .into_iter()
+        .find(|p| p.contains(SUMMARY))
+        .unwrap();
     assert!(
-        prompts(&user)
-            .last()
-            .unwrap()
-            .contains("[File 1: plan.pdf · "),
-        "the new session is told of it"
+        told.contains("[File 1: plan.pdf · "),
+        "the new session is told of it: {told}"
     );
 }
 
