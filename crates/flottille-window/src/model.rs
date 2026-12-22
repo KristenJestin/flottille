@@ -210,8 +210,8 @@ impl Bot {
     }
 }
 
-/// What a bot is doing, as the prototype says it: its page's header in these words, its row's
-/// second line in them, lowercased.
+/// What a bot is doing, said once (#2112): by its face, or by its row's mark; its page's header
+/// names its machine while it is off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BotStatus {
     Working,
@@ -219,27 +219,6 @@ pub enum BotStatus {
     NeedsYou,
     /// Its machine, another, is off (`server is off`); `None`: it is offline here.
     Off(Option<String>),
-}
-
-impl BotStatus {
-    /// Its word: `Working`, `Idle`, `Needs you`, `server is off`.
-    pub fn word(&self) -> String {
-        match self {
-            Self::Working => "Working".to_owned(),
-            Self::Idle => "Idle".to_owned(),
-            Self::NeedsYou => "Needs you".to_owned(),
-            Self::Off(Some(machine)) => format!("{machine} is off"),
-            Self::Off(None) => "Offline".to_owned(),
-        }
-    }
-
-    /// Its word inside a line (`idle · 2 sessions`): lowercased, a machine's name kept.
-    pub fn in_line(&self) -> String {
-        match self {
-            Self::Off(Some(_)) => self.word(),
-            _ => self.word().to_lowercase(),
-        }
-    }
 }
 
 /// What the sessions a bot launched say of it: how many are open, whether one works and whether
@@ -252,12 +231,13 @@ pub struct Launched {
 }
 
 impl Launched {
-    /// `idle · 2 sessions`: its bot's state, then how many of its sessions are open, when any is.
-    pub fn line(&self, status: &BotStatus) -> String {
+    /// Its bot's row's second line: how many of its sessions are open (`2 sessions`), none at
+    /// none.
+    pub fn said(&self) -> Option<String> {
         match self.open {
-            0 => status.in_line(),
-            1 => format!("{} · 1 session", status.in_line()),
-            n => format!("{} · {n} sessions", status.in_line()),
+            0 => None,
+            1 => Some("1 session".to_owned()),
+            n => Some(format!("{n} sessions")),
         }
     }
 }
@@ -1223,6 +1203,8 @@ pub struct BellItem {
     pub needs_you: bool,
     /// An outside service's incident: its page, which a click opens with the system's handler.
     pub link: Option<String>,
+    /// A bot's message: the event it is, where a click shows it in the bot's conversation.
+    pub event: Option<u64>,
 }
 
 impl BellItem {
@@ -1234,12 +1216,17 @@ impl BellItem {
             kind: text(row, "kind"),
             session: row["session"].as_str().map(str::to_owned),
             label: text(row, "title"),
-            detail: text(row, "excerpt"),
+            // An agent's text is shown as its words, never its raw Markdown.
+            detail: flottille_core::notification::shown(
+                row["kind"].as_str().unwrap_or_default(),
+                &text(row, "excerpt"),
+            ),
             at: number(row, "at"),
             read: !row["read_at"].is_null(),
             resolved: row["resolved"] == true,
             needs_you: row["needs_you"] == true,
             link: row["link"].as_str().map(str::to_owned),
+            event: row["event"].as_u64(),
         })
     }
 
@@ -1356,6 +1343,7 @@ impl LinkShown {
 pub struct Rang {
     /// The notification's number in the centre.
     pub id: u64,
+    pub kind: String,
     pub session: Option<String>,
     pub title: String,
     pub excerpt: String,
@@ -1388,9 +1376,14 @@ impl Rang {
         let data = &event.data;
         Some(Rang {
             id: data["id"].as_u64()?,
+            kind: data["kind"].as_str().unwrap_or_default().to_owned(),
             session: data["session"].as_str().map(str::to_owned),
             title: data["title"].as_str()?.to_owned(),
-            excerpt: data["excerpt"].as_str().unwrap_or_default().to_owned(),
+            // An agent's text is shown as its words, never its raw Markdown.
+            excerpt: flottille_core::notification::shown(
+                data["kind"].as_str().unwrap_or_default(),
+                data["excerpt"].as_str().unwrap_or_default(),
+            ),
             request: data["request"].as_u64(),
             whole: data["whole"].as_str().map(str::to_owned),
             waited: data["waited"].as_u64().unwrap_or_default() as usize,
@@ -2901,27 +2894,20 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_s_status_says_the_prototype_s_words() {
+    fn a_bot_s_status_follows_its_state_and_what_waits_for_the_user() {
         let none = Launched::default();
-        let said = |bot: Bot, needs_you: bool, launched: Launched| {
-            let status = bot.status(needs_you, launched);
-            (status.word(), launched.line(&status))
-        };
+        assert_eq!(bot_in("at_rest", None).status(false, none), BotStatus::Idle);
         assert_eq!(
-            said(bot_in("at_rest", None), false, none),
-            ("Idle".into(), "idle".into())
+            bot_in("working", None).status(false, none),
+            BotStatus::Working
         );
         assert_eq!(
-            said(bot_in("working", None), false, none),
-            ("Working".into(), "working".into())
+            bot_in("at_rest", None).status(true, none),
+            BotStatus::NeedsYou
         );
         assert_eq!(
-            said(bot_in("at_rest", None), true, none),
-            ("Needs you".into(), "needs you".into())
-        );
-        assert_eq!(
-            said(bot_in("offline", Some("Server")), true, none),
-            ("Server is off".into(), "Server is off".into()),
+            bot_in("offline", Some("Server")).status(true, none),
+            BotStatus::Off(Some("Server".into())),
             "its machine's name as it is"
         );
     }
@@ -2948,16 +2934,17 @@ mod tests {
         };
         let status = bot_in("working", None).status(false, launched);
         assert_eq!(status, BotStatus::NeedsYou);
-        assert_eq!(launched.line(&status), "needs you · 2 sessions");
     }
 
     #[test]
-    fn a_bot_s_line_counts_its_open_sessions() {
-        let one = Launched {
-            open: 1,
+    fn a_bot_s_line_says_only_how_many_of_its_sessions_are_open() {
+        let open = |open| Launched {
+            open,
             ..Launched::default()
         };
-        assert_eq!(one.line(&BotStatus::Idle), "idle · 1 session");
+        assert_eq!(open(0).said(), None);
+        assert_eq!(open(1).said().as_deref(), Some("1 session"));
+        assert_eq!(open(2).said().as_deref(), Some("2 sessions"));
     }
 
     #[test]
