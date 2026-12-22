@@ -614,15 +614,12 @@ fn a_file_taken_back_with_its_message_then_removed_is_deleted(cx: &mut TestAppCo
     let folder = user.path(&format!("data/flottille/images/{lead}"));
     let files = || std::fs::read_dir(&folder).unwrap().count();
     assert_eq!(files(), 1);
-    shell.update(cx, |shell, cx| {
-        shell.perform(
-            flottille_window::actions::Command::Unqueue {
-                session: lead.clone(),
-                delivery: sent["delivery"].as_str().unwrap().to_owned(),
-                edit: true,
-            },
-            cx,
-        )
+    shell.update(cx, |shell, _| {
+        shell.perform(flottille_window::actions::Command::Unqueue {
+            session: lead.clone(),
+            delivery: sent["delivery"].as_str().unwrap().to_owned(),
+            edit: true,
+        })
     });
     until(&shell, cx, "the message is back", |cx| {
         pieces(&reply, cx).contains(&"chip:File 1".to_owned())
