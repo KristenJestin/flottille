@@ -401,11 +401,16 @@ fn a_bot_creates_a_bot_with_a_face() {
     let user = user();
     let (_, mcp) = bot(&user, "full", json!("all"));
     let face = json!({"face": {"head": "dome", "colour": "teal"}});
-    // What a look is comes with the first call: the tool is listed short.
-    let (made, guide) = mcp.call_with_guide("bot_create", nova(json!({"look": face})));
-    passed(&made);
-    let guide = guide.expect("the guide of bot_create");
-    assert!(guide.contains("face"), "{guide}");
+    // Listed short, its description still says the form of a look.
+    let listed = mcp
+        .tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "bot_create")
+        .expect("bot_create listed");
+    let said = listed["description"].as_str().unwrap();
+    assert!(said.contains("\"face\""), "{said}");
+
+    passed(&mcp.call("bot_create", nova(json!({"look": face}))));
     assert_eq!(named(&user, "Nova").unwrap()["look"], face);
 
     // A face the window cannot draw is refused, saying what it takes.

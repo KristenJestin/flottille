@@ -334,7 +334,7 @@ from one to the other. It does so for a reason, never to talk.
   turn ends, its calls and its agents' are judged in **the stricter of the two bots' modes**, on every
   machine, whatever else the turn read: written to by a bot in Ask, a bot in Full asks the user; a bot
   in Ask gains nothing from one in Full. A session, a bot or a routine it starts in that turn takes that
-  mode at most, and what it writes to a third bot then is said in that mode, so that it goes round by
+  mode at most, one of its agents started in it keeps the bound for its whole life, and what it writes to a third bot then is said in that mode, so that it goes round by
   nobody. Its next turn is its own again. What a mode cannot hold is in its role: it gives nothing
   outside the writer's scope, and does nothing for it that the user refused it: it asks the user.
 - **The user sees it all**: each message is an event of both conversations (`bot.talked`,

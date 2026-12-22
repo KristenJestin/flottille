@@ -305,7 +305,7 @@ pub fn mode(daemon: &Daemon, agent: &str) -> GateMode {
         .ok()
         .flatten()
         // A bot in a turn another bot's message is in: the stricter of the two.
-        .map(|agent| crate::bot_talk::mode(daemon, &agent))
+        .map(|root| crate::bot_talk::mode(daemon, agent, &root))
         // An agent that cannot be read is judged by nobody.
         .unwrap_or(GateMode::Ask)
 }

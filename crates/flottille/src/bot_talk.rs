@@ -10,10 +10,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use flottille_core::agent::GateMode;
+use flottille_core::agent::{Agent, GateMode};
 use flottille_core::approval;
 use flottille_core::bot::{Bot, BotState, Scope};
-use flottille_core::store::now_ms;
+use flottille_core::protocol::Event;
+use flottille_core::store::{Store, now_ms};
 use flottille_link::{CARD_ROLE_LIMIT, LightCard};
 use flottille_protocol::talk::{SETTLED, TALKED};
 use serde::{Deserialize, Serialize};
@@ -486,9 +487,11 @@ pub fn silenced(daemon: &Daemon, writer: &str) -> bool {
 
 // What it is let do.
 
-/// The mode the calls of `root` are judged in: its own, and in a turn that read another bot's
-/// message the stricter of the two bots', so that no right travels with a message.
-pub fn mode(daemon: &Daemon, root: &flottille_core::agent::Agent) -> GateMode {
+/// The mode the calls of the agent `id`, of the tree of `root`, are judged in: `root`'s own, and,
+/// when `root` is a bot in a turn that read another bot's message, the stricter of the two bots', so
+/// that no right travels with a message. One of the bot's agents started in such a turn keeps that
+/// bound after it.
+pub fn mode(daemon: &Daemon, id: &str, root: &Agent) -> GateMode {
     let own = root.gate_mode;
     // A bot alone has no project.
     if own == GateMode::Ask || !root.project.is_empty() {
@@ -496,44 +499,87 @@ pub fn mode(daemon: &Daemon, root: &flottille_core::agent::Agent) -> GateMode {
     }
     daemon
         .read(|store| {
-            let Some(prompted) = store
-                .last_agent_events(&root.id, "agent.prompted", 1)?
-                .pop()
-            else {
-                return Ok(own);
-            };
-            let ids = prompted.data["deliveries"].as_array();
-            let read: Vec<String> = store
-                .last_deliveries_of(&root.id, KIND, LOOKED_AT)?
-                .into_iter()
-                .filter(|delivery| {
-                    // With the turn's prompt, or on a tool's result since.
-                    ids.is_some_and(|ids| ids.iter().any(|id| *id == delivery.id.as_str()))
-                        || delivery.sent_at.is_some_and(|at| at >= prompted.at)
-                })
-                .map(|delivery| delivery.id)
-                .collect();
-            if read.is_empty() {
-                return Ok(own);
+            let mut modes = vec![own];
+            modes.extend(read_in(store, &root.id, u64::MAX)?);
+            if id != root.id
+                && let Some(agent) = under(store, id, &root.id)?
+            {
+                modes.extend(read_in(store, &root.id, agent.created_at)?);
             }
-            let talked = store.last_agent_events(&root.id, TALKED, LOOKED_AT)?;
-            Ok(read
-                .iter()
-                .map(|id| {
-                    talked
-                        .iter()
-                        .find(|event| {
-                            let part = |key: &str| event.data[key].as_str().unwrap_or_default();
-                            id.starts_with(&delivery_id(part("writer"), part("message")))
-                        })
-                        .and_then(|event| GateMode::parse(event.data["writer_mode"].as_str()?))
-                        .unwrap_or(GateMode::Ask)
-                })
-                .chain([own])
+            Ok(modes
+                .into_iter()
                 .min_by_key(|mode| crate::bots::rank(*mode))
                 .unwrap_or(own))
         })
         .unwrap_or(GateMode::Ask)
+}
+
+/// The agent right under `root` whose tree the agent `id` is in.
+fn under(store: &Store, id: &str, root: &str) -> flottille_core::Result<Option<Agent>> {
+    let mut at = store.agent(id)?;
+    while let Some(agent) = &at {
+        match agent.parent_here() {
+            Some(parent) if parent != root => at = store.agent(parent)?,
+            _ => break,
+        }
+    }
+    Ok(at)
+}
+
+/// How many turns of a bot are looked back at for the one an agent of its was started in.
+const TURNS: usize = 256;
+
+/// The modes of the bots whose message the turn of the bot `bot` under way at `at` had read by the
+/// time it ended, or by now.
+fn read_in(store: &Store, bot: &str, at: u64) -> flottille_core::Result<Vec<GateMode>> {
+    let last = match at {
+        u64::MAX => 1,
+        _ => TURNS,
+    };
+    let turns = store.last_agent_events(bot, "agent.prompted", last)?;
+    let Some(this) = turns.iter().position(|turn| turn.at <= at) else {
+        // Older than what is looked at: nothing says it was free.
+        return Ok(match turns.len() == TURNS {
+            true => vec![GateMode::Ask],
+            false => Vec::new(),
+        });
+    };
+    let next = this.checked_sub(1).map(|next| &turns[next]);
+    let from = turns[this].at;
+    let to = next.map_or(u64::MAX, |next| next.at);
+    let took = |turn: &Event, id: &str| {
+        let ids = turn.data["deliveries"].as_array();
+        ids.is_some_and(|ids| ids.iter().any(|taken| *taken == id))
+    };
+    let read: Vec<String> = store
+        .last_deliveries_of(bot, KIND, TURNS)?
+        .into_iter()
+        .filter(|delivery| {
+            // With the turn's prompt, or on a tool's result since; the next prompt's are taken
+            // just before it.
+            took(&turns[this], &delivery.id)
+                || (delivery.sent_at.is_some_and(|at| from <= at && at < to)
+                    && !next.is_some_and(|next| took(next, &delivery.id)))
+        })
+        .map(|delivery| delivery.id)
+        .collect();
+    if read.is_empty() {
+        return Ok(Vec::new());
+    }
+    let talked = store.last_agent_events(bot, TALKED, 2 * TURNS)?;
+    Ok(read
+        .iter()
+        .map(|id| {
+            talked
+                .iter()
+                .find(|event| {
+                    let part = |key: &str| event.data[key].as_str().unwrap_or_default();
+                    id.starts_with(&delivery_id(part("writer"), part("message")))
+                })
+                .and_then(|event| GateMode::parse(event.data["writer_mode"].as_str()?))
+                .unwrap_or(GateMode::Ask)
+        })
+        .collect())
 }
 
 fn delivery_id(writer: &str, message: &str) -> String {

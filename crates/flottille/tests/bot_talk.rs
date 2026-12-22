@@ -23,6 +23,7 @@ fn with_app(user: User) -> User {
     user.fake_script(json!({"turns": [
         {"when": "hello", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Hello."}}},
             {"say": "Greeted the user."}]},
+        {"when": "Read at length", "do": [{"hold": "release"}]},
         {"when": "did not answer the user", "do": [
             {"say": "Grace and I do not agree on the login."}]},
         {"when": "Is the login merged?", "do": [
@@ -409,6 +410,37 @@ fn a_turn_another_bot_s_message_is_in_is_judged_in_the_stricter_mode() {
     read(&user, &ada, "Make one yourself.");
     assert!(received(&user, &ada)[1].contains("Its mode: full."));
     held(create(&his, "Mira"));
+}
+
+#[test]
+fn an_agent_started_for_another_bot_keeps_the_bound() {
+    let user = user();
+    let (_, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, hers) = bot(&user, "Grace", "full", json!(["site"]));
+    let launch = |title: &str| {
+        let answer = hers.call(
+            "agent_launch",
+            json!({"kind": "child", "title": title, "brief": "Read at length."}),
+        );
+        let text = passed(&answer);
+        let at = text.find("(agent ").unwrap() + "(agent ".len();
+        text[at..at + 12].to_owned()
+    };
+    let mode = |id: &str| {
+        user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["gate_mode"].clone()
+    };
+    let own = launch("For the user");
+    passed(&write(&his, "Grace", "Read it for me."));
+    read(&user, &grace, "Read it for me.");
+    let lent = launch("For Ada");
+    assert_eq!(mode(&lent), "ask");
+
+    user.call("bot.send", json!({"bot": grace, "message": "Carry on."}))
+        .unwrap();
+    read(&user, &grace, "Carry on.");
+
+    assert_eq!(mode(&own), "full");
+    assert_eq!(mode(&lent), "ask");
 }
 
 #[test]

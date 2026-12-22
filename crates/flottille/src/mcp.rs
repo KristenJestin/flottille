@@ -1681,8 +1681,9 @@ const BOT_ON_DEMAND: [(&str, &str); 6] = [
     ),
     (
         "bot_create",
-        "Creates a bot, the user's own, within your scope and mode; machine as project machines names \
-         it.",
+        "Creates a bot of the user's: theirs, it does not report to you. Its scope and mode are \
+         at most yours, and yours when left out. look: {\"face\": {\"head\": \"dome\", \
+         \"colour\": \"teal\"}}. machine: one of project machines.",
     ),
 ];
 
