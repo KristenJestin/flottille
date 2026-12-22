@@ -601,9 +601,9 @@ class SessionPageTest {
         rule.waitForIdle()
         rule.onNodeWithText("Remove the workspace login?").assertIsDisplayed()
         assertHas("request:4", "“Drop”")
-        assertHas("removal-says", "“Drop”")
-        assertHas("removal-losses", "folder-10/")
-        assertHas("removal-losses", "Kept on this machine")
+        assertInDialog("removal-says", "“Drop”")
+        assertInDialog("removal-losses", "folder-10/")
+        assertInDialog("removal-losses", "Kept on this machine")
 
         // Reworded while it is open: it answers nothing until the new words are shown.
         phone.state.value = phone.state.value.copy(requests = listOf(card.copy(allLosses = listOf(Loss("Lost for good", "Not committed", listOf("late.txt"))), words = "4e44")))
@@ -612,7 +612,7 @@ class SessionPageTest {
         assertEquals(emptyList<Triple<String, Long, String>>(), phone.discarded)
         rule.onNodeWithTag("removal-again").performClick()
         rule.waitForIdle()
-        assertHas("removal-losses", "late.txt")
+        assertInDialog("removal-losses", "late.txt")
         rule.onNodeWithTag("confirm").performClick()
         rule.waitForIdle()
 
@@ -1035,6 +1035,12 @@ class SessionPageTest {
     /** The node tagged [tag] holds [text], itself or somewhere inside it: a card is a few texts, a control merges its own. */
     private fun assertHas(tag: String, text: String) {
         rule.onNode(hasTestTag(tag) and (hasText(text, substring = true) or hasAnyDescendant(hasText(text, substring = true)))).assertExists()
+    }
+
+    /** [assertHas] in an open confirmation, whose panel takes the taps and so merges what it holds. */
+    private fun assertInDialog(tag: String, text: String) {
+        rule.onNode(hasTestTag(tag) and (hasText(text, substring = true) or hasAnyDescendant(hasText(text, substring = true))), useUnmergedTree = true)
+            .assertExists()
     }
 
     private fun fill(tag: String) = rule.onNodeWithTag(tag).fetchSemanticsNode().config.getOrNull(FillColour)
