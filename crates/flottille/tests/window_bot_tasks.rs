@@ -13,8 +13,8 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bot_tasks::{
-    TASKS_HEADING, card_handoff_id, card_handoff_text_id, card_held_id, card_id,
-    card_launched_by_id, card_pull_id, card_session_id, card_session_link_id, card_session_mark_id,
+    card_handoff_id, card_handoff_text_id, card_held_id, card_id, card_launched_by_id,
+    card_pull_id, card_session_id, card_session_link_id, card_session_mark_id,
     card_session_pill_id, card_session_runs_id, card_sessions_id, card_state_id,
     card_state_pending_id, card_ticket_id, card_title_fade_id, card_title_id, card_watch_id,
     task_line_id, task_session_id, task_state_fade_id, task_state_id, task_title_fade_id,
@@ -208,19 +208,10 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<gpui_k
     settle(shell, cx);
 }
 
-/// The page of the bot, open at start as the default one, the Tasks section of its rail unfolded.
+/// The page of the bot, open at start as the default one, the sections of its rail unfolded.
 fn on_its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(shell, cx);
-    let folded = cx.update(|window, _| {
-        window
-            .try_find(TASKS_HEADING)
-            .and_then(|found| found.expanded())
-            == Some(false)
-    });
-    if folded {
-        click(shell, cx, TASKS_HEADING);
-    }
 }
 
 #[gpui_kit::test]

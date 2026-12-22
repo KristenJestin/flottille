@@ -1712,7 +1712,9 @@ pictures decoded and written off the runtime's threads.
   "ended": <unfolded>}`, each node as the user left it; one that is not in it keeps its default
   (a project unfolded, the "Ended" group folded). Apart from them, a key per bot,
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
-  `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it. Beside
+  `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
+  `"rail-sections:<bot>": {"tasks": <unfolded>, "agents": <unfolded>}`: which sections of that rail
+  are unfolded, one that is not in it being so. Beside
   them, `"starts": {<project>: <machine>}`: the machine the user chose a shared project's sessions
   start on, this machine by its own name (#1266; `docs/design.md` §10, the project page). The user's
   arrangement of the projects (#1229) is under its own key, `arrangement`, which only an
