@@ -68,6 +68,8 @@ pub mod code {
     pub const NOT_FOUND: &str = "not-found";
     /// A configuration file cannot be used.
     pub const INVALID_CONFIG: &str = "invalid-config";
+    /// The daemon failed while answering, a defect of its own; the connection goes on.
+    pub const INTERNAL: &str = "internal";
 }
 
 /// Something the daemon changed, numbered in the order it happened and stored (`docs/events.md`).

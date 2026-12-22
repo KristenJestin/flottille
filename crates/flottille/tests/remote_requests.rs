@@ -484,6 +484,34 @@ fn a_watch_of_this_machine_by_its_name_ends_with_its_client_too() {
     eventually("the subscription to end", || pc.log().contains(WATCH_ENDED));
 }
 
+/// A watch of this machine by its name whose events cannot be read ends its connection, as one of
+/// another machine does: its client never waits on a watch that sends nothing more (#2143).
+#[test]
+fn a_watch_of_this_machine_by_its_name_that_ends_ends_its_connection() {
+    let pc = Machine::of(User::new().with_env("FLOTTILLE_TEST_HOLD", "1"));
+    let (_hub, pc, _server) = pc_and_server_on(pc, User::new());
+    pc.user.call("test.lose_events", json!({})).unwrap();
+
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(pc.user.path("runtime/flottille/daemon.sock"))
+            .unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let watch = signed(&pc.device(), "w", "pc", "events.watch", json!({"after": 0}));
+    std::io::Write::write_all(&mut stream, format!("{watch}\n").as_bytes()).unwrap();
+    let mut read = std::io::BufReader::new(stream);
+    let mut answer = String::new();
+    std::io::BufRead::read_line(&mut read, &mut answer).unwrap();
+    assert!(answer.contains(r#""id":"w""#), "{answer}");
+    let mut more = String::new();
+    let after = std::io::BufRead::read_line(&mut read, &mut more);
+    assert!(
+        matches!(after, Ok(0)),
+        "the connection stays open, silent: {after:?} {more}"
+    );
+}
+
 #[test]
 fn an_exported_machine_does_not_stop_the_local_daemon_from_starting() {
     let (_hub, pc, server) = pc_and_server(User::new());
