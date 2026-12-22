@@ -111,7 +111,26 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
             .map_err(|error| format!("cannot copy {}: {error}", index.display()))?;
     }
     let env = [("GIT_INDEX_FILE", copy.as_os_str())];
-    output_git_with(repository, &["add", "--all"], Class::Work, &env).await?;
+    // `git add` starts another git in each repository the index links, under that repository's own
+    // settings: they are left out of it, then taken at the commit each is on, which starts none.
+    let linked = linked(repository, &env).await?;
+    let mut add = vec!["add".to_owned(), "--all".to_owned()];
+    if !linked.is_empty() {
+        add.extend(["--".to_owned(), ":/".to_owned()]);
+        add.extend(
+            linked
+                .iter()
+                .map(|path| format!(":(top,exclude,literal){path}")),
+        );
+    }
+    output_git_with(repository, &add, Class::Work, &env).await?;
+    if !linked.is_empty() {
+        let take: Vec<&str> = ["update-index", "--"]
+            .into_iter()
+            .chain(linked.iter().map(String::as_str))
+            .collect();
+        output_git_with(repository, &take, Class::Work, &env).await?;
+    }
     let tree = output_git_with(repository, &["write-tree"], Class::Work, &env).await?;
     // The snapshot is laid as uncommitted changes, never kept as a commit: it carries Flottille's
     // name rather than needing the user's, and is never signed.
@@ -151,6 +170,18 @@ pub async fn snapshot(repository: &Path, launch: &str) -> Result<Snapshot, Strin
         head,
         commit,
     })
+}
+
+/// The repositories standing in `repository` that the index of `env` links, by their paths.
+async fn linked(repository: &Path, env: &[(&str, &OsStr)]) -> Result<Vec<String>, String> {
+    let listed = ["ls-files", "--stage", "-z", "--full-name", ":/"];
+    let listed = output_git_with(repository, &listed, Class::Read, env).await?;
+    Ok(listed
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix("160000 ")?.split_once('\t'))
+        .map(|(_, path)| path.to_owned())
+        .filter(|path| std::fs::symlink_metadata(repository.join(path).join(".git")).is_ok())
+        .collect())
 }
 
 /// Writes to `file` a bundle of the launch's snapshot and the history of its branch below it,
@@ -704,6 +735,57 @@ mod tests {
         );
         lay_snapshot(worktree, &received.snapshot).await.unwrap();
         branch
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_takes_a_linked_repository_s_commit_and_starts_no_git_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repository(dir.path());
+        let kit = repo.join("kit");
+        std::fs::create_dir(&kit).unwrap();
+        git(&kit, &["init", "--quiet", "--initial-branch=main"]);
+        write(&kit.join(".gitattributes"), "*.txt filter=own\n");
+        commit(&kit, "k.txt", "k\n");
+        git(&repo, &["add", "--", "kit"]);
+        git(&repo, &["commit", "--quiet", "-m", "link the kit"]);
+        let ran = dir.path().join("ran");
+        let program = dir.path().join("own.sh");
+        write(
+            &program,
+            &format!("#!/bin/sh\necho ran >> '{}'\ncat\n", ran.display()),
+        );
+        executable(&program, true);
+        git(
+            &kit,
+            &["config", "filter.own.clean", program.to_str().unwrap()],
+        );
+        let rewritten = || write(&kit.join("k.txt"), "k\n");
+        // The program is one git runs when it looks into the linked repository.
+        rewritten();
+        git(&repo, &["status", "--porcelain"]);
+        assert!(ran.exists());
+        std::fs::remove_file(&ran).unwrap();
+        rewritten();
+
+        snapshot(&repo, "l1").await.unwrap();
+
+        assert!(!ran.exists(), "its program ran");
+
+        git(
+            &kit,
+            &["commit", "--quiet", "--allow-empty", "-m", "further"],
+        );
+        let further = git(&kit, &["rev-parse", "HEAD"]);
+        write(&repo.join("a.txt"), "changed\n");
+
+        let made = snapshot(&repo, "l2").await.unwrap();
+
+        let tree = git(&repo, &["ls-tree", &made.commit, "kit"]);
+        assert!(tree.contains(&further), "{tree}");
+        assert_eq!(
+            git(&repo, &["show", &format!("{}:a.txt", made.commit)]),
+            "changed"
+        );
     }
 
     #[tokio::test]
