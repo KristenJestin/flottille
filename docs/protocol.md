@@ -323,6 +323,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `items.refresh` | drive |
 | `run.list` | read |
 | `run.output` | read |
+| `run.check` | drive |
+| `run.start` | drive |
 | `run.stop` | drive |
 | `run.restart` | drive |
 | `run.dismiss` | drive |
@@ -3152,6 +3154,7 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
   "workspace": "login",
   "name": "server",
   "line": "npm run dev",
+  "by_user": false,
   "folder": "/home/me/.local/share/flottille/workspaces/app/login",
   "state": "running",
   "exit_code": null,
@@ -3166,7 +3169,8 @@ The commands the agents run with `run` (`docs/tools.md`), and the tasks the user
 }
 ```
 
-`name` is the task it runs, `null` for a line of the agent's. `agent` and `root` are `null` for a
+`name` is the task it runs, `null` for a line of the agent's. `by_user` is `true` for a command of
+the conversation the user ran (`run.start`): a run of its `agent`. `agent` and `root` are `null` for a
 task the user ran; `project` is always the project's; `workspace` is its agent's, or for a task the
 user ran, the one it runs in (`null` in the project folder). `state` is `running`,
 `exited`, `stopped` or `interrupted` (`docs/events.md`, "The events of a run"), and `stopped_by`
@@ -3200,6 +3204,29 @@ their session, and the daemon forgets them when the session is over for good (`d
 `tail` lines (200 by default, 1 to 1000) of what it wrote, standard output and error together, masked
 and as the program wrote it, and `earlier`, whether lines before them were left out. Of a
 command running, what it wrote so far. `not-found` when there is no such run.
+
+#### `run.check`
+
+`{"agent", "line"}`. What `run.start` would run for the same two, read by the same code, for the
+dialog that asks the user: `{"words", "folder", "project", "workspace", "machine", "refused"}`.
+`words` is the program then each argument as it is given (empty for a line that is not read),
+`folder` where it runs (`~/…` in the user's home), `project` and `workspace` its place (`null`
+for a bot, and in the project folder), `machine` this machine's name (`null` when it has none for
+the user's others), and `refused` why it does not run, in the user's words, `null` when it does. It
+starts nothing. `refused` as an error for an unknown agent.
+
+#### `run.start`
+
+`{"agent", "line", "read"}`. `{"run": {...}}`, answered as it starts: the user runs a command of the
+conversation of `agent` (**Run** on a shell block, #2140). `read` is `{"words", "folder", "machine"}` as `run.check` gave
+them and the user confirmed them: when the machine now reads any of them otherwise, nothing starts
+and the error's code is `changed` (`the place changed since you read it: nothing ran`), for the
+dialog to check again. It is the user's word, so the gate is not
+asked, and the run is the agent's, with `by_user`: it is in its runs, `run_status` reads it, and its
+end is delivered to it (`command-ended`). How the line is read, what is refused, and what environment
+it has are in `docs/tools.md` ("Tasks and runs"); the run's `line` is the words read, written so that
+a shell reads them the same. `refused` with the reason `run.check` gives, or when the program cannot
+be started. Emits `run.started`, then `run.ended` (`docs/events.md`).
 
 #### `run.stop`
 

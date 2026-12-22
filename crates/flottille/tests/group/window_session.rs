@@ -81,6 +81,8 @@ mod window_rail_runs;
 mod window_remote_browser;
 #[path = "../window_remote_rail_runs.rs"]
 mod window_remote_rail_runs;
+#[path = "../window_run_line.rs"]
+mod window_run_line;
 #[path = "../window_runs_on.rs"]
 mod window_runs_on;
 #[path = "../window_session_options.rs"]

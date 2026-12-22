@@ -723,6 +723,39 @@ pending requests.
   (`docs/vault.md`, "The gaps"). The tools
   `forge` and `tickets` stay for what only they do: following checks and reviews, which wakes the
   agent, the window's view of pull requests and tickets, and every write to Jira.
+- **A command of a message the user runs** (#2140). A shell block of an agent's message has **Run**
+  in the window; confirmed, the command (`run.start`, `docs/protocol.md`) is a run of that
+  conversation's agent, started by the user. Their confirmation is the go: no gate, no card,
+  whatever the mode. It is the user's own, as a run in Full is (above): the daemon's environment
+  and the place's variables, no namespace and no Landlock, so `xdg-open` and graphical programs show
+  on the screen of the machine of the session. It runs at the top of the agent's place, or in the
+  user's home for an agent with no project (a bot).
+  - **What runs is what the user reads, or nothing.** There is no shell, but the line is split as a
+    POSIX shell splits it (`flottille_core::user_line`), since that is how the user reads it, where an
+    agent's own `run` takes a backslash as text: quotes, a backslash before a character, a line
+    continued by a final `\`, a comment (dropped), and a leading `~/`, the home of the machine it
+    runs on. The dialog shows the program and each argument apart, as the daemon read them
+    (`run.check`), and `run.start` reads them with the same code. **What was confirmed is what runs,
+    where it was shown**: `run.start` carries the words, the folder and the machine the dialog
+    showed, and starts nothing when its own reading differs (the agent's workspace was removed since,
+    and its session is in the project's own folder); the dialog then says that the place changed,
+    and asks again with what it would run now. The aliases and the functions of the user's shell are
+    not applied: `rm` is the program. All a shell would do more than
+    split is refused, in the user's words and before they answer: a variable, a pattern, a list in
+    braces, a call of the history (`!!`), a pipe, a redirection, a second command, a variable set in front, a command or a word of
+    the shell's own (`cd`, `export`, `time`…), a line `sh -c` that cannot be read. So are a
+    character that does not show or turns the text around it, a secret shown masked, a program that
+    is not there, and a command of Flottille's own (`flottille …`), whose client the daemon refuses
+    to anything it started.
+  - **The agent sees it**: `run_status` lists and reads it (`run by the user`), and its end wakes it
+    as that of a run that outlived its call (`command-ended`: ``The user ran `<line>` (run <id>)
+    from your message: it exited with code 0 after 0.2 s.`` and its last lines).
+  - **What the command leaves open stays** once it ends by itself, where every other run ends what
+    it left in the background; what that writes afterwards is read for nobody. **`xdg-open` may end
+    at once or stay**: on a desktop it knows it hands the file over and ends, on another it may run
+    the browser itself and stay until the browser is closed. The run then goes on, and what ends it
+    ends the browser with it: its Stop or Restart, the end of its session, Flottille stopping (an
+    update restarts it). A restart of the run keeps all of the above.
 - **A run may open windows on the user's screen** when its project says so: the setting *Agents may
   open windows on my screen* (the key `windows` of the project's file, off by default; the project's
   Settings, Tasks tab; `flottille project edit <name> --windows on|off`) is the user's alone: no

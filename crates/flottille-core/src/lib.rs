@@ -46,6 +46,7 @@ pub mod subscription;
 pub mod ticket;
 pub mod timings;
 pub mod usage;
+pub mod user_line;
 pub mod variables;
 pub mod vault;
 pub mod workspace;
