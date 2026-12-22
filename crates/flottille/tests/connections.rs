@@ -7563,12 +7563,10 @@ fn a_content_swapped_after_approval_is_not_sent_even_when_masking_hides_both_dig
     std::fs::write(&photo, allowed).unwrap();
     let number = request_number(&upload(&mcp, &[photo.to_str().unwrap()]));
     std::fs::write(&photo, swapped).unwrap();
-    let said = answered(&user, number, "approval.approve");
-    assert!(
-        uploaded(&user).iter().all(|file| file["text"] != swapped),
-        "{said}: {:?}",
-        uploaded(&user)
-    );
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    user.asked_again(number);
+    assert!(uploaded(&user).is_empty(), "{:?}", uploaded(&user));
 }
 
 #[test]
@@ -7584,8 +7582,21 @@ fn an_upload_asked_by_its_setting_sends_only_the_bytes_approved() {
     std::fs::write(&proof, "Delivered on Monday.\n").unwrap();
     let number = request_number(&upload(&mcp, &["proof.txt"]));
     std::fs::write(&proof, "Delivered on Sunday.\n").unwrap();
+    user.call("approval.approve", json!({"number": number}))
+        .unwrap();
+    user.asked_again(number);
+    assert!(uploaded(&user).is_empty(), "{:?}", uploaded(&user));
+
+    // Allowed again, the bytes of its new card are the ones sent.
     let said = answered(&user, number, "approval.approve");
-    assert!(uploaded(&user).is_empty(), "{said}: {:?}", uploaded(&user));
+    let sent = uploaded(&user);
+    assert!(
+        !sent.is_empty()
+            && sent
+                .iter()
+                .all(|file| file["text"] == "Delivered on Sunday.\n"),
+        "{said}: {sent:?}"
+    );
 }
 
 #[test]
