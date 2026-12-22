@@ -675,7 +675,10 @@ what waits for it waits there; it comes back by itself with its machine.
   (`bot.hide`, `bot.hidden`, `docs/protocol.md`): it hides nothing on another machine's window,
   sends nothing to the bot's machine, and leaves the bot as it is, whichever machine it runs on. If
   its page is in front, the next shown bot's page opens, else the first project's; a hidden default
-  bot does not open at start. Its questions and requests are still in the notification centre and
+  bot does not open at start. Its page, opened from a notification or the switcher, stays in
+  front whatever else is hidden or shown, and its menus offer **Show on this machine** instead. A
+  removed bot leaves the list. When every bot is hidden, the section says so in one faint line,
+  `Every bot is hidden on this machine`, and nothing else. Its questions and requests are still in the notification centre and
   ring as they would, and the quick switcher still finds it under Bots and opens its page.
   Settings, General, **Hidden** lists it with the hidden projects, its **Show**
   bringing it back; `flottille bot hide|unhide <bot>` and `bot list --hidden` are the same methods.
@@ -690,8 +693,9 @@ what waits for it waits there; it comes back by itself with its machine.
   What a face cannot say is said by its row's mark only: the pulsing dot while it needs the user,
   the dashed ring while its machine is off. A bot whose look is a colour, an icon or a picture says
   its state by its row's mark (a spinner while it works, the pulsing dot, the dashed ring, nothing
-  at rest). Its header says no state, but `server is off` while its machine is, where there is
-  room for the machine's name. Each mark unfolds and fades in, and folds away and fades out, one
+  at rest). Its header says no state: a bot of another machine has that machine's mark after its
+  name, whose badge says the machine is off, its words (`server · offline since 22:14`) in its
+  tooltip (#2101). Each mark unfolds and fades in, and folds away and fades out, one
   taking the other's place.
 - **Its unread mark**: from the moment it tells a message the user has not seen (its page not in
   front in a focused window) until its page is seen, its row shows the small dot a session's row
@@ -702,8 +706,8 @@ what waits for it waits there; it comes back by itself with its machine.
   the machine it runs on, when the user has more than one that runs agents. A picture chosen is
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
-- **Its page is its conversation**: the header says its avatar at 40 px, its name (and
-  `server is off` while its machine is), then a Settings button and its "⋯"; the
+- **Its page is its conversation**: the header says its avatar at 40 px, its name (and the mark
+  of its machine when it is another), then a Settings button and its "⋯"; the
   messages; the composer, whose placeholder is `Write to Ada…`. Before anything is said, the page
   says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
   them, and writes here when one lands or needs you.`), which folds away at the first message
@@ -719,8 +723,8 @@ what waits for it waits there; it comes back by itself with its machine.
   not moved for 3 days`, and `routine · PR digest` with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
   page (another machine's session by its id there), and is read whole.
-- **While its machine is off**, its header says `server is off` and its row has the dashed ring
-  for its mark, and a quiet line over its composer says `Ada runs on server, which is off: what
+- **While its machine is off**, the badge of its machine's mark says so in its header, and its
+  row has the dashed ring for its mark, and a quiet line over its composer says `Ada runs on server, which is off: what
   you write waits for it there.`; it unfolds as the machine goes off and folds away once it is
   back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
   22:14` where it was written, and reaches the bot once its machine is back, as a message to any

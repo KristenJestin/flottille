@@ -2024,8 +2024,8 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   to one fixture the window makes (`crates/flottille-window/src/face/phone.txt`).
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
   elsewhere first; with no default bot it opens on Needs you as before.
-- **The bot's page** is the session page with the bot's header (its avatar, its name, and
-  `server is off` while its machine is; no mode, no tree), the light list of its open tasks above the messages (nothing when
+- **The bot's page** is the session page with the bot's header (its avatar, its name and
+  its machine's mark, whose badge says the machine is off, #2101; no mode, no tree), the light list of its open tasks above the messages (nothing when
   there is none; a tap on a task unfolds its sessions, each opening its page on its machine; a task
   that has not moved says `stuck for 4 days` under its line, as the window's does), its
   task cards and drop lines in the conversation (a card's state and count are skeletons until the
