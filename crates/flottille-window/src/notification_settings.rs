@@ -52,6 +52,9 @@ pub const DESKTOP_VOLUME: &str = "Your desktop plays its own sound, at the deskt
 /// The column of the kinds' switches and of the sounds under them.
 const SOUND_COLUMN: gpui_kit::Pixels = px(220.);
 
+/// The height of a switch of one line, as the kit draws it.
+const SWITCH_LINE: gpui_kit::Pixels = px(32.);
+
 /// What the Quiet hours say they do.
 pub const QUIET_HINT: &str = "Inside the range nothing rings: everything goes to the bell, and \
     the first ring after it says how many waited.";
@@ -485,7 +488,8 @@ pub fn kinds_section(
                     .items_start()
                     .justify_between()
                     .gap(space::LG)
-                    .child(level)
+                    // On the switch's line, whatever unfolds under the switch.
+                    .child(div().h(SWITCH_LINE).flex().items_center().child(level))
                     .child(
                         div()
                             .w(SOUND_COLUMN)
