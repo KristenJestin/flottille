@@ -12,7 +12,11 @@ use serde_json::{Value, json};
 /// A user with Codex alone enabled, on the fake `codex`, and a project `app` over a throwaway
 /// repository with one commit.
 fn user_with_codex() -> (User, PathBuf) {
-    let user = User::with_fake_codex();
+    with_codex(User::with_fake_codex())
+}
+
+/// The same, of a user on the fake `codex` whose daemon has not started.
+fn with_codex(user: User) -> (User, PathBuf) {
     user.write_providers("[claude]\nenabled = false\n[codex]\nenabled = true\n");
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -291,7 +295,7 @@ fn window(used: u64, minutes: u64, resets: u64) -> Value {
 
 #[test]
 fn codexs_usage_windows_are_listed_and_follow_its_turns() {
-    let (user, _) = user_with_codex();
+    let (user, _) = with_codex(User::with_fake_codex().with_env("FLOTTILLE_TEST_CLOCK", "1"));
     let (soon, later) = (seconds_ahead(3600), seconds_ahead(5 * 86_400));
     user.codex_script(json!({
         "limits": {"limitId": "codex", "primary": window(67, 300, soon),
