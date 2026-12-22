@@ -33,6 +33,8 @@ mod forges;
 mod gate_exception;
 #[path = "../message_checks.rs"]
 mod message_checks;
+#[path = "../nested_repositories.rs"]
+mod nested_repositories;
 #[path = "../pr_edit.rs"]
 mod pr_edit;
 #[path = "../services.rs"]

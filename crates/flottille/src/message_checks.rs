@@ -136,7 +136,7 @@ pub(crate) async fn unaliased(
         }
         asked.extend(["config".into(), "--get".into(), format!("alias.{command}")]);
         let unread = |why: String| format!("the alias git {command} could not be read ({why})");
-        let found = crate::git::run(folder, &asked, crate::git::Class::Read)
+        let found = crate::git::run_there(folder, &asked, crate::git::Class::Read, &[])
             .await
             .map_err(unread)?;
         // Where the run looks for a `git-<command>`: the `PATH` of its environment.

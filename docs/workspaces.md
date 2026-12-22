@@ -368,16 +368,17 @@ are.
 The losses are said in the order that matters, wherever they are said (a refusal, a card, the removal
 of a project; #2217), for all the repositories together: the commits that are nowhere else, of each
 branch (`kept on its branch <branch>`: the removal leaves that branch, so they are saved there alone,
-and only those on no branch are lost), and each repository that stands untracked in another, which
-goes whole, its commits with it (no git runs in it, whose settings may name a program: how many it
-has is not said); the tracked files changed, one by one up to 20 of a
+and only those on no branch are lost), and each repository of its own standing in the workspace,
+untracked, ignored by the project, linked by it, bare or beside the copies, which goes whole, its
+commits with it (it is looked for in the folders, and no git runs in it, whose settings may name a
+program: how many commits it has is not said); the tracked files changed, one by one up to 20 of a
 repository and past them by folder at the top (`src/: 42 files hold work that is not committed`); then
 what git does not track, a folder it tracks nothing of being one line, as `git status` says it
 (`target-x/: 14,264 files hold work that is not committed`); then what is in no repository. The list
 is kept whole, up to 2,000 lines of files and 1,000 commits of a branch, then how many more there are;
 a card shows its first lines and how many it leaves out, **Show all** giving the rest. The workspace's digest
 still covers every file, those in no repository by their size, time and, when small, content, and the
-files of a repository standing untracked in another: one
+files of a repository standing in the workspace: one
 written into or replaced since the card refuses the discard, whatever the lines say. A removal that
 waits while Flottille is updated has its card said again in the new words before it can be allowed
 (`approval.reworded`), as long as its workspace is as it was (for a card made

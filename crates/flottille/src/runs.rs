@@ -62,7 +62,7 @@ fn stop_grace() -> Duration {
 const ENDED_TAIL_LINES: usize = 20;
 
 /// The forge tokens a run never gets: each is set empty.
-const FORGE_TOKENS: [&str; 9] = [
+pub(crate) const FORGE_TOKENS: [&str; 9] = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
@@ -74,7 +74,7 @@ const FORGE_TOKENS: [&str; 9] = [
     "BKT_TOKEN",
 ];
 /// The forge command lines' configuration folders, pointed at an empty folder.
-const FORGE_CONFIGS: [&str; 3] = ["GH_CONFIG_DIR", "GLAB_CONFIG_DIR", "BKT_CONFIG_DIR"];
+pub(crate) const FORGE_CONFIGS: [&str; 3] = ["GH_CONFIG_DIR", "GLAB_CONFIG_DIR", "BKT_CONFIG_DIR"];
 
 /// The runs going on, by id.
 #[derive(Default)]

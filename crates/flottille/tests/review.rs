@@ -2156,6 +2156,48 @@ fn the_place_of_a_pull_request_review_is_removed_when_it_ends() {
 }
 
 #[test]
+fn a_place_left_whose_git_leads_to_no_project_is_removed_without_git() {
+    let user = forge_user();
+    pulled(&user);
+    // A repository that is no project's, which holds a worktree of its own.
+    let other = user.path("elsewhere/other");
+    user.git_init(&other);
+    user.git(
+        &other,
+        &["commit", "--quiet", "--allow-empty", "-m", "start"],
+    );
+    let left = places(&user).join("left-behind");
+    std::fs::create_dir_all(places(&user)).unwrap();
+    user.git(
+        &other,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            left.to_str().unwrap(),
+        ],
+    );
+    let daemon = user.status()["pid"].as_u64().unwrap();
+
+    // SAFETY: kill has no memory precondition.
+    unsafe { libc::kill(daemon as i32, libc::SIGKILL) };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::path::Path::new(&format!("/proc/{daemon}")).exists() {
+        assert!(Instant::now() < deadline, "the daemon did not die");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    user.status();
+
+    eventually("the place removed", || !left.exists());
+    assert!(
+        user.git_output(&other, &["worktree", "list"])
+            .contains("left-behind"),
+        "git ran in a repository that is no project's"
+    );
+}
+
+#[test]
 fn a_place_a_dead_daemon_left_is_removed_at_the_next_start() {
     let user = forge_user();
     pulled(&user);
