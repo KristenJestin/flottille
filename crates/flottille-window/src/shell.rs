@@ -4552,14 +4552,7 @@ impl Shell {
                 let snapshot = self.with_elsewhere(snapshot, cx);
                 self.show(snapshot, window, cx);
                 self.sync_bots(window, cx);
-                if let Some((page, tab)) = self.reopen.take()
-                    && (page == Selection::WhatsNew || self.page_of(&page, cx) != Page::Empty)
-                {
-                    self.open(page, window, cx);
-                    if let Some(tab) = tab {
-                        self.settings.update(cx, |page, cx| page.choose(tab, cx));
-                    }
-                }
+                self.reopen_now(window, cx);
                 if std::mem::take(&mut self.texts_due) {
                     self.read_texts(cx);
                 }
@@ -6743,6 +6736,20 @@ impl Shell {
         self.build = Some((full, reexec));
     }
 
+    /// Opens the page the window was started again on once it can be shown: kept until then (a
+    /// bot's page waits for the bots' first read), and dropped once the user opens another.
+    fn reopen_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((page, tab)) = self.reopen.clone()
+            && (page == Selection::WhatsNew || self.page_of(&page, cx) != Page::Empty)
+        {
+            self.reopen = None;
+            self.open(page, window, cx);
+            if let Some(tab) = tab {
+                self.settings.update(cx, |page, cx| page.choose(tab, cx));
+            }
+        }
+    }
+
     /// The page to open once the daemon's first read is in, as [`Shell::page_name`] names it.
     pub fn reopen(&mut self, page: &str) {
         self.reopen = page_named(page);
@@ -8557,6 +8564,14 @@ impl Shell {
 
     /// Opens a project's page or a session's: a choice made in a drawer closes it.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        // Another page opened: the one the window was started again on is no longer waited for.
+        if self
+            .reopen
+            .as_ref()
+            .is_some_and(|(page, _)| *page != selection)
+        {
+            self.reopen = None;
+        }
         if selection == Selection::WhatsNew {
             self.open_whats_new(window, cx);
             self.left.update(cx, |drawer, cx| drawer.close(cx));
@@ -10836,11 +10851,13 @@ impl Shell {
                 page.update(cx, |page, cx| page.set_bot(Some(head), cx));
             }
         }
-        // The default bot opens at start; with no bot, the window opens as it did.
+        // The default bot opens at start; with no bot, the window opens as it did. A window
+        // started again on a page (an update) opens on that page, never on the default bot
+        // (#2143).
         if !std::mem::replace(&mut self.default_bot_opened, true)
+            && self.reopen.is_none()
             && let Some(bot) = bots.iter().find(|bot| bot.default)
         {
-            self.reopen = None;
             self.open(Selection::Bot(bot.id.clone()), window, cx);
         }
         if let Some(made) = self.bot_to_open.clone()
@@ -10849,6 +10866,7 @@ impl Shell {
             self.bot_to_open = None;
             self.open(Selection::Bot(made), window, cx);
         }
+        self.reopen_now(window, cx);
     }
 
     fn bot_head(
