@@ -162,11 +162,20 @@ fn child_of(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Agent, Outcome>
         {
             Ok(agent)
         }
-        Ok(_) => Err(refused(format!(
-            "refused: {id} is not one of your children: agent_status lists them"
-        ))),
+        Ok(_) => Err(not_a_child(daemon, caller, id)),
         Err(error) => Err(failed(error)),
     }
+}
+
+/// The refusal of an id that is no child of the caller's: where it finds them, which for a bot,
+/// without `agent_status`, is what `agent_launch` answered.
+fn not_a_child(daemon: &Daemon, caller: &Agent, id: &str) -> Outcome {
+    refused(match crate::bots::acts_as_bot(daemon, &caller.id) {
+        true => format!(
+            "refused: {id} is not one of your agents: give the id agent_launch answered with"
+        ),
+        false => format!("refused: {id} is not one of your children: agent_status lists them"),
+    })
 }
 
 // Launching.
@@ -1649,6 +1658,17 @@ pub fn line(daemon: &Daemon, agent: &Agent) -> String {
     parts.join("; ")
 }
 
+/// The children of `id` on this machine that have not ended, those an extension launched left out.
+pub fn running_children(daemon: &Daemon, id: &str) -> Vec<Agent> {
+    daemon
+        .read(|store| store.children(id))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|child| !child.state.is_final())
+        .filter(|child| !crate::extensions::hidden(daemon, id, &child.id))
+        .collect()
+}
+
 /// How much of its context the agent used at its last report, in percent; `None` before one,
 /// and while the window's size is not known.
 pub fn context_used(daemon: &Daemon, agent: &Agent) -> Option<u64> {
@@ -2050,9 +2070,7 @@ fn stopped(daemon: &Daemon, caller: &Agent, id: &str) -> Result<Stopped, Outcome
             if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str())
                 && crate::extensions::hidden(daemon, &caller.id, &agent.id) =>
         {
-            Err(refused(format!(
-                "refused: {id} is not one of your children: agent_status lists them"
-            )))
+            Err(not_a_child(daemon, caller, id))
         }
         Some(agent)
             if crate::across::parent_of(daemon, &agent).as_deref() == Some(caller.id.as_str()) =>

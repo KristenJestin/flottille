@@ -449,7 +449,8 @@ configurable), receives a `children-status` delivery: one line per child with wh
 gives (for example "running `cargo test` for 12 min", "waiting for approval #3", "thinking, last
 tool call 40 s ago"). The lead decides whether that is normal (a long command) or not (a child
 going in circles), and acts with `agent_send`, `agent_stop` or a new launch. The interval doubles
-while nothing changes, up to a ceiling, so a quiet tree costs few wakes.
+while nothing changes, up to a ceiling, so a quiet tree costs few wakes. A bot is told so of its
+agents too, and a child on another machine has its line: what was last heard of it, and when.
 
 ### 5.5 Replacement and restarts
 

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use flottille_core::agent::AgentState;
 use flottille_core::approval;
-use flottille_core::store::{AgentChange, Store, advance_clock, now_ms};
+use flottille_core::store::{AgentChange, Heard, Launch, Store, advance_clock, now_ms};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -66,18 +66,22 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     forget_runs(daemon);
     let agents = daemon.read(Store::live_agents).unwrap_or_default();
     let now = now_ms();
+    let shown = daemon.read(Store::launches_shown).unwrap_or_default();
     for agent in &agents {
         match agent.state {
             AgentState::Working if agent.reported_at.is_none() => stuck(daemon, agent, now),
             AgentState::Idle => {
-                children_status(daemon, agent, now);
+                children_status(daemon, agent, &shown, now);
                 crate::compaction::at_rest(daemon, agent, now);
             }
             _ => {}
         }
     }
-    // The bots, which the live agents leave out: their cache's expiry.
+    // The bots, which the live agents leave out: their agents that run, and their cache's expiry.
     for bot in crate::compaction::bot::agents(daemon) {
+        if bot.state == AgentState::Idle {
+            children_status(daemon, &bot, &shown, now);
+        }
         crate::compaction::at_rest(daemon, &bot, now);
     }
 }
@@ -176,16 +180,16 @@ fn stuck(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent, now: u64) {
 }
 
 /// A lead between turns with children running and no delivery for its interval gets one line per
-/// child.
-fn children_status(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent, now: u64) {
-    let children: Vec<_> = daemon
-        .read(|store| store.children(&agent.id))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|child| !child.state.is_final())
-        .filter(|child| !crate::extensions::hidden(daemon, &agent.id, &child.id))
-        .collect();
-    if children.is_empty() {
+/// child, those it started on other machines (`shown`, `Store::launches_shown`) included.
+fn children_status(
+    daemon: &Arc<Daemon>,
+    agent: &flottille_core::agent::Agent,
+    shown: &[(Launch, Option<Heard>)],
+    now: u64,
+) {
+    let children = tree::running_children(daemon, &agent.id);
+    let there = crate::across::children_there(daemon, &agent.id, shown);
+    if children.is_empty() && there.is_empty() {
         return;
     }
     let last = daemon
@@ -206,8 +210,12 @@ fn children_status(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent, n
         "Nothing happened for {} min. Your children:",
         now.saturating_sub(since) / 60_000
     );
-    for child in &children {
-        body.push_str(&format!("\n- {}", tree::line(daemon, child)));
+    for line in children
+        .iter()
+        .map(|child| tree::line(daemon, child))
+        .chain(there)
+    {
+        body.push_str(&format!("\n- {line}"));
     }
     body.push_str(
         "\n\nDecide whether that is normal (a long command) or not (a child going in circles): \

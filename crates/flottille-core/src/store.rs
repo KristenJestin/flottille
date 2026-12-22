@@ -1949,6 +1949,17 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     UPDATE deliveries SET seen = NULL WHERE kind = 'user';
 "#,
     ),
+    (
+        "bot_agents_unmarked",
+        r#"
+    -- A bot's agent is judged as any other (#2223): one that runs as Flottille is updated loses the
+    -- mark of a read-only routine's run it was made with, launched by a bot of this machine or, as
+    -- its launch says, of another.
+    UPDATE agents SET read_only = 0 WHERE parent IN (SELECT id FROM bots) OR id IN (
+        SELECT agent FROM launches WHERE way = 'in' AND kind = 'child' AND agent IS NOT NULL
+        AND json_extract(asked, '$.asked.bot') IS NOT NULL);
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

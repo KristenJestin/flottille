@@ -479,3 +479,104 @@ fn a_pilot_s_message_its_session_s_machine_stopped_on_is_said_to_the_pilot() {
     // Never delivered by a second sending.
     assert_eq!(prompts_with(&server, "Keep the CSV header."), 0);
 }
+
+/// The bot of `pc`, in Ask, whose agent on the server asked it a question and waits: its MCP
+/// session and the agent's id there. Answered, the agent writes a file.
+fn asking_there(pc: &Machine, server: &Machine) -> (Mcp, String) {
+    script(
+        server,
+        json!([
+            {"when": "Read the README and say what is missing.", "times": 1, "do": [
+                {"mcp": {"tool": "ask", "arguments": {"question": "Which README?"}}},
+                {"say": "Waiting."}]},
+            {"when": "The one of the site.", "times": 1, "do": [
+                {"mcp": {"tool": "fs_write", "arguments": {"path": "NEW.md", "content": "new"}}},
+                {"say": "Waiting again."}]}
+        ]),
+    );
+    let (_, mcp) = bot(pc, "ask", json!(["app", "site"]));
+    let agent = id_in(passed(&mcp.call("agent_launch", child())));
+    prompted(pc, "Which README?");
+    eventually("the agent at rest", || {
+        store(server).agent(&agent).unwrap().unwrap().state.as_str() == "idle"
+    });
+    (mcp, agent)
+}
+
+/// The server's daemon stopped, `change` made to its store, and started again.
+fn restarted(pc: &Machine, server: &Machine, change: &str) {
+    off(server);
+    rusqlite::Connection::open(server.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .execute_batch(change)
+        .unwrap();
+    on(server);
+    server.wait_for("pc");
+    pc.wait_for("server");
+}
+
+#[test]
+fn after_a_restart_there_a_held_call_of_a_bot_s_agent_is_the_user_s() {
+    let (_hub, pc, server) = machines();
+    script(
+        &server,
+        json!([
+            {"when": "[flottille:resume]", "times": 1, "do": [
+                {"hold": "linked"},
+                {"mcp": {"tool": "fs_write", "arguments": {"path": "NEW.md", "content": "new"}}},
+                {"say": "Waiting."}]},
+            {"when": "Read the README and say what is missing.", "times": 1, "do": [
+                {"hold": "release"}]}
+        ]),
+    );
+    let (_, mcp) = bot(&pc, "ask", json!(["app", "site"]));
+    let agent = id_in(passed(&mcp.call("agent_launch", child())));
+    prompted(&server, "Read the README and say what is missing.");
+
+    // Restarted in its turn, it goes on by itself: no call of its bot's comes before its own.
+    // It writes once the machines are linked again: until then, its parent off, the user holds it.
+    restarted(&pc, &server, "");
+    prompted(&server, "[flottille:resume]");
+    std::fs::write(server.user.path("fake/linked"), "").unwrap();
+
+    let held = || store(&server).pending_requests_of(&agent).unwrap();
+    eventually("the write held", || !held().is_empty());
+    let held = held().remove(0);
+    assert_eq!(held.held_by, "user");
+    server
+        .user
+        .call("approval.approve", json!({"number": held.number}))
+        .unwrap();
+    eventually("the write", || site(&server).join("NEW.md").exists());
+    // Its turn over with nothing it waits for, it ends as any agent of a bot's.
+    eventually("its end", || {
+        let agent = store(&server).agent(&agent).unwrap().unwrap();
+        agent.state.is_final()
+    });
+}
+
+#[test]
+fn a_bot_s_agent_marked_before_the_update_there_is_judged_as_any() {
+    let (_hub, pc, server) = machines();
+    let (mcp, agent) = asking_there(&pc, &server);
+    restarted(
+        &pc,
+        &server,
+        &format!(
+            "UPDATE agents SET read_only = 1 WHERE id = '{agent}';
+             DELETE FROM named_migrations WHERE name = 'bot_agents_unmarked';"
+        ),
+    );
+
+    passed(&mcp.call(
+        "agent_send",
+        json!({"agent_id": agent, "message": "The one of the site."}),
+    ));
+
+    eventually("the write held", || {
+        !store(&server)
+            .pending_requests_of(&agent)
+            .unwrap()
+            .is_empty()
+    });
+}

@@ -712,3 +712,135 @@ fn a_bot_reads_the_rest_of_its_agent_s_last_message_with_session_read() {
     }
     assert!(read.text.contains("The last line."), "{}", read.text);
 }
+
+/// The user, whose daemon's clock the test moves, with a bot's agent that asks its bot at once.
+fn asking_user() -> User {
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    user.fake_script(json!({"models": ["fake-large", "fake-small"], "turns": [
+        {"when": "hello", "do": [{"say": "Hello from the bot."}]},
+        {"when": "Read the export code", "times": 1, "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": "Which export?"}}},
+            {"say": "Waiting."}]}
+    ]}));
+    user
+}
+
+#[test]
+fn a_bot_is_reminded_of_its_agent_whose_question_waits() {
+    let user = asking_user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let asked = mcp.call("agent_launch", child(json!({})));
+    assert!(!asked.error, "{}", asked.text);
+    let helper_id = id_in(&asked.text);
+    let prompt = |text: &str| {
+        user.received_requests("session/prompt")
+            .iter()
+            .map(|prompt| prompt["params"]["prompt"].to_string())
+            .find(|prompt| prompt.contains(text))
+    };
+    eventually("the bot asked", || prompt("Which export?").is_some());
+    eventually("both at rest", || {
+        state_of(&user, &helper_id) == "idle" && state_of(&user, &id) == "idle"
+    });
+
+    user.call("test.advance", json!({"ms": 21 * 60 * 1000}))
+        .unwrap();
+
+    eventually("the bot reminded", || {
+        prompt("[flottille:children-status]").is_some()
+    });
+    let told = prompt("[flottille:children-status]").unwrap();
+    assert!(told.contains(&helper_id), "{told}");
+    assert!(told.contains("waiting for its parent's answer"), "{told}");
+}
+
+#[test]
+fn its_child_is_told_the_bot_s_mode_changed_into_full_and_out_of_it() {
+    let user = user();
+    let folder = project(&user);
+    let id = bot(&user, "ask");
+    let mcp = talked_to(&user, &id);
+    let (helper_id, helper) = helper(&user, &mcp);
+    let told = || {
+        store(&user)
+            .last_deliveries(&helper_id, 64)
+            .unwrap()
+            .into_iter()
+            .filter(|delivery| delivery.kind == "mode")
+            .map(|delivery| delivery.body)
+            .collect::<Vec<_>>()
+    };
+
+    user.call("bot.set", json!({"bot": id, "mode": "full"}))
+        .unwrap();
+    assert!(
+        told().iter().any(|body| body.contains("to Full mode")),
+        "{:?}",
+        told()
+    );
+    let written = helper.call("fs_write", json!({"path": "NOTES.md", "content": "a\n"}));
+    assert!(!written.error, "{}", written.text);
+    assert!(folder.join("NOTES.md").exists(), "{}", written.text);
+
+    user.call("bot.set", json!({"bot": id, "mode": "ask"}))
+        .unwrap();
+    assert!(
+        told()
+            .iter()
+            .any(|body| body.contains("out of Full mode, to Ask")),
+        "{:?}",
+        told()
+    );
+    let held = helper.call("fs_write", json!({"path": "MORE.md", "content": "a\n"}));
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+}
+
+#[test]
+fn a_bot_s_message_to_a_wrong_id_names_no_tool_it_lacks() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+
+    let sent = mcp.call(
+        "agent_send",
+        json!({"agent_id": "aaaaaaaaaaaa", "message": "The CSV one."}),
+    );
+
+    assert!(sent.error, "{}", sent.text);
+    assert!(sent.text.contains("agent_launch"), "{}", sent.text);
+    assert!(!sent.text.contains("agent_status"), "{}", sent.text);
+}
+
+#[test]
+fn a_bot_s_agent_that_runs_as_flottille_is_updated_loses_its_mark_and_a_routine_s_run_keeps_it() {
+    let user = asking_user();
+    project(&user);
+    let id = bot(&user, "auto");
+    let mcp = talked_to(&user, &id);
+    let asked = mcp.call("agent_launch", child(json!({})));
+    assert!(!asked.error, "{}", asked.text);
+    let helper_id = id_in(&asked.text);
+    let session = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap()["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // As the Flottille of before left them.
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    db.execute_batch(&format!(
+        "UPDATE agents SET read_only = 1 WHERE id IN ('{helper_id}', '{session}');
+         DELETE FROM named_migrations WHERE name = 'bot_agents_unmarked';"
+    ))
+    .unwrap();
+    drop(db);
+
+    user.status();
+
+    assert!(!store(&user).read_only(&helper_id).unwrap());
+    assert!(store(&user).read_only(&session).unwrap());
+}

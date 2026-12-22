@@ -594,7 +594,12 @@ helpers, with a tool of their own, until then).
   mend, for all. Its role says, in a sentence, that it reads and reports and that work is a
   session's.
 - **Its question goes to the bot** (`ask`), as a session's child's goes to its parent: the bot
-  answers it with `agent_send`, and the agent waits for the answer.
+  answers it with `agent_send`, and the agent waits for the answer. A bot at rest is reminded of
+  its agents that run, those that wait for it included, as a session is of its children
+  (`children-status`, `docs/design.md` §5.4), and its compaction lists them.
+- **The bot's mode changed while it runs** is its mode at once, and it is told of a change into
+  Full or out of it, as every agent of a tree is; one on another machine keeps the mode it was
+  launched in, as every tree does.
 - **Counted in that project's children cap**: above it, the launch is refused with the cap's
   sentence, never queued.
 - **Its held calls go to the user**, as an extension's agent's do: the bot answers none of the

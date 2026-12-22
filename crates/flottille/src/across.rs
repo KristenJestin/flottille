@@ -17,7 +17,7 @@ use std::time::Duration;
 use flottille_core::agent::Agent;
 use flottille_core::approval::{self, Request};
 use flottille_core::secrets::Secrets;
-use flottille_core::store::{AskedCall, Launch, LaunchFilter, Outgoing, now_ms};
+use flottille_core::store::{AskedCall, Heard, Launch, LaunchFilter, Outgoing, now_ms};
 use flottille_link::{Call, Deliver, LinkError, MachineMessage, Message, PublicKey, Received};
 use serde_json::{Value, json};
 
@@ -344,6 +344,45 @@ pub(crate) fn remote_led(daemon: &Daemon, agent: &Agent) -> bool {
 pub(crate) fn led_by_bot(daemon: &Daemon, agent: &Agent) -> bool {
     launch_here(daemon, &agent.id)
         .is_some_and(|launch| launch.kind == "led" && !launch.asked["asked"]["bot"].is_null())
+}
+
+/// Whether `agent` is an agent of a bot of another machine: its launch, stored, said its caller is
+/// one, which holds after a restart too.
+pub(crate) fn child_of_bot(daemon: &Daemon, agent: &Agent) -> bool {
+    launch_here(daemon, &agent.id)
+        .is_some_and(|launch| launch.kind == "child" && !launch.asked["asked"]["bot"].is_null())
+}
+
+/// One line of each child `caller` started on another machine that has not ended, of the
+/// launches `shown` (`Store::launches_shown`): what its machine last said of it, and when.
+pub(crate) fn children_there(
+    daemon: &Daemon,
+    caller: &str,
+    shown: &[(Launch, Option<Heard>)],
+) -> Vec<String> {
+    let now = now_ms();
+    shown
+        .iter()
+        .filter(|(launch, _)| {
+            launch.caller == caller && launch.kind == "child" && launch.state != "ended"
+        })
+        .map(|(launch, heard)| {
+            let (said, at, news) = match heard {
+                Some((kind, at)) if kind == "child-question" => {
+                    ("last heard", *at, ", its question to you")
+                }
+                Some((_, at)) => ("last heard", *at, ""),
+                None => ("started", launch.at, ""),
+            };
+            format!(
+                "\"{}\" (agent {}), on {}: {said} {} ago{news}",
+                launch.asked["title"].as_str().unwrap_or_default(),
+                launch.agent.as_deref().unwrap_or_default(),
+                machine_name(daemon, launch),
+                crate::tree::ago(now.saturating_sub(at))
+            )
+        })
+        .collect()
 }
 
 /// Whether the pilot of another machine of `agent`, a session it leads here, still follows it: not

@@ -1523,6 +1523,7 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         .read(|store| store.bots())?
         .into_iter()
         .find(|other| other.default && other.id != bot.id);
+    let record = daemon.read(|store| store.agent(&bot.id))?;
     daemon.write(|store| {
         store.update_bot(&bot, picture.as_ref().map(|p| p.as_deref()))?;
         if let Some(mode) = mode {
@@ -1560,6 +1561,10 @@ fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
         }
         Ok(((), None::<flottille_core::protocol::Event>))
     })?;
+    // Its agents follow its mode, and are told as those of any tree.
+    if let (Some(record), Some(mode)) = (record, mode) {
+        crate::agents::tell_mode(daemon, &record, record.gate_mode, mode);
+    }
     if rewritten || remodelled {
         crate::agents::release(daemon, &bot.id);
     }
@@ -1699,8 +1704,11 @@ const ITS_BOT_REMOVED: &str = "its bot was removed";
 pub fn is_bot_child(daemon: &Daemon, agent: &Agent) -> bool {
     match (agent.parent_here(), agent.parent.as_deref()) {
         (Some(parent), _) => is_bot(daemon, parent),
-        // Launched here by a bot of another machine: its stand-in acts as that bot.
-        (None, Some(parent)) => acts_as_bot(daemon, parent),
+        // Launched here by a bot of another machine: its stand-in acts as that bot once it called
+        // since this daemon started, and its launch says it whenever.
+        (None, Some(parent)) => {
+            acts_as_bot(daemon, parent) || crate::across::child_of_bot(daemon, agent)
+        }
         (None, None) => false,
     }
 }

@@ -1204,3 +1204,41 @@ fn a_stopped_task_s_subscriptions_on_the_bot_s_machine_follow_its_next_session_o
     assert!(!news[0].contains("About your task"), "{news:?}");
     assert!(subscription_news(&pc, &bot).is_empty());
 }
+
+#[test]
+fn a_bot_is_reminded_of_its_agent_of_another_machine_whose_question_waits() {
+    let (_hub, pc, server) = pc_and_server_with(
+        "runner",
+        runner_user().with_env("FLOTTILLE_TEST_CLOCK", "1"),
+        server_user(allowing()),
+        Some(""),
+    );
+    script(
+        &server,
+        json!([{"when": "Read the export code.", "times": 1, "do": [
+            {"mcp": {"tool": "ask", "arguments": {"question": "Which export?"}}},
+            {"say": "Waiting."}]}]),
+    );
+    pc.wait_for_offer("server", 12);
+    let (id, mcp) = bot(&pc);
+    let answer = launched(
+        &mcp,
+        json!({"kind": "child", "machine": "server", "title": "Read the export",
+            "brief": "Read the export code."}),
+    );
+    let agent = id_in(done(&answer));
+    prompted(&pc, "Which export?");
+    eventually("the bot at rest", || pc.agent(&id)["state"] == "idle");
+
+    advance(&[&pc], 21 * 60 * 1000);
+
+    prompted(&pc, "[flottille:children-status]");
+    let told = pc
+        .prompts()
+        .into_iter()
+        .find(|prompt| prompt.contains("[flottille:children-status]"))
+        .unwrap();
+    assert!(told.contains(&agent), "{told}");
+    assert!(told.contains("on server"), "{told}");
+    assert!(told.contains("its question to you"), "{told}");
+}
