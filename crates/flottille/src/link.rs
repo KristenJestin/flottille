@@ -3853,7 +3853,9 @@ pub(crate) async fn forward(
                 break;
             }
         }
-        return false;
+        // A watch that ended here ends its connection, as one of another machine does: its
+        // client watches again after its last event (#2143).
+        return watch;
     }
     // A launch aimed at a machine that runs no agent is refused here, as there.
     if let Ok((members, _)) = remote.listed()

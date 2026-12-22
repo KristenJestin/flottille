@@ -397,6 +397,10 @@ enum Command {
         /// Started again from a new build: the window says the update once it is in
         #[arg(long, hide = true)]
         updated: bool,
+        /// How much the window's log says (`$XDG_STATE_HOME/flottille/window.log`): its
+        /// connections and each page's follow, or every request besides
+        #[arg(long, value_parser = ["info", "debug"], default_value = "info")]
+        log_level: String,
     },
     /// Bring the window forward on an agent's session, or start it there
     Open {
@@ -948,7 +952,11 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         } => return codex_bridge::run(&paths),
         Command::ReadPage { .. } => unreachable!("the page's reader returns before the paths"),
         Command::BrowserNetwork => unreachable!("the namespace's holder never returns"),
-        Command::Window { open, updated } => {
+        Command::Window {
+            open,
+            updated,
+            log_level,
+        } => {
             // One window: a second command brings the open one to the front and leaves. When
             // that cannot be told (no runtime folder to hold the place), another window is
             // better than none.
@@ -983,6 +991,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }));
             // The hold on the update connects only: it never starts a daemon that was stopped.
             let socket = paths.socket();
+            let log_folder = paths.state.clone();
             let paths = paths.clone();
             flottille_window::run(
                 // A daemon that migrates its store is not waited for here: the window says it,
@@ -1011,13 +1020,20 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 instance,
                 flottille_window::Build {
                     full: VERSION.to_owned(),
-                    reexec: std::sync::Arc::new(window_again),
+                    reexec: {
+                        let level = log_level.clone();
+                        std::sync::Arc::new(move |page| window_again(page, &level))
+                    },
                     program: std::sync::Arc::new(|| program::own(program::Started::Here)),
                     open,
                     updated,
                     hold: std::sync::Arc::new(move || {
                         std::os::unix::net::UnixStream::connect(&socket)
                     }),
+                    log: flottille_window::window_log::Log::open(
+                        &log_folder,
+                        flottille_window::window_log::Level::of(&log_level).unwrap_or_default(),
+                    ),
                 },
             );
         }
@@ -1052,9 +1068,21 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The arguments of the window started again: on `page`, saying as much in its log as the one
+/// it replaces (#2143).
+fn window_again_args(page: Option<String>, log_level: &str) -> Vec<String> {
+    let mut args: Vec<String> = ["window", "--updated", "--log-level", log_level]
+        .map(str::to_owned)
+        .into();
+    if let Some(page) = page {
+        args.extend(["--open".to_owned(), page]);
+    }
+    args
+}
+
 /// The window becomes `flottille window` of the binary that replaced its own (`docs/releases.md`,
 /// "Updating"), on `page`: false, and nothing done, when the binary was not replaced.
-fn window_again(page: Option<String>) -> bool {
+fn window_again(page: Option<String>, log_level: &str) -> bool {
     use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else {
         return false;
@@ -1063,12 +1091,9 @@ fn window_again(page: Option<String>) -> bool {
     if new == exe {
         return false;
     }
-    let mut command = std::process::Command::new(&new);
-    command.args(["window", "--updated"]);
-    if let Some(page) = page {
-        command.args(["--open", &page]);
-    }
-    let error = command.exec();
+    let error = std::process::Command::new(&new)
+        .args(window_again_args(page, log_level))
+        .exec();
     eprintln!(
         "flottille: the window cannot start again from {}: {error}",
         new.display()
@@ -1154,6 +1179,25 @@ fn duration(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_started_again_keeps_its_log_level_and_its_bot_page() {
+        let args = window_again_args(Some("bot:b1".into()), "debug");
+        assert_eq!(
+            args,
+            [
+                "window",
+                "--updated",
+                "--log-level",
+                "debug",
+                "--open",
+                "bot:b1"
+            ]
+        );
+        // What it is started with, the command line takes.
+        let parsed = Cli::try_parse_from(std::iter::once("flottille".to_owned()).chain(args));
+        assert!(parsed.is_ok(), "{:?}", parsed.err());
+    }
 
     /// `docs/cli.md` has a section, `### \`flottille <command>\``, for every command, and no
     /// private path.

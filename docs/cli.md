@@ -2173,6 +2173,18 @@ when the daemon goes away it connects again and catches up with the events it mi
 daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
 while it finishes before it goes (its bots compacting), "Restarting in a moment…".
 
+The window writes its own log, `$XDG_STATE_HOME/flottille/window.log` (moved to `window.log.1`
+past half a megabyte, the one before dropped), masked as every log is: its connections to the
+daemon (made, lost, which subscription resumed after which event), the errors of its event
+streams, and each page's follow starting, catching up, stopping and starting again.
+`--log-level debug` adds every request of a page and its answer (`info` by default).
+
+A page follows its session on a connection of its own. When that follow breaks in any way (the
+connection lost, an answer that does not come within a minute, events that stop coming while the
+window's own link hears newer ones of the same machine for ten seconds), the page makes it again
+and resumes after its last event; while it cannot though Flottille answers, the page says once,
+under its conversation, that it may be behind, and the line goes when it follows again.
+
 There is **one window**: a second `flottille window` while one is open does not open another. The
 open window holds a lock in the runtime folder (`window.lock`, beside the daemon's) and listens on
 `window.sock` there; the second command says "raise" on that socket, prints that the window is

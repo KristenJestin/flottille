@@ -186,7 +186,15 @@ the wrong code first).
    section that holds the form's state (`VaultSection`, `ConnectionsSection`) gives its modal to
    the host (`Modals::add`) and opens it through `Modals::open`, whoever asked; a dialog opened
    from a dialog is stacked over it, Escape and Cancel close the top one (the window's root asks
-   the kit for the topmost overlay) and the focus goes back to the one below. **[test]**
+   the kit for the topmost overlay) and the focus goes back to the one below. A dialog that is a
+   view of its own (a bot's settings, the quick switcher) is given to the host too
+   (`Modals::add_view`), never drawn by the shell beside it. Every dialog of the window goes
+   through the one host that restores the focus: a dialog a page draws in its own view (the end of
+   a session, the removal of one of its rows) stays there and tells the host through `dialogs.rs`
+   (`dialogs::modal`, `dialogs::confirm`), which gives its focus back too. **The host gives the focus back**
+   once the last dialog closes, to what had it before the press or the key that opened it (the
+   composer, its caret where it was), else to the window: a dialog, wherever its view draws it,
+   never does it itself. **[test]** `window_dialog_focus.rs`, `no_dialog_is_drawn_outside_the_host`,
    `crates/flottille-window/tests/no_dialog_is_opened_by_changing_page.rs`, a scan refusing a
    function that changes page and opens a dialog in the same body.
 3. **An action's result is a toast**: bottom right, 360 px, an icon, one line and an optional
@@ -415,7 +423,9 @@ The components that hold them:
 - A reply's fenced code block gets its Copy button from the text view's `code_block_actions`
   (`session.rs`, `code_actions`), which puts the block's text as shown on the clipboard. Giving a
   view actions makes it stop drawing the block's language, so the window draws it beside the
-  button; the block's right padding keeps its lines clear of the button.
+  button; the block's right padding keeps its lines clear of the button. A shell block of an agent's
+  reply has Run before Copy (#2140, `run_line.rs`): only a piece holding one has the padding of two
+  buttons.
 - A reply's fenced code block whose info string names a known language is coloured (#1806,
   `highlight.rs`) through the text view's `code_block_highlighter`, in the kit's `Syntax` inks.
   The view asks for a block's colours where it draws it, on the main thread, and reuses them

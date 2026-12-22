@@ -1202,7 +1202,8 @@ async fn free_everywhere(folders: &[PathBuf], wanted: &str) -> Result<String, St
 }
 
 /// A workspace name of the project made of `branch`, free: its letters, digits, dots, dashes and
-/// underscores, the others dashes, `-2`, `-3`… when it is taken.
+/// underscores, the others dashes, `-2`, `-3`… when it is taken, or names the project folder
+/// (`main`, which a project just made for a launch has no branch of).
 fn free_name(daemon: &Daemon, project: &str, branch: &str) -> Result<String, String> {
     let mut base: String = branch
         .chars()
@@ -1224,7 +1225,8 @@ fn free_name(daemon: &Daemon, project: &str, branch: &str) -> Result<String, Str
             1 => base.clone(),
             n => format!("{base}-{n}"),
         };
-        let taken = stored(daemon.read(|store| store.workspace(project, &name)))?.is_some()
+        let taken = flottille_core::workspace::reserved(&name).is_some()
+            || stored(daemon.read(|store| store.workspace(project, &name)))?.is_some()
             || std::fs::symlink_metadata(root.join(&name)).is_ok();
         if !taken && flottille_core::project::valid_name(&name) {
             return Ok(name);
