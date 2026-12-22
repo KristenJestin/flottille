@@ -356,8 +356,18 @@ The two jobs:
   and never works inside the artifact's folder, whose files the branch's code made (a
   repository's layout left there would hand git its configuration): only `gh`, naming the files
   it uploads. Right before writing, it reads the branch's tip again through GitHub's API: a
-  branch moved on to another commit, or deleted, publishes nothing (the later push publishes
-  itself). Then:
+  deleted branch publishes nothing. **A green run of `dev`, `stable/X.Y` or `next/X.Y` publishes
+  its pre-release though the branch moved on** (the suite takes longer than the next merge),
+  unless:
+  - a higher pre-release of the same branch is already out: the version counts from the commit, so
+    it is a later commit's, and the pre-releases stay in order (the beta channel takes the last one
+    published). The run says `v0.3.0-beta.13 is already out: v0.3.0-beta.12 is not published`, and
+    succeeds. `dev`'s are compared with every beta, a line's with those of its own `X.Y`; one
+    `publish` at a time runs per branch;
+  - the branch no longer holds the commit (its history was rewritten).
+
+  `main`, a line's release tag and an alpha's branch that moved on to another commit publish
+  nothing (the later push publishes itself). Then:
   - on `main`, the release `vX.Y.Z` on the commit released, marked latest;
   - on `dev`, the pre-release `vX.Y.Z-beta.N`;
   - on `stable/X.Y`, the pre-release `vX.Y.Z-rc.N`, and on `next/X.Y` the pre-release
