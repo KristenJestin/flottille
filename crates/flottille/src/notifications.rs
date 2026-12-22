@@ -150,6 +150,20 @@ fn read(daemon: &Daemon, asked: Read) -> Result<Value, Failure> {
     Ok(json!({"read": changed}))
 }
 
+/// The page of `session` came in front of the user: its notifications are read.
+pub fn seen(daemon: &Daemon, session: &str) {
+    match daemon.read(|store| store.read_notifications(Which::Session(session), now_ms())) {
+        Ok(changed) if !changed.is_empty() => {
+            changed_event(daemon, &changed, false, "read");
+            crate::phone::check(daemon);
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!(
+            "flottille daemon: the notifications of {session} were not marked read: {error}"
+        ),
+    }
+}
+
 /// Tells the clients which notifications were added, resolved or read.
 fn changed_event(daemon: &Daemon, ids: &[u64], pruned: bool, how: &str) {
     if !ids.is_empty() || pruned {

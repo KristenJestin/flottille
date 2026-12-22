@@ -2566,7 +2566,7 @@ impl Remote {
     }
 
     /// What the machine of `key` has in front of this one's, said over its link: kept while that
-    /// link lasts. A viewer marks nothing read here (`notifications.read` is no viewer's): nothing
+    /// link lasts; those that come in front are seen, as in a window of this machine. A viewer marks nothing read here (`notifications.read` is no viewer's): nothing
     /// is kept of it. It checks the list: called on a blocking thread.
     fn took_in_front(
         &self,
@@ -2583,13 +2583,19 @@ impl Remote {
             Role::Viewer => Vec::new(),
             Role::Runner | Role::Controller => front.sessions,
         };
+        let mut came = Vec::new();
         if let Some(seen) = self.seen.lock().unwrap().get_mut(key.as_bytes())
             && seen
                 .link
                 .as_ref()
                 .is_some_and(|(at, _, _)| *at == generation)
         {
+            came = sessions.clone();
+            came.retain(|session| !seen.in_front.contains(session));
             seen.in_front = sessions;
+        }
+        if let Some(daemon) = self.daemon() {
+            crate::presence::seen(&daemon, &came);
         }
         Ok(json!({}))
     }

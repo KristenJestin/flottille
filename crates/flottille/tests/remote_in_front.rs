@@ -164,9 +164,14 @@ fn a_page_the_user_left_on_another_machine_rings_until_their_next_input() {
     assert!(told["read_at"].is_null(), "{told}");
     assert_eq!(desk.desktop.wait_for(1)[0].body, "Exported.");
 
-    // Back at the first input.
+    // Back at the first input: what arrived meanwhile is read, and leaves the server's desktop.
+    let shown = desk.desktop.notified()[0].id;
     Window::input(&desk.pc.user);
     known(&desk, &bot);
+    eventually("what arrived meanwhile is read", || {
+        rows(&desk.server, "told")[0]["read_at"].is_number()
+    });
+    desk.desktop.wait_closed(shown);
     let told = tell(&desk.server, &bot, "finish the export", 2);
     assert!(told["read_at"].is_number(), "{told}");
 }
@@ -258,6 +263,15 @@ fn a_session_whose_page_is_in_front_on_another_machine_rings_nothing() {
     let rang = desk.desktop.wait_for(2);
     assert_eq!(rang.len(), 2, "{rang:?}");
     assert!(rang[1].body.contains("left/.env"), "{rang:?}");
+
+    // Back at it: its requests are read, as when its page is opened; the other session's is not.
+    window.tell(true, Some(&row(&id)));
+    known(&desk, &id);
+    eventually("its requests are read", || {
+        rows(&desk.server, "request")
+            .iter()
+            .all(|row| row["read_at"].is_number() == (row["session"] == id.as_str()))
+    });
 }
 
 #[test]

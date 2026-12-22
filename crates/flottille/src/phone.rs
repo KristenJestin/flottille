@@ -97,7 +97,7 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
     }
     let said: Presence = serde_json::from_value(params)?;
     if said.input {
-        daemon.presence.had_input();
+        crate::presence::had_input(daemon);
     }
     if let Some(control) = control(daemon) {
         control.tell_presence(said.focused, said.input.then(now_ms));

@@ -607,4 +607,9 @@ fn a_bots_message_on_a_page_the_user_left_reaches_the_phone() {
     advance(&server, 30_000);
     let told = phone.wait_told(1);
     assert_eq!(told[0].1, notice(NoticeKind::Report, &rows[9], &bot));
+
+    // Back at the page: it is read there, and leaves the phone.
+    crate::common::desktop::Window::input(&server.user);
+    let told = phone.wait_told(2);
+    assert_eq!(told[1].1, notice(NoticeKind::Dismissed, &rows[9], &bot));
 }

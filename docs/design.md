@@ -1389,8 +1389,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   what is unread, and the panel says it apart, what needs
   the user (a request, a question, a vault entry) and the rest: `2 need you · 5 new`. Opening a
   session marks its notifications read; what arrives in the session that is open stays unread
-  until the user opens it again, clicks the row or marks all read, the window being perhaps open
-  with nobody looking. A row answered says so (`Request #3 answered`), its glyph cross-fading to a
+  until the user opens it again, comes back to it (§11), clicks the row or marks all read, the
+  window being perhaps open with nobody looking. A row answered says so (`Request #3 answered`), its glyph cross-fading to a
   check; a request or a question answered anywhere (the window, the command line,
   an agent that holds it) is resolved, and so read. A row read or unread fades between its two
   looks, a row arriving unfolds and one forgotten folds away. The centre keeps 30 days, or 1,000,
@@ -2383,7 +2383,8 @@ window is closed.
   session and the window are (`remote.md`, `in_front`). In sight means somebody is there: a window
   of that machine had an input (a key, a click, the wheel) in the last two minutes, the bound after
   which the phone is told too. Past them, what comes is unread, rings and reaches the phone; the
-  first input puts the page in front again. **Window not focused, minimised or closed**: the system
+  first input puts the page in front again, and what arrived on it meanwhile is read, as when it is
+  opened: its toast folds away, the desktop's and the phone's notifications go. **Window not focused, minimised or closed**: the system
   notification. The window says its presence again every 30 seconds: a focus not said again for 75
   seconds (a window that hangs) counts as away.
 - **Sound.** Each notification that rings plays, unless the sound is off (for all, or for its

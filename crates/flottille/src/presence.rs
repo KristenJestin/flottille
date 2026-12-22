@@ -11,7 +11,8 @@
 //!
 //! A page is in front of the user only while somebody is there: a window of the machine had an input
 //! in the last two minutes (`client.presence`, the phone's own bound, [`AWAY_MS`]). Past them, what
-//! its page's session or bot says is unread and rings, until the next input.
+//! its page's session or bot says is unread and rings, until the next input. A page that comes in
+//! front, opened or come back to, is seen: what it said meanwhile is read ([`seen`]).
 //!
 //! The window says it again every 30 seconds: a focus it has not said again for [`STALE_MS`] is a
 //! window that hangs, and counts as away, so that what rings is not drawn by a window nobody
@@ -62,17 +63,39 @@ struct Windows {
     input: Option<u64>,
 }
 
+impl Windows {
+    /// The windows that are focused, and said so lately.
+    fn focused(&self, now: u64) -> impl Iterator<Item = &Presence> {
+        self.by_connection
+            .values()
+            .filter(move |(presence, told)| {
+                presence.focused && now.saturating_sub(*told) < STALE_MS
+            })
+            .map(|(presence, _)| presence)
+    }
+
+    /// Whether one had an input in the last [`AWAY_MS`].
+    fn active(&self, now: u64) -> bool {
+        self.input.is_some_and(|at| recent(at, now))
+    }
+
+    /// The pages in front of the user here, each as its window names it: those of the focused
+    /// windows, while the user is there.
+    fn in_front(&self, now: u64) -> Vec<String> {
+        if !self.active(now) {
+            return Vec::new();
+        }
+        self.focused(now)
+            .filter_map(|window| window.session.clone())
+            .collect()
+    }
+}
+
 impl Presences {
     /// The windows that are focused, and said so lately.
     pub fn focused(&self) -> Vec<Presence> {
-        let now = now_ms();
         let windows = self.windows.lock().unwrap();
-        windows
-            .by_connection
-            .values()
-            .filter(|(presence, told)| presence.focused && now.saturating_sub(*told) < STALE_MS)
-            .map(|(presence, _)| presence.clone())
-            .collect()
+        windows.focused(now_ms()).cloned().collect()
     }
 
     /// What the daemon knows of the window: a focused one's presence, else any one's, else
@@ -94,25 +117,14 @@ impl Presences {
             .cloned()
     }
 
-    /// The user gave a window an input just now.
-    pub fn had_input(&self) {
-        self.change(|windows| windows.input = Some(now_ms()));
-    }
-
     /// Whether the user is at a window of this machine: one had an input in the last [`AWAY_MS`].
     pub fn active(&self) -> bool {
-        let input = self.windows.lock().unwrap().input;
-        input.is_some_and(|at| recent(at, now_ms()))
+        self.windows.lock().unwrap().active(now_ms())
     }
 
-    /// The pages in front of the user here, each as its window names it: those of the focused
-    /// windows, while the user is there.
+    /// The pages in front of the user here ([`Windows::in_front`]).
     fn in_front(&self) -> Vec<String> {
-        if !self.active() {
-            return Vec::new();
-        }
-        let focused = self.focused().into_iter();
-        focused.filter_map(|window| window.session).collect()
+        self.windows.lock().unwrap().in_front(now_ms())
     }
 
     /// How long what is in front here holds with nothing more told: until the user counts as away
@@ -134,11 +146,35 @@ impl Presences {
             (of == machine).then(|| id.to_owned())
         }))
     }
+}
 
-    /// Changes the windows, and says so.
-    fn change(&self, change: impl FnOnce(&mut Windows)) {
-        change(&mut self.windows.lock().unwrap());
-        self.told.send_modify(|told| *told += 1);
+/// Changes the windows of this machine at the time it is given, and says so; the pages this brings
+/// in front are seen. One of another machine is told to it (`follow`), which does the same.
+fn change(daemon: &Daemon, change: impl FnOnce(&mut Windows, u64)) {
+    let came: Vec<String> = {
+        let mut windows = daemon.presence.windows.lock().unwrap();
+        let now = now_ms();
+        let before = windows.in_front(now);
+        change(&mut windows, now);
+        let mut after = windows.in_front(now);
+        after.retain(|page| !before.contains(page));
+        after
+    };
+    daemon.presence.told.send_modify(|told| *told += 1);
+    seen(daemon, &came);
+}
+
+/// The user gave a window an input just now.
+pub fn had_input(daemon: &Daemon) {
+    change(daemon, |windows, now| windows.input = Some(now));
+}
+
+/// The pages of `sessions`, sessions or bots of this machine, came in front of the user, here or on
+/// another machine: what they said meanwhile is read, as the window marks it when it opens a page.
+/// (The name of another machine's page is no session of this one's: nothing is read for it.)
+pub fn seen(daemon: &Daemon, sessions: &[String]) {
+    for session in sessions {
+        crate::notifications::seen(daemon, session);
     }
 }
 
@@ -209,10 +245,10 @@ pub struct Hold {
 impl Hold {
     pub fn new(daemon: &Arc<Daemon>, presence: Presence) -> Hold {
         let mut number = 0;
-        daemon.presence.change(|windows| {
+        change(daemon, |windows, now| {
             windows.next += 1;
             number = windows.next;
-            windows.by_connection.insert(number, (presence, now_ms()));
+            windows.by_connection.insert(number, (presence, now));
         });
         Hold {
             daemon: daemon.clone(),
@@ -221,17 +257,15 @@ impl Hold {
     }
 
     pub fn set(&self, presence: Presence) {
-        self.daemon.presence.change(|windows| {
-            windows
-                .by_connection
-                .insert(self.number, (presence, now_ms()));
+        change(&self.daemon, |windows, now| {
+            windows.by_connection.insert(self.number, (presence, now));
         });
     }
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        self.daemon.presence.change(|windows| {
+        change(&self.daemon, |windows, _| {
             windows.by_connection.remove(&self.number);
         });
     }

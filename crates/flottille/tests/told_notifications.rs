@@ -172,8 +172,15 @@ fn a_bots_message_on_a_page_the_user_left_is_unread_and_rings_until_their_next_i
     let events = watch.until(|event| event["name"] == "notification.rang");
     assert_eq!(events.last().unwrap()["data"]["id"], row["id"]);
 
-    // Back at the first input: the next is read as it arrives.
+    // Back at the first input: what arrived meanwhile is read, which folds its toast away, and
+    // the next is read as it arrives.
+    let watch = desk.user.watch(&[]);
     Window::input(&desk.user);
+    let events = watch
+        .until(|event| event["name"] == "notifications.changed" && event["data"]["how"] == "read");
+    let changed = &events.last().unwrap()["data"];
+    assert_eq!(changed["ids"], json!([row["id"]]), "{changed}");
+    assert!(told_rows(&desk.user)[0]["read_at"].is_number());
     tell(&desk.user, &desk.bot, "finish the export");
     let row = told_rows(&desk.user).pop().unwrap();
     assert!(row["read_at"].is_number(), "{row}");
