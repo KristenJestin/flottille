@@ -147,15 +147,10 @@ pub fn resolve(
         args[field] = Value::String(name);
         return Ok(Resolved::Here(args));
     }
-    // A bot is named as one names someone, never written to: its name is no session's.
     if tool == "session_send"
         && let Some(bot) = bot_named(daemon, &name)
     {
-        return Err(Outcome::Refused(format!(
-            "refused: {bot} is the user's bot, not a session: session_send does not reach a bot. \
-             Answer in your turn, where the user sees it and {bot} reads it with session_read; a \
-             session titled so is named by its agent id."
-        )));
+        return Err(Outcome::Refused(to_a_bot(daemon, &caller, &bot)));
     }
     let among = elsewhere.as_deref().unwrap_or(&caller.project);
     let mut roots: Vec<Agent> = daemon
@@ -353,6 +348,54 @@ fn line(agent: &Agent, now: u64) -> String {
         agent.workspace.as_deref().unwrap_or("main"),
         agent.state.as_str(),
         ago(now.saturating_sub(last_sign(agent)))
+    )
+}
+
+/// What a `session_send` to the bot `bot`, by its name, is told: a bot is named as one names
+/// someone and never written to. The session it leads answers it with `report` and `ask`, which
+/// wake it; any other in its turn, which the bot reads. A live session that has the bot's name as
+/// its title is given by its id.
+fn to_a_bot(daemon: &Daemon, caller: &Agent, bot: &str) -> String {
+    let led = crate::bot_sessions::bot_of(daemon, caller)
+        .and_then(|pilot| crate::bot_sessions::bot_named(daemon, &pilot))
+        .is_some_and(|pilot| pilot.trim().eq_ignore_ascii_case(bot.trim()));
+    let answer = match led {
+        true => format!(
+            "{bot} leads this session: report your result with report, ask what you need with \
+             ask; each wakes {bot}."
+        ),
+        false => format!(
+            "Answer in your turn, where the user sees it and {bot} reads it with session_read."
+        ),
+    };
+    let wanted = bot.trim().to_lowercase();
+    let titled: Vec<String> = daemon
+        .read(|store| store.agents())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|agent| {
+            agent.parent_here().is_none()
+                && agent.project == caller.project
+                && agent.id != caller.id
+                && !agent.state.is_final()
+                && !crate::bots::is_bot(daemon, &agent.id)
+                && agent
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| title.trim().to_lowercase() == wanted)
+        })
+        .map(|agent| agent.id)
+        .collect();
+    let session = match titled.as_slice() {
+        [] => String::new(),
+        ids => format!(
+            " The session titled so is named by its id: {}.",
+            ids.join(", ")
+        ),
+    };
+    format!(
+        "refused: {bot} is the user's bot, not a session: session_send does not reach a bot. \
+         {answer}{session}"
     )
 }
 

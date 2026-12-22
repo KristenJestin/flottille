@@ -187,7 +187,8 @@ launch names a model or a provider.
   them. It is not written to (session_send does not reach a bot) and this session does not wake
   it: answer here, in your turn, where the user sees it and Ada reads it with session_read. What
   only the user can decide still goes to the user.` (#2113). Told once: a session whose earlier
-  messages hold that line is not told again. The window, the phone, `session_read` and the judge
+  message from that name ends with that line, whole, is not told again ("Bot" and "Release Bot"
+  are each told; a bot renamed is told under its new name). The window, the phone, `session_read` and the judge
   show the bot's words without it. A `session_send` to a bot's name is refused as a bot's, never
   as "no session". A bot of another machine is named as that machine lists it, in the same words.
 - **Two bots on one session**: no lock. Each writes when it wants with `session_send`, the messages

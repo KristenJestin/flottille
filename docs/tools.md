@@ -2523,7 +2523,10 @@ a page at a time, never all of it at once.
   shows, and an agent is never told the id behind it. An id that names an agent is that agent
   (the spaces around it are dropped). Any other name is a title, matched among the roots of the caller's project, whole, ignoring case and
   the spaces around it (a session with no title yet is matched by none; the live one when an ended session and a live
-  one share it, for `session_send` and `agent_stop`, which an ended session cannot take). One match is used as its
+  one share it, for `session_send` and `agent_stop`, which an ended session cannot take). A bot's
+  name, in `session_send`, is a bot's before it is a title: refused, as a bot is never written to,
+  saying how an answer reaches it (`report` and `ask` from the session it leads, the turn of any
+  other), and giving the id of a live session titled so, which is reached by that id. One match is used as its
   id would be, resolved before the gate decides: the request names the session, the leave of
   `session_send` is asked once for the pair whichever name each message carries, and a child,
   reached by its id, is refused as ever (a title is never matched outside the caller's project,

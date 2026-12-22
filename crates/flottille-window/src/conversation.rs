@@ -5279,7 +5279,10 @@ mod tests {
         c.apply(&event(
             1,
             "agent.prompted",
-            json!({"text": "[flottille:session]\nAda wrote to this session:\n\nThe release is on Friday.\n\nAda is the user's bot: it manages work for them. What only the user can decide still goes to the user."}),
+            json!({"text": format!(
+                "[flottille:session]\nAda wrote to this session:\n\nThe release is on Friday.\n\n{}",
+                flottille_protocol::words::who_the_bot_is("Ada")
+            )}),
         ));
         assert_eq!(
             c.blocks(),

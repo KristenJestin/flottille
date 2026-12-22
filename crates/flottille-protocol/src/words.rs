@@ -110,17 +110,35 @@ pub const SESSION_WROTE: &str = " wrote to this session:";
 /// What follows a bot's name in the line that tells a session, once, who the bot is (#2113).
 pub const BOT_IS: &str = " is the user's bot:";
 
+/// The line that tells a session, once, who the bot `name` is and how an answer reaches it: the
+/// daemon adds it under the bot's message, whole, and every reader removes it whole.
+pub fn who_the_bot_is(name: &str) -> String {
+    format!(
+        "{name}{BOT_IS} it manages work for them. It is not written to (session_send does not \
+         reach a bot) and this session does not wake it: answer here, in your turn, where the user \
+         sees it and {name} reads it with session_read. What only the user can decide still goes \
+         to the user."
+    )
+}
+
 /// A `session` delivery as its sender wrote it: who its first line names (`Ada`, `the session
 /// "Login" (agent …)`), and the text under it without the line that told the session once who a
-/// bot is, which is Flottille's words, never the bot's. `None` for a body that does not open with
-/// that line. The window, the phone, `session_read` and the judge read it here, the same.
+/// bot is, which is Flottille's words, never the bot's: removed only whole, at the end, from a
+/// bot's message, so that the words of a message that quotes it stay. `None` for a body that does
+/// not open with the sender's line. The window, the phone, `session_read` and the judge read it
+/// here, the same.
 pub fn session_said(body: &str) -> Option<(&str, &str)> {
     let (first, rest) = body.split_once('\n')?;
     let who = first.trim_end().strip_suffix(SESSION_WROTE)?;
     let text = rest.trim_start_matches('\n');
-    let text = text
-        .rsplit_once(&format!("\n\n{who}{BOT_IS}"))
-        .map_or(text, |(said, _)| said);
+    // A session is named as one, an agent of no title by its id: a bot by its name alone.
+    let bot = !who.starts_with("the session ") && !who.starts_with("agent ");
+    let text = match bot {
+        true => text
+            .strip_suffix(&format!("\n\n{}", who_the_bot_is(who)))
+            .unwrap_or(text),
+        false => text,
+    };
     Some((who, text))
 }
 
@@ -327,13 +345,42 @@ mod task_words {
 
     #[test]
     fn a_session_message_reads_without_the_line_that_says_who_the_bot_is() {
-        let body =
-            "Ada wrote to this session:\n\nShip it.\n\nAda is the user's bot: it manages work.";
-        assert_eq!(session_said(body), Some(("Ada", "Ship it.")));
+        let body = format!(
+            "Ada wrote to this session:\n\nShip it.\n\n{}",
+            who_the_bot_is("Ada")
+        );
+        assert_eq!(session_said(&body), Some(("Ada", "Ship it.")));
         assert_eq!(
-            session_message(body),
+            session_message(&body),
             "Ada wrote to this session:\n\nShip it."
         );
         assert_eq!(session_message("Done."), "Done.");
+    }
+
+    #[test]
+    fn a_message_that_quotes_the_line_in_its_middle_keeps_every_word() {
+        let quoted = format!(
+            "You were told:\n\n{}\n\nSo answer here.",
+            who_the_bot_is("Ada")
+        );
+        let body = format!("Ada wrote to this session:\n\n{quoted}");
+        assert_eq!(session_said(&body), Some(("Ada", quoted.as_str())));
+        // Only the bot's own line, whole: a sentence that begins the same is the writer's.
+        let body = "Ada wrote to this session:\n\nHi.\n\nAda is the user's bot: she says so.";
+        assert_eq!(
+            session_said(body),
+            Some(("Ada", "Hi.\n\nAda is the user's bot: she says so."))
+        );
+        // Never from a session's message.
+        let body = format!(
+            "the session (agent 0123) wrote to this session:\n\nHi.\n\n{}",
+            who_the_bot_is("the session (agent 0123)")
+        );
+        assert!(
+            session_said(&body)
+                .unwrap()
+                .1
+                .ends_with("goes to the user.")
+        );
     }
 }

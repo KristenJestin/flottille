@@ -2497,7 +2497,10 @@ mod tests {
     fn a_bot_s_message_shows_its_words_without_the_line_that_says_who_it_is() {
         let events = [prompted(
             1,
-            serde_json::json!({"text": "[flottille:session]\nAda wrote to this session:\n\nThe release is on Friday.\n\nAda is the user's bot: it manages work for them. What only the user can decide still goes to the user."}),
+            serde_json::json!({"text": format!(
+                "[flottille:session]\nAda wrote to this session:\n\nThe release is on Friday.\n\n{}",
+                flottille_protocol::words::who_the_bot_is("Ada")
+            )}),
         )];
         let shown = entries(events.iter(), false, &[], false);
         assert_eq!(shown.len(), 1);

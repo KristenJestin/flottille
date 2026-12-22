@@ -113,7 +113,7 @@ pub fn sender_named(daemon: &Daemon, agent: &Agent) -> String {
     crate::bot_sessions::bot_named(daemon, &agent.id).unwrap_or_else(|| named(agent))
 }
 
-pub use flottille_protocol::words::{BOT_IS, SESSION_WROTE};
+pub use flottille_protocol::words::SESSION_WROTE;
 
 /// How a session hears of a session that writes to it: as a session, so that it never takes it
 /// for the user or for a bot (`the session "Login" (agent …)`, `the session (agent …)`).
@@ -139,18 +139,14 @@ fn who_the_bot_is(daemon: &Daemon, session: &Agent, writer: &str, name: &str) ->
     if leads_as_bot(session, writer) {
         return String::new();
     }
-    let line = format!("{name}{BOT_IS}");
+    // The line whole, at the end of a message: "Release Bot" told is not "Bot" told.
+    let line = format!("\n\n{}", flottille_protocol::words::who_the_bot_is(name));
     let told = daemon
         .read(|store| store.last_deliveries_of(&session.id, "session", 10_000))
-        .is_ok_and(|written| written.iter().any(|d| d.body.contains(&line)));
+        .is_ok_and(|written| written.iter().any(|d| d.body.ends_with(&line)));
     match told {
         true => String::new(),
-        false => format!(
-            "\n\n{line} it manages work for them. It is not written to (session_send does not \
-             reach a bot) and this session does not wake it: answer here, in your turn, where the \
-             user sees it and {name} reads it with session_read. What only the user can decide \
-             still goes to the user."
-        ),
+        false => line,
     }
 }
 
