@@ -125,7 +125,7 @@ const SERVED: [Definition; 42] = [
             later. A page already read and unchanged since is answered in one line, unless again \
             is true. outline: true lists the declarations of a Rust, TypeScript, JavaScript, \
             Python or Go file with their lines and byte offsets, for range.offset: it is not a \
-            read. Refused outside the place and for a folder (use fs_list).",
+            read. Refused for a folder (use fs_list).",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -133,6 +133,7 @@ const SERVED: [Definition; 42] = [
             json!({"type": "object", "properties": {
                 "path": {"type": "string", "description": "Relative to the place, or to the repository when given."},
                 "repository": {"type": "string", "description": "One of the project's repositories, by its path (\".\" is the project folder itself), never a folder inside one: that goes in path. Left out: the place's top."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope."},
                 "range": {"type": "object", "properties": {
                     "offset": {"type": "integer", "minimum": 0, "description": "The byte to start at; a page names the next one."},
                     "length": {"type": "integer", "minimum": 1, "maximum": files::READ_PAGE_BYTES}
@@ -147,8 +148,7 @@ const SERVED: [Definition; 42] = [
         title: "List a folder",
         description: "Lists the entries of a folder of the place, sorted, a folder's entries \
             after it down to depth levels (1 to 5, 1 by default): one line each with its kind \
-            and size. .git is left out. A long listing stops and says so: list a folder below. \
-            Refused outside the place.",
+            and size. .git is left out. A long listing stops and says so: list a folder below.",
         read_only: true,
         idempotent: true,
         destructive: false,
@@ -156,6 +156,7 @@ const SERVED: [Definition; 42] = [
             json!({"type": "object", "properties": {
                 "path": {"type": "string", "description": "Relative to the place, or to the repository when given; \".\" for its top."},
                 "repository": {"type": "string", "description": "As fs_read's: a repository by its path, never a folder inside one."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope."},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 5}
             }, "required": ["path"], "additionalProperties": false})
         },
@@ -175,7 +176,8 @@ const SERVED: [Definition; 42] = [
                 "pattern": {"type": "string", "description": "The text to find."},
                 "repository": {"type": "string", "description": "One of the project's repositories, by its path (\".\" is the project folder itself), never a folder inside one: keep to a folder with glob (\"apps/front/**\"). Left out: the place's top."},
                 "glob": {"type": "string", "description": "Only the files it matches: on the name alone without a /, ** for any folders."},
-                "cursor": {"type": "string", "description": "The cursor a stopped search gave, path:line."}
+                "cursor": {"type": "string", "description": "The cursor a stopped search gave, path:line."},
+                "project": {"type": "string", "description": "A bot's: a project of its scope."}
             }, "required": ["pattern"], "additionalProperties": false})
         },
     },
@@ -1039,7 +1041,7 @@ const SERVED: [Definition; 42] = [
                 "model": {"type": "string", "description": "A model of the provider it runs on; the provider's default when left out."},
                 "effort": {"type": "string"},
                 "look": {"type": "object", "description": format!(
-                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {}; \"mouth\": true gives it a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
+                    "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}} (heads: {}; colours: {} or any \"#rrggbb\"; \"mouth\": true gives it a mouth), {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}.",
                     flottille_core::bot::FACE_HEADS.join(", "),
                     flottille_core::bot::FACE_COLOURS.join(", ")
                 )},
@@ -1350,13 +1352,13 @@ pub const BOT_LAUNCH: Definition = Definition {
     title: "Start a session or an agent",
     description: "kind (required): led, a real session of the user's that you pilot, in the \
         sidebar, which asks you its questions and wakes you when it reports, asks, ends or fails, \
-        or goes idle without reporting, never at each end of its turns; handed, a session you \
-        start for the user and let go; child, an agent of yours for a short read, which reads \
-        only and whose report comes to you as a message. task (required for led and handed): \
-        the id of the task it serves, which it is attached to. title: its short name, one line. \
-        Answered at once; never poll. The brief is all it knows. {\"kind\": \"led\", \"task\": \
-        3, \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"} machine: \
-        another machine. project: a project of your scope, judged in your mode.",
+        or goes idle without reporting, never at each end of its turns; child, an agent of yours \
+        for a short read, which reads only and whose report comes to you as a message. task \
+        (required for led): the id of the task it serves, which it is attached to. title: its \
+        short name, one line. Answered at once; never poll. The brief is all it knows. \
+        {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
+        \"workspace\": \"login\"} machine: another machine. project: a project of your scope, \
+        judged in your mode.",
     read_only: false,
     idempotent: false,
     destructive: false,
@@ -1364,14 +1366,14 @@ pub const BOT_LAUNCH: Definition = Definition {
         let mut schema = (definition("agent_launch")
             .expect("agent_launch is served")
             .schema)();
-        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "handed", "child"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. handed: a session you start for the user and let go. child: an agent of yours for a short read."});
+        schema["properties"]["kind"] = json!({"type": "string", "enum": ["led", "child"], "description": "led: a session you pilot, which wakes you when it reports, asks, ends or fails. child: an agent of yours for a short read."});
         schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
         schema["properties"]["workspace"]["description"] = json!(
             "An existing workspace of the project, for the session to work in; main is the project folder."
         );
         schema["properties"]["new_workspace"]["description"] =
             json!("The name of a new workspace to make for the session. Not with workspace.");
-        schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one): it is attached to it. Required for led and handed."});
+        schema["properties"]["task"] = json!({"type": "integer", "description": "The id of your task the session serves (bot_task add makes one): it is attached to it. Required for led."});
         schema
     },
 };
@@ -1381,19 +1383,18 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): led, a real session of the user
     pilot: a root of its project, in the sidebar, that the user may talk to, which asks you its \
     questions (answer with session_send, or ask the user) and wakes you when it reports, asks, \
     ends or fails, never at each end of its turns; one that goes idle without reporting is \
-    reminded once, then wakes you. It never ends with you. handed, a session you start for the \
-    user and let go, of which you hear nothing more unless it writes to you. task (required \
-    for led and handed): the id of your task it serves (bot_task add makes one), which it is \
-    attached to; a launch without one is refused. child: an agent of yours for a short read (a \
-    lookup, a summary, many files): a title, its short name, one line (\"Read the open pull \
-    requests\"), and a brief; it reads only (every write is refused), in main of project, on \
-    your helpers' model unless you name model and effort, counted in the project's children \
-    cap; its report comes to you as a message, and it ends with it; anything long or that \
-    writes is a session. A session is judged in your mode, in workspace (main is the project \
+    reminded once, then wakes you. It never ends with you. task (required for led): the id of \
+    your task it serves (bot_task add makes one), which it is attached to; a launch without one \
+    is refused. child: an agent of yours for a short read (a lookup, a summary, many files): a \
+    title, its short name, one line (\"Read the open pull requests\"), and a brief; it reads only \
+    (every write is refused), in main of project, on your helpers' model unless you name model \
+    and effort, counted in the project's children cap; its report comes to you as a message, and \
+    it ends with it; anything long or that writes is a session. A session is judged in your \
+    mode, in workspace (main is the project \
     folder) or new_workspace; you and it write with session_send. Answered at once with its id; \
     never poll. The brief is all it knows: the task, what to read, the checks, the deliverable. \
     {\"kind\": \"led\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \"...\", \
-    \"workspace\": \"login\"}; {\"kind\": \"handed\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
+    \"workspace\": \"login\"}; {\"kind\": \"led\", \"task\": 4, \"title\": \"Add API\", \"brief\": \"...\", \
     \"new_workspace\": \"api\", \"repositories\": [\"api\"]} machine: another of the user's \
     machines, judged there, in a copy of your place. project: a project of your scope, judged in \
     your mode, required unless your scope has only one; one out of it is refused. new_workspace: name its branch by \
@@ -2476,7 +2477,7 @@ pub fn with_tools_now(daemon: &Daemon, agent: &Agent, project: &Project) -> Opti
     if let Some(bot) = crate::bots::of_record(daemon, &agent.id) {
         crate::bots::bot_tools(daemon, provider, &bot, &mut tools);
     }
-    // A bot's helper has a worker's tools less its questions: no one answers them.
+    // A bot's agent has a worker's tools less its questions: no one answers them.
     if crate::bots::is_bot_child(daemon, agent) {
         crate::bots::child_tools(provider, &mut tools);
     }
@@ -5053,6 +5054,22 @@ pub fn cut(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_s_agent_launch_and_its_guide_never_offer_handed() {
+        let schema = (BOT_LAUNCH.schema)();
+        assert_eq!(
+            schema["properties"]["kind"]["enum"],
+            json!(["led", "child"])
+        );
+        for text in [
+            BOT_LAUNCH.description,
+            BOT_LAUNCH_WHOLE,
+            &schema.to_string(),
+        ] {
+            assert!(!text.contains("handed"), "{text}");
+        }
+    }
 
     #[test]
     fn pushed_lists_the_remote_branches_through_the_daemon_s_git() {

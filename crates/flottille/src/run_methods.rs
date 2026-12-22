@@ -123,7 +123,7 @@ fn list(daemon: &Daemon, asked: List) -> Answer {
         let Some(project) = &asked.project else {
             return Err(Failure::refused("user goes with project"));
         };
-        return Ok(json!({"commands": shown(daemon, users(project, asked.ended)?)?}));
+        return Ok(answer(shown(daemon, users(project, asked.ended)?)?));
     }
     let mut commands: Vec<Found> = Vec::new();
     match (&asked.tree, &asked.project) {
@@ -181,7 +181,7 @@ fn list(daemon: &Daemon, asked: List) -> Answer {
             }
         }
     }
-    Ok(json!({"commands": shown(daemon, commands)?}))
+    Ok(answer(shown(daemon, commands)?))
 }
 
 /// The root of `agent`'s tree and the ids of its agents, ended ones too, in one query; `None`
@@ -215,6 +215,12 @@ fn tree_of(store: &Store, agent: &str) -> flottille_core::Result<Option<(Agent, 
 
 /// The runs found as a list gives them: what they need of their agents and of the store, read at
 /// once.
+/// The runs listed, as many as fit in one answer (`fits`).
+fn answer(mut commands: Vec<Value>) -> Value {
+    let more = crate::fits::fit(&mut commands, 0, crate::fits::Keep::First);
+    json!({"commands": commands, "more": more})
+}
+
 fn shown(daemon: &Daemon, found: Vec<Found>) -> Result<Vec<Value>, Failure> {
     let (agents, stopped_by) = daemon.read(|store| {
         let mut agents: HashMap<String, Option<Agent>> = HashMap::new();

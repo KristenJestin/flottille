@@ -560,7 +560,8 @@ pub async fn call(
             for ask in &open {
                 listed.push(ask_said(&daemon, ask).await);
             }
-            Ok(json!({"asks": listed}))
+            let more = crate::fits::fit(&mut listed, 0, crate::fits::Keep::First);
+            Ok(json!({"asks": listed, "more": more}))
         }
         "vault.merge" => {
             let Merge { keep, remove } = serde_json::from_value(params)?;

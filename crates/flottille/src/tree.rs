@@ -3757,6 +3757,8 @@ pub fn trees(daemon: &Daemon, asked: &AgentTrees) -> Result<Value, Failure> {
         let entry = agents.first().cloned().unwrap_or_default();
         trees.push(json!({"status": status_from(daemon, root, &entry), "agents": agents}));
     }
+    // The first that fit in one answer (`fits`): the next page starts after the last given.
+    let more = crate::fits::fit(&mut trees, 0, crate::fits::Keep::First) || more;
     Ok(json!({"trees": trees, "more": more, "hidden": hidden}))
 }
 

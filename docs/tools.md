@@ -313,9 +313,9 @@ Paths are shown relative to the place's top.
 
 | Tool | Arguments | |
 |---|---|---|
-| `fs_read` | `path`, `repository?`, `range? {offset?, length? 1..32768}`, `again?`, `outline?` | A page of a file, lines numbered `%6d\t`, then `(bytes a-b of N; the next page starts at offset M)` or `(…, the end of the file)`, then `{"offset", "end", "size", "next"}`. A page holds at most 32 KiB and ends after its last newline (else on a character); an offset inside a character starts at the next one. A page is cut shorter to keep the result under the limit (a file of empty lines). A page the session already read, whose file has not changed since and with no compaction of the session since, is answered in one line (see "Unchanged files"). A file that is a PNG, a JPEG, a GIF or a WebP is answered as an image (see "Images"). `outline: true` answers the file's declarations instead of a page (see "Outline of a source file"). |
-| `fs_list` | `path`, `repository?`, `depth? 1..5` | The entries, sorted, a folder's after it: `path  file  size`, `path/  folder`, `path  link  -> target`. `.git` is left out. It stops at 1000 entries, or shorter to stay under the limit, and says so. |
-| `search` | `pattern`, `repository?`, `glob?`, `cursor?` | A case-insensitive substring, not a pattern. A sorted, depth-first walk that never enters `.git` or `node_modules` nor follows a link; the top `.gitignore` applies (simple patterns: no `!`, a pattern with a `/` is anchored, a trailing `/` is a folder). A file `fs_read` refuses, a login's place (The gate, 1), is never searched. `glob` keeps to the files it matches (on the name alone without a `/`; `**` for any folders). A file with a NUL byte in its first 64 KiB is skipped and named (20 at most). Hits are `path:line: text`, trimmed and cut at 200 characters. It stops at 100 matches, 1 MiB read or the size limit, with a cursor `path:line` that resumes it. The head says the count, the stop and its cursor, the limits, the skipped files. |
+| `fs_read` | `path`, `repository?`, `project?` (a bot's), `range? {offset?, length? 1..32768}`, `again?`, `outline?` | A page of a file, lines numbered `%6d\t`, then `(bytes a-b of N; the next page starts at offset M)` or `(…, the end of the file)`, then `{"offset", "end", "size", "next"}`. A page holds at most 32 KiB and ends after its last newline (else on a character); an offset inside a character starts at the next one. A page is cut shorter to keep the result under the limit (a file of empty lines). A page the session already read, whose file has not changed since and with no compaction of the session since, is answered in one line (see "Unchanged files"). A file that is a PNG, a JPEG, a GIF or a WebP is answered as an image (see "Images"). `outline: true` answers the file's declarations instead of a page (see "Outline of a source file"). |
+| `fs_list` | `path`, `repository?`, `project?` (a bot's), `depth? 1..5` | The entries, sorted, a folder's after it: `path  file  size`, `path/  folder`, `path  link  -> target`. `.git` is left out. It stops at 1000 entries, or shorter to stay under the limit, and says so. |
+| `search` | `pattern`, `repository?`, `project?` (a bot's), `glob?`, `cursor?` | A case-insensitive substring, not a pattern. A sorted, depth-first walk that never enters `.git` or `node_modules` nor follows a link; the top `.gitignore` applies (simple patterns: no `!`, a pattern with a `/` is anchored, a trailing `/` is a folder). A file `fs_read` refuses, a login's place (The gate, 1), is never searched. `glob` keeps to the files it matches (on the name alone without a `/`; `**` for any folders). A file with a NUL byte in its first 64 KiB is skipped and named (20 at most). Hits are `path:line: text`, trimmed and cut at 200 characters. It stops at 100 matches, 1 MiB read or the size limit, with a cursor `path:line` that resumes it. The head says the count, the stop and its cursor, the limits, the skipped files. |
 | `fs_write` | `path`, `content`, `repository?`, `why?` | The whole file, made with its folders when new. |
 | `fs_edit` | `path`, `edits [1..50] {old, new}`, `repository?`, `why?` | Each `old` must appear exactly once (overlapping occurrences count) when its turn comes, else `refused: the anchor of edit N appears K time(s) in X; it must appear exactly once. Nothing was changed`. Edits apply in order, spliced (never as a pattern: `$&` is text), all or none. |
 
@@ -2614,24 +2614,26 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   and each call is judged in the bot's mode as above (a read and a message as a session's own; an
   `agent_stop` of a session it did not launch judged, `it ends a session of this bot's scope`,
   rather than held for the user every time). A child of another session is refused as ever.
-- **`agent_launch` starts sessions, and its own agents** (#2125). `child` is one of the bot's
-  agents for a short read (`docs/bots.md`, "Its agents"): `title`, its short name, one line
-  (`Read the open pull requests`), never the first words of its brief, and `brief`; it runs in the
-  main checkout of `project`, a project of the scope (the only one when left out, else refused with
-  those it may name), on `model` and `effort` when given, else the bot's helpers' model, else its
-  provider's smallest model when offered, else the provider's default, in the bot's mode; it has a
-  worker's tools less `ask`, every call of it that writes is refused in every mode, it counts in
-  that project's children cap (refused above it, with the cap's sentence, never queued), and its
-  held calls go to the user, never to the bot. Its `report` is delivered to the bot as its next
+- **`agent_launch` starts led sessions, and its own agents** (`handed` is refused: a bot leads
+  every session it launches). `child` is one of the bot's agents for a short read (#2125,
+  `docs/bots.md`, "Its agents"): `title`, its short name, one line (`Read the open pull
+  requests`), never the first words of its brief, and `brief`; it runs in the main checkout of
+  `project`, a project of the scope (the only one when left out, else refused with those it may
+  name), on `model` and `effort` when given, else the bot's helpers' model, else its provider's
+  smallest model when offered, else the provider's default, in the bot's mode; it has a worker's
+  tools less `ask`, every call of it that writes is refused in every mode, it counts in that
+  project's children cap (refused above it, with the cap's sentence, never queued), and its held
+  calls go to the user, never to the bot. Its `report` is delivered to the bot as its next
   message, and it ends with it; a turn that ends without one ends it too, and the bot is told it
-  ended without a report. It is launched by the very code a session's child is (`tree::launch`), its
-  depth, its provider, its title and its place checked alike: answered at once, `Launched "<title>"
-  (agent …) on …, in main, the project folder of project app. It reads only; …`. A child without a
-  title, or with an empty one or one on several lines, is refused before anything is made, as are
-  `workspace` and `new_workspace` (a child's place is its parent's: here, main of the project),
-  `task` and `role`. **`machine`** starts it on another machine as a session's child is, in a copy
-  of main of the project, where it is the same agent (read only, no question, its report waking the
-  bot through the link). The `helper` tool, which did this before, is gone. A `led` one works for the bot: its instructions name the bot it reports
+  ended without a report. It is launched by the very code a session's child is (`tree::launch`),
+  its depth, its provider, its title and its place checked alike: answered at once, `Launched
+  "<title>" (agent …) on …, in main, the project folder of project app. It reads only; …`. A child
+  without a title, or with an empty one or one on several lines, is refused before anything is
+  made, as are `workspace` and `new_workspace` (a child's place is its parent's: here, main of the
+  project), `task` and `role`. **`machine`** starts it on another machine as a session's child is,
+  in a copy of main of the project, where it is the same agent (read only, no question, its report
+  waking the bot through the link). The `helper` tool, which did this before, is gone. A `led` one
+  works for the bot: its instructions name the bot it reports
   to and asks, and leave About you out (`docs/bots.md`, "The sessions it launches"). It takes
   `project`, a project of the scope: judged in the bot's mode as a launch in its own project would
   be, never held for the user every time, the session in the bot's mode there. With `machine`,
@@ -2670,6 +2672,13 @@ A bot (`docs/bots.md`) has a root's tools, its scope for leave ("Its scope" ther
   tracker's own): a project of the scope, the call made as from that project's main checkout,
   its result, its gate and its card that project's. A session naming one is refused: it works in
   its own project.
+- **`fs_read`, `fs_list` and `search` take `project` too** (#2130, `docs/bots.md`, "Reading is
+  not work"), or a full path in a project of the scope (`~` is the home; of nested projects, the
+  deepest; the path without `..` chooses the project, the tool resolves it as written): the read
+  is made in that project's main checkout, judged as its sessions' reads there, its card naming
+  the project. An empty or null `project` is no project, for every agent. A name of no project
+  is refused as unknown, a project file that cannot be used as such, and a project of another
+  machine as not carried there yet.
 - **Outside the scope, refused before anything is asked**, nothing of that project read or listed
   and no request made: `refused: kit is not in this bot's scope (app, site): the user changes it
   in the bot's settings`.

@@ -94,6 +94,8 @@ const SCENARIOS: &[&str] = &[
     "s mouth-still-breath seed=mo12 from=thinking to=asleep head=pill size=medium alive=0 mouth=1 pre=5 fine=40 coarse=60",
     "s mouth-awake seed=mo13 from=asleep to=awake head=dome size=large alive=0 mouth=1 pre=5 fine=30 coarse=40",
     "s mouth-off seed=mo11 from=done to=busy head=cloud size=small alive=1 mouth=1 pre=5 fine=20 coarse=10 mouth2=0",
+    "s free-colour seed=free from=thinking to=asking head=egg size=large alive=1 pre=5 fine=20 coarse=10 free2=12ab34",
+    "s free-dark seed=free2 from=busy to=done head=dome size=medium alive=0 mouth=1 pre=5 fine=20 coarse=10 free2=1a1a2e",
 ];
 
 fn put(out: &mut String, key: &str, values: &[f64]) {
@@ -228,6 +230,7 @@ fn numbers(out: &mut String) {
     put(out, "EYE_INK", &model::EYE_INK);
     put(out, "VIEW", &model::VIEW);
     put(out, "NEUTRAL", &model::NEUTRAL);
+    put(out, "FREE_LIGHTNESS", &model::FREE_LIGHTNESS);
     put(out, "CLOSED_WEIGHT", &[model::CLOSED_WEIGHT]);
     put(out, "AT", &glint::AT);
     put(out, "RADIUS", &[glint::RADIUS]);
@@ -519,6 +522,9 @@ fn play(line: &str, out: &mut String) {
         let c: Vec<f64> = colour.split(',').map(|v| v.parse().unwrap()).collect();
         life.set_colour([c[0], c[1], c[2]], change, false);
     }
+    if let Some(hex) = field(line, "free2") {
+        life.set_colour(model::free_shade(rgb_of_hex(hex)), change, false);
+    }
     if let Some(mouth) = field(line, "mouth2") {
         life.set_mouth(mouth == "1", change, false);
     }
@@ -533,6 +539,16 @@ fn play(line: &str, out: &mut String) {
         }
         out.push('\n');
     }
+}
+
+/// The free colours the fixture holds the rule to: one in the band (its own shade), two too dark,
+/// one too light, black and white.
+const FREE: [&str; 6] = ["7b4fd6", "12ab34", "1a1a2e", "a0c4ff", "000000", "ffffff"];
+
+/// `rrggbb` in 0–255 sRGB.
+fn rgb_of_hex(hex: &str) -> [f64; 3] {
+    let v = u32::from_str_radix(hex, 16).unwrap();
+    [(v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff].map(f64::from)
 }
 
 /// The whole fixture, as the window makes it.
@@ -554,6 +570,12 @@ fn made() -> String {
             .find(|(key, _, _)| *key == colour)
             .unwrap_or_else(|| panic!("the window has no shade of {colour}"));
         write!(out, " {colour}:{hex:06x}").unwrap();
+    }
+    // The rule's shade of a few free colours.
+    out.push_str("\nf");
+    for hex in FREE {
+        let [r, g, b] = model::free_shade(rgb_of_hex(hex));
+        write!(out, " {hex}:{r},{g},{b}").unwrap();
     }
     out.push('\n');
     numbers(&mut out);

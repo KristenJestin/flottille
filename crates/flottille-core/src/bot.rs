@@ -64,7 +64,8 @@ pub const FACE_HEADS: [&str; 10] = [
     "squircle", "dome", "pill", "circle", "hexagon", "tv", "bean", "egg", "eared", "cloud",
 ];
 
-/// The palette a face look takes its colour from, by name: the window's swatches. No free colour.
+/// The palette a look takes its colour from, by name: the window's swatches. A face or an icon may
+/// also take any colour, `#rrggbb` ([`is_hex`]).
 pub const FACE_COLOURS: [&str; 8] = [
     "grey", "red", "orange", "yellow", "green", "teal", "blue", "purple",
 ];
@@ -101,7 +102,7 @@ pub enum Look {
     Icon(Icon),
     /// Its picture, read with `bot.show`.
     Picture(bool),
-    /// A face: one of [`FACE_HEADS`] in one of [`FACE_COLOURS`], whose expression follows the
+    /// A face: one of [`FACE_HEADS`] in one of [`FACE_COLOURS`] or any `#rrggbb`, whose expression follows the
     /// bot's state, with a mouth or not (none by default, and not written then: a look kept
     /// before the mouth reads as it was).
     Face {
@@ -112,7 +113,7 @@ pub enum Look {
     },
 }
 
-/// An icon look: the kit's icon by its name, on one of [`FACE_COLOURS`]. Said `{"name",
+/// An icon look: the kit's icon by its name, on one of [`FACE_COLOURS`] or any `#rrggbb`. Said `{"name",
 /// "colour"}`; an icon kept before it had a colour is said by its name alone, and has none (its
 /// ground is grey).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +154,13 @@ impl From<Icon> for IconSaid {
     }
 }
 
+/// Whether `colour` is `#rrggbb`.
+pub fn is_hex(colour: &str) -> bool {
+    colour
+        .strip_prefix('#')
+        .is_some_and(|hex| hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 impl Look {
     /// The look as a client draws it, its kind first and nothing left to a default:
     /// `{"kind": "face", "head", "colour", "mouth"}`, `{"kind": "icon", "icon", "colour"}` (no
@@ -178,9 +186,7 @@ impl Look {
     pub fn refusal(&self) -> Option<String> {
         match self {
             Look::Colour(colour) => {
-                let hex = colour.strip_prefix('#').unwrap_or_default();
-                (hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()))
-                    .then(|| format!("a colour is #rrggbb, not {colour}"))
+                (!is_hex(colour)).then(|| format!("a colour is #rrggbb, not {colour}"))
             }
             Look::Icon(Icon { name, colour }) => {
                 if name.trim().is_empty() || name.len() > 64 {
@@ -188,10 +194,12 @@ impl Look {
                 } else {
                     colour
                         .as_ref()
-                        .filter(|colour| !FACE_COLOURS.contains(&colour.as_str()))
+                        .filter(|colour| {
+                            !FACE_COLOURS.contains(&colour.as_str()) && !is_hex(colour)
+                        })
                         .map(|colour| {
                             format!(
-                                "an icon's colour is one of {}, not {colour}",
+                                "an icon's colour is one of {} or #rrggbb, not {colour}",
                                 FACE_COLOURS.join(", ")
                             )
                         })
@@ -204,9 +212,9 @@ impl Look {
                         "a face's head is one of {}, not {head}",
                         FACE_HEADS.join(", ")
                     ))
-                } else if !FACE_COLOURS.contains(&colour.as_str()) {
+                } else if !FACE_COLOURS.contains(&colour.as_str()) && !is_hex(colour) {
                     Some(format!(
-                        "a face's colour is one of {}, not {colour}",
+                        "a face's colour is one of {} or #rrggbb, not {colour}",
                         FACE_COLOURS.join(", ")
                     ))
                 } else {
@@ -580,7 +588,12 @@ mod tests {
             name: "bell".into(),
             colour: Some("pink".into()),
         });
-        assert!(pink.refusal().is_some(), "a colour of the palette only");
+        assert!(pink.refusal().is_some(), "a colour of the palette or a hex");
+        let free = Look::Icon(Icon {
+            name: "bell".into(),
+            colour: Some("#12ab34".into()),
+        });
+        assert!(free.refusal().is_none(), "any #rrggbb");
     }
 
     #[test]
@@ -625,8 +638,36 @@ mod tests {
             refused("star", "teal").is_some(),
             "a head is one of the ten"
         );
-        assert!(refused("dome", "#39c5bb").is_some(), "no free colour");
         assert!(refused("dome", "pink").is_some(), "a colour of the palette");
+    }
+
+    #[test]
+    fn a_face_colour_is_a_name_of_the_palette_or_any_hex() {
+        assert_eq!(
+            Look::face_of("face:egg:#12AB34"),
+            Ok(Look::Face {
+                head: "egg".into(),
+                colour: "#12ab34".into(),
+                mouth: false,
+            }),
+            "any #rrggbb, kept in lower case"
+        );
+        assert!(
+            Look::face_of("face:egg:#12ab34")
+                .unwrap()
+                .refusal()
+                .is_none()
+        );
+        let short = Look::face_of("face:egg:#12ab3").unwrap_err();
+        assert!(
+            short.contains("#rrggbb") && short.contains("#12ab3"),
+            "{short}"
+        );
+        let pink = Look::face_of("face:egg:pink").unwrap_err();
+        assert!(
+            pink.contains("grey, red") && pink.contains("#rrggbb") && pink.contains("pink"),
+            "{pink}"
+        );
     }
 
     #[test]

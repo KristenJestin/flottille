@@ -98,6 +98,23 @@ sentence.
 Sent only on a connection that subscribed with `events.watch`. The event's fields are in
 [`events.md`](events.md).
 
+### What one answer holds
+
+A list or a page a method answers (`agent.show`, `agent.list`, `agent.trees`, `approval.list`,
+`bot.list`, `notifications.list`, `workspace.list`, `vault.asks`, `run.list`,
+`subscription.list`) keeps, of its items, as many as fit with the rest of the answer in 1 MB,
+counted whole (one at least), and says `more` when it left some out (`agent.trees` and
+`agent.show` page on from there): the same for every client, so that an answer read from another
+machine fits one frame of the link (1 MiB, `docs/remote.md`). `project.list` is not cut: it holds
+the user's own projects, each a settings file of a few kilobytes, so that even hundreds stay far
+under it, and a project left out would vanish from every window. A single item past it (one event
+of tens of megabytes, an agent whose instructions are) still makes an answer past the frame: the
+machine that serves it for another machine answers that request alone `unavailable`, `<method>:
+its answer is <n> bytes, more than a link to another machine carries (1048576 bytes)`, and leaves
+out an event of a watch that does not fit (its log says so). The window reads each of these lists
+alone: one that fails, or that says `more`, leaves the rest of that machine as it is, and a toast
+says what could not be read or was cut.
+
 ## Methods
 
 Every method the daemon answers is in the catalogue of `flottille-protocol`
@@ -1029,11 +1046,13 @@ asked; with `"install"` it downloads each new build as soon as it sees it and re
   sub-agents has a process, whatever its state), oldest first. The download's progress is told at
   most once a second.
 - `update.set {check?, channel?}` (at least one) writes `updates.toml` (`check: "automatically"`
-  or `"install"` checks at once, and `"install"` downloads what it finds) and/or remembers the channel, `"stable"` or `"beta"` (what `--channel` keeps, an
+  or `"install"` checks at once, and `"install"` downloads what it finds) and/or remembers the channel, `"stable"`, `"beta"` or `"next"` (what `--channel` keeps, an
   alpha's branch forgotten; checked at once, whatever `check` says), and answers as `update.show`.
-  An alpha, an rc or a next is refused: `flottille update --channel alpha --branch <name>` chooses
+  An alpha or an rc is refused: `flottille update --channel alpha --branch <name>` chooses
   an alpha. `update.show` says `channel` and `branch`, and `ahead_of`, the channel's latest build
-  when this one is newer than it (a beta kept above the latest stable).
+  when this one is newer than it (a beta or a next kept above the latest stable), and `no_next`,
+why the next channel has no build now (`there is no next version right now (its line is in beta
+X)`): its state, not a failure of the check.
 - `update.check` checks once now, whatever `check` says.
 - `update.download` downloads the latest build and stages it beside the binary; it answers at once
   and says the rest in `update.changed`.
@@ -1774,9 +1793,9 @@ Each write emits `key.changed`.
 
 The requests agents made for an entry (`docs/vault.md`, "Asking the user for an entry"):
 
-- `vault.asks` answers `{"asks": [{"ask", "at", "agent", "project", "name", "why", "description",
+- `vault.asks` answers `{"more", "asks": [{"ask", "at", "agent", "project", "name", "why", "description",
   "url", "host", "username", "for", "every", "takes_username", "edit", "joined"}]}`, the open requests,
-  oldest first; `ask` is the number of its `vault.asked` event, `project` the asking agent's,
+  oldest first, the first that fit in one answer ("What one answer holds"); `ask` is the number of its `vault.asked` event, `project` the asking agent's,
   `every` whether the entry is every project's, `description`, `url`, `username` and `for` what
   prefills the form of a new entry (`null` when not given), `host` where the secret goes as the
   daemon read `url`, `joined` the agents whose ask joined it. The
@@ -1827,9 +1846,12 @@ was removed on 2026-11-21).
   it is answered and kept nowhere. A runner tells the phone only when no client of the user had an
   input in the last 2 minutes (`docs/remote.md`, "Notifications").
 
-- `remote.machines` answers `{"this": {"name", "key", "fingerprint"}, "machines": [{"name",
-  "key", "fingerprint", "state", "since", "reason", "reached"}]}`: this machine's member name
-  (`null` until it is set up) and its public key; then each machine it trusts, its
+- `remote.machines` answers `{"this": {"name", "key", "fingerprint", "version"}, "machines":
+  [{"name", "key", "fingerprint", "state", "since", "reason", "reached", "version", "behind"}]}`:
+  this machine's member name (`null` until it is set up), its public key and its build; then each
+  machine it trusts, its build while it is linked (`version`, as its link said it, else `null`) and
+  `behind`, `true` when that build is older than this machine's, `false` when newer, `null` for the
+  same or while it is not linked (`docs/remote.md`, "The version"), its
   `state` `online`, `offline` or `needs an update`, `since` when it is so (milliseconds since the
   Unix epoch), `reason` why it is not online (`server refused the link: …`, the sentence of
   `docs/remote.md`, "The version"), or `null`, and `reached` its live link (`{"address",
@@ -2142,7 +2164,8 @@ workspace is answered `failed`, with the step's failure.
 
 #### `workspace.list`
 
-`{"project"?}`. `{"workspaces": [...]}`, every workspace or the project's, by project then name.
+`{"project"?}`. `{"workspaces": [...], "more"}`, every workspace or the project's, by project then
+name, the first that fit in one answer ("What one answer holds").
 
 #### `workspace.show`
 
@@ -3084,7 +3107,10 @@ messages, the oldest first, each cut at 600 characters.
 #### `agent.list`
 
 `{"project"?, "live"?, "ended"?}`. Every agent, or the project's, in short as in `agent.tree`:
-`{"agents"}`. With `live: true`, the agents of the trees that are not over only (a live agent and
+`{"agents", "more"}`, as many as fit in one answer ("What one answer holds"), `more` saying that
+some were left out: every agent is listed by creation, oldest first, and the newest are kept; the
+live list holds its live trees, then the roots that ended (the latest end first), and its first are
+kept. With `live: true`, the agents of the trees that are not over only (a live agent and
 every agent under it, ended ones included, with the sessions its agents lead), and the roots that
 ended: each one still kept to be resumed, and the `ended` (0 when left out) that ended last among
 the others, the sessions an agent leads counted out. What the window shows, read in a few queries
@@ -3095,7 +3121,7 @@ however many agents ever ran (#1744).
 `{"project"?, "ended"?, "before"?}`. A page of **root** agents, newest first, each with its status
 (as `agent.status`) and its whole tree (as `agent.tree`), in one answer: `{"trees": [{"status",
 "agents"}], "more", "hidden"}`. The live roots only, unless `ended` is true. A page holds at most 20
-roots; `more` says whether roots follow, and `before` (the id of the last root of the page before)
+roots, and fewer when they do not fit in one answer ("What one answer holds"); `more` says whether roots follow, and `before` (the id of the last root of the page before)
 reads on after it, even if that root has ended since. `hidden` is how many ended roots a live-only
 listing leaves out. A session an agent leads is in its launcher's tree, unless that tree is not
 listed (another `project`, or a launcher that ended in a live-only listing): it is then a root of
@@ -3107,9 +3133,9 @@ of the trees that are over.
 
 `{"agent", "after"?, "before"?}`. `{"agent", "events", "more"}`: the agent, and a page of its
 events, oldest first: at most 1000, the first ones (those numbered after `after` when it is given),
-or with `before` the last ones numbered before it, as many of them as hold at most 1 MB of data
-(one at least: a page of long tool outputs is not tens of megabytes). `more` says whether events
-remain past the page: newer ones, or with `before` older ones.
+or with `before` the last ones numbered before it, as many of them as fit in one answer ("What
+one answer holds"). `more` says whether events remain past the page: newer ones, or with
+`before` older ones.
 
 ### The run methods
 
@@ -3157,8 +3183,8 @@ card in the conversation shows folded, a running command's as well as one that e
 
 #### `run.list`
 
-`{"project"?, "tree"?, "ended"?, "user"?}`. `{"commands": [...]}`: the commands running, oldest
-first. With `project`, the project's, the user's included; with `tree`, an agent's id, those of the
+`{"project"?, "tree"?, "ended"?, "user"?}`. `{"commands": [...], "more"}`: the commands running,
+oldest first, the first that fit in one answer ("What one answer holds"). With `project`, the project's, the user's included; with `tree`, an agent's id, those of the
 agents of its root's tree, the tree `agent.tree` shows (the sessions an agent of it leads are of
 it, #1887), and the tasks the user ran in the root's place (its workspace, or the project folder);
 without either, every one. With `user` (and `project`, required), only
@@ -3213,7 +3239,8 @@ it. The agent's own way is the `forge` and `tickets` tools (`docs/tools.md`).
 
 #### `subscription.list`
 
-`{"tree"?}`. `{"subscriptions": [...]}`, the open ones, the oldest first. With `tree`, an agent's id,
+`{"tree"?}`. `{"subscriptions": [...], "more"}`, the open ones, the oldest first, the first that fit
+in one answer ("What one answer holds"). With `tree`, an agent's id,
 those of the agents of its root's tree (`not-found` when it names no agent); without, every one. Each
 is `{"id", "agent", "source", "named", "target", "events", "from", "created_at", "expires_at", "paused"}`: `named`
 says what it watches (`pull request #12 of api, workspace login`, a repository that is the project's
@@ -3598,7 +3625,9 @@ marked read. The user's own list, read and unread, is the notification centre (`
 
 `{"after"?, "limit"?, "unread"?}`. The notification centre: one list of what the daemon tells the
 user, kept in its store, which every client reads and marks (the window's bell, the command line,
-and later the phone). `{"notifications": [...], "unread": {"needs_you", "new"}}`, oldest first.
+and later the phone). `{"notifications": [...], "unread": {"needs_you", "new"}, "more"}`, oldest
+first: of the `limit`, those that fit in one answer ("What one answer holds"), the first after
+`after`, else the newest, `more` saying that some were left out.
 A notification is:
 
 ```json
@@ -3628,14 +3657,17 @@ the kinds that wait for the user's answer (`request`, `question`, `vault`), `fal
 that tell: the daemon says it, so no client keeps a list of kinds. `request` is the number of the
 request a `request` row is about, absent on every other row: what a client answers from the row (the
 phone's Allow), never another request of the same session. `link` is an `incident` row's incident page, absent
-on every other row: what a client opens with the system's handler.
+on every other row: what a client opens with the system's handler. `event` is the number of the
+event a `told` row is (a bot's message), absent on every other row: where a client shows it in the
+bot's conversation.
 
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
-| `question` | `Asks you a question` | the first question | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
+| `question` | `Asks you a question` | the first question, as plain text | the root took an answer, a message of the user's or the card's (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
-| `report` | `Reported` | the first line of its report | never: it tells |
+| `report` | `Reported` | the start of its report, as plain text | never: it tells |
+| `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window | never: it tells |
 | `failure` | `Failed` | its reason | never |
 | `pull_request`, `ticket` | what the session did: `Opened a pull request`, `Commented on a ticket`… | the title, or the start of the text posted | never |
 | `paused` | `A session stopped waking` | | the pause resumed (`session.following_resumed`) |
@@ -3646,7 +3678,8 @@ on every other row: what a client opens with the system's handler.
 
 The reports, questions and failures of a child go to its parent and are not here, as in the inbox.
 Every kind of the inbox and every one the window's bell rang before is a notification. A row is
-kept 30 days, or the newest 1,000, whichever is less, and is made once for what it is about: the
+kept 30 days, or the newest 1,000, whichever is less, a row read leaving once it is a day old (what
+it told stays where it was told), and is made once for what it is about: the
 events read twice change nothing. The centre starts with the events that come after it: what was
 told before the daemon kept it is in the inbox, not in rows, but what still waited for the user at
 the upgrade (a request held for them, a vault entry asked for, a root's unanswered question) is a
@@ -3768,11 +3801,12 @@ result:
   window (`docs/bots.md`, "Its compaction"); 120000 until set.
 
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
-  a colour of the palette below; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
+  a colour of the palette below or any `#rrggbb`; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
   to an agent, or `{"face": {"head", "colour"}}`, a head of `squircle`, `dome`, `pill`, `circle`,
   `hexagon`, `tv`, `bean`, `egg`, `eared`, `cloud` in a colour of `grey`, `red`, `orange`,
-  `yellow`, `green`, `teal`, `blue`, `purple` (`invalid-params` otherwise), which the window draws
+  `yellow`, `green`, `teal`, `blue`, `purple` or any `#rrggbb` (`invalid-params` otherwise; a free
+  colour is drawn in the shade of `docs/reference/face.md`, "A free colour"), which the window draws
   as a face following the bot's state (`docs/bots.md`, "Its face"). Carried between machines as
   the others are.
 - `state`: `working` (a turn runs), `at_rest`, or `offline` (its process died or failed, or its
@@ -3810,8 +3844,9 @@ record is made at once, at rest: no process runs until it has something to answe
 
 #### `bot.list`
 
-`{}` → `{"bots": [...]}`: this machine's bots, then those other machines listed, each with its
-machine, `offline` while that machine is not linked.
+`{}` → `{"bots": [...], "more"}`: this machine's bots, then those other machines listed, each with
+its machine, `offline` while that machine is not linked; the first that fit in one answer ("What one
+answer holds").
 
 #### `bot.show`
 
@@ -3956,7 +3991,7 @@ for a run with no list. The texts are masked and have no control character.
 `{"project"?}`: `{"routines": [...], "zone"}`, by name, each with `last`, its last run, null before
 the first, `running` whether a run of it is under way (one running, or one whose work goes on in
 a session still open), whatever came after it (a run due meanwhile is skipped and is then the
-last), and `unread` its results with something to say not opened: what a project's Routines group
+last), and `unread` its results with something to say not opened: what a project's Routines tab
 counts (#1893). `routine.show` and the routine of `routine.changed`, `routine.ran` and
 `routine.opened` say both too; `zone` is the IANA name of the time zone of the daemon's machine, which a routine
 without its own runs in, null when the machine's has none.
@@ -4378,7 +4413,8 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 
 #### `approval.list`
 
-`{"tree"?}`. `{"requests": [...]}`: the pending requests the user holds, oldest first. A request
+`{"tree"?}`. `{"requests": [...], "more"}`: the pending requests the user holds, oldest first, the
+first that fit in one answer ("What one answer holds"). A request
 held by an agent is not there. With `tree`, an agent's id: every request an agent of its root's
 tree asked that reached the user, pending, decided or cancelled, oldest first (`not-found` when
 there is no such agent). The tree is the one `agent.tree` shows: the sessions an agent of it

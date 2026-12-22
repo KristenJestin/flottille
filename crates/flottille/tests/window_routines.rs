@@ -1488,26 +1488,50 @@ fn run_started(user: &User, name: &str) -> String {
     runs(user, name)[0]["session"].as_str().unwrap().to_owned()
 }
 
-/// #1893: a run under way is no row of the sidebar; the project's Routines group says it runs.
+/// #2111: a project with routines running and results not opened shows no Routines row in the
+/// sidebar; its home's Routines tab still shows them.
 #[gpui_kit::test]
-fn a_run_under_way_is_no_row_and_the_group_says_it_runs(cx: &mut TestAppContext) {
+fn a_project_with_routines_running_and_unread_results_shows_no_routines_row(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    add(&user, "Backlog", HOLDING, json!({"mode": "auto"}));
+    add(&user, "Tickets to review", LIST_REVIEWS, json!({}));
+    let session = run_started(&user, "Backlog");
+    run_now(&user, "Tickets to review");
+
+    let (shell, cx) = open_tab(&user, cx);
+    until(&shell, cx, "the tab shows the run and the result", |cx| {
+        label(cx, "routine-Backlog-meta").is_some_and(|meta| meta.ends_with("Under way"))
+            && present(cx, "routine-Tickets to review-dot")
+    });
+    settle(cx);
+    assert_eq!(tab_count(cx).as_deref(), Some("1"), "the result to open");
+    assert!(present(cx, "project-app"), "the project's row is there");
+    assert!(
+        !present(cx, "project-routines-app"),
+        "no Routines row under the project"
+    );
+    assert!(!present(cx, "project-routines-counts-app"));
+    assert!(
+        !present(cx, &format!("session-{session}")),
+        "no row of the run"
+    );
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// #1893: a run under way is no row of the sidebar, nor one of the project's sessions.
+#[gpui_kit::test]
+fn a_run_under_way_is_no_row(cx: &mut TestAppContext) {
     let user = user();
     add(&user, "Backlog", HOLDING, json!({"mode": "auto"}));
     let session = run_started(&user, "Backlog");
 
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the project's group shows", |cx| {
-        present(cx, "project-routines-app")
+    until(&shell, cx, "the project's row shows", |cx| {
+        present(cx, "project-app")
     });
     settle(cx);
-    assert_eq!(
-        label(cx, "project-routines-app").as_deref(),
-        Some("Routines")
-    );
-    assert_eq!(
-        label(cx, "project-routines-counts-app").as_deref(),
-        Some("1 running")
-    );
     assert!(!present(cx, &format!("session-{session}")), "no row of it");
     let found = shell.read_with(cx, |s, _| {
         let snapshot = s.snapshot();
@@ -1532,9 +1556,9 @@ fn past_seven(user: &User) {
 }
 
 /// #1893: a run due while the last one still goes is skipped, which writes a newer run: the run
-/// that goes on is still counted, and still no row.
+/// that goes on is still no row.
 #[gpui_kit::test]
-fn a_skip_during_a_run_leaves_the_group_saying_it_runs(cx: &mut TestAppContext) {
+fn a_skip_during_a_run_leaves_the_run_no_row(cx: &mut TestAppContext) {
     let user = user();
     add(
         &user,
@@ -1551,31 +1575,28 @@ fn a_skip_during_a_run_leaves_the_group_saying_it_runs(cx: &mut TestAppContext) 
     });
 
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the project's group shows", |cx| {
-        present(cx, "project-routines-app")
+    until(&shell, cx, "the project's row shows", |cx| {
+        present(cx, "project-app")
     });
     settle(cx);
-    assert_eq!(
-        label(cx, "project-routines-counts-app").as_deref(),
-        Some("1 running")
-    );
     assert!(!present(cx, &format!("session-{session}")), "no row of it");
     std::fs::write(user.path("fake/release"), "").unwrap();
 }
 
-/// #1893: a run that ended with a result not opened is no row, live or ended; the group says the
-/// result and opens the Routines tab; once the result is opened, the group is gone.
+/// #1893: a run that ended with a result not opened is no row, live or ended: the result is the
+/// Routines tab's.
 #[gpui_kit::test]
-fn an_unopened_result_is_counted_and_the_group_goes_once_it_is_opened(cx: &mut TestAppContext) {
+fn an_unopened_result_is_no_row(cx: &mut TestAppContext) {
     let user = user();
     add(&user, "Tickets to review", LIST_REVIEWS, json!({}));
     let run = run_now(&user, "Tickets to review");
     let session = run["session"].as_str().unwrap().to_owned();
 
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the project's group shows", |cx| {
-        label(cx, "project-routines-counts-app").as_deref() == Some("1 result")
+    until(&shell, cx, "the project's row shows", |cx| {
+        present(cx, "project-app")
     });
+    settle(cx);
     assert!(!present(cx, &format!("session-{session}")), "no row of it");
     let ended = shell.read_with(cx, |s, _| {
         s.snapshot()
@@ -1584,23 +1605,6 @@ fn an_unopened_result_is_counted_and_the_group_goes_once_it_is_opened(cx: &mut T
             .any(|ended| ended.id == session)
     });
     assert!(!ended, "not in Ended either");
-
-    click(cx, "project-routines-app");
-    until(&shell, cx, "the Routines tab shows", |cx| {
-        present(cx, "routine-Tickets to review")
-    });
-    assert_eq!(
-        shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(flottille_window::shell::Selection::Project(
-            "app".to_owned()
-        ))
-    );
-
-    user.call("routine.open", json!({"run": run["id"]}))
-        .unwrap();
-    until(&shell, cx, "the group is gone", |cx| {
-        !present(cx, "project-routines-app")
-    });
 }
 
 /// #1893: a run that asks the user something is a row while it does, as any session that needs
@@ -1632,9 +1636,10 @@ fn a_run_the_user_writes_to_becomes_a_row(cx: &mut TestAppContext) {
     let session = run_started(&user, "Backlog");
 
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the project's group shows", |cx| {
-        present(cx, "project-routines-app")
+    until(&shell, cx, "the project's row shows", |cx| {
+        present(cx, "project-app")
     });
+    settle(cx);
     let row = format!("session-{session}");
     assert!(!present(cx, &row));
 

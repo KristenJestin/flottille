@@ -1032,7 +1032,7 @@ pub(crate) fn matters(event: &Event) -> bool {
         Some("bot") => true,
         // Another machine linked or left: its bots are `offline` while it is off, and back with it.
         Some("remote") => matches!(name, "remote.connected" | "remote.disconnected"),
-        // A run that starts, ends or whose result is opened: its project's Routines group.
+        // A run that starts, ends or whose result is opened: what its project's routines hold.
         Some("routine") => true,
         // The notification centre: a notification came, was read or was answered, in any client.
         // (What rings, or when, is a setting the settings views follow, not a notification.)
@@ -1104,11 +1104,18 @@ struct Briefs {
 
 impl Briefs {
     /// The title follows the first message of the user that is more than a greeting: the first
-    /// message is no title when it says no work, and the later ones are looked through, once.
-    fn follow(&mut self, conn: &mut Conn, id: &str) -> Result<()> {
+    /// message is no title when it says no work, and the later ones are looked through, once. A
+    /// page that cannot be read stops it, said (`Err`), and leaves the rest of the read as it is.
+    fn follow(&mut self, conn: &mut Conn, id: &str) -> Result<std::result::Result<(), String>> {
         let mut after = self.scanned.get(id).copied().unwrap_or(0);
         loop {
-            let shown = conn.request("agent.show", json!({"agent": id, "after": after}))?;
+            let shown = match conn.ask("agent.show", json!({"agent": id, "after": after}))? {
+                Ok(shown) => shown,
+                Err(why) => {
+                    self.scanned.insert(id.to_owned(), after);
+                    return Ok(Err(format!("agent.show: {why}")));
+                }
+            };
             for event in shown["events"].as_array().into_iter().flatten() {
                 after = event["seq"].as_u64().unwrap_or(after);
                 if event["name"] != "agent.prompted" {
@@ -1121,33 +1128,69 @@ impl Briefs {
                     .find(|(_, body)| !model::title_of(body).is_empty());
                 if let Some((_, body)) = said {
                     self.texts.insert(id.to_owned(), body);
-                    return Ok(());
+                    return Ok(Ok(()));
                 }
             }
             if shown["more"] != true {
                 self.scanned.insert(id.to_owned(), after);
-                return Ok(());
+                return Ok(Ok(()));
             }
         }
     }
 }
 
+/// One list of the read of a machine, asked alone: a failure (an answer past what a link
+/// carries) is said in `unread` and reads as nothing, and one cut to fit one answer (`more`) is
+/// said too; only the connection's own failure ends the read. A method a daemon of before does
+/// not know reads as nothing, unsaid.
+fn part(conn: &mut Conn, unread: &mut Vec<String>, method: &str, params: Value) -> Result<Value> {
+    match conn.ask(method, params)? {
+        Ok(answer) => {
+            if answer["more"] == true {
+                unread.push(format!(
+                    "{method}: more than one answer holds, the rest is not shown"
+                ));
+            }
+            Ok(answer)
+        }
+        Err(why) if why.starts_with("unknown method") => Ok(Value::Null),
+        Err(why) => {
+            unread.push(format!("{method}: {why}"));
+            Ok(Value::Null)
+        }
+    }
+}
+
 fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
-    let projects = conn.request("project.list", json!({}))?;
-    let workspaces = conn.request("workspace.list", json!({}))?;
+    // Each read fails alone (an answer past what a link carries): the rest is shown, and the
+    // window says what is missing (`Snapshot::not_read`).
+    let mut unread = Vec::new();
+    let projects = part(conn, &mut unread, "project.list", json!({}))?;
+    let workspaces = part(conn, &mut unread, "workspace.list", json!({}))?;
     // The live trees and the sessions that ended last, as many as another machine's "Ended"
     // shows: not every agent that ever ran (#1744). A daemon of before lists them all.
     let mut agents = match conn.ask("agent.list", json!({"live": true, "ended": ENDED_THERE}))? {
         Ok(agents) => agents,
-        Err(_) => conn.request("agent.list", json!({}))?,
+        Err(_) => part(conn, &mut unread, "agent.list", json!({}))?,
     };
+    if agents["more"] == true {
+        unread.push("agent.list: more than one answer holds, the rest is not shown".into());
+    }
+    if agents["agents"].is_null() {
+        agents = json!({"agents": []});
+    }
     read_wanted(conn, &mut agents, seen)?;
-    let approvals = conn.request("approval.list", json!({}))?;
-    let vault_asks = conn.request("vault.asks", json!({}))?;
-    let commands = conn.request("run.list", json!({}))?;
-    let subscriptions = conn.request("subscription.list", json!({}))?;
-    let notifications = conn.request("notifications.list", json!({"limit": 1000}))?;
-    let (needs_user, questions) = needing_the_user(conn)?;
+    let approvals = part(conn, &mut unread, "approval.list", json!({}))?;
+    let vault_asks = part(conn, &mut unread, "vault.asks", json!({}))?;
+    let commands = part(conn, &mut unread, "run.list", json!({}))?;
+    let subscriptions = part(conn, &mut unread, "subscription.list", json!({}))?;
+    let notifications = part(
+        conn,
+        &mut unread,
+        "notifications.list",
+        json!({"limit": 1000}),
+    )?;
+    let (needs_user, questions) = needing_the_user(conn, &mut unread)?;
     let roots: Vec<&str> = agents["agents"]
         .as_array()
         .into_iter()
@@ -1159,12 +1202,20 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
     let now = seen.last_seq.load(Ordering::Relaxed);
     for id in roots {
         if !briefs.texts.contains_key(id) {
-            let shown = conn.request("agent.show", json!({"agent": id, "after": now}))?;
+            let shown = match conn.ask("agent.show", json!({"agent": id, "after": now}))? {
+                Ok(shown) => shown,
+                Err(why) => {
+                    unread.push(format!("agent.show: {why}"));
+                    continue;
+                }
+            };
             let brief = shown["agent"]["brief"].as_str().unwrap_or_default();
             briefs.texts.insert(id.to_owned(), brief.to_owned());
         }
-        if model::title_of(&briefs.texts[id]).is_empty() {
-            briefs.follow(conn, id)?;
+        if model::title_of(&briefs.texts[id]).is_empty()
+            && let Err(why) = briefs.follow(conn, id)?
+        {
+            unread.push(why);
         }
     }
     let mut snapshot = Snapshot::build(Answers {
@@ -1180,12 +1231,14 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
         subscriptions: &subscriptions,
     });
     snapshot.set_notifications(&notifications);
-    // A daemon of before has no bot.
-    if let Ok(bots) = conn.ask("bot.list", json!({}))? {
+    // A daemon of before has no bot: none is said missing.
+    let bots = part(conn, &mut unread, "bot.list", json!({}))?;
+    if !bots.is_null() {
         snapshot.set_bots(&bots);
     }
     // A daemon of before has no routines: no group says any.
-    if let Ok(routines) = conn.ask("routine.list", json!({}))? {
+    let routines = part(conn, &mut unread, "routine.list", json!({}))?;
+    if !routines.is_null() {
         snapshot.set_routines(&routines);
     }
     // A daemon that does not know the method says nothing of it: the machine shown may be older.
@@ -1200,6 +1253,7 @@ fn read(conn: &mut Conn, briefs: &mut Briefs, seen: &Seen) -> Result<Snapshot> {
                 .to_owned()
         });
     snapshot.project_changes = seen.project_changes.load(Ordering::Relaxed);
+    snapshot.not_read = unread;
     Ok(snapshot)
 }
 
@@ -1240,12 +1294,23 @@ fn read_wanted(conn: &mut Conn, agents: &mut Value, seen: &Seen) -> Result<()> {
 /// The roots the daemon says need the user, and the open questions of each, as `agent.trees`
 /// gives them (the live roots, a page of them at a time): the window does not decide this
 /// itself.
-fn needing_the_user(conn: &mut Conn) -> Result<(HashSet<String>, Questions)> {
+/// The sessions that need the user and their open questions, page by page; a page that cannot be
+/// read is said in `unread` and leaves what the pages before it found.
+fn needing_the_user(
+    conn: &mut Conn,
+    unread: &mut Vec<String>,
+) -> Result<(HashSet<String>, Questions)> {
     let mut found = HashSet::new();
     let mut questions = Questions::new();
     let mut before: Option<String> = None;
     loop {
-        let page = conn.request("agent.trees", json!({"before": before}))?;
+        let page = match conn.ask("agent.trees", json!({"before": before}))? {
+            Ok(page) => page,
+            Err(why) => {
+                unread.push(format!("agent.trees: {why}"));
+                return Ok((found, questions));
+            }
+        };
         let trees = page["trees"]
             .as_array()
             .map(Vec::as_slice)
@@ -1356,12 +1421,16 @@ fn follow_bell(
             }
             None => {
                 if stale.take().is_some() {
-                    let mut read = Snapshot::default();
-                    read.set_notifications(
-                        &conn.request("notifications.list", json!({"limit": 1000}))?,
-                    );
-                    if updates.unbounded_send(Update::Bell(read)).is_err() {
-                        return Ok(());
+                    // A list that cannot be read keeps the bell as it was: the link goes on.
+                    match conn.ask("notifications.list", json!({"limit": 1000}))? {
+                        Ok(notifications) => {
+                            let mut read = Snapshot::default();
+                            read.set_notifications(&notifications);
+                            if updates.unbounded_send(Update::Bell(read)).is_err() {
+                                return Ok(());
+                            }
+                        }
+                        Err(why) => eprintln!("flottille: the bell was not read: {why}"),
                     }
                     *retry = FIRST_RETRY;
                 }

@@ -146,6 +146,15 @@ fn present(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> bo
     cx.update(|window, _| window.try_find(id).is_some())
 }
 
+fn height(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> f32 {
+    let id = id.into();
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .map_or(0., |found| f32::from(found.bounds().size.height))
+    })
+}
+
 fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
     let id = id.into();
     cx.update(|window, _| {
@@ -171,24 +180,44 @@ fn a_row_of_a_session_a_bot_launched_has_no_avatar(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_bots_row_says_its_state_and_how_many_sessions_it_launched_are_open(cx: &mut TestAppContext) {
+fn the_bots_row_says_only_how_many_sessions_it_launched_are_open(cx: &mut TestAppContext) {
     let user = user();
     let (bot, mcp) = bot(&user);
     let (shell, cx) = window(&user, cx);
-    let line = gpui_kit::ElementId::Name(format!("bot-row-line-{bot}").into());
-    until(&shell, cx, "its row's second line", |cx| {
-        label(cx, line.clone()).as_deref() == Some("idle")
+    until(&shell, cx, "its row", |cx| {
+        present(cx, flottille_window::bots::bot_row_id(&bot))
     });
+    settle(&shell, cx);
+    let line = gpui_kit::ElementId::Name(format!("bot-row-line-{bot}").into());
+    let block = gpui_kit::ElementId::Name(format!("bot-row-line-block-{bot}").into());
+    assert!(
+        !present(cx, line.clone()),
+        "no second line while none is open"
+    );
 
     let session = launched(&user, &mcp);
 
     until(&shell, cx, "a session counted", |cx| {
-        label(cx, line.clone()).as_deref() == Some("idle · 1 session")
+        label(cx, line.clone()).as_deref() == Some("1 session")
     });
+    settle(&shell, cx);
+    let full = height(cx, block.clone());
+    assert!(full > 0.);
     user.call("agent.stop", json!({"agent": session})).unwrap();
-    until(&shell, cx, "none open", |cx| {
-        label(cx, line.clone()).as_deref() == Some("idle")
+    // The line folds away with the last.
+    until(&shell, cx, "the line starts to fold", |cx| {
+        height(cx, block.clone()) < full
     });
+    let mut heights = Vec::new();
+    for _ in 0..30 {
+        heights.push(height(cx, block.clone()));
+        step(&shell, cx);
+    }
+    assert!(
+        heights.iter().any(|h| *h > 0. && *h < full),
+        "it folds away: {heights:?}"
+    );
+    assert!(!present(cx, line), "none open");
 }
 
 #[gpui_kit::test]

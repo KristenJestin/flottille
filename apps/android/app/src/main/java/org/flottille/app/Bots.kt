@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import org.flottille.app.face.Expression
 import org.flottille.app.face.Face
 import org.flottille.app.face.FaceSize
+import org.flottille.app.face.faceShadeOf
 import org.flottille.app.face.Head
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
@@ -99,19 +100,26 @@ internal fun faceExpression(state: String, waiting: Boolean): Expression =
     }
 
 /**
+ * [faceExpression], while a message the user sent waits to be read: a bot at rest listens (the
+ * expression it reads a message with) from the moment it is sent, as the window's (#2118).
+ */
+internal fun faceExpression(state: String, waiting: Boolean, listening: Boolean): Expression =
+    if (listening && state == "at_rest" && !waiting) Expression.Thinking else faceExpression(state, waiting)
+
+/**
  * A bot's avatar: its face when its look is one, else its picture or its colour. A face is still
  * in a list's row (it blinks, glances and changes) and [alive] on its page; a new look
- * cross-fades in over the one leaving.
+ * cross-fades in over the one leaving. [listening] while a message sent to it waits to be read.
  */
 @Composable
-internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modifier = Modifier, alive: Boolean = false) {
+internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modifier = Modifier, alive: Boolean = false, listening: Boolean = false) {
     Crossfade(bot.faceHead.isNotEmpty(), modifier, animationSpec = Motion.spec(Motion.PANEL), label = "avatar look") { isFace ->
         if (isFace) {
             Face(
                 id = "bot-${if (alive) "page" else "row"}-face-${bot.machine}-${bot.bot}",
                 head = Head.of(bot.faceHead),
-                colour = shadeOf(bot.faceColour),
-                expression = faceExpression(bot.state, bot.waiting > 0),
+                colour = faceShadeOf(bot.faceColour),
+                expression = faceExpression(bot.state, bot.waiting > 0, listening),
                 modifier = Modifier.testTag("bot-face:${bot.bot}"),
                 size = FaceSize.of(size.value),
                 side = size,

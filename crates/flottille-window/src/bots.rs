@@ -99,6 +99,16 @@ fn face_head(name: &str) -> Head {
         .unwrap_or(Head::Squircle)
 }
 
+/// The shade of a face's or an icon's colour as its look says it: a name of the palette in its own
+/// shade, any `#rrggbb` in the shade the face's rule gives it ([`crate::face::free_shade`]), light
+/// enough for the dark eyes and glyph drawn on it.
+pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
+    match gpui_design_system::color::parse_hex(colour) {
+        Some(free) if flottille_core::bot::is_hex(colour) => crate::face::free_shade(free),
+        _ => shade(colour),
+    }
+}
+
 /// The bot's face, when its look is one: `id` its element. Still, with its events, wherever it
 /// is (`docs/bots.md`, "Its face"); a view of its own, so that what it moves redraws it alone
 /// where GPUI can ([`Face::view`]).
@@ -121,7 +131,7 @@ pub fn face(
     let face = Face::new(
         id,
         face_head(head),
-        shade(colour),
+        face_shade(colour),
         face_expression(&bot.state, waiting),
     )
     .size(size)
@@ -235,6 +245,13 @@ pub enum Then {
     Owned(String),
 }
 
+/// The `#rrggbb` of a colour picked.
+fn hex_of(colour: gpui_kit::Hsla) -> String {
+    let c = gpui_kit::Rgba::from(colour);
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+}
+
 /// The `#rrggbb` of a colour of the swatches.
 pub fn colour_hex(at: usize) -> String {
     format!("#{:06x}", COLOURS[at.min(COLOURS.len() - 1)].2)
@@ -250,7 +267,7 @@ fn ground(look: &BotLook) -> gpui_kit::Hsla {
         | BotLook::Icon {
             colour: Some(colour),
             ..
-        } => shade(colour),
+        } => face_shade(colour),
         _ => shade("grey"),
     }
 }
@@ -295,7 +312,7 @@ pub fn avatar(
             // On its colour, in the dark ink a colour of the palette carries; one kept before it
             // had a colour, on grey.
             let (ground, ink) = match colour {
-                Some(colour) => (shade(colour), on_colour()),
+                Some(colour) => (face_shade(colour), on_colour()),
                 None => (p.line2, p.text),
             };
             frame
@@ -320,7 +337,7 @@ pub fn option(bot: &Bot, key: String) -> SelectOption {
                     .map_or(Icon::Terminal, |(_, _, glyph)| *glyph),
             );
             match colour {
-                Some(colour) => chosen.tint(shade(colour)),
+                Some(colour) => chosen.tint(face_shade(colour)),
                 None => chosen,
             }
         }
@@ -342,20 +359,26 @@ pub fn off_mark(ink: gpui_kit::Hsla) -> gpui_kit::Div {
 /// How wide a bot's mark is: the state icon's box.
 const MARK: f32 = 16.;
 
-/// What a bot's state draws beside its words, as the prototype does: the spinner while it works,
-/// the pulsing dot while it needs the user (`icon`, the state icon that follows its status), the
-/// dashed ring while its machine is off, nothing while it is idle. Each unfolds and fades in, and
-/// folds away and fades out, over `PANEL`; the icon swaps one state for the other itself.
+/// The one mark a bot's row ends with, its state said once (#2112): the dashed ring while its
+/// machine is off, the pulsing dot while it needs the user, the spinner while it works when its look
+/// is no face (a face says it), else the unread dot while a message it told waits to be seen
+/// (`unread`), else nothing. Each unfolds and fades in, and folds away and fades out, over `PANEL`,
+/// one taking the other's place; the icon swaps one state for the other itself.
 pub fn status_mark(
     scope: &str,
     status: &BotStatus,
+    face: bool,
+    unread: bool,
     icon: Option<Entity<StateIcon>>,
-    gap: gpui_kit::Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let moving = matches!(status, BotStatus::Working | BotStatus::NeedsYou);
     let off = matches!(status, BotStatus::Off(_));
+    let moving = match status {
+        BotStatus::NeedsYou => true,
+        BotStatus::Working => !face,
+        _ => false,
+    };
     let shown = fade(
         ElementId::Name(format!("{scope}-mark-fade").into()),
         moving,
@@ -370,65 +393,84 @@ pub fn status_mark(
         window,
         cx,
     );
+    let new = fade(
+        ElementId::Name(format!("{scope}-unread-fade").into()),
+        unread && !off && !moving,
+        PANEL,
+        window,
+        cx,
+    );
     let faint = palette(cx).faint;
+    let slot = |id: String, t: f32| {
+        div()
+            .id(ElementId::Name(id.into()))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .w(px(MARK * t))
+            .opacity(t)
+    };
     div()
         .flex_none()
         .flex()
         .items_center()
         .when_some(icon.filter(|_| shown > 0.0), |d, icon| {
             d.child(
-                div()
-                    .id(ElementId::Name(format!("{scope}-mark").into()))
-                    .flex_none()
-                    .overflow_hidden()
-                    .w(px(MARK * shown))
-                    .mr(gap * shown)
-                    .opacity(shown)
+                slot(format!("{scope}-mark"), shown)
                     .child(icon)
                     .test_support(),
             )
         })
         .when(ringed > 0.0, |d| {
             d.child(
-                div()
-                    .id(ElementId::Name(format!("{scope}-off").into()))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .w(px(MARK * ringed))
-                    .mr(gap * ringed)
-                    .opacity(ringed)
+                slot(format!("{scope}-off"), ringed)
                     .child(off_mark(faint))
+                    .test_support(),
+            )
+        })
+        .when(new > 0.0, |d| {
+            d.child(
+                slot(format!("{scope}-unread"), new)
+                    .aria_label(SharedString::from(UNREAD))
+                    .child(crate::tree::unread_dot(cx))
                     .test_support(),
             )
         })
         .into_any_element()
 }
 
-/// A bot's state in its words, which cross-fade as they change: `Working` in its page's header,
-/// `working` on its row (`in_line`).
-fn state_words(id: &str, status: &BotStatus, in_line: bool, cx: &App) -> AnyElement {
-    let word = SharedString::from(match in_line {
-        true => status.in_line(),
-        false => status.word(),
-    });
-    let ink = palette(cx).faint;
-    let state = bot_state_id(id);
-    let change = ElementId::Name(format!("{}-change-{in_line}", state).into());
-    changing(change, word, move |word| {
-        div()
-            .id(state)
-            .flex_none()
-            .whitespace_nowrap()
-            .aria_label(word.clone())
-            .text_color(ink)
-            .child(word)
-            .test_support()
-            .into_any_element()
-    })
-    .into_any_element()
+/// What the unread dot of a bot's row means.
+const UNREAD: &str = "Something new";
+
+/// While its machine, another, is off, the bot's page's header names it (`server is off`): its state
+/// is otherwise its face's or its row's mark's to say (#2112). The words fade in and out over
+/// `PANEL`.
+fn off_words(bot: &Bot, status: &BotStatus, window: &mut Window, cx: &mut App) -> AnyElement {
+    let off = matches!(status, BotStatus::Off(Some(_)));
+    let t = fade(
+        ElementId::Name(format!("bot-page-off-fade-{}", bot.id).into()),
+        off,
+        PANEL,
+        window,
+        cx,
+    );
+    let Some(machine) = bot.machine.as_deref().filter(|_| t > 0.0) else {
+        return div().into_any_element();
+    };
+    let word = SharedString::from(format!("{machine} is off"));
+    div()
+        .id(bot_state_id(&bot.id))
+        .flex_none()
+        .whitespace_nowrap()
+        .text_size(px(12.5))
+        .text_color(palette(cx).faint)
+        .opacity(t)
+        .aria_label(word.clone())
+        .child(word)
+        .test_support()
+        .into_any_element()
 }
 
 /// What the Bots section shows of a bot beside its look: its status, how many sessions it
@@ -437,6 +479,8 @@ fn state_words(id: &str, status: &BotStatus, in_line: bool, cx: &App) -> AnyElem
 pub struct Shown {
     pub status: BotStatus,
     pub launched: Launched,
+    /// A message it told waits to be seen: an unread notification of its conversation.
+    pub unread: bool,
     pub icon: Entity<StateIcon>,
     pub menu: Entity<Menu>,
 }
@@ -445,6 +489,7 @@ impl PartialEq for Shown {
     fn eq(&self, other: &Self) -> bool {
         self.status == other.status
             && self.launched == other.launched
+            && self.unread == other.unread
             && self.icon == other.icon
             && self.menu == other.menu
     }
@@ -574,11 +619,13 @@ impl Render for BotsSection {
                 .as_ref()
                 .map(|shown| shown.launched)
                 .unwrap_or_default();
+            let is_face = matches!(bot.look, BotLook::Face { .. });
             let mark = status_mark(
                 &format!("bot-row-{}", bot.id),
                 &status,
+                is_face,
+                shown.as_ref().is_some_and(|shown| shown.unread),
                 shown.as_ref().map(|shown| shown.icon.clone()),
-                gpui_kit::Pixels::ZERO,
                 window,
                 cx,
             );
@@ -604,31 +651,31 @@ impl Render for BotsSection {
                 .justify_center()
                 .child(leading)
                 .test_support();
-            // Its state, then how many sessions it launched are open: `idle · 2 sessions`.
-            let said = SharedString::from(launched.line(&status));
-            let count = match launched.open {
-                0 => None,
-                1 => Some(" · 1 session".to_owned()),
-                n => Some(format!(" · {n} sessions")),
-            };
-            let sessions = changing(
-                ElementId::Name(format!("bot-row-sessions-{}", bot.id).into()),
-                SharedString::from(count.clone().unwrap_or_default()),
-                move |count| div().flex_none().child(count).into_any_element(),
+            // How many sessions it launched are open, its state being its mark's to say (#2112):
+            // the line unfolds with the first and folds away with the last, the count cross-fading.
+            let line_id = bot_row_line_id(&bot.id);
+            let changes = ElementId::Name(format!("bot-row-sessions-{}", bot.id).into());
+            let ink = p.faint;
+            let line = gpui_design_system::presence_of(
+                ElementId::Name(format!("bot-row-line-block-{}", bot.id).into()),
+                launched.said().map(SharedString::from),
+                move |said| {
+                    changing(changes, said.clone(), move |count| {
+                        div()
+                            .id(line_id)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .mono(12.)
+                            .text_color(ink)
+                            .aria_label(count.clone())
+                            .child(count)
+                            .test_support()
+                            .into_any_element()
+                    })
+                    .into_any_element()
+                },
             );
-            let line = div()
-                .id(bot_row_line_id(&bot.id))
-                .min_w_0()
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .mono(12.)
-                .text_color(p.faint)
-                .aria_label(said)
-                .child(state_words(&bot.id, &status, true, cx))
-                .child(sessions)
-                .test_support();
             let mut line_row =
                 TreeRow::new(bot_row_id(&bot.id), SharedString::from(bot.name.clone()))
                     .leading(leading)
@@ -700,12 +747,15 @@ const LOOK_KINDS: [(LookKind, &str, &str); 4] = [
     (LookKind::Picture, "picture", "Picture"),
 ];
 
-/// A look being chosen: its kind, a colour of the swatches, an icon (0: none), a face's head (0:
-/// none) in the colour chosen, with a mouth or not, or a picture.
+/// A look being chosen: its kind, a colour of the swatches (the custom one after them), an icon
+/// (0: none), a face's head (0: none) in the colour chosen, with a mouth or not, or a picture.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LookChoice {
     pub kind: LookKind,
+    /// The swatch chosen: one of [`COLOURS`], or `COLOURS.len()` for the custom one.
     pub colour: usize,
+    /// The custom swatch's colour, `#rrggbb`, once one is picked: kept while another is chosen.
+    pub custom: Option<String>,
     pub icon: usize,
     pub face: usize,
     /// The last head shown (0: none yet), drawn while the preview folds away once none is.
@@ -728,15 +778,56 @@ impl LookChoice {
         }
     }
 
+    /// The custom colour, when it is the one chosen.
+    fn custom_chosen(&self) -> Option<&str> {
+        self.custom
+            .as_deref()
+            .filter(|_| self.colour == COLOURS.len())
+    }
+
+    /// The name of the swatch chosen, or the custom colour's `#rrggbb`.
+    fn colour_said(&self) -> String {
+        // The custom swatch is chosen only once it holds a colour (`look_row`'s `on_choose`).
+        debug_assert!(
+            self.colour < COLOURS.len() || self.custom.is_some(),
+            "the custom swatch chosen with no colour"
+        );
+        match self.custom_chosen() {
+            Some(hex) => hex.to_owned(),
+            None => COLOURS[self.colour.min(COLOURS.len() - 1)].0.to_owned(),
+        }
+    }
+
+    /// The colour chosen as a plain look draws it: the swatch's shade, or the custom colour itself.
+    fn ground(&self) -> gpui_kit::Hsla {
+        match self.custom_chosen() {
+            Some(hex) => gpui_design_system::color::parse_hex(hex).unwrap_or_else(|| shade("grey")),
+            None => shade(COLOURS[self.colour.min(COLOURS.len() - 1)].0),
+        }
+    }
+
+    /// The choice on `colour`, a `#rrggbb` that is none of the swatches: the custom one.
+    fn on_custom(self, colour: &str) -> Self {
+        Self {
+            colour: COLOURS.len(),
+            custom: Some(colour.to_lowercase()),
+            ..self
+        }
+    }
+
     /// The choice that says `look`.
     fn of(look: &BotLook) -> Self {
         match look {
-            BotLook::Colour(colour) => Self {
-                colour: COLOURS
-                    .iter()
-                    .position(|(_, _, hex)| format!("#{hex:06x}") == colour.to_lowercase())
-                    .unwrap_or(6),
-                ..Self::new()
+            BotLook::Colour(colour) => match COLOURS
+                .iter()
+                .position(|(_, _, hex)| format!("#{hex:06x}") == colour.to_lowercase())
+            {
+                Some(at) => Self {
+                    colour: at,
+                    ..Self::new()
+                },
+                None if flottille_core::bot::is_hex(colour) => Self::new().on_custom(colour),
+                None => Self::new(),
             },
             BotLook::Icon { name, colour } => Self {
                 kind: LookKind::Icon,
@@ -748,7 +839,12 @@ impl LookChoice {
                     .as_ref()
                     .and_then(|colour| COLOURS.iter().position(|(key, _, _)| key == colour))
                     .unwrap_or(6),
-                ..Self::new()
+                ..match colour {
+                    Some(colour) if flottille_core::bot::is_hex(colour) => {
+                        Self::new().on_custom(colour)
+                    }
+                    _ => Self::new(),
+                }
             },
             BotLook::Picture => Self {
                 kind: LookKind::Picture,
@@ -759,23 +855,30 @@ impl LookChoice {
                 head,
                 colour,
                 mouth,
-            } => Self {
-                kind: LookKind::Face,
-                mouth: *mouth,
-                face: flottille_core::bot::FACE_HEADS
-                    .iter()
-                    .position(|known| known == head)
-                    .map_or(0, |at| at + 1),
-                shown_face: flottille_core::bot::FACE_HEADS
-                    .iter()
-                    .position(|known| known == head)
-                    .map_or(0, |at| at + 1),
-                colour: COLOURS
-                    .iter()
-                    .position(|(key, _, _)| key == colour)
-                    .unwrap_or(6),
-                ..Self::new()
-            },
+            } => {
+                let face = Self {
+                    kind: LookKind::Face,
+                    mouth: *mouth,
+                    face: flottille_core::bot::FACE_HEADS
+                        .iter()
+                        .position(|known| known == head)
+                        .map_or(0, |at| at + 1),
+                    shown_face: flottille_core::bot::FACE_HEADS
+                        .iter()
+                        .position(|known| known == head)
+                        .map_or(0, |at| at + 1),
+                    colour: COLOURS
+                        .iter()
+                        .position(|(key, _, _)| key == colour)
+                        .unwrap_or(6),
+                    ..Self::new()
+                };
+                if flottille_core::bot::is_hex(colour) {
+                    face.on_custom(colour)
+                } else {
+                    face
+                }
+            }
         }
     }
 
@@ -788,7 +891,7 @@ impl LookChoice {
                 {
                     let mut face = json!({
                         "head": flottille_core::bot::FACE_HEADS[self.face - 1],
-                        "colour": COLOURS[self.colour.min(COLOURS.len() - 1)].0,
+                        "colour": self.colour_said(),
                     });
                     // Written only when it has one, as the store keeps it.
                     if self.mouth {
@@ -801,11 +904,14 @@ impl LookChoice {
             (LookKind::Icon, _) if self.icon > 0 => (
                 json!({"icon": {
                     "name": BOT_ICONS[self.icon - 1].0,
-                    "colour": COLOURS[self.colour.min(COLOURS.len() - 1)].0,
+                    "colour": self.colour_said(),
                 }}),
                 None,
             ),
-            _ => (json!({"colour": colour_hex(self.colour)}), None),
+            _ => (
+                json!({"colour": self.custom_chosen().map_or_else(|| colour_hex(self.colour), str::to_owned)}),
+                None,
+            ),
         }
     }
 
@@ -979,7 +1085,7 @@ fn section(
 /// The look's preview: the avatar as the choice makes it, its face, its icon, its picture or its
 /// colour; a new kind or a new colour fades in where the former one was.
 fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut App) -> AnyElement {
-    let colour = shade(COLOURS[choice.colour.min(COLOURS.len() - 1)].0);
+    let colour = choice.ground();
     let frame = div()
         .size(px(PREVIEW))
         .flex_none()
@@ -994,7 +1100,7 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
             Face::new(
                 SharedString::from(format!("{scope}-face-preview")),
                 Head::ALL[choice.face - 1],
-                colour,
+                face_shade(&choice.colour_said()),
                 Expression::Thinking,
             )
             .size(FaceSize::Large)
@@ -1004,7 +1110,7 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
         (LookKind::Icon, _) if choice.icon > 0 => (
             format!("icon:{}:{}", choice.icon, choice.colour),
             frame
-                .bg(colour)
+                .bg(face_shade(&choice.colour_said()))
                 .child(
                     icon(BOT_ICONS[choice.icon - 1].2)
                         .size(px(PREVIEW * 0.5))
@@ -1049,7 +1155,7 @@ fn face_tiles<T: Looks>(
     cx: &mut Context<T>,
 ) -> AnyElement {
     let p = palette(cx);
-    let colour = shade(COLOURS[choice.colour.min(COLOURS.len() - 1)].0);
+    let colour = face_shade(&choice.colour_said());
     let tiles: Vec<AnyElement> = Head::ALL
         .into_iter()
         .zip(FACE_HEAD_TITLES)
@@ -1212,11 +1318,33 @@ fn look_row<T: Looks>(
         .on_choose(move |at, _, cx| {
             colours_of
                 .update(cx, |this, cx| {
-                    this.look().colour = at;
-                    cx.notify();
+                    let look = this.look();
+                    // The custom swatch is chosen by a click only once it holds a colour.
+                    if at < COLOURS.len() || look.custom.is_some() {
+                        look.colour = at;
+                        cx.notify();
+                    }
                 })
                 .ok();
         });
+    // Any colour, after the palette's.
+    let picks = cx.entity().downgrade();
+    let colours = colours.custom(
+        choice
+            .custom
+            .as_deref()
+            .and_then(gpui_design_system::color::parse_hex),
+        move |colour, _, cx| {
+            picks
+                .update(cx, |this, cx| {
+                    let look = this.look();
+                    look.custom = Some(hex_of(colour));
+                    look.colour = COLOURS.len();
+                    cx.notify();
+                })
+                .ok();
+        },
+    );
     let kinds_of = cx.entity().downgrade();
     let kinds = Segmented::new(
         format!("{scope}-look-kind"),
@@ -3036,8 +3164,9 @@ pub fn picture_of(shown: &Value) -> Option<Arc<gpui_kit::Image>> {
     )))
 }
 
-/// The bot's page header, as the prototype draws it: its avatar at 40 px, its name, its state
-/// (its mark and its word), then Settings and its ⋯. A face is still there, with its events
+/// The bot's page header, as the prototype draws it: its avatar at 40 px, its name (and its
+/// machine while it is off: its state is otherwise its face's or its row's to say, #2112), then
+/// Settings and its ⋯. A face is still there, with its events
 /// (blinks, glances, changes), not alive: a face's frames redraw it alone only where GPUI can draw
 /// the view around it again from its last frame, and a page with a composer cannot be (its slash
 /// menu is a deferred draw, which `gpui-fast` will not splice around), so an alive face would
@@ -3049,7 +3178,6 @@ pub fn header(
     picture: Option<Arc<gpui_kit::Image>>,
     waiting: bool,
     status: &BotStatus,
-    icon: Option<Entity<StateIcon>>,
     menu: Option<Entity<Menu>>,
     window: &mut Window,
     cx: &mut App,
@@ -3113,15 +3241,7 @@ pub fn header(
                 .child(name)
                 .test_support(),
         )
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .text_size(px(12.5))
-                .child(status_mark("bot-page", status, icon, space::SM, window, cx))
-                .child(state_words(&bot.id, status, false, cx)),
-        )
+        .child(off_words(bot, status, window, cx))
         .child(div().flex_1())
         .child(
             div()

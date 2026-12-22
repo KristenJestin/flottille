@@ -1374,7 +1374,16 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   session's title and project once and its notifications under it, the sessions with something
   unread first and under each its unread notifications first; a click opens the session and marks
   its notifications read; **Mark all read** marks every one; an empty state says "No
-  notifications." With several machines, the bell holds each machine's centre, a session of
+  notifications." A bot's messages are **one line** under its heading, `3 messages` (those unread, or all once
+  read), its newest's words and time: a click opens the bot's page at the oldest message unread.
+  A message a bot tells while its page is in front in a focused window is read as it arrives, and
+  rings nothing. The panel draws what waits first, then the three read groups that heard last, and
+  **Show earlier** for the rest, a page of lines at a time: what fits and a little more, never the
+  whole centre at once, so that it opens at once however many it keeps. An excerpt that is an
+  agent's text (a bot's message, a report, a question, a routine's summary, what was posted to a
+  pull request or a ticket) is plain text, its Markdown reduced to its words, in the bell and in a
+  toast alike: never the raw `**` or backticks; a request's call is said as it is. A bot's
+  message's toast is titled by the bot, and its click opens the bot's page. With several machines, the bell holds each machine's centre, a session of
   another machine headed `· on server`, its click opening that machine's page and marking it read
   there (`docs/remote.md`, "The bell and Ended hold every machine's"). The bell's badge counts
   what is unread, and the panel says it apart, what needs
@@ -1385,7 +1394,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   check; a request or a question answered anywhere (the window, the command line,
   an agent that holds it) is resolved, and so read. A row read or unread fades between its two
   looks, a row arriving unfolds and one forgotten folds away. The centre keeps 30 days, or 1,000,
-  whichever is less; a second window shows the same list and the same marks, following
+  whichever is less, and what was read leaves once it is a day old; a second window shows the
+  same list and the same marks, following
   `notifications.changed`. What a session changes while its page is open is in sight, and rings
   nothing. **Do not disturb** is at the foot of the panel: a switch with "Until you turn it off",
   "For 1 hour" and "Until tomorrow" beside it, and a line that says until when (`Until 14:30`); the
@@ -1716,14 +1726,12 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   say, only when an item is new, never). A project without a routine says what one is and
   offers **New routine**. **A run is
   no row of the sidebar** (#1893): it lives in this tab (its history, its result page, and from
-  there **Open the session**), and the quick switcher and the "Ended" group leave it out too. A
-  folded **Routines** group ends the project's rows in the sidebar while one of its runs is under
-  way or has a result with something to say not opened, `Routines · 1 running · 1 result`, the
-  parts with a zero left out; a click opens this tab. When nothing runs and every result was
-  opened, the group folds away with its gap and is gone, never empty, never a "0". It counts the
-  runs of every machine that has the project (Machines are one), each machine's in its section
-  when the projects are shown by machine; the phone's Sessions tab says the same words, from the
-  same function (`flottille_protocol::routines`). Two exceptions: a run that asks the user
+  there **Open the session**), and the quick switcher and the "Ended" group leave it out too. The
+  sidebar says nothing of a project's routines (#2111): they are reached from the project's home,
+  this tab, which counts its results not opened. The phone's Sessions tab still ends a project's
+  rows with what its routines hold, `Routines · 1 running · 1 result`, the parts with a zero left
+  out (`flottille_protocol::routines`), counting the runs of every machine that has the project
+  (Machines are one). Two exceptions: a run that asks the user
   something or holds a request for them is a row while it does, as any session that needs them
   (its notification opens it), and a run the user writes to becomes theirs (`agent.claimed`): a
   row of the sidebar from then on, as any session they started. Its notifications stay as they
@@ -1955,7 +1963,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   workspaces go"). Then **Hidden projects** and **Projects from other machines**, whose folder is
   said on the page with **Change**, its dialog, and Use the data folder. Then **Check
   Flottille**, then **Version** (`releases.md`, "Updating"): the build, the **Channel** as a
-  Stable or Beta choice that acts at once (an alpha said with its branch and a way back), the
+  Stable, Beta or Next choice that acts at once, the line saying what Next is under it (an alpha
+  said with its branch and a way back), the
   update and its actions. Last, under the version and the update, **Developer mode**, with no
   sentence: a switch, "Log what Flottille decides" ("Why each call was allowed, held or refused,
   one JSON line each, secrets masked. For working on Flottille."), off by default
@@ -2072,7 +2081,8 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   sent while the root works stays under the
   conversation, above the composer, drawn as waiting (quieter, with its pictures as small
   thumbnails, and one short line, "Queued · after this step", whose tooltip says "Sent when the
-  agent finishes its step"), until the root reads it between its turns and it is a message like
+  agent finishes its step"; a bot's never waits so: it takes the message at once, `docs/bots.md`),
+  until the root reads it between its turns and it is a message like
   the others (the queued deliveries of `agent.tree`), with three buttons while it waits: Send now (stops the
   root's turn and hands it this message next), Edit (takes it back into the composer, text and
   pictures, after what is typed) and Cancel (takes it back); the daemon checks that the root has
@@ -2379,7 +2389,12 @@ window is closed.
 - **Content.** The title (`Request #3 waits for you`), the project and the session, the excerpt:
   masked with the daemon's secrets too, never a secret. For a request whose call can be said
   whole, the call and why the gate held it instead (`notification::whole`), on lines of their
-  own. The app name is Flottille, its icon and its launcher
+  own. A bot's message is titled by the bot, its face (or its picture) as the notification's
+  picture where the server shows one, and says the start of the message in a line or two, cut at
+  a word with "…": its Markdown reduced to its words (no list marker, no code fence, the
+  whitespace folded), bold and italics in the server's markup (`<b>`, `<i>`, the rest escaped)
+  when it says `body-markup`, plain text otherwise; no line of a place it does not have. Every
+  other body is escaped for a server that reads markup. The app name is Flottille, its icon and its launcher
   entry those of `docs/releases.md`, "The launcher entry".
 - **Actions**, where the server supports them (the `actions` capability): a request has Deny,
   answered as the window would, through the gate's methods; every notification's default action
