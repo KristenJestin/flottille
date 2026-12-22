@@ -12,8 +12,8 @@
 use std::collections::BTreeMap;
 
 use flottille_core::notification_settings::{
-    DAYS, DEFAULT_SOUND, DESKTOP_SOUND, KINDS, NO_SOUND, SOUNDS, kind_of, label, may_be_off,
-    next_morning, sound_label,
+    DAYS, DEFAULT_SOUND, DESKTOP_SOUND, FAMILIES, KINDS, NO_SOUND, SOUNDS, group_label, kind_of,
+    label, may_be_off, next_morning, sound_label,
 };
 use gpui_design_system::{
     CheckState, Checkbox, Field, Section, Segmented, Select, SelectOption, Skeleton, Switch, Toast,
@@ -45,6 +45,15 @@ pub const OWN_SOUND: &str = "Plays";
 
 /// The same for a bot's message, which is under the reports.
 pub const TOLD_SOUND: &str = "A bot's message plays";
+
+/// The group of the families in the list of sounds.
+pub const FAMILIES_GROUP: &str = "A sound for each kind";
+
+/// The group of what is not a sound of Flottille's: the desktop's own, none.
+pub const OTHERS_GROUP: &str = "Other";
+
+/// What the search field of a list of sounds says.
+pub const SEARCH_SOUNDS: &str = "Search sounds";
 
 /// What is said where the desktop plays its own sound.
 pub const DESKTOP_VOLUME: &str = "Your desktop plays its own sound, at the desktop's volume.";
@@ -186,7 +195,7 @@ impl Shown {
             .any(|(kind, sound)| sound != DESKTOP_SOUND && self.heard(kind))
     }
 
-    /// The sounds to choose from: Flottille's, and the desktop's own where it has one, or where
+    /// The single sounds to choose from: Flottille's, and the desktop's own where it has one, or where
     /// it is the one chosen (`current`).
     fn sounds_for(&self, current: Option<&str>) -> Vec<&'static str> {
         let mut sounds: Vec<&'static str> = SOUNDS.iter().map(|(name, _)| *name).collect();
@@ -342,7 +351,7 @@ impl NotificationSettings {
         self.write(json!({"sound": {"kinds": {kind: on}}}), cx);
     }
 
-    /// The sound of every kind that has none of its own, heard once.
+    /// The sound of every kind that has none of its own, a family or one sound, heard once.
     pub fn set_sound(&mut self, sound: &str, cx: &mut Context<Self>) {
         self.write(json!({"sound": {"choice": sound, "preview": true}}), cx);
     }
@@ -547,7 +556,18 @@ fn own_sound(
     .space(space::SM)
 }
 
-/// A select of sounds: `keys`, of which `chosen` is the one now, each said by its label.
+/// The group a sound is listed in; none for what follows the sound of every kind.
+fn group_of(key: &str) -> Option<&'static str> {
+    match key {
+        "default" => None,
+        DESKTOP_SOUND | NO_SOUND => Some(OTHERS_GROUP),
+        key if FAMILIES.iter().any(|family| family.name == key) => Some(FAMILIES_GROUP),
+        key => Some(group_label(key)),
+    }
+}
+
+/// A select of sounds: `keys`, of which `chosen` is the one now, each said by its label in its
+/// group. The list is long: what is typed filters it.
 fn sound_select(
     name: String,
     keys: Vec<&'static str>,
@@ -558,13 +578,19 @@ fn sound_select(
         .iter()
         .map(|key| {
             // What is no sound is `default`: a kind's, which follows the sound of every kind.
-            SelectOption::new(*key, sound_label(key).unwrap_or(SAME_SOUND))
+            let option = SelectOption::new(*key, sound_label(key).unwrap_or(SAME_SOUND));
+            match group_of(key) {
+                Some(group) => option.group(group),
+                None => option,
+            }
         })
         .collect();
     let at = chosen
         .and_then(|chosen| keys.iter().position(|key| *key == chosen))
         .unwrap_or(0);
-    Select::new(id(name), options, at).on_choose(move |index, _, cx| on_choose(keys[index], cx))
+    Select::new(id(name), options, at)
+        .searchable(SEARCH_SOUNDS)
+        .on_choose(move |index, _, cx| on_choose(keys[index], cx))
 }
 
 /// The sound for every kind: on or off, which one, and how loud where that is
@@ -577,7 +603,8 @@ pub fn sound_section(
     let mut body = card("sound", cx);
     if let Some(shown) = &view.shown {
         let (on_switch, on_volume, on_sound) = (this.clone(), this.clone(), this.clone());
-        let mut keys = shown.sounds_for(Some(&shown.choice));
+        let mut keys: Vec<&'static str> = FAMILIES.iter().map(|family| family.name).collect();
+        keys.extend(shown.sounds_for(Some(&shown.choice)));
         keys.push(NO_SOUND);
         let sound = sound_select(
             "sound-choice".into(),

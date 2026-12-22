@@ -11,7 +11,7 @@ use crate::window_notifications::{
 };
 
 use common::{User, desktop};
-use flottille_core::notification_settings::{KINDS, label as kind_label};
+use flottille_core::notification_settings::{KINDS, SOUNDS, label as kind_label};
 use flottille_window::Shell;
 use flottille_window::project_settings::ProjectSettingsPage;
 use flottille_window::settings::SettingsPage;
@@ -255,8 +255,21 @@ fn a_choice_in_the_tab_is_the_daemon_s_and_the_tab_says_what_it_keeps(cx: &mut T
     assert!(text.contains("volume = 50"), "{text}");
 }
 
+/// Types where the caret is: in the search field of the list just opened.
+fn types(text: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.input(text, cx));
+    settle(cx);
+}
+
+/// Opens the list of sounds `select`, types `words` and picks `sound`.
+fn pick(select: &str, words: &str, sound: &str, cx: &mut VisualTestContext) {
+    click(select, cx);
+    types(words, cx);
+    click(&format!("{select}-{sound}"), cx);
+}
+
 #[gpui_kit::test]
-fn the_sound_select_lists_the_sounds_and_none(cx: &mut TestAppContext) {
+fn the_sound_select_offers_the_families_then_each_sound_by_group_and_none(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_tab(&shell, cx);
@@ -265,16 +278,86 @@ fn the_sound_select_lists_the_sounds_and_none(cx: &mut TestAppContext) {
         label("notify-sound-choice-field-label", cx).as_deref(),
         Some("Default sound")
     );
-    assert_eq!(
-        label("notify-sound-choice", cx).as_deref(),
-        Some("Soft chime")
-    );
+    assert_eq!(label("notify-sound-choice", cx).as_deref(), Some("Zen"));
     click("notify-sound-choice", cx);
-    for sound in ["soft-chime", "glass", "pop", "bell", "tick", "none"] {
-        assert!(has(format!("notify-sound-choice-{sound}"), cx), "{sound}");
+    let singles = SOUNDS.iter().map(|(name, _)| *name);
+    let mut last = px(0.);
+    for sound in ["zen", "minimal", "cinematic"]
+        .into_iter()
+        .chain(singles)
+        .chain(["none"])
+    {
+        let id = format!("notify-sound-choice-{sound}");
+        assert!(has(id.clone(), cx), "{sound}");
+        let top = rect(id, cx).top();
+        assert!(top > last, "{sound} is after the one before");
+        last = top;
     }
+    let groups: Vec<_> = (1..=7)
+        .filter_map(|n| label(format!("notify-sound-choice-group-{n}"), cx))
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            "A sound for each kind",
+            "Zen",
+            "Minimal",
+            "Cinematic",
+            "Kenney",
+            "Other"
+        ]
+    );
     // This desktop has no notification server: its own sound is not offered.
     assert!(!has("notify-sound-choice-desktop", cx));
+}
+
+#[gpui_kit::test]
+fn typing_in_a_list_of_sounds_filters_it(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_tab(&shell, cx);
+
+    click("notify-sound-choice", cx);
+    types("minimal", cx);
+    assert!(has("notify-sound-choice-minimal", cx), "the family");
+    assert!(has("notify-sound-choice-minimal-error", cx), "its sounds");
+    for sound in ["zen", "zen-error", "kenney-drop-002", "none"] {
+        assert!(!has(format!("notify-sound-choice-{sound}"), cx), "{sound}");
+    }
+    types(" error", cx);
+    assert!(has("notify-sound-choice-minimal-error", cx));
+    assert!(!has("notify-sound-choice-minimal-info", cx));
+
+    // A kind's own list is the same, but for the families: a kind has one sound.
+    cx.update(|window, cx| window.press("escape", cx));
+    cx.update(|window, cx| window.press("escape", cx));
+    settle(cx);
+    click("notify-own-request", cx);
+    assert!(has("notify-own-request-default", cx));
+    assert!(!has("notify-own-request-zen", cx));
+    types("kenney", cx);
+    assert!(has("notify-own-request-kenney-pep-sound-1", cx));
+    assert!(!has("notify-own-request-default", cx));
+}
+
+#[gpui_kit::test]
+fn choosing_a_family_plays_its_notification_once_and_stores_it(cx: &mut TestAppContext) {
+    let user = user();
+    let played = desktop::with_fake_audio(&user);
+    let (shell, cx) = window(&user, cx);
+    open_tab(&shell, cx);
+
+    click("notify-sound-choice", cx);
+    click("notify-sound-choice-cinematic", cx);
+
+    until(&shell, cx, "the daemon keeps the family", |_| {
+        settings_of(&user)["sound"]["choice"] == "cinematic"
+    });
+    eventually("it plays", || !desktop::played(&played).is_empty());
+    assert_eq!(desktop::played(&played), ["cinematic-notification"]);
+    until(&shell, cx, "the tab shows it", |cx| {
+        label("notify-sound-choice", cx).as_deref() == Some("Cinematic")
+    });
 }
 
 #[gpui_kit::test]
@@ -290,18 +373,18 @@ fn choosing_a_sound_plays_it_once_at_the_set_volume_and_stores_it(cx: &mut TestA
     });
     assert!(desktop::played(&played).is_empty());
 
-    click("notify-sound-choice", cx);
-    click("notify-sound-choice-glass", cx);
+    pick("notify-sound-choice", "drop", "kenney-drop-002", cx);
 
     until(&shell, cx, "the daemon keeps the sound", |_| {
-        settings_of(&user)["sound"]["choice"] == "glass"
+        settings_of(&user)["sound"]["choice"] == "kenney-drop-002"
     });
     eventually("it plays", || !desktop::played(&played).is_empty());
-    assert_eq!(desktop::played(&played), ["glass 0.5"]);
+    assert_eq!(desktop::played(&played), ["kenney-drop-002 0.5"]);
     let view = page.read_with(cx, |p, _| p.notifications().clone());
     until(&shell, cx, "the tab shows it", |cx| {
         view.read_with(cx, |view, _| {
-            view.shown().is_some_and(|shown| shown.choice == "glass")
+            view.shown()
+                .is_some_and(|shown| shown.choice == "kenney-drop-002")
         })
     });
 }
@@ -323,16 +406,22 @@ fn a_kind_given_its_own_sound_in_the_tab_rings_with_it(cx: &mut TestAppContext) 
         );
     }
 
-    click("notify-own-request", cx);
-    click("notify-own-request-bell", cx);
+    pick(
+        "notify-own-request",
+        "question 2",
+        "kenney-question-002",
+        cx,
+    );
     until(&shell, cx, "the daemon keeps it", |_| {
-        settings_of(&user)["sound"]["own"]["request"] == "bell"
+        settings_of(&user)["sound"]["own"]["request"] == "kenney-question-002"
     });
-    eventually("its preview", || desktop::played(&played) == ["bell"]);
+    eventually("its preview", || {
+        desktop::played(&played) == ["kenney-question-002"]
+    });
 
     mcp.call("fs_read", json!({"path": ".env"}));
     eventually("the request rings with it", || {
-        desktop::played(&played) == ["bell", "bell"]
+        desktop::played(&played) == ["kenney-question-002", "kenney-question-002"]
     });
 }
 
@@ -402,7 +491,7 @@ fn with_the_desktop_s_own_sound_the_volume_folds_into_a_line(cx: &mut TestAppCon
     // A kind with a sound of Flottille's still has a volume to choose.
     user.call(
         "notifications.set_settings",
-        json!({"sound": {"own": {"request": "bell"}}}),
+        json!({"sound": {"own": {"request": "zen-info"}}}),
     )
     .unwrap();
     until(&shell, cx, "the volume is back", |cx| {
