@@ -148,27 +148,32 @@ fn open_session<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, Entity<Reply>, &'a mut VisualTestContext) {
     let (shell, cx) = window(user, Arc::new(user.connector()), (1280., 800.), cx);
-    until(&shell, cx, "the session is in the tree", |cx| {
+    let reply = open_in(&shell, lead, cx);
+    (shell, reply, cx)
+}
+
+/// Opens the session `lead` from its row: its composer.
+fn open_in(shell: &Entity<Shell>, lead: &str, cx: &mut VisualTestContext) -> Entity<Reply> {
+    until(shell, cx, "the session is in the tree", |cx| {
         cx.update(|window, _| window.try_find(session_id(lead)).is_some())
     });
     // Its row unfolds into the tree: it is there to be clicked once it has.
     settle(cx);
     cx.update(|window, cx| window.click(session_id(lead), cx));
     until(
-        &shell,
+        shell,
         cx,
         "the session's page shows its conversation",
         |cx| {
-            page_of(&shell, cx).read_with(cx, |page, cx| {
+            page_of(shell, cx).read_with(cx, |page, cx| {
                 !page.conversation().read(cx).rows().is_empty() && !page.tree().is_empty()
             })
         },
     );
     settle(cx);
-    let reply = shell
+    shell
         .read_with(cx, |s, _| s.reply_of(lead).cloned())
-        .expect("the session has a composer");
-    (shell, reply, cx)
+        .expect("the session has a composer")
 }
 
 fn page_of(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
@@ -968,4 +973,79 @@ fn a_message_taken_back_keeps_twenty_pictures_at_most(cx: &mut TestAppContext) {
         20,
         "a message carries 20 pictures at most"
     );
+}
+
+/// The window between two stops of the Tab order.
+struct Between {
+    before: gpui_kit::FocusHandle,
+    shell: Entity<Shell>,
+    after: gpui_kit::FocusHandle,
+}
+
+impl gpui_kit::Render for Between {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _, div};
+        let stop = |handle| div().absolute().size(px(1.)).track_focus(handle);
+        div()
+            .size_full()
+            .child(stop(&self.before))
+            .child(self.shell.clone())
+            .child(stop(&self.after))
+    }
+}
+
+#[gpui_kit::test]
+fn tab_and_shift_tab_go_through_the_composer(cx: &mut TestAppContext) {
+    use gpui_kit::{AppContext as _, Focusable as _};
+    let user = user();
+    project(&user, "app");
+    let lead = start(&user, "app", "hello");
+    let env = Environment {
+        os_release: user.path("os-release"),
+        state_home: user.path("state"),
+    };
+    cx.update(|cx| flottille_window::init_with(env, cx));
+    let connect: Connect = Arc::new(user.connector());
+    let mut made = None;
+    // Under gpui-kit's root, as the window is opened: it moves the focus.
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let between = Between {
+            before: cx.focus_handle().tab_stop(true),
+            shell: cx.new(|cx| Shell::new_polled(connect, window, cx)),
+            after: cx.focus_handle().tab_stop(true),
+        };
+        made = Some((
+            between.before.clone(),
+            between.shell.clone(),
+            between.after.clone(),
+        ));
+        let between = cx.new(|_| between);
+        gpui_kit::base::Root::new(between, window, cx)
+    });
+    let (before, shell, after) = made.unwrap();
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    let reply = open_in(&shell, &lead, cx);
+    let field = reply.read_with(cx, |reply, cx| reply.field().focus_handle(cx));
+
+    for (key, from, to) in [("tab", &before, &after), ("shift-tab", &after, &before)] {
+        cx.update(|window, cx| window.focus(from, cx));
+        frames(cx);
+        let mut on_field = 0;
+        let mut presses = 0;
+        while !cx.update(|window, _| to.is_focused(window)) {
+            assert!(
+                presses < 60,
+                "{key} never left: {on_field} times on the field"
+            );
+            cx.simulate_keystrokes(key);
+            frames(cx);
+            presses += 1;
+            on_field += usize::from(cx.update(|window, _| field.is_focused(window)));
+        }
+        assert_eq!(on_field, 1, "{key} stops on the composer once");
+    }
 }
