@@ -34,7 +34,8 @@ use crate::projects::Failure;
 
 /// How long a thing to notify waits before the phone is told of it.
 pub const DELAY_MS: u64 = 30_000;
-/// An input at a client this recent means the user is there: the phone is not told.
+/// An input at a client this recent means the user is there: the phone is not told, and the page in
+/// front is in sight (`presence.rs`).
 pub const AWAY_MS: u64 = 2 * 60_000;
 /// An input said to come later than this is taken from a clock that is wrong, and not counted:
 /// it would keep the phone silent until that time.
@@ -95,6 +96,9 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
         ));
     }
     let said: Presence = serde_json::from_value(params)?;
+    if said.input {
+        crate::presence::had_input(daemon);
+    }
     if let Some(control) = control(daemon) {
         control.tell_presence(said.focused, said.input.then(now_ms));
     }
@@ -106,19 +110,23 @@ fn control(daemon: &Daemon) -> Option<std::sync::Arc<crate::hub_session::Control
     remote.control.get().cloned()
 }
 
+/// Whether an input at `at_ms` says the user is there at `now`: not `AWAY_MS` old yet, nor said to
+/// come more than `AHEAD_MS` from now.
+pub fn recent(at_ms: u64, now: u64) -> bool {
+    at_ms <= now.saturating_add(AHEAD_MS) && now.saturating_sub(at_ms) < AWAY_MS
+}
+
 /// Whether no client of the user had an input in the last `AWAY_MS`, as this machine's clients
 /// said it and the hub told every other's but the phones'. An input said to come more than
 /// `AHEAD_MS` from now is not counted.
 fn away(control: &crate::hub_session::Control, now: u64) -> bool {
-    let recent =
-        |at_ms: u64| at_ms <= now.saturating_add(AHEAD_MS) && now.saturating_sub(at_ms) < AWAY_MS;
-    if control.local_input().is_some_and(recent) {
+    if control.local_input().is_some_and(|at| recent(at, now)) {
         return false;
     }
     !control
         .presence_at_clients()
         .iter()
-        .any(|told| recent(told.last_input.saturating_mul(1000)))
+        .any(|told| recent(told.last_input.saturating_mul(1000), now))
 }
 
 /// Tells the phones what is due and dismisses what was seen or answered. Called whenever the

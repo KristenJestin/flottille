@@ -1250,11 +1250,16 @@ async fn with_agent(
     let workspace = placed["workspace"].as_str().unwrap_or_default().to_owned();
     let project = projects::load_project(daemon, &launch.project).map_err(|f| f.message)?;
     let child = launch.kind == "child";
+    // A bot's child is one of its agents, here as on its machine (`docs/bots.md`, "Its agents").
+    let bot_child = child && asked.bot.is_some();
     let role = asked
         .role
         .as_deref()
         .unwrap_or(if child { "worker" } else { "lead" });
-    let role = crate::roles::role(role).ok_or_else(|| format!("there is no role {role}"))?;
+    let role = match bot_child {
+        true => &crate::roles::BOT_CHILD,
+        false => crate::roles::role(role).ok_or_else(|| format!("there is no role {role}"))?,
+    };
     let mode =
         GateMode::parse(launch.asked["mode"].as_str().unwrap_or_default()).unwrap_or_default();
     // A child records its parent, and a led or handed session the agent that started it, as one
@@ -1262,11 +1267,19 @@ async fn with_agent(
     let led = launch.kind == "led";
     let caller = crate::across::pilot_stand_in(daemon, &launch, &asked.project, mode)?;
     let stand_in = caller.clone();
+    // Its stand-in acts as the bot it stands in for, as it does for the bot's calls.
+    if bot_child {
+        crate::bots::stood_in(daemon, &stand_in, asked.bot.as_ref());
+    }
+    let create = match bot_child {
+        true => crate::bots::child_created,
+        false => agents::create,
+    };
     let (parent, pilot) = match child {
         true => (Some((caller, asked.depth)), None),
         false => (None, Some(caller)),
     };
-    let agent = agents::create(
+    let agent = create(
         daemon,
         &project,
         New {

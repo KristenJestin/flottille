@@ -179,14 +179,17 @@ fn every_project_of_the_scope_can_be_left_out_and_an_empty_scope_is_refused() {
 }
 
 #[test]
-fn a_bot_of_app_and_wiki_is_refused_forge_helper_and_agent_launch_naming_no_project() {
+fn a_bot_of_app_and_wiki_is_refused_forge_its_agents_and_agent_launch_naming_no_project() {
     let user = user();
     let id = bot(&user, json!(["app", "wiki"]));
     let mcp = talked_to(&user, &id);
     let task = task(&mcp);
 
     for (tool, arguments) in [
-        ("helper", json!({"brief": "Read the docs."})),
+        (
+            "agent_launch",
+            json!({"kind": "child", "title": "Read the docs", "brief": "Read the docs."}),
+        ),
         (
             "agent_launch",
             json!({"kind": "led", "title": "Docs", "brief": "Write the docs.", "task": task}),
@@ -245,12 +248,15 @@ fn a_bot_of_app_and_wiki_is_refused_forge_and_tickets_naming_no_project() {
 }
 
 #[test]
-fn a_bot_of_wiki_alone_takes_wiki_for_helper_and_agent_launch_naming_no_project() {
+fn a_bot_of_wiki_alone_takes_wiki_for_its_agents_and_agent_launch_naming_no_project() {
     let user = user();
     let id = bot(&user, json!(["wiki"]));
     let mcp = talked_to(&user, &id);
 
-    let asked = mcp.call("helper", json!({"brief": "Read the docs."}));
+    let asked = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Read the docs", "brief": "Read the docs."}),
+    );
     assert!(!asked.error, "{}", asked.text);
     let helper = user
         .call("agent.show", json!({"agent": id_in(&asked.text)}))
@@ -291,7 +297,10 @@ fn a_bot_of_all_projects_with_no_project_yet_is_told_to_add_one_first() {
     let id = bot(&user, json!("all"));
     let mcp = talked_to(&user, &id);
 
-    let answer = mcp.call("helper", json!({"brief": "Read the docs."}));
+    let answer = mcp.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Read the docs", "brief": "Read the docs."}),
+    );
 
     assert!(answer.error, "{}", answer.text);
     assert_eq!(
@@ -412,10 +421,13 @@ fn bot_create_and_set_have_no_home_on_the_command_line_nor_in_mcp() {
         create["inputSchema"]["properties"].get("home").is_none(),
         "{create:#}"
     );
-    let helper = tools.iter().find(|tool| tool["name"] == "helper").unwrap();
+    let launch = tools
+        .iter()
+        .find(|tool| tool["name"] == "agent_launch")
+        .unwrap();
     assert!(
-        helper["inputSchema"]["properties"].get("project").is_some(),
-        "{helper:#}"
+        launch["inputSchema"]["properties"].get("project").is_some(),
+        "{launch:#}"
     );
     let answer = mcp.call(
         "bot_create",

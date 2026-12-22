@@ -161,6 +161,11 @@ pub enum MachineMessage {
     /// by the receiver for its clean check and never shown to a client. A message of its own for
     /// the reason of `projects`. Answered `{}`, or refused.
     Words(crate::WordList),
+    /// The receiver's sessions and bots whose page is in front in a focused window of the sender
+    /// (`docs/remote.md`, "What a machine may send"): sent when it changes, kept by the receiver
+    /// while the link lasts, so that what is in sight there rings nothing and is read as on one
+    /// machine. A message of its own for the reason of `projects`. Answered `{}`, or refused.
+    InFront(crate::InFront),
     /// The user's close of a session of the receiver, signed by their device (`agent.stop`) and
     /// kept by the sender while the receiver was off: sent once it links again, kept until it is
     /// answered, and idempotent (a session ended already is answered as closed). Answered `{}`,
