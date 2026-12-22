@@ -519,10 +519,22 @@ fn two_bots_write_to_one_session_in_order_and_each_reads_the_other_s_framed_as_i
     let mut written = delivered(&user, &session, "session");
     written.reverse();
     assert_eq!(written.len(), 2, "{written:?}");
-    assert!(written[0].starts_with(&format!("\"Ada\" (agent {ada}) wrote to this session:")));
+    assert!(
+        written[0].starts_with("Ada wrote to this session:"),
+        "{written:?}"
+    );
     assert!(written[0].contains("Use the new token store."));
-    assert!(written[1].starts_with(&format!("\"Bea\" (agent {bea}) wrote to this session:")));
+    assert!(
+        written[1].starts_with("Bea wrote to this session:"),
+        "{written:?}"
+    );
     assert!(written[1].contains("Keep the old cookie name."));
+    // The session works for Ada, not for Bea: it is told once who Bea is.
+    assert!(!written[0].contains(BOT_IS), "{written:?}");
+    assert!(
+        written[1].contains(&format!("Bea{BOT_IS} it manages work for them.")),
+        "{written:?}"
+    );
     eventually("both taken", || turns(&user, &session) >= 2);
 
     let read = ada_mcp.call("session_read", json!({"session": session}));
@@ -531,6 +543,8 @@ fn two_bots_write_to_one_session_in_order_and_each_reads_the_other_s_framed_as_i
         .text
         .find("Keep the old cookie name.")
         .expect("Bea's message in Ada's read");
+    // Bea's words, without the line Flottille added for the session.
+    assert!(!read.text.contains(BOT_IS), "{}", read.text);
     let mine = read
         .text
         .find("Use the new token store.")
@@ -724,8 +738,15 @@ fn the_bot_s_messages_in_its_session_name_the_bot() {
     );
 
     assert!(!sent.error, "{}", sent.text);
-    let named = format!("\"Zephyrine\" (agent {bot})");
+    // A session does not write to a bot: the one it leads answers by its ask and its report.
+    assert!(sent.text.contains("as its ask"), "{}", sent.text);
+    assert!(!sent.text.contains("[flottille:session]"), "{}", sent.text);
+    let named = "Zephyrine";
     let written = delivered(&user, &session, "session");
+    // By its name alone, as one names someone: never an agent id, and never told who it is to
+    // the session that works for it.
+    assert!(!written[0].contains(&bot), "{written:?}");
+    assert!(!written[0].contains(BOT_IS), "{written:?}");
     assert!(
         written[0].starts_with(&format!("{named} wrote to this session:")),
         "{written:?}"
@@ -739,6 +760,284 @@ fn the_bot_s_messages_in_its_session_name_the_bot() {
     assert!(
         first[0].contains("this session is led by the bot Zephyrine"),
         "{first:?}"
+    );
+}
+
+/// What follows a bot's name in the line that says once who it is.
+const BOT_IS: &str = " is the user's bot:";
+
+/// The bot `bot` writes `text` to `session` with `session_send`, allowed by the user when it is
+/// held, until it is delivered: what the bot was answered, at once or once it was allowed.
+fn bot_writes(user: &User, bot: &str, mcp: &Mcp, session: &str, text: &str) -> String {
+    let sent = mcp.call("session_send", json!({"session": session, "text": text}));
+    assert!(!sent.error, "{}", sent.text);
+    let held = sent
+        .text
+        .split_once("request #")
+        .and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|number| number.parse::<u64>().ok());
+    if let Some(number) = held {
+        user.call("approval.approve", json!({"number": number}))
+            .unwrap();
+    }
+    eventually("the message delivered", || {
+        delivered(user, session, "session")
+            .iter()
+            .any(|body| body.contains(text))
+    });
+    if held.is_none() {
+        return sent.text;
+    }
+    let done = || {
+        store(user)
+            .last_deliveries(bot, 64)
+            .unwrap()
+            .into_iter()
+            .map(|delivery| delivery.body)
+            .find(|body| body.contains("Sent to "))
+    };
+    eventually("the bot told it was sent", || done().is_some());
+    done().unwrap()
+}
+
+#[test]
+fn a_bot_s_message_to_a_session_the_user_opened_says_once_who_the_bot_is() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hi."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let started = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let session = started["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("its turn", || turns(&user, &session) == 1);
+
+    let mut answers = Vec::new();
+    for text in ["The release is on Friday.", "And the freeze on Thursday."] {
+        answers.push(bot_writes(&user, &bot, &mcp, &session, text));
+    }
+
+    let mut written = delivered(&user, &session, "session");
+    written.reverse();
+    assert!(
+        written[0].starts_with("Ada wrote to this session:"),
+        "{written:?}"
+    );
+    assert!(!written[0].contains(&bot), "{written:?}");
+    assert!(
+        written[0].contains("Ada is the user's bot: it manages work for them."),
+        "{written:?}"
+    );
+    assert!(
+        written[1].starts_with("Ada wrote to this session:"),
+        "{written:?}"
+    );
+    assert!(!written[1].contains(BOT_IS), "told once: {written:?}");
+    // How an answer reaches a bot it does not write to and does not wake.
+    assert!(
+        written[0].contains("answer here, in your turn")
+            && written[0].contains("Ada reads it with session_read"),
+        "{written:?}"
+    );
+    // The bot is told no answer comes to it by itself, never a [flottille:session] message.
+    for answer in &answers {
+        assert!(
+            answer.contains("read its answer with session_read")
+                && !answer.contains("[flottille:session]"),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn a_session_send_to_a_bot_s_name_is_refused_as_a_bot_s_never_as_no_session() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]}
+    ]}));
+    project(&user, "app");
+    let (_, mcp) = bot(&user, "Ada", "full");
+    let (_, session_mcp) = led(&user, &mcp, "Fix the login.");
+
+    let refused = session_mcp.call(
+        "session_send",
+        json!({"session": "Ada", "text": "Done, the token store is in."}),
+    );
+
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused
+            .text
+            .contains("Ada is the user's bot, not a session"),
+        "{}",
+        refused.text
+    );
+    assert!(!refused.text.contains("no session"), "{}", refused.text);
+    // Ada leads it: its answers reach her by its report and its ask, which wake her.
+    assert!(
+        refused.text.contains("report your result with report")
+            && refused.text.contains("ask what you need with ask"),
+        "{}",
+        refused.text
+    );
+}
+
+/// A session the user opened in `app`, once it ended its first turn: its id.
+fn user_session(user: &User) -> String {
+    let started = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let session = started["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("its turn", || turns(user, &session) >= 1);
+    session
+}
+
+/// The messages written to `session` that end with the line saying who the bot `name` is.
+fn told_who(user: &User, session: &str, name: &str) -> usize {
+    let line = format!("\n\n{}", flottille_protocol::words::who_the_bot_is(name));
+    delivered(user, session, "session")
+        .iter()
+        .filter(|body| body.ends_with(&line))
+        .count()
+}
+
+#[test]
+fn a_send_to_a_bot_s_name_gives_the_id_of_the_session_titled_so() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "Fix the login.", "do": [{"say": "On it."}]},
+        {"when": "hello", "do": [{"say": "Hi."}]}
+    ]}));
+    project(&user, "app");
+    let (_, mcp) = bot(&user, "Ada", "full");
+    let (_, session_mcp) = led(&user, &mcp, "Fix the login.");
+    let titled = user_session(&user);
+    user.call("agent.rename", json!({"agent": titled, "title": "Ada"}))
+        .unwrap();
+
+    let refused = session_mcp.call("session_send", json!({"session": "Ada", "text": "Done."}));
+
+    assert!(refused.error, "{}", refused.text);
+    assert!(
+        refused
+            .text
+            .contains("Ada is the user's bot, not a session"),
+        "{}",
+        refused.text
+    );
+    assert!(
+        refused.text.contains(&format!(
+            "The session titled so is named by its id: {titled}."
+        )),
+        "{}",
+        refused.text
+    );
+}
+
+#[test]
+fn bots_named_bot_and_release_bot_are_each_told_once() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hi."}]}
+    ]}));
+    project(&user, "app");
+    let (release, release_mcp) = bot(&user, "Release Bot", "full");
+    let (plain, plain_mcp) = bot(&user, "Bot", "full");
+    let session = user_session(&user);
+
+    bot_writes(
+        &user,
+        &release,
+        &release_mcp,
+        &session,
+        "The release is on Friday.",
+    );
+    bot_writes(
+        &user,
+        &plain,
+        &plain_mcp,
+        &session,
+        "The freeze is on Thursday.",
+    );
+    bot_writes(
+        &user,
+        &plain,
+        &plain_mcp,
+        &session,
+        "And the tag on Monday.",
+    );
+
+    assert_eq!(told_who(&user, &session, "Release Bot"), 1);
+    assert_eq!(told_who(&user, &session, "Bot"), 1);
+}
+
+#[test]
+fn a_bot_renamed_is_told_once_under_its_new_name() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hi."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let session = user_session(&user);
+    bot_writes(&user, &bot, &mcp, &session, "The release is on Friday.");
+
+    user.call("bot.set", json!({"bot": bot, "name": "Eve"}))
+        .unwrap();
+    bot_writes(&user, &bot, &mcp, &session, "The freeze is on Thursday.");
+    bot_writes(&user, &bot, &mcp, &session, "And the tag on Monday.");
+
+    assert_eq!(told_who(&user, &session, "Ada"), 1);
+    assert_eq!(told_who(&user, &session, "Eve"), 1);
+    let last = delivered(&user, &session, "session").remove(0);
+    assert!(last.starts_with("Eve wrote to this session:"), "{last}");
+}
+
+#[test]
+fn a_session_the_bot_wrote_to_before_it_was_told_who_the_bot_is_is_told_once_now() {
+    let user = user();
+    user.fake_script(json!({"turns": [
+        {"when": "hello", "do": [{"say": "Hi."}]}
+    ]}));
+    project(&user, "app");
+    let (bot, mcp) = bot(&user, "Ada", "full");
+    let started = user
+        .call("agent.run", json!({"project": "app", "message": "hello"}))
+        .unwrap();
+    let session = started["agent"]["id"].as_str().unwrap().to_owned();
+    eventually("its turn", || turns(&user, &session) == 1);
+    // A message Ada wrote before sessions were told who a bot is, as it was then said.
+    Store::open(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .deliver(&flottille_core::approval::Delivery {
+            id: format!("session-{bot}-before"),
+            agent: session.clone(),
+            kind: "session".into(),
+            body: format!("\"Ada\" (agent {bot}) wrote to this session:\n\nHello."),
+            urgency: flottille_core::approval::URGENT.into(),
+            state: "sent".into(),
+            created_at: 1,
+            sent_at: Some(1),
+            images: Vec::new(),
+            typed: None,
+            commands: Vec::new(),
+            quotes: Vec::new(),
+        })
+        .unwrap();
+
+    bot_writes(&user, &bot, &mcp, &session, "The release is on Friday.");
+    bot_writes(&user, &bot, &mcp, &session, "And the freeze on Thursday.");
+
+    let written: Vec<String> = delivered(&user, &session, "session")
+        .into_iter()
+        .filter(|body| body.contains(BOT_IS))
+        .collect();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(
+        written[0].contains("The release is on Friday."),
+        "{written:?}"
     );
 }
 

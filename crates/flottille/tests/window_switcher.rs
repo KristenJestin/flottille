@@ -12,7 +12,8 @@ use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::shell::Selection;
 use flottille_window::shell::switcher::{
-    SWITCHER, Switcher, action_key, project_key, row_id, session_key, workspace_key,
+    SWITCHER, Switcher, action_key, bot_key, bot_settings_key, project_key, row_id, session_key,
+    workspace_key,
 };
 use flottille_window::state::AgentState;
 use flottille_window::state::icon_id;
@@ -908,4 +909,489 @@ fn a_routine_s_run_is_found_only_once_it_needs_the_user_or_is_written_to(cx: &mu
         "written to, it is the user's"
     );
     std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+/// A bot named `name` made through the daemon, its role `role`: its id.
+fn bot(user: &User, name: &str, role: &str) -> String {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": name, "look": {"colour": "#4f8cf7"}, "role": role, "default": false}),
+        )
+        .unwrap();
+    made["bot"]["id"].as_str().unwrap().to_owned()
+}
+
+fn bot_listed(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    until(shell, cx, "the bot is a row of the sidebar", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find(flottille_window::bots::bot_row_id(id))
+                .is_some()
+        })
+    });
+    settle(cx);
+}
+
+/// What the switcher lists for `query`, opened anew.
+fn listed(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    query: &str,
+) -> Vec<(String, Vec<String>)> {
+    if is_open(shell, cx) {
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+    open_with_keys(shell, cx);
+    if !query.is_empty() {
+        cx.simulate_input(query);
+    }
+    settle(cx);
+    said(shell, cx)
+}
+
+fn row_line(cx: &mut VisualTestContext, key: &str) -> Option<String> {
+    let id = format!("switcher-row-{key}-line");
+    cx.update(|window, _| {
+        window
+            .try_find(id)
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+#[gpui_kit::test]
+fn typing_part_of_a_bot_s_name_lists_it_under_bots_and_enter_opens_its_page(
+    cx: &mut TestAppContext,
+) {
+    let world = world();
+    let id = bot(&world.user, "Harbourmaster", "");
+    let (shell, cx) = ready(&world, cx);
+    bot_listed(&shell, cx, &id);
+
+    let said = listed(&shell, cx, "harbo");
+    let headings: Vec<&str> = said.iter().map(|(heading, _)| heading.as_str()).collect();
+    assert_eq!(
+        headings,
+        ["Sessions", "Bots", "Projects", "Actions"],
+        "{said:?}"
+    );
+    assert_eq!(titles(&said, "Bots"), ["Harbourmaster"]);
+    // Its conversation is no session: only the project's own is one.
+    assert_eq!(titles(&said, "Sessions"), ["Write the release notes"]);
+
+    assert_eq!(
+        titles(&listed(&shell, cx, "master"), "Bots"),
+        ["Harbourmaster"]
+    );
+    assert_eq!(marked(&shell, cx), Some(bot_key(&id)));
+    assert!(
+        cx.update(|window, _| window.try_find(format!("switcher-bot-{id}")).is_some()),
+        "its look is drawn"
+    );
+    assert_eq!(pending_frames(cx), 0, "at rest, nothing is drawn");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(!is_open(&shell, cx));
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Bot(id))
+    );
+}
+
+#[gpui_kit::test]
+fn a_bot_is_found_by_its_role_s_first_words(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let id = bot(
+        &user,
+        "Ada",
+        "Watches the nightly builds and says which one broke, and never merges anything alone, zebra.",
+    );
+    let (shell, cx) = window(&user, cx);
+    bot_listed(&shell, cx, &id);
+    assert_eq!(titles(&listed(&shell, cx, "nightly"), "Bots"), ["Ada"]);
+    assert!(
+        titles(&listed(&shell, cx, "zebra"), "Bots").is_empty(),
+        "the end of a role finds nothing"
+    );
+}
+
+#[gpui_kit::test]
+fn a_bot_of_another_machine_is_found_as_this_one_s_and_shows_its_machine(cx: &mut TestAppContext) {
+    use crate::remote::{Machine, pc_and_server_on};
+    let (_hub, pc, server) = pc_and_server_on(
+        Machine::of(User::with_fake_agent()),
+        User::with_fake_agent(),
+    );
+    project(&pc.user, "app");
+    project(&server.user, "app");
+    let here = bot(&pc.user, "Bo", "Sorts the inbox.");
+    let there = bot(&server.user, "Ada", "Watches the nightly builds.");
+    let (shell, cx) = crate::window_bots::window_signing(&pc, cx);
+    bot_listed(&shell, cx, &here);
+    bot_listed(&shell, cx, &there);
+
+    let said = listed(&shell, cx, "ada");
+    assert_eq!(titles(&said, "Bots"), ["Ada"]);
+    assert!(titles(&said, "Sessions").is_empty(), "{said:?}");
+    assert_eq!(
+        row_line(cx, &format!("bot-{there}")).as_deref(),
+        Some("bot on server")
+    );
+    let mark = format!("switcher-machine-{there}");
+    assert!(cx.update(|window, _| window.try_find(mark).is_some()));
+
+    // Its role, which this machine's list does not hold, is read from its own.
+    until(&shell, cx, "it is found by its role", |cx| {
+        titles(&listed(&shell, cx, "nightly"), "Bots") == ["Ada"]
+    });
+
+    // This machine's says none.
+    assert_eq!(titles(&listed(&shell, cx, "inbox"), "Bots"), ["Bo"]);
+    assert_eq!(row_line(cx, &format!("bot-{here}")).as_deref(), Some("bot"));
+    let mark = format!("switcher-machine-{here}");
+    assert!(cx.update(|window, _| window.try_find(mark).is_none()));
+
+    listed(&shell, cx, "ada");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Bot(there))
+    );
+}
+
+#[gpui_kit::test]
+fn an_empty_query_lists_a_bot_just_visited(cx: &mut TestAppContext) {
+    let world = world();
+    let ada = bot(&world.user, "Ada", "");
+    let bo = bot(&world.user, "Bo", "");
+    let (shell, cx) = ready(&world, cx);
+    bot_listed(&shell, cx, &bo);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Selection::Project("app".into()), window, cx)
+    });
+    settle(cx);
+    assert!(!titles(&listed(&shell, cx, ""), "Bots").contains(&"Bo".to_owned()));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    for id in [&ada, &bo] {
+        std::thread::sleep(Duration::from_millis(20));
+        cx.update(|window, cx| window.click(flottille_window::bots::bot_row_id(id), cx));
+        settle(cx);
+    }
+    let said = listed(&shell, cx, "");
+    assert_eq!(
+        titles(&said, "Bots"),
+        ["Bo", "Ada"],
+        "the last visited first"
+    );
+    assert_eq!(
+        titles(&said, "Sessions"),
+        ["Write the release notes", "Fix the login bug"],
+        "a bot is no session"
+    );
+}
+
+#[gpui_kit::test]
+fn a_bot_s_settings_are_an_action_even_with_a_project_s_name(cx: &mut TestAppContext) {
+    let user = user();
+    // A bot may have a project's name: each has its own settings.
+    project(&user, "app");
+    let id = bot(&user, "app", "");
+    let (shell, cx) = window(&user, cx);
+    bot_listed(&shell, cx, &id);
+
+    listed(&shell, cx, "settings of app");
+    cx.update(|window, cx| window.click(row_id(&bot_settings_key(&id)), cx));
+    until(&shell, cx, "the bot's settings open", |cx| {
+        shell.read_with(cx, |shell, cx| {
+            shell.bot_settings_dialog().read(cx).bot_id() == Some(id.as_str())
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn new_bot_is_an_action(cx: &mut TestAppContext) {
+    let world = world();
+    let (shell, cx) = ready(&world, cx);
+    listed(&shell, cx, "new bot");
+    assert_eq!(marked(&shell, cx), Some(action_key("New bot")));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(shell.read_with(cx, |shell, cx| shell.new_bot_dialog().read(cx).is_open()));
+}
+
+/// The user's pc and server, linked, each with a project.
+fn two_machines() -> (
+    crate::remote::TestHub,
+    crate::remote::Machine,
+    crate::remote::Machine,
+) {
+    let (hub, pc, server) = crate::remote::pc_and_server_on(crate::remote::Machine::of(user()), {
+        let server = User::with_fake_agent();
+        server.fake_script(json!({"turns": [{"when": "hello", "do": [
+            {"mcp": {"tool": "tell", "arguments": {"text": "Done."}}}, {"say": "Done."}]}]}));
+        server
+    });
+    project(&pc.user, "app");
+    project(&server.user, "app");
+    (hub, pc, server)
+}
+
+/// The label of the element `id` drawn inside the element `scope`.
+fn label_in(
+    cx: &mut VisualTestContext,
+    scope: &str,
+    id: impl Into<gpui_kit::ElementId>,
+) -> Option<String> {
+    let (scope, id) = (scope.to_owned(), id.into());
+    cx.update(|window, _| {
+        window
+            .within(scope)
+            .try_find(id)
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+}
+
+#[gpui_kit::test]
+fn a_role_that_could_not_be_read_is_asked_again(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_hub, pc, server) = two_machines();
+    let id = bot(&server.user, "Ada", "Watches the nightly builds.");
+    let (shell, cx) = crate::window_bots::window_signing(&pc, cx);
+    let refused = Arc::new(AtomicUsize::new(0));
+    let count = refused.clone();
+    let refuses: flottille_window::link::Sign = Arc::new(move |_, request| {
+        if request.method == "bot.show" {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        Err(std::io::Error::other("the keyring is locked"))
+    });
+    shell.update(cx, |shell, _| shell.sign_with(refuses));
+    bot_listed(&shell, cx, &id);
+    until(&shell, cx, "a read that failed", |_| {
+        refused.load(Ordering::SeqCst) > 0
+    });
+    settle(cx);
+    assert!(titles(&listed(&shell, cx, "nightly"), "Bots").is_empty());
+
+    shell.update(cx, |shell, _| {
+        shell.sign_with(crate::window_bots::signer(&pc))
+    });
+    until(&shell, cx, "its role read again", |cx| {
+        cx.executor().advance_clock(Duration::from_secs(31));
+        titles(&listed(&shell, cx, "nightly"), "Bots") == ["Ada"]
+    });
+}
+
+#[gpui_kit::test]
+fn a_role_changed_on_its_machine_finds_the_bot(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = two_machines();
+    let id = bot(&server.user, "Ada", "Watches the nightly builds.");
+    let (shell, cx) = crate::window_bots::window_signing(&pc, cx);
+    bot_listed(&shell, cx, &id);
+    until(&shell, cx, "its first role", |cx| {
+        titles(&listed(&shell, cx, "nightly"), "Bots") == ["Ada"]
+    });
+    server
+        .user
+        .call("bot.set", json!({"bot": id, "role": "Sorts the inbox."}))
+        .unwrap();
+    until(&shell, cx, "its new role", |cx| {
+        titles(&listed(&shell, cx, "inbox"), "Bots") == ["Ada"]
+    });
+    assert!(titles(&listed(&shell, cx, "nightly"), "Bots").is_empty());
+}
+
+#[gpui_kit::test]
+fn a_bot_whose_process_is_down_on_a_machine_that_is_on_is_read(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = two_machines();
+    let id = bot(&server.user, "Ada", "Watches the nightly builds.");
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    eventually("its turn ends", || {
+        let shown = server.user.call("agent.show", json!({"agent": id}));
+        shown.is_ok_and(|shown| {
+            shown["agent"]["state"] == "idle"
+                && shown["events"]
+                    .as_array()
+                    .is_some_and(|events| events.iter().any(|e| e["name"] == "agent.turn_ended"))
+        })
+    });
+    let pid = server
+        .user
+        .received()
+        .iter()
+        .rev()
+        .find(|record| record["started"] == true)
+        .and_then(|record| record["pid"].as_i64())
+        .unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    eventually("the bot is offline", || {
+        server.user.call("bot.list", json!({})).unwrap()["bots"][0]["state"] == "offline"
+    });
+
+    let (shell, cx) = crate::window_bots::window_signing(&pc, cx);
+    bot_listed(&shell, cx, &id);
+    until(&shell, cx, "it is found by its role", |cx| {
+        titles(&listed(&shell, cx, "nightly"), "Bots") == ["Ada"]
+    });
+}
+
+#[gpui_kit::test]
+fn the_mark_of_a_bot_s_machine_follows_it_while_the_switcher_is_open(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = two_machines();
+    let id = bot(&server.user, "Ada", "");
+    let (shell, cx) = crate::window_bots::window_signing(&pc, cx);
+    bot_listed(&shell, cx, &id);
+    let mark = format!("switcher-machine-{id}");
+    let says = |cx: &mut VisualTestContext| {
+        let mark = mark.clone();
+        cx.update(|window, _| {
+            window
+                .try_find(mark)
+                .and_then(|found| found.label().map(str::to_owned))
+        })
+    };
+    listed(&shell, cx, "ada");
+    until(&shell, cx, "the machine is on", |cx| {
+        says(cx).as_deref() == Some("server · online")
+    });
+    let stopped = server.user.run(&["daemon", "stop"]);
+    assert!(stopped.status.success(), "{}", server.log());
+    until(&shell, cx, "the machine is off", |cx| {
+        says(cx).is_some_and(|label| label.starts_with("server · offline"))
+    });
+    assert!(is_open(&shell, cx));
+}
+
+#[gpui_kit::test]
+fn a_bot_that_asks_shows_it_on_its_face_in_the_switcher_and_the_bell(cx: &mut TestAppContext) {
+    let user = user();
+    user.fake_script(json!({"turns": [{"when": "ship it", "do": [
+        {"mcp": {"tool": "ask", "arguments": {"question": "Merge the export now?"}}},
+        {"say": "Asked."}]}]}));
+    project(&user, "app");
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "blue"}},
+                "default": false}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let (shell, cx) = window(&user, cx);
+    bot_listed(&shell, cx, &id);
+    listed(&shell, cx, "ada");
+    let face = flottille_window::bots::avatar_face_id(&id);
+    let scope = format!("switcher-bot-{id}");
+    assert_eq!(label_in(cx, &scope, face.clone()).as_deref(), Some("Awake"));
+
+    user.call("bot.send", json!({"bot": id, "message": "ship it"}))
+        .unwrap();
+    until(&shell, cx, "its face asks in the switcher", |cx| {
+        label_in(cx, &scope, face.clone()).as_deref() == Some("Asking a question")
+    });
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    cx.update(|window, cx| window.click("bell", cx));
+    let scope = format!("bell-group-{id}-avatar");
+    until(&shell, cx, "its face asks in the bell", |cx| {
+        label_in(cx, &scope, face.clone()).as_deref() == Some("Asking a question")
+    });
+}
+
+/// A picture of one colour, as `bot.set` takes it.
+fn picture(colour: [u8; 3]) -> String {
+    use base64::Engine as _;
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(128, 128, image::Rgb(colour))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+}
+
+#[gpui_kit::test]
+fn a_changed_picture_changes_in_the_switcher_and_the_sidebar(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "app");
+    let look = json!({"picture": true});
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": look, "picture": picture([20, 120, 220]),
+                "default": false}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let (shell, cx) = window(&user, cx);
+    let drawn = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            (
+                shell.switcher().read(cx).picture(&id).map(|p| p.id()),
+                shell.bots_section().read(cx).picture(&id).map(|p| p.id()),
+            )
+        })
+    };
+    until(&shell, cx, "its picture in both", |cx| {
+        let (switcher, sidebar) = drawn(cx);
+        switcher.is_some() && switcher == sidebar
+    });
+    let (first, _) = drawn(cx);
+    user.call(
+        "bot.set",
+        json!({"bot": id, "look": look, "picture": picture([220, 40, 20])}),
+    )
+    .unwrap();
+    until(&shell, cx, "its new picture in both", |cx| {
+        let (switcher, sidebar) = drawn(cx);
+        switcher.is_some() && switcher != first && switcher == sidebar
+    });
+}
+
+#[gpui_kit::test]
+fn a_name_typed_whole_comes_first_even_when_two_machines_have_a_bot_of_it(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = two_machines();
+    let notes = start(&pc.user, "app", "Ada's notes");
+    let here = bot(&pc.user, "Ada", "");
+    let there = bot(&server.user, "Ada", "");
+    let (shell, cx) = crate::window_bots::window_signing(&pc, cx);
+    bot_listed(&shell, cx, &here);
+    bot_listed(&shell, cx, &there);
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&notes)).is_some())
+    });
+
+    let said = listed(&shell, cx, "ada");
+    assert_eq!(titles(&said, "Sessions"), ["Ada's notes"]);
+    assert_eq!(titles(&said, "Bots"), ["Ada", "Ada"]);
+    assert_eq!(marked(&shell, cx), Some(bot_key(&here)));
+    assert_eq!(
+        row_line(cx, &bot_key(&here)).as_deref(),
+        Some("bot"),
+        "each says its machine"
+    );
+    assert_eq!(
+        row_line(cx, &bot_key(&there)).as_deref(),
+        Some("bot on server")
+    );
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Bot(here))
+    );
+
+    listed(&shell, cx, "ada");
+    cx.simulate_keystrokes("down enter");
+    settle(cx);
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.selected().cloned()),
+        Some(Selection::Bot(there))
+    );
 }
