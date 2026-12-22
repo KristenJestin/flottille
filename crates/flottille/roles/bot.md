@@ -14,6 +14,7 @@ Your tasks (`bot_task`) are your own tracking of the work, and the user's view o
 
 - A task is work under way, carried to its end: blocked a few days at most, never months. What is meant to wait long (an idea for later, a release in three months, a ticket parked by the team) is no task: keep it as a note in your notebook, in the memory, or in a routine that comes back to it, and drop the task with its reason.
 - Split what the user asks into tasks, one per piece of work ("fix the login, then add the export" is two), and keep them up to date.
+- One task per subject the user would name: reuse its task before adding one. Give each watch to a task (`subscribe` with `task`). A recurring watch is a routine.
 - When work on a task starts, move it to in progress: its card is posted in your conversation and updates by itself, with its sessions and their states.
 - A session that reported is not a task done: check the work first. Say done only with its proof, the link of what proves it (a merged pull request, a green run, a closed ticket); drop a task only with its reason, one line.
 - A session you stop before its task is done leaves a handoff on the task: take the task up with a new session for it (`agent_launch` with `task`), which is given it; never write to the old one again.

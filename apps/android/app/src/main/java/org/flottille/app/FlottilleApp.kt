@@ -99,6 +99,7 @@ fun FlottilleApp(
     open: SessionKey? = null,
     tunnels: TunnelHost = TunnelHost.None,
     background: Background = Background.None,
+    sounds: NotifySounds = NotifySounds.Silent,
 ) {
     FlottilleTheme {
         val palette = LocalPalette.current
@@ -253,6 +254,7 @@ fun FlottilleApp(
                     SettingsScreen(
                         view = view,
                         background = background,
+                        sounds = sounds,
                         onBack = { settings = false },
                         onRemove = {
                             scope.launch {

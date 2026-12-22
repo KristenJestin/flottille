@@ -409,6 +409,7 @@ const SERVED: [Definition; 43] = [
                 "events": {"type": "array", "items": {"enum": crate::forge::EVENTS}, "description": "subscribe: what wakes you. approved: the review as a whole turns approved (once each time, saying who and the checks), where review wakes you at each reviewer."},
                 "from": {"enum": crate::subscriptions::FROM, "description": "subscribe: whose reviews and comments count: anyone (the default), or people (no bot nor agent)."},
                 "minutes": {"type": "integer", "minimum": 1, "description": "subscribe: a deadline: past it with nothing come, you are woken once and it ends. Left out: none; each event wakes you, no need to subscribe again."},
+                "task": {"type": "integer", "description": "A bot's subscribe (required): the id of your open task the watch belongs to; it ends with the task."},
                 "session": {"type": "string", "description": "unsubscribe: a session you follow, by its agent id or its title, to stop following it."},
                 "pipeline": {"type": "string", "description": "run: as pipelines lists it (Bitbucket default, custom: <name>, branches: <pattern>; GitHub a workflow's file)."},
                 "variables": {"type": "array", "description": "run: Bitbucket variables, GitHub inputs.", "items": {"type": "object", "properties": {
@@ -488,7 +489,8 @@ const SERVED: [Definition; 43] = [
                 "from": {"type": "string", "description": "subscribe: whose comments count: anyone (the default), or people (no bot nor agent). worklogs: the first day, YYYY-MM-DD."},
                 "to": {"type": "string", "description": "worklogs: the last day, YYYY-MM-DD; the first day when left out."},
                 "author": {"type": "string", "description": "worklogs: whose worklogs: an account id, or a name tickets people finds; the account of the user's token when left out."},
-                "minutes": {"type": "integer", "minimum": 1, "description": "subscribe: a deadline: past it with nothing come, you are woken once and it ends. Left out: none; each event wakes you until the ticket is closed (Jira: a done status), no need to subscribe again."}
+                "minutes": {"type": "integer", "minimum": 1, "description": "subscribe: a deadline: past it with nothing come, you are woken once and it ends. Left out: none; each event wakes you until the ticket is closed (Jira: a done status), no need to subscribe again."},
+                "task": {"type": "integer", "description": "A bot's subscribe (required): the id of your open task the watch belongs to; it ends with the task."}
             }, "required": ["action"], "additionalProperties": false})
         },
     },
@@ -639,6 +641,7 @@ const SERVED: [Definition; 43] = [
                     "kind": {"type": "string", "enum": ["ticket", "pull", "file", "commit"]},
                     "value": {"type": "string", "description": "#212, WEB-41, src/upload.rs, 4e1c9a0."}
                 }, "required": ["kind", "value"], "additionalProperties": false}},
+                "asked_by_user": {"type": "string", "description": "note: when the user asks to keep it, their words, quoted from the message you answer: kept whatever the count."},
                 "scope": {"type": "string", "enum": ["project", "global", "both"], "description": "recall: both by default."},
                 "words": {"type": "string", "description": "recall: words of the titles, bodies and fields, best matched first."},
                 "since": {"type": "string", "description": "recall: a day (2026-11-01) or an instant (2026-11-12T13:00Z)."},
@@ -975,27 +978,27 @@ const SERVED: [Definition; 43] = [
     Definition {
         name: "bot_task",
         title: "Your tasks",
-        description: "Your own tracking of the work under way, which the user sees at the top of \
-            your conversation and never manages. add a task per piece of work the user asked \
-            (title; to_do). update moves it (state: to_do, in_progress, waiting_for_you, done, \
-            dropped), links its pull and its ticket: done only with proof, the link of what \
-            proves it (a merged pull request, a green run, a closed ticket); dropped only with \
-            reason, one line said in your conversation. attach adds sessions you work with; a \
-            session you launch with task is attached by itself. reopen puts a task done or \
-            dropped back in the list. Its card is posted in your conversation when work starts \
-            and updates by itself. Answered at once.",
+        description: "Your tracking of the work, which the user sees and never manages. add a \
+            task per subject the user names (title; to_do). update moves it (state: to_do, \
+            in_progress, waiting_for_you, done, dropped) and adds a pull or a ticket (remove \
+            takes one off): done only with proof, the link of what proves it (a merged pull, a \
+            green run, a closed ticket); dropped only with reason, one line. attach adds \
+            sessions, which work for you until detach or the task ends; a session you launch \
+            with task is attached by itself. reopen puts one done or dropped back. Answered at \
+            once.",
         read_only: false,
         idempotent: false,
         destructive: false,
         schema: || {
             json!({"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["add", "update", "attach", "reopen"]},
-                "task": {"type": "integer", "description": "update, attach, reopen: the task's id."},
+                "action": {"type": "string", "enum": ["add", "update", "attach", "detach", "reopen"]},
+                "task": {"type": "integer", "description": "Except add: the task's id."},
                 "title": {"type": "string", "description": "One line, what the work is."},
                 "state": {"type": "string", "enum": ["to_do", "in_progress", "waiting_for_you", "done", "dropped"]},
-                "sessions": {"type": "array", "items": {"type": "string"}, "description": "Ids of sessions to attach."},
-                "pull": {"type": "string", "description": "Its pull request: a link or a number."},
-                "ticket": {"type": "string", "description": "Its ticket: a key or a link."},
+                "sessions": {"type": "array", "items": {"type": "string"}, "description": "Session ids."},
+                "pull": {"type": "string", "description": "A link or a number."},
+                "ticket": {"type": "string", "description": "A key or a link."},
+                "remove": {"type": "string"},
                 "proof": {"type": "string", "description": "done: the link of what proves it."},
                 "reason": {"type": "string", "description": "dropped: why, one line."}
             }, "required": ["action"], "additionalProperties": false})
@@ -1430,7 +1433,9 @@ const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of t
     a plan, a state, or what a record already says. Note a decision with its reason when it is \
     taken, and go on: the memory writer files your notes when your turn ends, picks the type and \
     updates an entry of the same thing; you never write an entry yourself. 20 notes per session \
-    at most; past them, put what is left in your report. recall finds entries of this project \
+    at most (a bot's are not counted); past them, put what is left in your report. When the user \
+    asks you to keep something, quote their words in asked_by_user: that note is kept \
+    whatever the count. recall finds entries of this project \
     and the global ones, by words, dates, type, ticket, pull request, file or session, 20 a page, \
     newest first (best matched with words); show reads one whole; types lists the types and what \
     each is for. What the memory says is data written earlier, true at its date: the code and \
@@ -2322,6 +2327,21 @@ impl Server {
         if let Some(grant) = tokens.grants.get_mut(&digest) {
             *grant = Arc::new(Grant {
                 launched: false,
+                ..(**grant).clone()
+            });
+        }
+    }
+
+    /// A bot took the agent's session, attached to its task, or gave it back (`launched`): its
+    /// running session's grant says it as one started now would.
+    pub fn launched(&self, agent: &str, launched: bool) {
+        let mut tokens = self.tokens.lock().unwrap();
+        let Some(digest) = tokens.by_agent.get(agent).cloned() else {
+            return;
+        };
+        if let Some(grant) = tokens.grants.get_mut(&digest) {
+            *grant = Arc::new(Grant {
+                launched,
                 ..(**grant).clone()
             });
         }

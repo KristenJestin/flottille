@@ -1076,6 +1076,8 @@ struct TicketsCall {
     from: Option<String>,
     /// subscribe: a deadline, in minutes; none when left out.
     minutes: Option<u64>,
+    /// subscribe, a bot's: the task the watch belongs to (`bot_tasks::watch_refusal`).
+    task: Option<u64>,
     /// `link`, `unlink`: the other ticket, and the kind of link, read as `ticket kind other`.
     other: Option<String>,
     #[serde(rename = "kind")]
