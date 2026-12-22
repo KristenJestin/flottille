@@ -653,7 +653,7 @@ fn a_message_written_before_a_question_was_seen_leaves_it_open() {
     let asked = open_seqs(&user, &id);
 
     // Written after it was asked, its card never in front of the user.
-    send(&user, &id, "Also check the logs.");
+    seen(&user, &id, "Also check the logs.", &[]);
     let read = || {
         prompts(&user)
             .into_iter()
@@ -678,6 +678,65 @@ fn a_message_written_before_a_question_was_seen_leaves_it_open() {
     let read = read().unwrap();
     assert!(read.contains("Your question still waits"), "{read}");
     assert!(read.contains("Title of the pull request?"), "{read}");
+}
+
+#[test]
+fn a_message_whose_sight_is_not_known_closes_a_question_once_the_agent_says_so() {
+    let user = User::with_fake_agent();
+    let (id, mcp) = root(
+        &user,
+        json!({"turns": [
+            {"when": "ask twice", "do": [ask("Q1: which chart?"), ask("Q2: which colour?"),
+                {"say": "Asked."}]},
+            {"when": "Bars", "do": [{"say": "Bars it is."}]}
+        ]}),
+    );
+    send(&user, &id, "ask twice");
+    eventually("both asks", || open_seqs(&user, &id).len() == 2);
+    eventually("its turn's end", || state(&user, &id) == "idle");
+    let seqs = open_seqs(&user, &id);
+    // Nothing the user wrote may have answered it yet.
+    let refused = mcp.call("ask", json!({"answered": seqs[0]}));
+    assert!(refused.error, "{}", refused.text);
+    assert_eq!(open_seqs(&user, &id), seqs);
+
+    // From the command line, or an older window: what was in front is not said.
+    send(&user, &id, "Bars");
+    let read = || prompts(&user).into_iter().find(|p| p.contains("Bars"));
+    eventually("the message read", || read().is_some());
+    eventually("its turn's end", || state(&user, &id) == "idle");
+    let read = read().unwrap();
+    assert!(read.contains("while your question waits"), "{read}");
+    assert!(!read.contains("does not answer it"), "{read}");
+    assert_eq!(read.matches("[flottille:unanswered]").count(), 1, "{read}");
+    assert_eq!(open_seqs(&user, &id), seqs, "open until the agent says so");
+
+    let said = mcp.call("ask", json!({"answered": seqs[0]}));
+
+    assert!(!said.error, "{}", said.text);
+    assert_eq!(open_seqs(&user, &id), [seqs[1]]);
+    let said = mcp.call("ask", json!({"answered": seqs[1]}));
+    assert!(!said.error, "{}", said.text);
+    assert_eq!(root_of_tree(&user, &id)["needs_user"], false);
+}
+
+#[test]
+fn a_question_with_null_options_is_a_question_in_words() {
+    let user = User::with_fake_agent();
+    let (id, mcp) = root(&user, json!({}));
+
+    let asked = mcp.call(
+        "ask",
+        json!({"question": "Which port?", "options": null, "multiple": null}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+    let asked = mcp.call(
+        "ask",
+        json!({"questions": [{"question": "Which host?", "options": null, "multiple": null}]}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+
+    assert_eq!(open_of(&user, &id), ["Which port?", "Which host?"]);
 }
 
 #[test]

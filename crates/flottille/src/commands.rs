@@ -277,8 +277,8 @@ pub struct Message {
     /// The passages it quotes: `text` holds them as the agent reads them, `typed` the user's own
     /// text.
     pub quotes: Vec<flottille_core::quote::Quote>,
-    /// The asks whose card was in front of the user as they wrote it: it answers those.
-    pub seen: Vec<u64>,
+    /// The asks it answers, as its writer said them.
+    pub seen: flottille_core::approval::Seen,
 }
 
 impl Message {

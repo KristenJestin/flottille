@@ -2814,7 +2814,8 @@ since 22:14"}` (`docs/remote.md`, "Machines are one"), is known when its record 
 
 `seen` is the asks (the numbers of their `agent.asked` events) whose card was in front of the user as
 they sent the message: it answers those once the agent took it, and leaves every other open
-(`docs/tools.md`, "Answering an ask"). Left out, it answers none. A number that is no open ask of the
+(`docs/tools.md`, "Answering an ask"). Left out, what was in front is not known: it answers none by itself, and the agent says whether it
+does. A number that is no open ask of the
 agent to the user is nothing, and `bot.send` takes the list and answers none. A machine of before it
 refuses the field: the window sends the message again without it.
 
@@ -3818,7 +3819,7 @@ bot's conversation.
 | `kind` | Title | Excerpt | Resolved when |
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
-| `question` | `Asks you a question` | the first question, as plain text | the root took its answer: the card's, a message written with the card in front, or what the bot that leads it passed on (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
+| `question` | `Asks you a question` | the first question, as plain text | the root took its answer: the card's, a message written with the card in front, or what a bot passed on (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
 | `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
 | `report` | `Reported` | the start of its report, as plain text | never: it tells |
 | `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window that had an input in the last two minutes | never: it tells |

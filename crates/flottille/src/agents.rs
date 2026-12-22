@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used, new_id};
-use flottille_core::approval;
+use flottille_core::approval::{self, Seen};
 use flottille_core::pasted;
 use flottille_core::paths::ensure_private_dir;
 use flottille_core::project::Project;
@@ -326,9 +326,11 @@ pub async fn serve(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
             say_where(&mut message, &written);
             quote(&mut message, asked.quotes);
             // A bot's conversation goes on while its questions wait: its messages answer none.
-            if !crate::bots::is_bot(daemon, &agent.id) {
-                message.seen = asked.seen;
-            }
+            message.seen = match asked.seen {
+                _ if crate::bots::is_bot(daemon, &agent.id) => Seen::Asks(Vec::new()),
+                Some(seen) => Seen::Asks(seen),
+                None => Seen::Unknown,
+            };
             // Before the delivery wakes the agent: the turn it starts takes the choice.
             if let Some(compact) = asked.compact {
                 crate::compaction::choose(daemon, &agent.id, compact);
@@ -3554,7 +3556,7 @@ mod tests {
             typed: Some("/look".into()),
             commands: vec!["look".into()],
             quotes: Vec::new(),
-            seen: None,
+            seen: Default::default(),
         }
     }
 

@@ -2038,6 +2038,9 @@ impl Shell {
     /// Says to every page whether the machine in front takes changes now ([`crate::machines::Held`]),
     /// when that changed.
     fn say_held(&mut self, cx: &mut Context<Self>) {
+        if let Some(machines) = self.machines.read(cx).machines().cloned() {
+            crate::machines::note_builds(&machines, cx);
+        }
         let holding =
             crate::machines::holding(self.front.as_deref(), self.machines.read(cx).machines());
         let was = crate::machines::held(cx);

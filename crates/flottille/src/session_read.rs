@@ -312,8 +312,9 @@ fn page(daemon: &Daemon, grant: &Grant, args: Value) -> Result<String, Outcome> 
     open.sort_by_key(|(question, _)| question["seq"].as_u64());
     for (question, whom) in open {
         let said = format!(
-            "\nOpen question, asked at {}, waits for {whom}:\n<session_question>\n{}\n\
+            "\nOpen question #{}, asked at {}, waits for {whom}:\n<session_question>\n{}\n\
              </session_question>\n",
+            question["seq"].as_u64().unwrap_or_default(),
             shown_date(question["at"].as_u64().unwrap_or_default()),
             escaped(&crate::mcp::cut(
                 &mask(question["question"].as_str().unwrap_or_default()),

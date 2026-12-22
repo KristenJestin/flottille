@@ -1696,6 +1696,32 @@ pub fn sharing_held(from: &str, machines: Option<&Machines>) -> Option<Holding> 
     holding(Some(from).filter(|from| this != Some(*from)), machines)
 }
 
+/// The machines seen linked on a build that takes what card was in front of the user with a message
+/// (#2219): this one's or a newer one. A message kept for one of them while it is off says it.
+#[derive(Default)]
+struct TakesSeen(std::collections::HashSet<String>);
+
+impl gpui_kit::Global for TakesSeen {}
+
+/// Keeps what the machines linked now take.
+pub fn note_builds(machines: &Machines, cx: &mut gpui_kit::App) {
+    let takes = &mut cx.default_global::<TakesSeen>().0;
+    for machine in machines.machines.iter().filter(|m| m.version.is_some()) {
+        match machine.behind {
+            Some(true) => takes.remove(&machine.name),
+            _ => takes.insert(machine.name.clone()),
+        };
+    }
+}
+
+/// Whether the machine in front was seen to take it.
+pub fn front_takes_seen(cx: &gpui_kit::App) -> bool {
+    shown_machine(cx).is_some_and(|name| {
+        cx.try_global::<TakesSeen>()
+            .is_some_and(|takes| takes.0.contains(&name))
+    })
+}
+
 /// What [`Held`] says now.
 pub fn held(cx: &gpui_kit::App) -> Option<Holding> {
     cx.try_global::<Held>().and_then(|held| held.0.clone())

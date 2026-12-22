@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::agent::{Agent, AgentState, Choices, GateMode, TurnUsage, Used};
 use crate::approval::{
     Decision, Delivery, Exception, Forward, Judgement, Kind, Leave, Request, RequestState, Scope,
+    Seen,
 };
 use crate::finding::{self, Finding};
 use crate::item::{Check, Cursor, Filter, Item, Post};
@@ -1940,9 +1941,10 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     (
         "delivery_seen",
         r#"
-    -- The asks whose card was in front of the user as they wrote a message (#2219), as JSON: it
-    -- answers those alone. Null for a message of before, which answered every ask asked before it
-    -- and still does, so that no ask it closed opens again.
+    -- The asks a message answers (#2219), as JSON: those whose card was in front of the user as
+    -- they wrote it, or the one a bot said; JSON's null when that is not known. SQL's null for a
+    -- message of before, which answered every ask asked before it and still does, so that no ask
+    -- it closed opens again.
     ALTER TABLE deliveries ADD COLUMN seen TEXT DEFAULT '[]';
     UPDATE deliveries SET seen = NULL WHERE kind = 'user';
 "#,
@@ -4053,7 +4055,11 @@ impl Store {
                 delivery.typed,
                 serde_json::to_string(&delivery.commands)?,
                 serde_json::to_string(&delivery.quotes)?,
-                serde_json::to_string(delivery.seen.as_deref().unwrap_or_default())?
+                match &delivery.seen {
+                    Seen::Before => None,
+                    Seen::Unknown => Some("null".to_owned()),
+                    Seen::Asks(asks) => Some(serde_json::to_string(asks)?),
+                }
             ],
         )?;
         if stored == 0 {
@@ -4116,9 +4122,9 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The agent's deliveries of `kind` written since `since` that may answer an ask, the newest
-    /// first: of the user's messages, the answers from a card, those written with a card in front
-    /// and those of before that was kept. Every one of them, however many were written since.
+    /// The agent's deliveries of `kind` written since `since` that answer an ask, the newest
+    /// first: the answers from a card, those that name what they answer (`Seen`) and those of
+    /// before that was kept. Every one of them, however many were written since.
     pub fn answering_deliveries(
         &self,
         agent: &str,
@@ -4127,10 +4133,23 @@ impl Store {
     ) -> Result<Vec<Delivery>> {
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {DELIVERY_COLUMNS} FROM deliveries WHERE agent = ?1 AND kind = ?2 \
-             AND created_at >= ?3 AND (kind != 'user' OR seen IS NULL OR seen != '[]' \
+             AND created_at >= ?3 AND (seen IS NULL OR seen NOT IN ('[]', 'null') \
              OR substr(id, 1, 7) = 'answer-') ORDER BY created_at DESC, rowid DESC"
         ))?;
         let rows = statement.query_map(params![agent, kind, since], delivery_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The asks the agent said a message of the user's answered (`ask`, `answered`), each with
+    /// that message's id.
+    pub fn asks_said_answered(&self, agent: &str) -> Result<Vec<(u64, String)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT json_extract(e.data, '$.asked'), json_extract(e.data, '$.message') \
+             FROM agent_events a JOIN events e ON e.seq = a.seq \
+             WHERE a.agent = ?1 AND a.name = 'agent.answered' \
+             AND json_extract(e.data, '$.by') = 'agent'",
+        )?;
+        let rows = statement.query_map(params![agent], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -8207,9 +8226,10 @@ fn delivery_row(row: &rusqlite::Row) -> rusqlite::Result<Delivery> {
         typed: row.get(9)?,
         commands: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
         quotes: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
-        seen: row
-            .get::<_, Option<String>>(12)?
-            .map(|seen| serde_json::from_str(&seen).unwrap_or_default()),
+        seen: match row.get::<_, Option<String>>(12)? {
+            None => Seen::Before,
+            Some(seen) => serde_json::from_str(&seen).map_or(Seen::Unknown, Seen::Asks),
+        },
     })
 }
 
@@ -11116,7 +11136,7 @@ mod tests {
             typed: None,
             commands: Vec::new(),
             quotes: Vec::new(),
-            seen: None,
+            seen: Seen::Unknown,
         }
     }
 

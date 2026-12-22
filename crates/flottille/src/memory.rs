@@ -1002,6 +1002,10 @@ fn answers(store: &Store, event: &Event) -> Vec<Recorded> {
             let said = message.body.trim().to_owned();
             return vec![answer_entry(&agent, &asked, &[said], event.at)];
         }
+        // Its cross says nothing to remember.
+        if flottille_core::question::closed(&flottille_core::question::answers_of(data)) {
+            return Vec::new();
+        }
         let answers: Vec<String> = data["answers"]
             .as_array()
             .map(|answers| answers.iter().map(answer_text).collect())

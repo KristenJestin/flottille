@@ -98,7 +98,14 @@ class PlayedPhone(private val server: FakeRunServer, initial: PhoneView) : Phone
 
     override fun unfollow() = Unit
 
-    override suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
+    override suspend fun send(
+        machine: String,
+        agent: String,
+        text: String,
+        pictures: List<Picture>,
+        quotes: List<Quote>,
+        seen: List<Long>,
+    ) = Unit
 
     override suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, quotes: List<Quote>) = Unit
 

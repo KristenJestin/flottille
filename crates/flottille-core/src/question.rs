@@ -14,15 +14,39 @@ pub const OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;
 /// The longest label of an option, in characters: a short choice, not a sentence.
 pub const LABEL_CHARS: usize = 60;
 
+/// What the agent reads as the answer to each question of an ask the user closed with the cross of
+/// its card.
+pub const CLOSED: &str = "Closed without an answer: go on without it.";
+
+/// Whether the user closed the ask with no answer.
+pub fn closed(answers: &[Answer]) -> bool {
+    !answers.is_empty() && answers.iter().all(|answer| answer.text == CLOSED)
+}
+
+/// A field left out, for an agent that writes `null` for it.
+pub fn or_null<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(
+    from: D,
+) -> Result<T, D::Error> {
+    Ok(Option::deserialize(from)?.unwrap_or_default())
+}
+
 /// One question of an ask.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Question {
     pub question: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "or_null",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub options: Vec<Choice>,
     /// The user may pick several options.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(
+        default,
+        deserialize_with = "or_null",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
     pub multiple: bool,
 }
 

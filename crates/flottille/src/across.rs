@@ -589,12 +589,20 @@ fn told_meanwhile(daemon: &Arc<Daemon>, session: &Agent) {
     let answers = daemon
         .read(|store| store.last_deliveries_of(&session.id, "user", 64))
         .unwrap_or_default();
+    let said_answered = daemon
+        .read(|store| store.asks_said_answered(&session.id))
+        .unwrap_or_default();
     let mut said = Vec::new();
     for event in &asked {
         let answer = answers
             .iter()
             .filter(|delivery| matches!(delivery.state.as_str(), "sending" | "sent"))
-            .filter(|delivery| crate::tree::answers(delivery, event.seq, event.at))
+            .filter(|delivery| {
+                crate::tree::answers(delivery, event.seq, event.at)
+                    || said_answered
+                        .iter()
+                        .any(|(asked, by)| *asked == event.seq && *by == delivery.id)
+            })
             .min_by_key(|delivery| delivery.created_at);
         let question = event.data["question"].as_str().unwrap_or_default();
         said.push(match answer {

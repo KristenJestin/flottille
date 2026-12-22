@@ -770,8 +770,9 @@ pub enum Command {
         /// The id its delivery takes: the record is known by it, and one sent twice is stored
         /// once.
         delivery: String,
-        /// The ask whose card was in front of the user as they sent it, which it answers.
-        seen: Vec<u64>,
+        /// The ask whose card was in front of the user as they sent it, which it answers; `None`
+        /// when it is not said: a bot's, or to a machine that may not take it.
+        seen: Option<Vec<u64>>,
     },
     /// The user's answers from the card of the ask of `seq` the session's root asked, one per
     /// question (`agent.answer`): it answers that ask alone.
@@ -4742,9 +4743,9 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 let files = (&images[..], &texts[..], &files[..]);
                 ask_with_files(connect, method, params, files, bounds.quick)
             };
-            let mut sent = match seen.is_empty() {
-                true => send(params.clone()),
-                false => {
+            let mut sent = match &seen {
+                None => send(params.clone()),
+                Some(seen) => {
                     let mut params = params.clone();
                     params["seen"] = json!(seen);
                     send(params)
@@ -5809,7 +5810,7 @@ mod tests {
             to_bot: false,
             quotes: Vec::new(),
             delivery: "user-0a".into(),
-            seen: Vec::new(),
+            seen: None,
         }
     }
 
@@ -5879,7 +5880,7 @@ mod tests {
         });
         let mut command = reply_with(Vec::new());
         if let Command::Reply { seen, .. } = &mut command {
-            *seen = vec![7];
+            *seen = Some(vec![7]);
         }
         let (sender, mut updates) = unbounded();
         Actions::spawn(connect, sender).send(command);

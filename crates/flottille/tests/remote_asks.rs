@@ -301,7 +301,7 @@ fn the_pilot_back_is_not_told_a_message_that_answered_nothing_as_the_answer() {
         )
         .unwrap();
     let read = prompt_with(&server, "Check the logs too.");
-    assert!(read.contains("Your question still waits"), "{read}");
+    assert!(read.contains("while your question waits"), "{read}");
 
     on(&pc);
     pc.wait_for("server");

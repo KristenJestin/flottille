@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flottille_core::agent::{Agent, AgentState, GateMode};
-use flottille_core::approval::{self, Decision, Request};
+use flottille_core::approval::{self, Decision, Request, Seen};
 use flottille_core::protocol::AgentTrees;
 use flottille_core::question;
 use flottille_core::secrets;
@@ -1242,6 +1242,8 @@ pub struct SessionSend {
     #[allow(dead_code)]
     pub project: Option<String>,
     pub text: String,
+    /// The number of the question of that session to the user a bot's message answers.
+    pub answers: Option<u64>,
 }
 
 /// How the caller of `session_send` stands to the session it writes to.
@@ -1453,6 +1455,31 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
              again."
         )));
     }
+    let bot = crate::bots::acts_as_bot(daemon, &caller.id);
+    let mut open = match bot {
+        true => open_questions(daemon, &session).unwrap_or_default(),
+        false => Vec::new(),
+    };
+    if let Some(seq) = asked.answers {
+        if !bot {
+            return Err(refused(
+                "refused: answers is a bot's, which passes on what the user told it: nothing was \
+                 sent",
+            ));
+        }
+        let asks_pilot = pilot_questions(daemon, &session).unwrap_or_default();
+        if !open
+            .iter()
+            .chain(&asks_pilot)
+            .any(|open| open["seq"] == seq)
+        {
+            return Err(refused(format!(
+                "refused: question #{seq} of that session does not wait for an answer: nothing \
+                 was sent"
+            )));
+        }
+        open.retain(|open| open["seq"] != seq);
+    }
     let (from, who) = match crate::bot_sessions::bot_named(daemon, &caller.id) {
         Some(name) => {
             let who = who_the_bot_is(daemon, &session, &caller.id, &name);
@@ -1461,19 +1488,26 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         None => (session_named(caller), String::new()),
     };
     let id = flottille_core::agent::new_id().map_err(failed)?;
-    deliveries::deliver(
+    deliveries::deliver_message(
         daemon,
         &session.id,
         "session",
         Some(format!("session-{}-{id}", caller.id)),
-        &format!("{from}{SESSION_WROTE}\n\n{}{who}", asked.text),
+        &crate::commands::Message {
+            text: format!("{from}{SESSION_WROTE}\n\n{}{who}", asked.text),
+            seen: asked
+                .answers
+                .map_or(Seen::Unknown, |seq| Seen::Asks(vec![seq])),
+            ..Default::default()
+        },
         approval::URGENT,
+        Vec::new(),
     );
     if let Some((starter, followed)) = following {
         crate::subscriptions::exchanged(daemon, starter, followed);
     }
     // A session does not write to a bot: what it answers comes by the bot's own ways.
-    let answer = match crate::bots::acts_as_bot(daemon, &caller.id) {
+    let answer = match bot {
         false => "An answer comes as a [flottille:session] message.",
         true if leads_as_bot(&session, &caller.id) => {
             "It does not write back to a bot: what it needs reaches you as its ask, and its work \
@@ -1484,8 +1518,18 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
              answer with session_read."
         }
     };
+    let waits: String = open
+        .iter()
+        .filter_map(|open| open["seq"].as_u64())
+        .map(|seq| {
+            format!(
+                " Its question #{seq} to the user still waits: a message that answers it says so \
+                 with answers."
+            )
+        })
+        .collect();
     Ok(Outcome::Done(format!(
-        "Sent to {}: it reaches it on its next tool result, or as a new turn. {answer}",
+        "Sent to {}: it reaches it on its next tool result, or as a new turn. {answer}{waits}",
         named(&session)
     )))
 }
@@ -2362,15 +2406,81 @@ fn report_went(daemon: &Daemon, caller: &Agent) -> String {
 #[serde(deny_unknown_fields)]
 struct Asking {
     question: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "question::or_null")]
     options: Vec<question::Choice>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "question::or_null")]
     multiple: bool,
+    /// The number of a question of its that a message of the user's answered: it asks nothing.
+    answered: Option<u64>,
     questions: Option<Vec<question::Question>>,
+}
+
+/// `ask {"answered": n}`: the agent went on with a message of the user's that answered its question
+/// `seq`, which no client could say (`docs/tools.md`, "Answering an ask"). Recorded, it closes the
+/// question everywhere. Only what such a message may have answered: never a bot's question, whose
+/// card alone answers it, nor one no message came after.
+fn said_answered(daemon: &Arc<Daemon>, caller: &Agent, seq: u64) -> Done {
+    let open = unanswered(daemon, &caller.id).unwrap_or_default();
+    let Some(open_at) = open
+        .iter()
+        .find(|open| open["seq"] == seq)
+        .and_then(|open| open["at"].as_u64())
+    else {
+        return Err(refused(format!(
+            "refused: question #{seq} does not wait for the user"
+        )));
+    };
+    let message = daemon
+        .read(|store| store.last_deliveries_of(&caller.id, "user", 64))
+        .map_err(failed)?
+        .into_iter()
+        .find(|message| {
+            message.seen == Seen::Unknown
+                && question::answered_ask(&message.id).is_none()
+                && !flottille_core::prompt::is_replay(&message.id)
+                && matches!(message.state.as_str(), "sending" | "sent")
+                && message.sent_at.is_some_and(|sent| sent > open_at)
+        });
+    let Some(message) = message else {
+        return Err(refused(format!(
+            "refused: no message of the user's may have answered question #{seq}: it still waits \
+             for its card"
+        )));
+    };
+    let left = open.len() > 1
+        || !pilot_questions(daemon, caller)
+            .unwrap_or_default()
+            .is_empty();
+    daemon
+        .write(|store| {
+            let (_, event) = store.change_agent(
+                &caller.id,
+                AgentChange {
+                    waiting_on_answer: (!left).then_some(false),
+                    ..AgentChange::default()
+                },
+                Some((
+                    "agent.answered",
+                    json!({"agent": caller.id, "asked": seq, "by": "agent",
+                        "message": message.id}),
+                )),
+            )?;
+            Ok(((), event))
+        })
+        .map_err(failed)?;
+    Ok(Outcome::Done(format!("Question #{seq} is closed.")))
 }
 
 fn ask(daemon: &Arc<Daemon>, caller: &Agent, tool: &str, args: Value) -> Done {
     let asked: Asking = arguments(tool, args)?;
+    if let Some(seq) = asked.answered {
+        if asked.question.is_some() || asked.questions.is_some() {
+            return Err(refused(
+                "refused: answered goes alone: ask your next question in another call",
+            ));
+        }
+        return said_answered(daemon, caller, seq);
+    }
     let questions = match (asked.question, asked.questions) {
         (Some(_), Some(_)) => {
             return Err(refused(
@@ -4011,9 +4121,10 @@ pub fn open_questions(daemon: &Daemon, agent: &Agent) -> Result<Vec<Value>, Fail
 }
 
 /// The questions the root asked the user (`agent.asked`) that nothing answered since: a question
-/// is answered once the root took the answer of its card, a message of the user written with its
-/// card in front of them ([`answers`]), or a message of the bot that leads the session, written
-/// after it; and none asked before the root's session was replaced or resumed waits any more, but
+/// is answered once the root took the answer of its card, or a message that names it ([`answers`]):
+/// the user's, written with its card in front of them, or a bot's, which says so; or once the root
+/// said a message of the user's answered it. Each is recorded as it happens, never worked out from
+/// who leads the session; and none asked before the root's session was replaced or resumed waits any more, but
 /// across a bot's compaction, whose new session waits on them. The store alone says
 /// it, whatever version wrote it: `agent.answered` only tells a client to read again.
 pub fn unanswered(daemon: &Daemon, id: &str) -> Result<Vec<Value>, Failure> {
@@ -4026,14 +4137,15 @@ pub fn unanswered_to(daemon: &Daemon, id: &str, to: &str) -> Result<Vec<Value>, 
     unanswered_without(daemon, id, to, &[])
 }
 
-/// Whether `delivery`, a message of the user's, answers the ask of `seq` asked of them at `at`:
-/// the answer of its card, or a message written with that card in front of them (#2219). One
-/// stored before that was kept answers every ask asked before it, as it did.
+/// Whether `delivery` answers the ask of `seq` asked of the user at `at`: the answer of its card, or
+/// a message that names it (#2219). One of the user's stored before that was kept answers every ask
+/// asked before it, as it did.
 pub fn answers(delivery: &approval::Delivery, seq: u64, at: u64) -> bool {
     match (question::answered_ask(&delivery.id), &delivery.seen) {
-        (Some(asked), _) => asked == seq && delivery.created_at > at,
-        (None, Some(seen)) => seen.contains(&seq),
-        (None, None) => delivery.created_at > at,
+        (Some(asked), _) => asked == seq,
+        (None, Seen::Asks(asks)) => asks.contains(&seq),
+        (None, Seen::Unknown) => false,
+        (None, Seen::Before) => delivery.kind == approval::USER && delivery.created_at > at,
     }
 }
 
@@ -4048,22 +4160,16 @@ pub fn unanswered_without(
     let mut asked = daemon.read(|store| store.last_agent_events(id, "agent.asked", 50))?;
     asked.reverse();
     let since = asked.iter().map(|event| event.at).min().unwrap_or(0);
-    // The bot that leads the session answers what it asked of the user too: it passes on what
-    // the user told it (#2219).
-    let bot = match to {
-        "user" => daemon
-            .read(|store| store.agent(id))?
-            .and_then(|session| crate::bot_sessions::bot_of(daemon, &session)),
-        _ => None,
-    };
     let mut taken = daemon.read(|store| store.answering_deliveries(id, "user", since))?;
     if to == "pilot" {
         // The user answers a question to the pilot from its card too, that ask alone (#1537).
         taken.retain(|delivery| question::answered_ask(&delivery.id).is_some());
-    }
-    if to == "pilot" || bot.is_some() {
+        let pilots = daemon.read(|store| store.last_deliveries_of(id, "session", 64))?;
+        taken.extend(pilots);
+    } else {
         taken.extend(daemon.read(|store| store.answering_deliveries(id, "session", since))?);
     }
+    let said = daemon.read(|store| store.asks_said_answered(id))?;
     let taken: Vec<_> = taken
         .into_iter()
         .filter(|delivery| !without.contains(&delivery.id.as_str()))
@@ -4078,17 +4184,12 @@ pub fn unanswered_without(
         .collect();
     // A `session_send` of its pilot, whose key names it, answers what was asked before it.
     let answered = |event: &flottille_core::protocol::Event| {
-        let pilot = match to {
-            "pilot" => event.data["pilot"].as_str(),
-            _ => bot.as_deref(),
-        };
-        taken.iter().any(|delivery| match delivery.kind.as_str() {
-            "user" => answers(delivery, event.seq, event.at),
-            _ => {
-                delivery.created_at > event.at
-                    && pilot.is_some_and(|pilot| written_by(&delivery.id, pilot))
-            }
-        })
+        let pilot = event.data["pilot"].as_str().filter(|_| to == "pilot");
+        taken.iter().any(|delivery| {
+            answers(delivery, event.seq, event.at)
+                || (delivery.created_at > event.at
+                    && pilot.is_some_and(|pilot| written_by(&delivery.id, pilot)))
+        }) || said.iter().any(|(asked, _)| *asked == event.seq)
     };
     // The questions moved to the user were asked of them again: the pilot's are closed.
     let moved = asked

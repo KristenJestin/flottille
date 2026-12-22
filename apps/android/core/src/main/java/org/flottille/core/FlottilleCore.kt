@@ -117,8 +117,15 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
     suspend fun older(machine: String, agent: String) = core.older(machine, agent)
 
     /** A message of the user with its pictures, which the core checks before it sends, and the passages it quotes. */
-    suspend fun send(machine: String, agent: String, text: String, pictures: List<Picture>, files: List<AttachedFile>, quotes: List<Quote>) =
-        core.send(machine, agent, text, pictures, files, quotes)
+    suspend fun send(
+        machine: String,
+        agent: String,
+        text: String,
+        pictures: List<Picture>,
+        files: List<AttachedFile>,
+        quotes: List<Quote>,
+        seen: List<Long>,
+    ) = core.send(machine, agent, text, pictures, files, quotes, seen.map { it.toULong() })
 
     /** A message of the user to the bot `bot` (`bot.send`), checked as [send] checks one. */
     suspend fun sendBot(machine: String, bot: String, text: String, pictures: List<Picture>, files: List<AttachedFile>, quotes: List<Quote>) =

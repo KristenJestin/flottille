@@ -330,6 +330,25 @@ fn an_answer_to_an_ask_is_recorded() {
 }
 
 #[test]
+fn an_ask_closed_by_its_cross_is_not_recorded() {
+    let user = user();
+    project(&user, "app");
+    let id = root(&user, "app", "ASK-USER now");
+    eventually("the question", || question_of(&user, &id).is_some());
+
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": question_of(&user, &id).unwrap(),
+            "answers": [{"text": flottille_core::question::CLOSED}]}),
+    )
+    .unwrap();
+
+    eventually("closed", || question_of(&user, &id).is_none());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(of_type(&user, "answer").is_empty());
+}
+
+#[test]
 fn an_ask_answered_by_a_message_is_recorded() {
     let user = user();
     project(&user, "app");

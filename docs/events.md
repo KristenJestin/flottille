@@ -1730,8 +1730,8 @@ parent (a child) while a question of its waited, or its session was replaced (bu
 compaction) or resumed while one did, or the user answered an ask from its card (`agent.answer`). It tells a client to read the
 root's open questions again (`agent.tree`, `questions`); it does not say which are open, the store
 does: an ask is answered once the root took the answer of its card, a message of the user written
-with that card in front of them, or what the bot that leads it passed on (`docs/tools.md`,
-"Answering an ask"), and none asked before a replacement or a resume waits, but
+with that card in front of them, a bot's that says it answers it, or once the agent said a message
+of the user's did (`docs/tools.md`, "Answering an ask"), and none asked before a replacement or a resume waits, but
 across a bot's compaction (`questions_kept`).
 
 | Field | |
@@ -1740,6 +1740,7 @@ across a bot's compaction (`questions_kept`).
 | `why` | `replaced` or `resumed`, when that is why; `taken`, the answer of the card of `asked`, told before, reached the agent; `passed on`, whoever leads the session answered it; absent otherwise. |
 | `asked` | The number of the one `agent.asked` event it answers: with `agent.answer`, and when the agent took an answer while other asks still wait (one event for each answered). Without it, none waits any more. |
 | `message` | With `asked`: the delivery of the user's message that answered it. |
+| `by` | `agent` when the agent said that `message` answered `asked` (`ask`, `answered`); absent otherwise. |
 | `answered` | Without `asked`, when the agent took what answered its last asks: each one, as an event with `asked` says it. |
 | `answers` | With `agent.answer`: one per question, in order, `{"choices"?, "text"?}`, the words masked. The window's card shows them, folded, once the agent took them. |
 

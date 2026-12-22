@@ -1126,7 +1126,8 @@ const SERVED: [Definition; 42] = [
             json!({"type": "object", "properties": {
                 "session": {"type": "string", "description": "Its agent id, as agent_launch gave it, or as a [flottille:session] message names it; or its title, whole."},
                 "project": {"type": "string", "description": "Another registered project, whose root sessions session is matched among."},
-                "text": {"type": "string", "description": "At most 8000 characters."}
+                "text": {"type": "string", "description": "At most 8000 characters."},
+                "answers": {"type": "integer", "description": "A bot's: its question to the user it answers."}
             }, "required": ["session", "text"], "additionalProperties": false})
         },
     },
@@ -1762,7 +1763,7 @@ pub fn serves(name: &str) -> bool {
 /// What `ask` says to every caller; where its question goes is said after it, by the caller's
 /// kind (`ask_goes`).
 const ASK: &str = "Puts a question, or up to 4 at once: one question per point to decide \
-    ({\"question\": \"…\", \"options\"?, \"multiple\"?}, or {\"questions\": [{\"question\": \"Push the branch?\", \"options\": \
+    ({\"question\": \"…\"}, or {\"questions\": [{\"question\": \"Push the branch?\", \"options\": \
     [{\"label\": \"Yes\"}, {\"label\": \"Not yet\"}]}, {\"question\": \"Title of the pull \
     request?\"}]}), with 2 to 4 short options when the answers are known (multiple: several may be \
     chosen); each can also be answered in words. It does not wait: the answer comes later as a \
@@ -1774,14 +1775,14 @@ fn question_schema() -> Value {
     let one = json!({"type": "string"});
     let options = json!({"type": "array", "minItems": 2, "maxItems": 4, "items": {
         "type": "object", "properties": {
-            "label": {"type": "string", "description": "One line."},
-            "description": {"type": "string", "description": "One line."}
+            "label": one, "description": one
         }, "required": ["label"], "additionalProperties": false
     }});
     json!({"type": "object", "properties": {
         "question": one,
         "options": options,
         "multiple": {"type": "boolean"},
+        "answered": {"type": "integer", "description": "Alone: your question a message answered."},
         "questions": {"type": "array", "minItems": 1, "maxItems": 4, "items": {
             "type": "object", "properties": {
                 "question": one,

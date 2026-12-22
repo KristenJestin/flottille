@@ -15481,8 +15481,8 @@ pub struct Pending {
     pub since: Option<u64>,
     /// The id its delivery takes, chosen here: its record is known by it whenever it comes.
     pub delivery: String,
-    /// The ask whose card was in front of the user as they sent it.
-    pub seen: Vec<u64>,
+    /// The ask whose card was in front of the user as they sent it (`agent.send`'s `seen`).
+    pub seen: Option<Vec<u64>>,
 }
 
 impl Pending {
@@ -16683,20 +16683,20 @@ impl Reply {
         let key = self.next_pending;
         self.next_pending += 1;
         // A bot's questions wait for their card, whatever is written to it. A machine that is off
-        // may be of before a message said this, and would refuse it once back.
-        let off = crate::machines::held(cx).is_some_and(|held| held.offline);
-        let seen = self
-            .dock
-            .upgrade()
-            .filter(|_| !self.to_bot && !off)
-            .and_then(|dock| {
+        // may not know this and would refuse the message once back, unless it was seen to.
+        let off = crate::machines::held(cx).is_some_and(|held| held.offline)
+            && !crate::machines::front_takes_seen(cx);
+        let seen = (!self.to_bot && !off).then(|| {
+            let shown = self.dock.upgrade().and_then(|dock| {
                 // The card shown, unfolded and not answered yet.
                 let card = dock.read(cx).shown()?.read(cx);
                 (!card.is_folded() && !card.is_sent(cx)).then(|| card.seq())
             });
+            shown.into_iter().collect()
+        });
         self.pending.push(Pending {
             key,
-            seen: seen.into_iter().collect(),
+            seen,
             text: message,
             quotes,
             images: self.attached.take(cx),

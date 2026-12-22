@@ -48,9 +48,6 @@ use crate::session::{MarkdownText, SessionPage};
 pub const ANSWER_WAITS: &str =
     "Your answer is sent: it waits under the conversation until the agent's turn ends.";
 
-/// What the agent reads as the answer to each question of an ask the user closed with its cross.
-pub const CLOSED: &str = "Closed without an answer: go on without it.";
-
 /// The most lines a field grows to before it scrolls.
 const MOST_LINES: usize = 8;
 
@@ -489,7 +486,7 @@ impl QuestionCard {
         }
         self.sending = true;
         let answer = Answer {
-            text: CLOSED.to_owned(),
+            text: flottille_core::question::CLOSED.to_owned(),
             ..Answer::default()
         };
         let (seq, answers) = (self.seq, vec![answer; self.questions.len()]);

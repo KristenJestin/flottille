@@ -363,9 +363,10 @@ pub struct AgentSend {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
     /// The asks (their `agent.asked` events) whose card was in front of the user as they sent it:
-    /// the message answers those, and leaves every other open. A bot's answers none (#2219).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub seen: Vec<u64>,
+    /// the message answers those, and leaves every other open. Left out when the client does not
+    /// know: the agent then says whether it answers. A bot's answers none (#2219).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Vec<u64>>,
 }
 
 /// One passage a message quotes, and what the user answers to it (empty: the quote goes alone).

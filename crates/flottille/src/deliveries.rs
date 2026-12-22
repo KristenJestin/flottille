@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use flottille_core::agent::{Agent, AgentState, new_id};
-use flottille_core::approval::{self, Delivery};
+use flottille_core::approval::{self, Delivery, Seen};
 use flottille_core::paths::Paths;
 use flottille_core::protocol::Event;
 use flottille_core::protocol::attached::Marker;
@@ -244,10 +244,14 @@ fn took(daemon: &Daemon, agent: &str, taken: &[(String, String)]) {
         (None, true) => found.launched_by.clone(),
         (None, false) => None,
     };
+    // A bot's says which question it answers, whoever leads the session.
     let from_pilot = |id: &str| {
         pilot
             .as_ref()
             .is_some_and(|pilot| crate::tree::written_by(id, pilot))
+            || daemon
+                .read(|store| store.delivery(id))
+                .is_ok_and(|d| d.is_some_and(|d| matches!(d.seen, Seen::Asks(_))))
     };
     // What a compaction gives a new session again is no news: it answers nothing.
     let answering = found.waiting_on_answer
@@ -334,7 +338,11 @@ fn answered_how(daemon: &Daemon, agent: &str, seq: u64, taken: &[(String, String
         .iter()
         .filter(|(kind, _)| kind == "user")
         .filter_map(|(_, id)| daemon.read(|store| store.delivery(id)).ok().flatten())
-        .find(|message| message.seen.as_ref().is_none_or(|seen| seen.contains(&seq)));
+        .find(|message| match &message.seen {
+            Seen::Before => true,
+            Seen::Unknown => false,
+            Seen::Asks(asks) => asks.contains(&seq),
+        });
     match message {
         Some(message) => said["message"] = json!(message.id),
         None => said["why"] = json!("passed on"),
@@ -364,7 +372,19 @@ fn still_waits(daemon: &Daemon, agent: &Agent, taken: &[Delivery]) -> Option<Del
             })
         })
         .collect();
-    let body = crate::unanswered::still_waits(&open)?;
+    // Once per prompt: one given back, or of the prompt this one joins, says it already.
+    let said = daemon
+        .read(|store| store.deliveries(&agent.id, "sending"))
+        .unwrap_or_default();
+    if taken
+        .iter()
+        .chain(&said)
+        .any(|delivery| crate::unanswered::is_still(&delivery.id))
+    {
+        return None;
+    }
+    let known = message.seen != Seen::Unknown;
+    let body = crate::unanswered::still_waits(&open, known)?;
     let id = crate::unanswered::still_id(open[0]["seq"].as_u64()?, &message.id);
     // As soon as the message it goes with: one sent now takes the prompt alone.
     let delivery = delivery_of(
@@ -488,7 +508,7 @@ fn delivery_of(
                 from: quote.from.clone(),
             })
             .collect(),
-        seen: Some(message.seen.clone()),
+        seen: message.seen.clone(),
         urgency: urgency.to_owned(),
         state: "queued".into(),
         created_at: 0,
@@ -805,9 +825,7 @@ fn take(daemon: &Daemon, agent: &str, before: &[String], kind: Option<&str>) -> 
     daemon.notes.unpin(agent);
     queued.truncate(fitting_images(daemon, agent, before, &queued));
     if kind.is_none() {
-        // One of a prompt given back is queued already.
-        let told = still_waits(daemon, &found, &queued)
-            .filter(|told| !queued.iter().any(|delivery| delivery.id == told.id));
+        let told = still_waits(daemon, &found, &queued);
         queued.extend(told);
     }
     let ids: Vec<String> = queued.iter().map(|d| d.id.clone()).collect();
@@ -1097,7 +1115,7 @@ mod tests {
             typed: None,
             commands: Vec::new(),
             quotes: Vec::new(),
-            seen: None,
+            seen: Default::default(),
         }
     }
 
