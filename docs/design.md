@@ -2100,8 +2100,13 @@ GPUI Fast with gpui-kit, English only (no translation layer). Screens of the mil
   about ten and then scrolls, and takes pictures (pasted from the clipboard, dropped from a file or
   picked with Attach: thumbnails with a remove button, sent with the message as ACP image blocks,
   stored in Flottille's data folder so the conversation shows them again; said in one sentence and
-  left out when the session's agent takes none). A picture is also a chip in the text where it was
-  put, at the caret (an image glyph, `Image 1`, its name and size), the same number on its
+  left out when the session's agent takes none). The thumbnails are one row above the field whatever
+  their number (#2120; the kit's `ScrollStrip`): it scrolls sideways, with a mouse's wheel too, and
+  glides to one just attached, each with its name and its size under it (whole in its tooltip);
+  Shift+Tab from the field goes over them, each brought into sight, Enter opens it and Delete removes
+  it, and the focus goes back to what had it once the large picture closes. A picture is also a chip
+  in the text where it was put, at the caret (an image glyph and `Image 1`, no more: twenty of them
+  take a few lines), the same number on its
   thumbnail, numbered from 1 in the order of the chips: removing the chip removes the picture, the
   thumbnail's remove button removes the chip, and an undo or a paste of the chip within the
   composer brings the picture back. The message is sent with each chip as its marker,

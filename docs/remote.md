@@ -1883,6 +1883,9 @@ recreated.
   words must fit a frame (the core refuses words that do not, saying so; the frame is measured on
   the signed request itself, escapes included). A camera shot over 5 MiB alone is scaled down to
   2000 px and re-encoded, the only way it can be sent.
+  What is attached is **one row** of thumbnails above the field (#2120), each with its ×, its name
+  and its size, that scrolls sideways; it is given only the height the field and Send leave, so both
+  stay in sight above the keyboard whatever the number of pictures.
   What another app hands over is never trusted: a uri the app has no grant for, one that fails or
   one whose extra is of another type is left out (said once), and a picture is refused before it
   is held when it is over 5 MiB and is never sent cut short. A

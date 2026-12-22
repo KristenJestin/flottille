@@ -7951,7 +7951,7 @@ impl Row {
                         (at < images.len()).then(|| {
                             gpui_design_system::Token::new(
                                 format!("picture-{at}"),
-                                crate::tokens::picture_look(found.number, &found.name, None),
+                                crate::tokens::sent_picture_look(found.number, &found.name),
                             )
                         })
                     },
