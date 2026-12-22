@@ -51,6 +51,19 @@ unblock what went wrong (a stuck workspace, a session that died mid-way), never 
 itself nor as routine housekeeping. Before an action that would lose anything (a workspace whose
 work is on no remote), it tells the user first and lets them decide.
 
+**Reading is not work** (#2130). To understand, a bot reads itself: a file or a folder the user
+points to, a file of a project of its scope, a log, with `fs_read`, `fs_list` and `search`,
+judged by the gate in its mode as any agent's read. A read that names a project of its scope
+(`project`, as `forge` takes it), or a full path in one (`~` is the home; of nested projects, the
+deepest), is made in that project's main checkout, exactly as that project's sessions read there:
+what passes for them passes, what they are asked for (a sensitive place, a link that leads out of
+the project) is asked for. A full path anywhere else is outside its folder, asked for as any read
+outside a place (the user's card in Ask, the judge in Auto). A `project` out of its scope, or a
+`search` whose `repository` is a folder of no project of its scope, is refused. A project of its
+scope that lives on another machine is not read from here yet: the read is refused, naming it.
+Its instructions say it in one line; a long read goes to a helper. It still never writes the work
+itself.
+
 ## What the user sees
 
 A bot thinks and acts in every turn, but **it speaks to the user only through `tell {text}`**
@@ -69,8 +82,11 @@ A bot thinks and acts in every turn, but **it speaks to the user only through `t
   messages, its questions' cards, its tasks' cards and Flottille's lines stay in sight.
 - **The user's message comes first**: it goes ahead of every delivery waiting for the bot (a
   session's report, a wake), read first in the prompt that takes them. One that reaches it in the
-  middle of a turn enters after the step under way (Send now cuts the step), and its instructions
-  tell it to answer it first with `tell`, even briefly, then carry on.
+  middle of a turn is taken at once: the step under way is cut, as a session's Send now cuts it,
+  and the message enters now, ahead of what else waits (#2118). It is never queued: no Send now,
+  Edit or Cancel under it in the window or on the phone, it reads as sent, saying `Sending…` until
+  the bot read it, and the bot's face listens (the expression of a turn) from the moment it is
+  sent. Its instructions tell it to answer it first with `tell`, even briefly, then carry on.
 - **It never leaves the user unanswered**: a turn that took a message of the user's and ends
   without a `tell`, nor a question of its to the user (`ask`, whose card reaches them), is reminded once (`You did not answer the user: answer with tell.`, a delivery
   of `tell-reminder`); when the turn of that reminder ends without one too, its last message is
@@ -113,6 +129,8 @@ covers all projects** (`docs/research/bot.md`, "The bot's page"); its settings n
   ticket or unblock a stuck workspace anywhere it works. Its own sessions remove their workspaces
   themselves once their work is merged; a removal is the bot's only to unblock what went wrong
   ("Its process").
+- **`project {"action": "machines"}`** lists the user's machines, whose names `agent_launch` and
+  `bot_create` take as `machine` (`docs/tools.md`, "The project"): it is of no project.
 - **A project when a call names none**: `forge`, `tickets`, `workspace`, `routine`, `helper` and
   `agent_launch` take the only project of its scope when it has one; otherwise the call is refused
   before anything is asked, with the projects it may name (`refused: name the project: one of app,
@@ -226,8 +244,19 @@ ephemeral: work carried to its end, blocked a few days at most. What is meant to
 task, but a note, a memory or a routine.
 
 - **Kept in the store with the bot** (`bot_tasks`): its title, its state (`to do`, `in progress`,
-  `waiting for you`, `done`, `dropped`), the sessions attached, its pull request, its ticket, its
+  `waiting for you`, `done`, `dropped`), the sessions attached, its pull requests, its tickets, its
   proof (a link), its reason when dropped, its times. Removing the bot removes them.
+- **Few tasks, one per subject the user would name** (#2126): a task holds one or more tickets and
+  pull requests (`bot_task` `pull` and `ticket` add one, `remove` takes one off), and its watches.
+  **A ticket or a pull request is in one open task at most**: adding it to a second is refused,
+  naming the task that has it (`refused: ABC-12 is in "Admin dashboards": add to it`). The bot's
+  instructions say it: reuse the task of a subject before creating one.
+- **A bot's watch belongs to a task**: its `forge` or `tickets` `subscribe` names `task`, one of its
+  open tasks; without one it is refused (`refused: a watch of yours belongs to a task: name it, or
+  create one`), checked on the bot's machine before anything is read. A recurring watch with no
+  work behind it is a routine. **A task that ends** (done or dropped) **ends its watches**; the
+  task lists them (`watches`, `bot.tasks`), and its card shows its tickets, pull requests and
+  watches.
 - **The tool** `bot_task {action: add | update | attach | reopen, …}` (`docs/tools.md`, "The
   tree's tools"), answered at once: `done` is refused without its `proof`, `dropped` without its
   `reason`, another bot's task always. A task done or dropped changes only with `reopen`, which
@@ -644,6 +673,10 @@ what waits for it waits there; it comes back by itself with its machine.
   name, then how many of the sessions it launched are open (`2 sessions`; the line folds away at
   none), its mark on the right. A right click on the row opens the same menu as its page's "⋯",
   from the same code (#2042).
+- **The quick switcher** (Ctrl K) finds it under **Bots**, by its name or the first words of its role
+  (`docs/design.md` §10). The role of a bot of another machine is read from its machine
+  (`bot.show`) once it is listed and its machine is on, again when its settings change there, and
+  30 seconds after a read that failed.
 - **Its state is said once** (#2112, the window's rule): working (its own turn, or a session it
   launched works), at rest, needing the user (a question or a held request of its waits for the
   user, or a session it launched needs them), its machine off. A bot whose look is a face says it
@@ -717,8 +750,10 @@ what waits for it waits there; it comes back by itself with its machine.
   page (its mark: a spinner while it works, a check once it ended, a dot while it waits for the
   user, a cross when it failed; its title, then `{project} · {model}`; on the right its pull
   request as a link that opens it in the default browser, else its ticket, and the pill
-  `COMPLETED`, `FAILED` or `NEEDS YOU`, else its state in words), its pull request as a link, its
-  proof or its reason; it updates in place; until the task is read, its state and its count are skeletons. A task's line unfolds
+  `COMPLETED`, `FAILED` or `NEEDS YOU`, else its state in words), a row for each of its tickets
+  (`Ticket ABC-12`), its pull requests (`Pull request #7`, a link when its page is known) and its
+  watches (`Watching ticket #5: commented`), each unfolding as it comes and folding away as it
+  leaves, its proof or its reason; it updates in place; until the task is read, its state and its count are skeletons. A task's line unfolds
   and fades in, its title and its state cross-fade, its sessions fold and unfold
   under it, a task that has not moved says `stuck for 6 days` under its title in the quiet ink
   (the words unfold, cross-fade as the count changes and fold away when it moves), a task done or dropped folds away; the list comes with its first task and leaves with

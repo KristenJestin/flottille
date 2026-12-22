@@ -469,8 +469,11 @@ pub struct Shell {
     bot_removals: HashMap<String, (String, Option<Selection>)>,
     /// Whether the default bot was opened, as the window opens: once.
     default_bot_opened: bool,
-    /// The bots whose picture was asked for.
-    bot_pictures_asked: HashSet<String>,
+    /// The bots whose picture, or role, was asked for.
+    bots_asked: HashSet<String>,
+    /// The role of each bot of another machine, which its light list leaves out, read there: the
+    /// switcher finds the bot by it.
+    bot_roles: HashMap<String, String>,
     /// The bot just made, opened once the list has it.
     bot_to_open: Option<String>,
     /// The user's order and groups of projects.
@@ -664,6 +667,9 @@ fn of_a_page(outcome: &Outcome) -> bool {
             }
     )
 }
+
+/// How long after a bot's picture or role could not be read it is asked again.
+const BOT_READ_AGAIN: Duration = Duration::from_secs(30);
 
 /// How long the row of a session started on another machine stands for it, in ms, while that
 /// machine does not list it: its lists come through this machine's daemon within seconds.
@@ -1296,7 +1302,8 @@ impl Shell {
             bot_marks: HashMap::new(),
             bot_removals: HashMap::new(),
             default_bot_opened: false,
-            bot_pictures_asked: HashSet::new(),
+            bots_asked: HashSet::new(),
+            bot_roles: HashMap::new(),
             bot_to_open: None,
             arrangement: Arrangement::default(),
             switcher,
@@ -1408,6 +1415,10 @@ impl Shell {
             let merged = self.with_elsewhere(last, cx);
             if merged != self.snapshot {
                 self.show(merged, window, cx);
+                // A machine's look or state changed: its bots' marks in the switcher follow, and
+                // what was not read of them while it was off is read once it is back.
+                self.offer_bots(cx);
+                self.read_bots(cx);
             }
         }
         // A machine that went off or came back is said by the composer's picker.
@@ -4485,6 +4496,7 @@ impl Shell {
             Update::Snapshot(read, _) => self.copied(machine, read, window, cx),
             Update::Bell(read) => self.bell_read(machine, read, cx),
             Update::EndedThere(read) => self.ended_read(machine, read, window, cx),
+            Update::BotChanged(id) => self.bot_changed(&id, cx),
             Update::NotReadThere(ids) => {
                 for id in ids {
                     self.marked_there.remove(&(machine.clone(), id));
@@ -4606,6 +4618,7 @@ impl Shell {
             }
             Update::VaultChanged => self.actions.send(Command::Vault),
             Update::KeysChanged => self.actions.send(Command::FeatureKeys),
+            Update::BotChanged(id) => self.bot_changed(&id, cx),
             Update::ProgramSignIn {
                 program,
                 state,
@@ -7836,22 +7849,14 @@ impl Shell {
             .collect();
         // Each bot needs the user while one of its questions or held requests waits for them,
         // every machine's bell read: its row and its header say it, its face asks.
-        let mut questions: std::collections::HashMap<String, usize> = Default::default();
-        for row in rows.iter().filter(|row| {
-            flottille_core::notification::NEEDS_YOU.contains(&row.item.kind.as_str())
-                && !row.item.resolved
-                && row.bot.is_some()
-        }) {
-            if let Some(bot) = &row.bot {
-                *questions.entry(bot.id.clone()).or_default() += 1;
-            }
-        }
+        let questions = questions_of(&rows);
         if let Some(page) = self.session_page.clone() {
             let waiting = questions.get(page.read(cx).id()).is_some_and(|n| *n > 0);
             page.update(cx, |page, cx| page.set_bot_waiting(waiting, cx));
         }
         self.bots_section
             .update(cx, |section, cx| section.set_questions(questions, cx));
+        self.offer_bots(cx);
         let counts = self
             .bells
             .values()
@@ -7864,13 +7869,7 @@ impl Shell {
         }
         // A bot's picture read or changed redraws the avatar its group heads with.
         let pictures = self.bot_pictures.clone();
-        let drawn = &self.bell.read(cx).pictures;
-        let pictured = drawn.len() != pictures.len()
-            || pictures.iter().any(|(id, picture)| {
-                drawn
-                    .get(id)
-                    .is_none_or(|drawn| !Arc::ptr_eq(drawn, picture))
-            });
+        let pictured = !crate::bots::same_pictures(&self.bell.read(cx).pictures, &pictures);
         if self.bell.read(cx).rows != rows || pictured {
             self.bell
                 .update(cx, |bell, cx| bell.set(rows, counts, pictures, cx));
@@ -8866,6 +8865,11 @@ impl Shell {
             && let Some(session) = self.bot_session(id)
         {
             self.read_session(&session);
+        }
+        // Deferred: the switcher itself may be what opens it.
+        if let Selection::Bot(id) = &selection {
+            let (switcher, id) = (self.switcher.clone(), id.clone());
+            cx.defer(move |cx| switcher.update(cx, |switcher, _| switcher.visited(&id)));
         }
         // Opened, the page reads the providers again: the file is the user's to edit by hand.
         let tab = self.selected_on.as_ref().map(|(_, tab)| *tab);
@@ -9912,6 +9916,20 @@ fn counts_said((needs, new): (usize, usize), none: &str) -> String {
     }
 }
 
+/// How many requests of each bot wait for the user, by the bot's id.
+fn questions_of(rows: &[BellRow]) -> HashMap<String, usize> {
+    let mut questions: HashMap<String, usize> = HashMap::new();
+    for row in rows {
+        if let Some(bot) = &row.bot
+            && flottille_core::notification::NEEDS_YOU.contains(&row.item.kind.as_str())
+            && !row.item.resolved
+        {
+            *questions.entry(bot.id.clone()).or_default() += 1;
+        }
+    }
+    questions
+}
+
 /// What the panel's list draws: a session's heading, one notification under it, or a bot's
 /// messages as one line.
 #[derive(Clone, Debug, PartialEq)]
@@ -10239,6 +10257,7 @@ impl Render for BellList {
         let at = cx.background_executor().now();
         let (entries, more) = shown(&self.entries, self.earlier);
         self.list.sync(entries, at, cx.reduce_motion());
+        let questions = questions_of(&self.rows);
         let now = now_ms();
         let list = div()
             .id("bell-list")
@@ -10281,159 +10300,161 @@ impl Render for BellList {
                         header_shell.update(cx, |shell, _| shell.read_all()).ok();
                     }),
             );
-        let rows: Vec<AnyElement> = self
-            .list
-            .rows()
-            .map(|row| {
-                let content = match row.value {
-                    Entry::Group {
-                        session,
-                        title,
-                        project,
-                        unread,
-                        bot,
-                        ..
-                    } => {
-                        let key = session.as_deref().unwrap_or("flottille");
-                        let faded = fade(
-                            ElementId::Name(format!("bell-group-{key}-unread").into()),
-                            *unread > 0,
-                            HOVER,
-                            window,
-                            cx,
-                        );
-                        div()
-                            .id(bell_group_id(key))
-                            .px(space::SM)
-                            .pt(space::MD)
-                            .pb(space::XS)
-                            .flex()
-                            .items_baseline()
-                            .gap(space::SM)
-                            .min_w_0()
-                            .when_some(bot.as_ref(), |d, bot| {
-                                let picture = self.pictures.get(&bot.id).cloned();
-                                d.child(
-                                    div()
-                                        .id(ElementId::Name(
-                                            format!("bell-group-{key}-avatar").into(),
-                                        ))
-                                        .flex_none()
-                                        .self_center()
-                                        .child(crate::bots::avatar(bot, 14., picture, window, cx))
-                                        .test_support(),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(bell_group_title_id(key))
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.5))
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .text_color(mix(p.mute, p.text, faded))
-                                    .aria_label(SharedString::from(title.clone()))
-                                    .child(SharedString::from(title.clone()))
-                                    .test_support(),
-                            )
-                            .when(!project.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(11.))
-                                        .text_color(p.faint)
-                                        .child(SharedString::from(project.clone())),
-                                )
-                            })
-                            .test_support()
-                            .into_any_element()
-                    }
-                    Entry::Told(told) => {
-                        let shell = self.shell.clone();
-                        let session = told.session.clone();
-                        let key = told_key(&told.session);
-                        let unread = fade(
-                            ElementId::Name(format!("{key}-unread").into()),
-                            !told.read,
-                            HOVER,
-                            window,
-                            cx,
-                        );
-                        let ink = mix(p.faint, p.acc, unread);
-                        let words = told.newest.detail.clone();
-                        let below =
+        let rows: Vec<AnyElement> =
+            self.list
+                .rows()
+                .map(|row| {
+                    let content = match row.value {
+                        Entry::Group {
+                            session,
+                            title,
+                            project,
+                            unread,
+                            bot,
+                            ..
+                        } => {
+                            let key = session.as_deref().unwrap_or("flottille");
+                            let faded = fade(
+                                ElementId::Name(format!("bell-group-{key}-unread").into()),
+                                *unread > 0,
+                                HOVER,
+                                window,
+                                cx,
+                            );
                             div()
-                                .min_w_0()
+                                .id(bell_group_id(key))
+                                .px(space::SM)
+                                .pt(space::MD)
+                                .pb(space::XS)
                                 .flex()
-                                .flex_col()
-                                .when(!words.is_empty(), |d| {
+                                .items_baseline()
+                                .gap(space::SM)
+                                .min_w_0()
+                                .when_some(bot.as_ref(), |d, bot| {
+                                    let picture = self.pictures.get(&bot.id).cloned();
+                                    let waiting = questions.contains_key(&bot.id);
                                     d.child(
                                         div()
-                                            .id(ElementId::Name(format!("{key}-line").into()))
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .text_size(px(12.))
-                                            .text_color(p.mute)
-                                            .aria_label(SharedString::from(words.clone()))
-                                            .child(SharedString::from(words.clone()))
+                                            .id(ElementId::Name(
+                                                format!("bell-group-{key}-avatar").into(),
+                                            ))
+                                            .flex_none()
+                                            .self_center()
+                                            .child(crate::bots::avatar(
+                                                bot, 14., picture, waiting, window, cx,
+                                            ))
                                             .test_support(),
                                     )
-                                });
-                        let when = crate::model::ago(now, told.newest.at);
-                        ListRow::new(
-                            ElementId::Name(key.clone().into()),
-                            SharedString::from(told_label(told)),
-                        )
-                        .leading(
-                            icon(Icon::Text)
-                                .size(px(14.))
-                                .text_color(ink)
-                                .into_any_element(),
-                        )
-                        .below(below)
-                        .trailing(
-                            div()
-                                .id(ElementId::Name(format!("{key}-time").into()))
-                                .text_size(px(11.))
-                                .text_color(p.faint)
-                                .aria_label(SharedString::from(when.clone()))
-                                .child(SharedString::from(when))
-                                .test_support(),
-                        )
-                        .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
-                        .on_click(move |_, window, cx| {
-                            shell
-                                .update(cx, |shell, cx| shell.choose_told(&session, window, cx))
-                                .ok();
-                        })
-                        .into_any_element()
-                    }
-                    Entry::Row(BellRow { item, .. }) => {
-                        let shell = self.shell.clone();
-                        let key = item.key.clone();
-                        // Read or unread moves: the ink and the fill fade over `HOVER`.
-                        let unread = fade(
-                            ElementId::Name(format!("bell-{}-unread", item.key).into()),
-                            !item.read,
-                            HOVER,
-                            window,
-                            cx,
-                        );
-                        // Answered, its glyph gives way to a check: the two cross-fade.
-                        let done = fade(
-                            ElementId::Name(format!("bell-{}-resolved", item.key).into()),
-                            item.resolved,
-                            HOVER,
-                            window,
-                            cx,
-                        );
-                        let ink = mix(p.faint, p.acc, unread);
-                        let leading =
-                            div()
+                                })
+                                .child(
+                                    div()
+                                        .id(bell_group_title_id(key))
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(mix(p.mute, p.text, faded))
+                                        .aria_label(SharedString::from(title.clone()))
+                                        .child(SharedString::from(title.clone()))
+                                        .test_support(),
+                                )
+                                .when(!project.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(11.))
+                                            .text_color(p.faint)
+                                            .child(SharedString::from(project.clone())),
+                                    )
+                                })
+                                .test_support()
+                                .into_any_element()
+                        }
+                        Entry::Told(told) => {
+                            let shell = self.shell.clone();
+                            let session = told.session.clone();
+                            let key = told_key(&told.session);
+                            let unread = fade(
+                                ElementId::Name(format!("{key}-unread").into()),
+                                !told.read,
+                                HOVER,
+                                window,
+                                cx,
+                            );
+                            let ink = mix(p.faint, p.acc, unread);
+                            let words = told.newest.detail.clone();
+                            let below =
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .when(!words.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .id(ElementId::Name(format!("{key}-line").into()))
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .text_size(px(12.))
+                                                .text_color(p.mute)
+                                                .aria_label(SharedString::from(words.clone()))
+                                                .child(SharedString::from(words.clone()))
+                                                .test_support(),
+                                        )
+                                    });
+                            let when = crate::model::ago(now, told.newest.at);
+                            ListRow::new(
+                                ElementId::Name(key.clone().into()),
+                                SharedString::from(told_label(told)),
+                            )
+                            .leading(
+                                icon(Icon::Text)
+                                    .size(px(14.))
+                                    .text_color(ink)
+                                    .into_any_element(),
+                            )
+                            .below(below)
+                            .trailing(
+                                div()
+                                    .id(ElementId::Name(format!("{key}-time").into()))
+                                    .text_size(px(11.))
+                                    .text_color(p.faint)
+                                    .aria_label(SharedString::from(when.clone()))
+                                    .child(SharedString::from(when))
+                                    .test_support(),
+                            )
+                            .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
+                            .on_click(move |_, window, cx| {
+                                shell
+                                    .update(cx, |shell, cx| shell.choose_told(&session, window, cx))
+                                    .ok();
+                            })
+                            .into_any_element()
+                        }
+                        Entry::Row(BellRow { item, .. }) => {
+                            let shell = self.shell.clone();
+                            let key = item.key.clone();
+                            // Read or unread moves: the ink and the fill fade over `HOVER`.
+                            let unread = fade(
+                                ElementId::Name(format!("bell-{}-unread", item.key).into()),
+                                !item.read,
+                                HOVER,
+                                window,
+                                cx,
+                            );
+                            // Answered, its glyph gives way to a check: the two cross-fade.
+                            let done = fade(
+                                ElementId::Name(format!("bell-{}-resolved", item.key).into()),
+                                item.resolved,
+                                HOVER,
+                                window,
+                                cx,
+                            );
+                            let ink = mix(p.faint, p.acc, unread);
+                            let leading = div()
                                 .relative()
                                 .size(px(14.))
                                 .child(div().absolute().inset_0().opacity(1. - done).child(
@@ -10447,59 +10468,59 @@ impl Render for BellList {
                                         .child(icon(Icon::Check).size(px(14.)).text_color(ink)),
                                 )
                                 .into_any_element();
-                        let line = |id: ElementId, text: &str, ink| {
-                            div()
-                                .id(id)
+                            let line = |id: ElementId, text: &str, ink| {
+                                div()
+                                    .id(id)
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.))
+                                    .text_color(ink)
+                                    .aria_label(SharedString::from(text.to_owned()))
+                                    .child(SharedString::from(text.to_owned()))
+                                    .test_support()
+                            };
+                            let below = div()
                                 .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(12.))
-                                .text_color(ink)
-                                .aria_label(SharedString::from(text.to_owned()))
-                                .child(SharedString::from(text.to_owned()))
-                                .test_support()
-                        };
-                        let below = div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .when(!item.detail.is_empty(), |d| {
-                                d.child(line(bell_line_id(&item.key), &item.detail, p.mute))
-                            });
-                        let when = crate::model::ago(now, item.at);
-                        ListRow::new(
-                            ElementId::Name(format!("bell-{}", item.key).into()),
-                            SharedString::from(label_of(item)),
-                        )
-                        .leading(leading)
-                        .below(below)
-                        .trailing(
-                            div()
-                                .id(ElementId::Name(format!("bell-{}-time", item.key).into()))
-                                .text_size(px(11.))
-                                .text_color(p.faint)
-                                .aria_label(SharedString::from(when.clone()))
-                                .child(SharedString::from(when))
-                                .test_support(),
-                        )
-                        .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
-                        .on_click(move |_, window, cx| {
-                            shell
-                                .update(cx, |shell, cx| shell.choose(&key, window, cx))
-                                .ok();
-                        })
-                        .into_any_element()
-                    }
-                };
-                Item::new(
-                    ElementId::Name(format!("bell-item-{}", row.key).into()),
-                    row.placement,
-                    content,
-                )
-                .into_any_element()
-            })
-            .collect();
+                                .flex()
+                                .flex_col()
+                                .when(!item.detail.is_empty(), |d| {
+                                    d.child(line(bell_line_id(&item.key), &item.detail, p.mute))
+                                });
+                            let when = crate::model::ago(now, item.at);
+                            ListRow::new(
+                                ElementId::Name(format!("bell-{}", item.key).into()),
+                                SharedString::from(label_of(item)),
+                            )
+                            .leading(leading)
+                            .below(below)
+                            .trailing(
+                                div()
+                                    .id(ElementId::Name(format!("bell-{}-time", item.key).into()))
+                                    .text_size(px(11.))
+                                    .text_color(p.faint)
+                                    .aria_label(SharedString::from(when.clone()))
+                                    .child(SharedString::from(when))
+                                    .test_support(),
+                            )
+                            .decorate(move |row| row.opacity(0.6 + 0.4 * unread))
+                            .on_click(move |_, window, cx| {
+                                shell
+                                    .update(cx, |shell, cx| shell.choose(&key, window, cx))
+                                    .ok();
+                            })
+                            .into_any_element()
+                        }
+                    };
+                    Item::new(
+                        ElementId::Name(format!("bell-item-{}", row.key).into()),
+                        row.placement,
+                        content,
+                    )
+                    .into_any_element()
+                })
+                .collect();
         let (on_shell, how_shell) = (self.shell.clone(), cx.entity().downgrade());
         let how = self.how_long;
         let dnd = crate::notification_settings::DoNotDisturb::block(
@@ -10822,22 +10843,13 @@ impl Shell {
                     cx,
                 );
             }
-            if bot.look == crate::model::BotLook::Picture
-                && self.bot_pictures_asked.insert(bot.id.clone())
-            {
-                self.ask_bot(
-                    "bot.show",
-                    serde_json::json!({"bot": bot.id}),
-                    crate::bots::Then::Shown(bot.id.clone()),
-                    bot.machine.clone(),
-                    cx,
-                );
-            }
         }
+        self.read_bots(cx);
         let selected = match &self.selected {
             Some(Selection::Bot(id)) => Some(id.clone()),
             _ => None,
         };
+        self.offer_bots(cx);
         let pictures = self.bot_pictures.clone();
         let listed = bots.clone();
         self.bots_section.update(cx, |section, cx| {
@@ -10867,6 +10879,79 @@ impl Shell {
             self.open(Selection::Bot(made), window, cx);
         }
         self.reopen_now(window, cx);
+    }
+
+    /// Reads on its machine what no list says of a bot, once: its picture, and the role of a bot
+    /// of another machine. While that machine is off it waits for it; a bot whose process alone is
+    /// down is read as any.
+    fn read_bots(&mut self, cx: &mut Context<Self>) {
+        // Asked by this machine's pages, whichever machine's are in front. While another's take
+        // an answer aside, the next read of the bots asks.
+        if self.pages_machine().is_some() {
+            if !self.aside {
+                self.on_pages(None, cx, |shell, cx| shell.read_bots(cx));
+            }
+            return;
+        }
+        for bot in &self.snapshot.bots {
+            let off = bot.machine.as_ref().is_some_and(|machine| {
+                let home = self.snapshot.homes.iter().find(|h| &h.machine == machine);
+                home.is_some_and(|home| home.offline)
+            });
+            if off {
+                self.bots_asked.remove(&bot.id);
+            } else if (bot.look == crate::model::BotLook::Picture || bot.machine.is_some())
+                && self.bots_asked.insert(bot.id.clone())
+            {
+                let method = "bot.show".to_owned();
+                let params = serde_json::json!({"bot": bot.id});
+                let then = crate::bots::Then::Shown(bot.id.clone());
+                let then = crate::extensions::Then::Bot(then);
+                self.actions.send(match bot.machine.clone() {
+                    None => Command::Ask {
+                        method,
+                        params,
+                        then,
+                    },
+                    machine => Command::Signed {
+                        machine,
+                        method,
+                        params,
+                        then,
+                    },
+                });
+            }
+        }
+    }
+
+    /// The settings of the bot `id` changed on its machine: what was read of it is read again.
+    fn bot_changed(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.bots_asked.remove(id);
+        self.read_bots(cx);
+    }
+
+    /// The bots as the switcher finds them: those of every machine, each with its role. All of
+    /// them, never less those this machine hides (#2101): a hidden bot is still found.
+    fn offer_bots(&self, cx: &mut Context<Self>) {
+        let mut bots = self.snapshot.bots.clone();
+        for bot in &mut bots {
+            if let Some(role) = self
+                .bot_roles
+                .get(&bot.id)
+                .filter(|_| bot.machine.is_some())
+            {
+                bot.role = role.clone();
+            }
+        }
+        let waiting = self.bots_section.read(cx).all_waiting();
+        let (pictures, homes) = (self.bot_pictures.clone(), self.snapshot.homes.clone());
+        // Deferred: the switcher itself may be what opened the page that asks this.
+        let switcher = self.switcher.clone();
+        cx.defer(move |cx| {
+            switcher.update(cx, |switcher, cx| {
+                switcher.set_bots(bots, waiting, pictures, homes, cx)
+            });
+        });
     }
 
     fn bot_head(
@@ -11349,6 +11434,7 @@ impl Shell {
                     self.bot_menus.remove(&id);
                     self.bot_row_menus.remove(&id);
                     self.bot_routines.remove(&id);
+                    self.bot_roles.remove(&id);
                 }
             }
             crate::bots::Then::Settings(id) => {
@@ -11468,7 +11554,20 @@ impl Shell {
                 }
             }
             crate::bots::Then::Shown(id) => {
-                if let Some(picture) = answer.ok().as_ref().and_then(crate::bots::picture_of) {
+                let Ok(shown) = answer else {
+                    // Not read: asked again in a while.
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(BOT_READ_AGAIN).await;
+                        this.update(cx, |shell, cx| shell.bot_changed(&id, cx)).ok();
+                    })
+                    .detach();
+                    return;
+                };
+                if let Some(role) = shown["bot"]["role"].as_str() {
+                    self.bot_roles.insert(id.clone(), role.to_owned());
+                    self.offer_bots(cx);
+                }
+                if let Some(picture) = crate::bots::picture_of(&shown) {
                     self.bot_pictures.insert(id, picture);
                     self.sync_bots(window, cx);
                     self.ring(cx);
