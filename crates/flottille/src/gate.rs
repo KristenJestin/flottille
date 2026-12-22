@@ -2103,7 +2103,7 @@ fn git_refusal(args: &[String]) -> Option<String> {
     if command == "config" && !config_reads(rest) {
         if let Some(scope) = rest
             .iter()
-            .find(|w| ["--global", "--system"].contains(&w.as_str()))
+            .find(|w| abbreviates(w, "global", 2) || abbreviates(w, "system", 1))
         {
             return Some(format!(
                 "refused: git config {scope} writes the user's or the system's own \
@@ -2113,7 +2113,7 @@ fn git_refusal(args: &[String]) -> Option<String> {
         }
         let removes = rest
             .iter()
-            .any(|w| ["--unset", "--unset-all", "--remove-section"].contains(&w.as_str()))
+            .any(|w| abbreviates(w, "unset-all", 1) || abbreviates(w, "remove-section", 3))
             || plain(rest)
                 .first()
                 .is_some_and(|w| ["unset", "remove-section"].contains(w));
@@ -2773,6 +2773,14 @@ fn abbreviates(word: &str, option: &str, min: usize) -> bool {
         .is_some_and(|name| name.len() >= min.min(option.len()) && option.starts_with(name))
 }
 
+/// Whether an option of `words` is one of `options` (named without their dashes), whole or cut
+/// short: git refuses a start two options share, so any start counts.
+fn takes(words: &[String], options: &[&str]) -> bool {
+    words
+        .iter()
+        .any(|word| options.iter().any(|option| abbreviates(word, option, 1)))
+}
+
 /// Why a layer's options run a program, and the lines they run that the gate can read: `find
 /// -exec`, `fd -x`, `rg --pre`, `git grep -O`, git's external diff, text conversion and signature
 /// checks.
@@ -2867,9 +2875,11 @@ fn executed(layer: &[String]) -> Option<(String, Vec<Vec<String>>)> {
                         lines.push(line);
                     }
                 }
+                // Elsewhere than in `cat-file`, `--text` is an option of its own.
                 let converts = abbreviates(word, "ext-diff", 3)
                     || abbreviates(word, "textconv", 5)
-                    || (command == "cat-file" && abbreviates(word, "filters", 3));
+                    || (command == "cat-file"
+                        && (abbreviates(word, "textconv", 1) || abbreviates(word, "filters", 2)));
                 if converts && !word.starts_with("--no-") {
                     runs = Some(format!(
                         "git {command} {word} runs a program the configuration names on what it \
@@ -2897,13 +2907,32 @@ fn executed(layer: &[String]) -> Option<(String, Vec<Vec<String>>)> {
 /// with the program its configuration names: `--show-signature`, or a format or a sort that shows
 /// what one says, its value attached or the next word.
 fn checks_signatures(before: &str, word: &str) -> bool {
-    let (option, value) = word.split_once('=').unwrap_or((before, word));
-    let formats = ["format", "pretty", "group"]
-        .iter()
-        .any(|name| abbreviates(option, name, 3));
+    let shows = |option: &str, value: &str| {
+        let formats = ["format", "pretty", "group"]
+            .iter()
+            .any(|name| abbreviates(option, name, 1));
+        (formats && formats_signature(value))
+            || (abbreviates(option, "sort", 2) && value.contains("signature"))
+    };
     abbreviates(word, "show-signature", 8)
-        || (formats && (value.contains("%G") || value.contains("%(signature")))
-        || (abbreviates(option, "sort", 2) && value.contains("signature"))
+        || word
+            .split_once('=')
+            .is_some_and(|(option, value)| shows(option, value))
+        // An option that holds its value takes no other word.
+        || (!before.contains('=') && shows(before, word))
+}
+
+/// Whether a format of git's shows what a signature's check says: `%G?` and its like, `+`, `-` or
+/// a space allowed after the `%`, or the field `signature` of a ref or of what a tag points at.
+fn formats_signature(format: &str) -> bool {
+    format.split('%').skip(1).any(|field| {
+        field
+            .strip_prefix(['+', '-', ' '])
+            .unwrap_or(field)
+            .starts_with('G')
+            || field.starts_with("(signature")
+            || field.starts_with("(*signature")
+    })
 }
 
 /// The lines a `git rebase` runs after each commit: `-x`, `--exec` and their attached forms.
@@ -2963,7 +2992,7 @@ fn walks_secrets(call: &Call, layer: &[String]) -> Option<String> {
         "find" => args
             .iter()
             .any(|w| ["-H", "-L", "-follow"].contains(&w.as_str())),
-        "git" => long(&["untracked", "no-index", "no-exclude-standard"]),
+        "git" => takes(args, &["untracked", "no-index", "no-exclude-standard"]),
         _ => false,
     };
     if !walks {
@@ -3075,10 +3104,9 @@ fn reads_every_file(layer: &[String]) -> Option<(usize, bool)> {
         "git" => {
             let (at, _) = git_globals(args);
             let rest = args.get(at + 1..).unwrap_or_default();
-            let any = |names: &[&str]| rest.iter().any(|w| names.contains(&w.as_str()));
             match args.get(at).map(String::as_str) {
-                Some("grep") if any(&["--no-index", "--untracked"]) => Some((at + 2, true)),
-                Some("diff") if any(&["--no-index"]) => Some((at + 2, false)),
+                Some("grep") if takes(rest, &["no-index", "untracked"]) => Some((at + 2, true)),
+                Some("diff") if takes(rest, &["no-index"]) => Some((at + 2, false)),
                 _ => None,
             }
         }
@@ -3691,13 +3719,19 @@ fn config_keys(rest: &[String]) -> (bool, Vec<&str>) {
     let mut renames = false;
     let mut words = rest.iter().map(String::as_str);
     while let Some(word) = words.next() {
+        let long = |options: &[&str]| options.iter().any(|option| abbreviates(word, option, 1));
         match word {
-            "-f" | "--file" | "--blob" | "-t" | "--type" | "--default" | "--comment"
-            | "--value" => {
+            "-f" | "-t" => {
                 words.next();
             }
-            "-e" | "--edit" => edit = true,
-            "--rename-section" => renames = true,
+            _ if !word.contains('=')
+                && long(&["file", "blob", "type", "default", "comment", "value"]) =>
+            {
+                words.next();
+            }
+            "-e" => edit = true,
+            _ if long(&["edit"]) => edit = true,
+            _ if long(&["rename-section"]) => renames = true,
             _ if word.starts_with('-') => {}
             _ => positional.push(word),
         }
@@ -5160,12 +5194,10 @@ fn deleted(layer: &[String]) -> Vec<&str> {
 
 /// Whether the options of an `rm` ask for a recursive deletion.
 fn recursive(args: &[String]) -> bool {
-    args.iter()
-        .take_while(|word| *word != "--")
-        .any(|word| match word.strip_prefix("--") {
-            Some(long) => long == "recursive",
-            None => word.starts_with('-') && word.contains(['r', 'R']),
-        })
+    args.iter().take_while(|word| *word != "--").any(|word| {
+        abbreviates(word, "recursive", 1)
+            || (word.starts_with('-') && !word.starts_with("--") && word.contains(['r', 'R']))
+    })
 }
 
 /// Whether a `find` deletes what it walks: `-delete`, or an `-exec` of a recursive `rm`.
@@ -5207,7 +5239,7 @@ fn symbolic_ref_writes(rest: &[String]) -> bool {
         if options && word == "--" {
             options = false;
         } else if options && word.starts_with("--") {
-            if word == "--delete" {
+            if abbreviates(word, "delete", 1) {
                 return true;
             }
         } else if options && word.starts_with('-') {
@@ -5264,16 +5296,11 @@ fn replace_reads(rest: &[String]) -> bool {
     let any = |names: &[&str]| rest.iter().any(|w| names.contains(&w.as_str()));
     rest.is_empty()
         || any(&["-l", "--list"])
-            && !any(&[
-                "-d",
-                "--delete",
-                "-f",
-                "--force",
-                "-e",
-                "--edit",
-                "--graft",
-                "--convert-graft-file",
-            ])
+            && !any(&["-d", "-f", "-e"])
+            && !takes(
+                rest,
+                &["delete", "force", "edit", "graft", "convert-graft-file"],
+            )
 }
 
 /// Whether `git notes` with these words only reads: no subcommand (it lists), or one that reads.
@@ -5300,16 +5327,19 @@ fn config_reads(rest: &[String]) -> bool {
     let any = |names: &[&str]| rest.iter().any(|w| names.contains(&w.as_str()));
     let reads = rest.first().is_some_and(|w| w == "get" || w == "list")
         || any(&["--get", "--get-all", "--get-regexp", "--list", "-l"]);
-    let writes = any(&[
-        "--add",
-        "--unset",
-        "--unset-all",
-        "--replace-all",
-        "--rename-section",
-        "--remove-section",
-        "-e",
-        "--edit",
-    ]);
+    let writes = any(&["-e"])
+        || takes(
+            rest,
+            &[
+                "add",
+                "unset",
+                "unset-all",
+                "replace-all",
+                "rename-section",
+                "remove-section",
+                "edit",
+            ],
+        );
     reads && !writes
 }
 
@@ -5367,19 +5397,16 @@ fn discards_work(call: &Call, layer: &[String], command: &str, rest: &[String]) 
     let first = rest.first().map(String::as_str);
     let discards = match command {
         "checkout" => {
-            any(&[
-                "--",
-                ".",
-                "--force",
-                "--ours",
-                "--theirs",
-                "--patch",
-                "--pathspec-from-file",
-            ]) || short(&['f', 'B', 'p'])
+            any(&["--", "."])
+                || takes(
+                    rest,
+                    &["force", "ours", "theirs", "patch", "pathspec-from-file"],
+                )
+                || short(&['f', 'B', 'p'])
                 || checks_out_paths(call, rest)
         }
-        "switch" => any(&["--force", "--discard-changes", "--force-create"]) || short(&['f', 'C']),
-        "checkout-index" => any(&["--force"]) || short(&['f']),
+        "switch" => takes(rest, &["discard-changes", "force-create"]) || short(&['f', 'C']),
+        "checkout-index" => takes(rest, &["force"]) || short(&['f']),
         "read-tree" => short(&['u']),
         "restore" | "clean" | "reset" | "update-ref" => true,
         "stash" => !matches!(first, Some("list" | "show")),
@@ -5387,11 +5414,11 @@ fn discards_work(call: &Call, layer: &[String], command: &str, rest: &[String]) 
         // A listing's words are no option of its own (`--sort -committerdate`).
         "branch" if branch_reads(rest) => false,
         "branch" => {
-            any(&["--delete", "--force", "--move"]) || short(&['d', 'D', 'f', 'M', 'm', 'C'])
+            takes(rest, &["delete", "force", "move"]) || short(&['d', 'D', 'f', 'M', 'm', 'C'])
         }
         "rm" => !any(&["--cached"]),
-        "apply" | "am" if any(&["--reject"]) => !any(&["--cached", "--check"]),
-        "merge" | "cherry-pick" | "revert" | "am" => any(&["--abort"]),
+        "apply" | "am" if takes(rest, &["reject"]) => !any(&["--cached", "--check"]),
+        "merge" | "cherry-pick" | "revert" | "am" => takes(rest, &["abort"]),
         "symbolic-ref" => symbolic_ref_writes(rest),
         "submodule" => {
             matches!(first, Some("update" | "deinit")) && (any(&["--force"]) || short(&['f']))
@@ -8375,6 +8402,16 @@ mod tests {
                 "git for-each-ref --format '%(signature:grade)'",
                 "git for-each-ref --sort=-signature",
                 "git for-each-ref --sort signature",
+                "git log '--format=%+G?'",
+                "git log --format=%-GS",
+                "git log '--format=% GK'",
+                "git shortlog --g=format:%GS",
+                "git for-each-ref --f='%(signature)'",
+                "git for-each-ref --format='%(*signature)'",
+                "git for-each-ref --format 'x=%(signature)'",
+                "git cat-file --t HEAD:a",
+                "git cat-file --text HEAD:a",
+                "git cat-file --fi HEAD:a",
             ] {
                 let verdict = fixture.run(line);
                 assert!(to_judge(&verdict), "{line}: {verdict:?}");
@@ -8385,10 +8422,58 @@ mod tests {
                 "git log --grep=signature",
                 "git log --show-notes",
                 "git for-each-ref --sort=-committerdate",
+                "git for-each-ref --sort=-committerdate refs/heads/fix/signature-check",
+                "git branch --list --sort=-committerdate '*signature*'",
+                "git log -p --text",
                 "git stash show -p --no-ext-diff",
             ] {
                 assert_eq!(fixture.run(line), Verdict::Allow, "{line}");
             }
+        }
+    }
+
+    #[test]
+    fn a_git_option_cut_short_counts_as_the_whole_one() {
+        let (main, workspace) = (Fixture::main(), Fixture::workspace());
+        for line in [
+            "git symbolic-ref --del refs/heads/x",
+            "git symbolic-ref --d refs/heads/x",
+            "git branch --del x",
+            "git branch --mov x y",
+            "git checkout --fo x",
+            "git checkout --ou src/a.rs",
+            "git switch --di x",
+            "git checkout-index --fo src/a.rs",
+            "git merge --ab",
+        ] {
+            let verdict = main.run(line);
+            assert!(base_class(&verdict), "{line}: {verdict:?}");
+            let verdict = workspace.run(line);
+            assert!(to_judge(&verdict), "{line}: {verdict:?}");
+        }
+        for line in [
+            "git config --glo a.b c",
+            "git config --sys a.b c",
+            "git config --fil x.conf sequence.editor ./x",
+            "git config --ren a filter",
+        ] {
+            assert!(denied(&workspace.run(line)), "{line}");
+        }
+        for line in ["git config --ed", "rm --recurs ."] {
+            let verdict = workspace.run(line);
+            assert!(base_class(&verdict), "{line}: {verdict:?}");
+        }
+        for line in ["git replace --list --del x", "git config --list --uns a.b"] {
+            let verdict = workspace.run(line);
+            assert!(to_judge(&verdict), "{line}: {verdict:?}");
+        }
+        for line in [
+            "git symbolic-ref --short HEAD",
+            "git config --get --type bool a.b",
+            "git config --global --get user.name",
+            "git replace --list --format=long",
+        ] {
+            assert_eq!(workspace.run(line), Verdict::Allow, "{line}");
         }
     }
 
@@ -8751,6 +8836,8 @@ mod tests {
             "rg --no-ignore needle",
             "git grep --untracked needle",
             "git grep --no-index needle",
+            "git grep --unt needle",
+            "git grep --no-ind needle",
             "fd -H env",
             "fd --hidden env",
             "fd -I env",
