@@ -752,7 +752,10 @@ fn note(
             "dropped",
             format!("event:{}", event.seq),
             None,
-            "A message for another machine was dropped",
+            match data["kind"] == crate::across::TREE_MODE {
+                true => "An agent on another machine keeps its mode",
+                false => "A message for another machine was dropped",
+            },
             notification::first_line(&crate::across::dropped_text(data)),
         )?,
         // A routine's run rings when it has something to say, and its routine rings then; one

@@ -5929,11 +5929,16 @@ impl Store {
 
     /// The messages kept for `machine` (any, when `None`), in the order they are sent.
     pub fn outgoing(&self, machine: Option<&str>) -> Result<Vec<Outgoing>> {
+        self.outgoing_named(machine, "")
+    }
+
+    /// [`Store::outgoing`], those whose id starts with `prefix` alone: no other is read.
+    pub fn outgoing_named(&self, machine: Option<&str>, prefix: &str) -> Result<Vec<Outgoing>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT seq, id, machine, name, launch, message, back, at FROM outbox \
-             WHERE ?1 IS NULL OR machine = ?1 ORDER BY seq",
+             WHERE (?1 IS NULL OR machine = ?1) AND substr(id, 1, length(?2)) = ?2 ORDER BY seq",
         )?;
-        let rows = statement.query_map(params![machine], |row| {
+        let rows = statement.query_map(params![machine, prefix], |row| {
             Ok((
                 Outgoing {
                     seq: row.get(0)?,
