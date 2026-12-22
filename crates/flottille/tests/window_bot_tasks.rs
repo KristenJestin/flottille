@@ -1,8 +1,8 @@
-//! A bot's tasks in the window (`docs/bots.md`, "Its tasks"): the light list of its open tasks at
-//! the top of its page, each with its sessions folded under it and nothing at all when there is
-//! none; the task's card in its conversation, posted when work starts and updated in place; the
-//! drop said in one line; the task history in its "⋯". On GPUI's test platform in front of a real
-//! daemon whose agents are the fake ACP agent, with a throwaway user. No window opens on a screen.
+//! A bot's tasks in the window (`docs/bots.md`, "Its tasks"): its open tasks in the Tasks section
+//! of its rail (#2124), each with its sessions folded under it; the task's card in its
+//! conversation, posted when work starts and updated in place; the drop said in one line. On
+//! GPUI's test platform in front of a real daemon whose agents are the fake ACP agent, with a
+//! throwaway user. No window opens on a screen.
 
 use crate::common;
 
@@ -13,12 +13,11 @@ use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::bot_tasks::{
-    LIST_MOST, card_handoff_id, card_handoff_text_id, card_held_id, card_id, card_launched_by_id,
-    card_pull_id, card_session_id, card_session_link_id, card_session_mark_id,
+    TASKS_HEADING, card_handoff_id, card_handoff_text_id, card_held_id, card_id,
+    card_launched_by_id, card_pull_id, card_session_id, card_session_link_id, card_session_mark_id,
     card_session_pill_id, card_session_runs_id, card_sessions_id, card_state_id,
     card_state_pending_id, card_ticket_id, card_title_fade_id, card_title_id, card_watch_id,
-    history_entry_id, history_row_id, list_id, list_scroll_id, task_line_id, task_session_id,
-    task_state_fade_id, task_state_id, task_stuck_fade_id, task_stuck_id, task_title_fade_id,
+    task_line_id, task_session_id, task_state_fade_id, task_state_id, task_title_fade_id,
 };
 use flottille_window::session_link::SessionUpdate;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
@@ -209,34 +208,19 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<gpui_k
     settle(shell, cx);
 }
 
-/// The page of the bot, open at start as the default one.
+/// The page of the bot, open at start as the default one, the Tasks section of its rail unfolded.
 fn on_its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(shell, cx);
-}
-
-#[gpui_kit::test]
-fn the_list_shows_nothing_when_there_is_no_open_task(cx: &mut TestAppContext) {
-    let user = user();
-    let (_, mcp) = bot(&user);
-    let (shell, cx) = window(&user, cx);
-    on_its_page(&shell, cx);
-
-    // No frame, no empty state.
-    assert!(!present(cx, list_id()));
-    assert_eq!(height(cx, "bot-tasks-shown"), 0.0);
-
-    let id = add(&mcp, "Fix the login");
-
-    until(&shell, cx, "the task's line", |cx| {
-        present(cx, task_line_id(id))
+    let folded = cx.update(|window, _| {
+        window
+            .try_find(TASKS_HEADING)
+            .and_then(|found| found.expanded())
+            == Some(false)
     });
-    settle(&shell, cx);
-    assert_eq!(
-        label(cx, task_line_id(id)).as_deref(),
-        Some("Fix the login · To do")
-    );
-    assert_eq!(label(cx, task_state_id(id)).as_deref(), Some("To do"));
+    if folded {
+        click(shell, cx, TASKS_HEADING);
+    }
 }
 
 #[gpui_kit::test]
@@ -248,19 +232,20 @@ fn a_task_s_line_unfolds_as_it_comes_and_its_state_cross_fades(cx: &mut TestAppC
 
     let id = add(&mcp, "Fix the login");
 
+    let item = format!("bot-task-{id}-item");
     until(&shell, cx, "the line starts to come", |cx| {
-        present(cx, task_line_id(id))
+        present(cx, item.clone())
     });
     let mut heights = Vec::new();
     for _ in 0..30 {
-        heights.push(height(cx, list_id()));
+        heights.push(height(cx, item.clone()));
         step(&shell, cx);
     }
     let full = *heights.last().unwrap();
     assert!(full > 0.0, "{heights:?}");
     assert!(
         heights.iter().any(|h| *h > 0.0 && *h < full),
-        "the list unfolds with its first task: {heights:?}"
+        "the line unfolds into the rail: {heights:?}"
     );
 
     update(&mcp, id, json!({"state": "in_progress"}));
@@ -316,41 +301,6 @@ fn a_task_s_sessions_unfold_under_it_and_fold_again(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_task_done_folds_away_and_the_list_leaves_with_its_last(cx: &mut TestAppContext) {
-    let user = user();
-    let (_, mcp) = bot(&user);
-    let id = add(&mcp, "Fix the login");
-    let (shell, cx) = window(&user, cx);
-    on_its_page(&shell, cx);
-    until(&shell, cx, "the task's line", |cx| {
-        present(cx, task_line_id(id))
-    });
-    settle(&shell, cx);
-    let full = height(cx, list_id());
-
-    update(
-        &mcp,
-        id,
-        json!({"state": "done", "proof": "https://forge.example/app/pull/7"}),
-    );
-
-    until(&shell, cx, "the list starts to go", |cx| {
-        height(cx, "bot-tasks-shown") < full
-    });
-    let mut heights = Vec::new();
-    for _ in 0..40 {
-        heights.push(height(cx, "bot-tasks-shown"));
-        step(&shell, cx);
-    }
-    assert!(
-        heights.iter().any(|h| *h > 0.0 && *h < full),
-        "it folds away: {heights:?}"
-    );
-    assert!(!present(cx, task_line_id(id)));
-    assert_eq!(height(cx, "bot-tasks-shown"), 0.0);
-}
-
-#[gpui_kit::test]
 fn the_task_s_card_is_posted_when_work_starts_and_updates_in_place(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
@@ -369,7 +319,7 @@ fn the_task_s_card_is_posted_when_work_starts_and_updates_in_place(cx: &mut Test
     settle(&shell, cx);
     assert_eq!(
         label(cx, card_sessions_id(id)).as_deref(),
-        Some("Sessions · 1 launched · 1 running")
+        Some("Sessions · 1 launched")
     );
     assert_eq!(label(cx, card_state_id(id)).as_deref(), Some("To do"));
 
@@ -381,8 +331,7 @@ fn the_task_s_card_is_posted_when_work_starts_and_updates_in_place(cx: &mut Test
     // The session attached ends: its line says it, the task's state does not change.
     user.call("agent.stop", json!({"agent": session})).unwrap();
     until(&shell, cx, "the session ended on the card", |cx| {
-        label(cx, card_sessions_id(id)).as_deref()
-            == Some("Sessions · 1 launched · 0 running · 1 ended")
+        label(cx, card_sessions_id(id)).as_deref() == Some("Sessions · 1 launched · 1 ended")
     });
     let said = label(cx, card_session_id(id, &session)).unwrap();
     assert!(said.contains("ended"), "{said}");
@@ -407,7 +356,7 @@ fn user_bot(user: &User) -> String {
 }
 
 #[gpui_kit::test]
-fn a_task_dropped_is_said_in_one_line_and_the_history_keeps_its_reason(cx: &mut TestAppContext) {
+fn a_task_dropped_is_said_in_one_line_and_leaves_the_rail(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
     let done = add(&mcp, "Fix the login");
@@ -433,27 +382,9 @@ fn a_task_dropped_is_said_in_one_line_and_the_history_keeps_its_reason(cx: &mut 
                 .is_some()
         })
     });
-    // Neither is in the list of open tasks.
+    // Neither is in the rail's open tasks: the conversation is their history.
     assert!(!present(cx, task_line_id(done)));
     assert!(!present(cx, task_line_id(dropped)));
-
-    click(&shell, cx, flottille_window::bots::bot_menu_id());
-    click(&shell, cx, history_entry_id());
-
-    until(&shell, cx, "the history", |cx| {
-        present(cx, history_row_id(dropped))
-    });
-    assert_eq!(
-        label(cx, history_row_id(dropped)).as_deref(),
-        Some("Add the export · Dropped: the ticket was closed as a duplicate")
-    );
-    assert_eq!(
-        label(cx, history_row_id(done)).as_deref(),
-        Some("Fix the login · Done: https://forge.example/app/pull/7")
-    );
-    assert!(shell.read_with(cx, |shell, cx| {
-        shell.bot_task_history_dialog().read(cx).is_open()
-    }));
 }
 
 /// The fades of `ids` over the frames from now, each frame's.
@@ -681,7 +612,7 @@ fn a_session_s_pull_request_opened_later_is_said_on_its_line_and_its_card(cx: &m
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
 #[gpui_kit::test]
-fn a_task_that_has_not_moved_says_stuck_for_n_days_cross_fades_and_folds_away_when_it_moves(
+fn a_task_that_has_not_moved_says_stuck_n_days_cross_fades_and_says_its_state_when_it_moves(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -694,61 +625,33 @@ fn a_task_that_has_not_moved_says_stuck_for_n_days_cross_fades_and_folds_away_wh
         present(cx, task_line_id(id))
     });
     settle(&shell, cx);
-    assert!(!present(cx, task_stuck_id(id)));
+    assert_eq!(label(cx, task_state_id(id)).as_deref(), Some("In progress"));
 
     user.call("test.advance", json!({"ms": 3 * DAY})).unwrap();
 
-    until(&shell, cx, "the words start to come", |cx| {
-        present(cx, task_stuck_id(id))
+    until(&shell, cx, "its state says it", |cx| {
+        label(cx, task_state_id(id)).as_deref() == Some("Stuck 3 days")
     });
-    let shown = gpui_kit::ElementId::Name(format!("bot-task-{id}-stuck-shown").into());
-    let mut heights = Vec::new();
-    for _ in 0..30 {
-        heights.push(height(cx, shown.clone()));
-        step(&shell, cx);
-    }
-    let full = *heights.last().unwrap();
-    assert!(full > 0.0, "{heights:?}");
-    assert!(
-        heights.iter().any(|h| *h > 0.0 && *h < full),
-        "the words unfold: {heights:?}"
-    );
-    assert_eq!(
-        label(cx, task_stuck_id(id)).as_deref(),
-        Some("stuck for 3 days")
-    );
-
     user.call("test.advance", json!({"ms": 3 * DAY})).unwrap();
 
     until(&shell, cx, "the new count", |cx| {
-        label(cx, task_stuck_id(id)).as_deref() == Some("stuck for 6 days")
+        label(cx, task_state_id(id)).as_deref() == Some("Stuck 6 days")
     });
-    let mut fades = vec![gpui_design_system::seen::seen(task_stuck_fade_id(id))];
+    let mut fades = vec![gpui_design_system::seen::seen(task_state_fade_id(id))];
     for _ in 0..30 {
         step(&shell, cx);
-        fades.push(gpui_design_system::seen::seen(task_stuck_fade_id(id)));
+        fades.push(gpui_design_system::seen::seen(task_state_fade_id(id)));
     }
     assert!(
         fades.iter().any(|f| f.is_some_and(|f| 0.0 < f && f < 1.0)),
         "the count cross-fades: {fades:?}"
     );
 
-    // The bot carries it on: the words fold away.
+    // The bot carries it on: it is in progress again.
     update(&mcp, id, json!({"ticket": "APP-12"}));
-
-    until(&shell, cx, "the words start to go", |cx| {
-        height(cx, shown.clone()) < full
+    until(&shell, cx, "its state", |cx| {
+        label(cx, task_state_id(id)).as_deref() == Some("In progress")
     });
-    let mut heights = Vec::new();
-    for _ in 0..40 {
-        heights.push(height(cx, shown.clone()));
-        step(&shell, cx);
-    }
-    assert!(
-        heights.iter().any(|h| *h > 0.0 && *h < full),
-        "they fold away: {heights:?}"
-    );
-    assert!(!present(cx, task_stuck_id(id)));
 }
 
 #[gpui_kit::test]
@@ -1029,9 +932,8 @@ fn a_session_without_a_pull_request_shows_its_ticket(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_long_task_text_unfolds_whole_inside_its_box(cx: &mut TestAppContext) {
     let user = user();
-    let (bot, mcp) = bot(&user);
+    let (_, mcp) = bot(&user);
     let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(760.), px(1000.)));
     on_its_page(&shell, cx);
     let id = add(&mcp, "Fix the login");
     let title = format!("{LONG_TITLE}, and say which ones moved");
@@ -1055,43 +957,9 @@ fn a_long_task_text_unfolds_whole_inside_its_box(cx: &mut TestAppContext) {
     // The whole title, wrapped: more than one line, every line inside the row.
     assert!(f32::from(text.size.height) > 25., "{:?}", text.size.height);
     assert!(inside(text, row), "{text:?} outside {row:?}");
-    // The row inside the list, and the list above the conversation, nothing drawn over it.
-    let list = bounds(cx, list_scroll_id());
-    assert!(inside(row, list), "{row:?} outside {list:?}");
-    let conversation = bounds(cx, format!("conversation-{bot}"));
-    assert!(
-        f32::from(list.origin.y + list.size.height) <= f32::from(conversation.origin.y) + 0.5,
-        "{list:?} over {conversation:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn the_list_scrolls_in_its_own_frame_past_its_height(cx: &mut TestAppContext) {
-    let user = user();
-    let (bot, mcp) = bot(&user);
-    let (shell, cx) = window(&user, cx);
-    on_its_page(&shell, cx);
-    let ids: Vec<u64> = (1..=12)
-        .map(|n| add(&mcp, &format!("Task number {n}")))
-        .collect();
-    let last = *ids.last().unwrap();
-    until(&shell, cx, "the twelve lines", |cx| {
-        present(cx, task_line_id(last))
-    });
-    settle(&shell, cx);
-
-    let list = bounds(cx, list_scroll_id());
-    assert!(
-        (f32::from(list.size.height) - LIST_MOST).abs() < 0.5,
-        "{:?}",
-        list.size.height
-    );
-    let conversation = bounds(cx, format!("conversation-{bot}"));
-    assert!(
-        f32::from(list.origin.y + list.size.height) <= f32::from(conversation.origin.y) + 0.5,
-        "{list:?} over {conversation:?}"
-    );
-    assert!(present(cx, list_id()));
+    // The row inside the rail.
+    let rail = bounds(cx, "session-rail");
+    assert!(inside(row, rail), "{row:?} outside {rail:?}");
 }
 
 #[gpui_kit::test]
@@ -1245,4 +1113,272 @@ fn a_task_s_card_shows_its_tickets_pull_requests_and_watches(cx: &mut TestAppCon
         !present(cx, card_watch_id(id, &watch))
     });
     assert!(present(cx, card_ticket_id(id, "#5")));
+}
+
+#[gpui_kit::test]
+fn a_task_in_the_rail_says_its_tickets_and_unfolds_to_what_it_watches(cx: &mut TestAppContext) {
+    let user = with_a_forge();
+    a_pull_request_opens(&user);
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Admin dashboards");
+    update(&mcp, id, json!({"ticket": "#5", "pull": "#12"}));
+    let watched = mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "ticket": "#5", "events": ["commented"], "task": id}),
+    );
+    assert!(!watched.error, "{}", watched.text);
+    let watch = user
+        .call("bot.tasks", json!({"bot": user_bot(&user)}))
+        .unwrap()["open"][0]["watches"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(
+        &shell,
+        cx,
+        "its line with its ticket and pull request",
+        |cx| label(cx, flottille_window::bot_tasks::task_refs_id(id)).as_deref() == Some("#5, #12"),
+    );
+    // The line done unfolding into the rail before it is clicked.
+    settle(&shell, cx);
+    let row = flottille_window::bot_tasks::task_watch_id(id, &watch);
+    assert!(!present(cx, row.clone()), "folded under its line");
+
+    click(&shell, cx, task_line_id(id));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !present(cx, row.clone()) {
+        step(&shell, cx);
+        let expanded = cx.update(|window, _| {
+            window
+                .try_find(task_line_id(id))
+                .and_then(|found| found.expanded())
+        });
+        assert!(
+            Instant::now() < deadline,
+            "what it watches never came: expanded {expanded:?}, body {}, read {:?}",
+            present(cx, flottille_window::bot_tasks::task_body_id(id)),
+            shell.read_with(cx, |s, cx| s
+                .main()
+                .read(cx)
+                .session_page()
+                .and_then(|page| page.read(cx).bot_task(id, cx)))
+        );
+    }
+    let said = label(cx, row.clone()).unwrap();
+    assert!(
+        said.starts_with("Watching ") && said.contains("#5"),
+        "{said}"
+    );
+
+    // A click on it opens what it follows, in its project's lists, once they are read.
+    click(&shell, cx, row);
+    until(&shell, cx, "its ticket open in its project", |cx| {
+        item_open(&shell, cx)
+    });
+}
+
+/// Whether the project's page shows the detail of an item of its lists.
+fn item_open(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| {
+        s.main()
+            .read(cx)
+            .project_page()
+            .is_some_and(|page| page.read(cx).items().read(cx).detail().is_some())
+    })
+}
+
+#[gpui_kit::test]
+fn a_task_s_ticket_in_the_rail_opens_it_in_its_project(cx: &mut TestAppContext) {
+    let user = with_a_forge();
+    a_pull_request_opens(&user);
+    let (bot, mcp) = bot(&user);
+    let id = add(&mcp, "Admin dashboards");
+    update(&mcp, id, json!({"ticket": "#5", "pull": "#12"}));
+    let watched = mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "ticket": "#5", "events": ["commented"], "task": id}),
+    );
+    assert!(!watched.error, "{}", watched.text);
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let ticket = flottille_window::bot_tasks::task_ref_id(id, "#5");
+    until(&shell, cx, "its ticket", |cx| present(cx, ticket.clone()));
+    settle(&shell, cx);
+    click(&shell, cx, ticket);
+    until(&shell, cx, "its ticket open in its project", |cx| {
+        item_open(&shell, cx)
+    });
+
+    // Its pull request without a session's page opens the same way, in the pull requests.
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&bot, window, cx));
+    on_its_page(&shell, cx);
+    let pull = flottille_window::bot_tasks::task_ref_id(id, "#12");
+    until(&shell, cx, "its pull request", |cx| {
+        present(cx, pull.clone())
+    });
+    settle(&shell, cx);
+    click(&shell, cx, pull);
+    until(&shell, cx, "its pull request open in its project", |cx| {
+        item_open(&shell, cx)
+    });
+}
+
+/// Gives task `id` its project, as a watch of its ticket #5 does: a ticket or a pull request of a
+/// task is a link into the project its watches or its sessions are in.
+fn watching_its_ticket(mcp: &Mcp, id: u64) {
+    update(mcp, id, json!({"ticket": "#5"}));
+    let watched = mcp.call(
+        "tickets",
+        json!({"action": "subscribe", "ticket": "#5", "events": ["commented"], "task": id}),
+    );
+    assert!(!watched.error, "{}", watched.text);
+}
+
+/// What the fake `gh` answers of a pull request `number` of `acme/api` by `author`, on the branch
+/// `feature-<number>`.
+fn a_colleague_s_pull(number: u64, state: &str, author: &str) -> serde_json::Value {
+    json!({
+        "number": number, "title": "Their work", "state": state, "isDraft": false,
+        "headRefName": format!("feature-{number}"), "headRefOid": "aaaaaaa2", "baseRefName": "main",
+        "url": format!("https://github.com/acme/api/pull/{number}"), "statusCheckRollup": [],
+        "author": {"login": author}, "assignees": [], "labels": [],
+        "comments": [], "reviews": [], "updatedAt": "2999-01-01T00:00:02Z"
+    })
+}
+
+/// What the fake `gh` answers of the issue #5 of `acme/api`, open.
+fn a_ticket() -> serde_json::Value {
+    json!({
+        "number": 5, "title": "The login fails", "state": "OPEN", "body": "What it is.",
+        "url": "https://github.com/acme/api/issues/5", "author": {"login": "other"},
+        "assignees": [], "labels": [],
+        "createdAt": "2026-10-01T10:00:00Z", "updatedAt": "2999-01-01T00:00:00Z",
+        "comments": []
+    })
+}
+
+/// The key of the item whose detail the project's page shows.
+fn item_shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |s, cx| {
+        s.main().read(cx).project_page().and_then(|page| {
+            page.read(cx)
+                .items()
+                .read(cx)
+                .detail()
+                .map(|detail| detail.row.key.clone())
+        })
+    })
+}
+
+#[gpui_kit::test]
+fn a_colleague_s_merged_pull_request_opens_whatever_the_filters(cx: &mut TestAppContext) {
+    let user = with_a_forge();
+    // Merged and someone else's: "Open" and "Mine only", the list's defaults, both hide it.
+    user.gh_script(json!({
+        "user": {"login": "someone"},
+        "issues": {"acme/api": {"5": a_ticket()}},
+        "pulls": {"acme/api": {"feature-30": a_colleague_s_pull(30, "MERGED", "other")}}
+    }));
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Review their work");
+    watching_its_ticket(&mcp, id);
+    update(&mcp, id, json!({"pull": "#30"}));
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let pull = flottille_window::bot_tasks::task_ref_id(id, "#30");
+    until(&shell, cx, "its pull request", |cx| {
+        present(cx, pull.clone())
+    });
+    settle(&shell, cx);
+    click(&shell, cx, pull);
+    until(&shell, cx, "their pull request open in its project", |cx| {
+        item_shown(&shell, cx).as_deref() == Some("30")
+    });
+}
+
+#[gpui_kit::test]
+fn an_item_not_read_yet_is_no_longer_opened_once_the_user_clicked_elsewhere(
+    cx: &mut TestAppContext,
+) {
+    let user = with_a_forge();
+    user.gh_script(json!({
+        "user": {"login": "someone"},
+        "issues": {"acme/api": {"5": a_ticket()}},
+        "pulls": {}
+    }));
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Open the export");
+    watching_its_ticket(&mcp, id);
+    update(&mcp, id, json!({"pull": "#31"}));
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    let pull = flottille_window::bot_tasks::task_ref_id(id, "#31");
+    until(&shell, cx, "its pull request", |cx| {
+        present(cx, pull.clone())
+    });
+    settle(&shell, cx);
+    // Asked, not listed yet: it waits for its project's lists.
+    click(&shell, cx, pull);
+    until(&shell, cx, "its project's page", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).project_page().is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(item_shown(&shell, cx), None);
+    // The user goes to the tickets: the pull request is no longer asked for.
+    click(&shell, cx, "project-tabs-tickets");
+    settle(&shell, cx);
+
+    user.gh_script(json!({
+        "user": {"login": "someone"},
+        "issues": {"acme/api": {"5": a_ticket()}},
+        "pulls": {"acme/api": {"feature-31": a_colleague_s_pull(31, "OPEN", "someone")}}
+    }));
+    user.call("items.refresh", json!({"project": "app"}))
+        .unwrap();
+    until(&shell, cx, "the pull request read in its list", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .project_page()
+                .is_some_and(|page| page.read(cx).items().read(cx).counts()[0] == 1)
+        })
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        item_shown(&shell, cx),
+        None,
+        "it opened after the user left it"
+    );
+}
+
+#[gpui_kit::test]
+fn a_done_task_s_card_opens_its_last_session(cx: &mut TestAppContext) {
+    let user = user();
+    let (_, mcp) = bot(&user);
+    let id = add(&mcp, "Fix the login");
+    let session = launched(&user, &mcp, id);
+    update(
+        &mcp,
+        id,
+        json!({"state": "done", "proof": "https://forge.example/app/pull/7"}),
+    );
+    let (shell, cx) = window(&user, cx);
+    on_its_page(&shell, cx);
+    until(&shell, cx, "its card", |cx| present(cx, card_id(id)));
+    settle(&shell, cx);
+    // Done, it is no longer in the rail: its card does not say so.
+    assert!(!present(cx, flottille_window::bot_tasks::card_rail_id(id)));
+    click(&shell, cx, card_title_id(id));
+    until(&shell, cx, "its session's page", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .session_page()
+                .is_some_and(|page| page.read(cx).id() == session)
+        })
+    });
 }

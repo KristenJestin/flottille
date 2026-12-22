@@ -1375,6 +1375,12 @@ impl Conversation {
         })
     }
 
+    /// Whether the block `at` is a message the bot told the user (`agent.told`).
+    pub fn is_told(&self, at: usize) -> bool {
+        matches!(self.blocks.get(at), Some(Block::Text { .. }))
+            && self.seqs.get(at).is_some_and(|seq| self.told.contains(seq))
+    }
+
     /// Whether the block `at` stays in sight between the groups ([`in_sight`]): on a bot's page a
     /// report does too, as its prototype draws it.
     pub fn in_sight(&self, at: usize) -> bool {
@@ -3756,13 +3762,16 @@ mod tests {
             said("A review by bob, changes requested: Rename it\n"),
             "review of #3 by bob"
         );
-        assert_eq!(said("A comment by alice: Why?\n"), "comment on #3 by alice");
+        assert_eq!(
+            said("A comment by alice: Why?\n"),
+            "a comment on #3 by alice"
+        );
         assert_eq!(said("The pull request #3 of app was merged\n"), "#3 merged");
         assert_eq!(
             said(
                 "A comment by alice: Why?\n\nThe pull request #3 of app was closed: your subscription to review is over.\n"
             ),
-            "comment on #3 by alice; #3 closed"
+            "a comment on #3 by alice; #3 closed"
         );
         assert_eq!(
             woken_by(

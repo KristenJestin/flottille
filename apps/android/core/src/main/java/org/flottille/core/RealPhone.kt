@@ -279,14 +279,14 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         entry.task.toLong(), entry.work,
                     )
                 },
-                children = page.children.map { Child(it.agent, it.title, it.doing, it.role, it.depth.toInt()) },
+                children = page.children.map { Child(it.agent, it.title, it.doing, it.role, it.depth.toInt(), it.led, it.parent) },
                 runs = page.runs.map { Run(it.run, it.line, it.url) },
                 bot = page.bot,
                 tasks = page.tasks.map { task ->
                     Task(
                         task.id.toLong(), task.title, task.state, task.said, task.open,
                         task.sessions.map { TaskSession(it.machine, it.agent, it.title, it.state, it.facts) },
-                        task.line, task.pull, task.ticket, task.proof, task.reason,
+                        task.line, task.tickets, task.pulls, task.watches, task.proof, task.reason,
                         task.stuckDays?.toLong(),
                     )
                 },

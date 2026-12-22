@@ -3375,7 +3375,7 @@ impl SettingsPage {
                     changing(format!("{id}-change"), limits, move |limits| {
                         div()
                             .id(ElementId::Name(id.into()))
-                            .aria_label(limits.clone())
+                            .reads(limits.clone())
                             .text_size(px(12.5))
                             .text_color(p.mute)
                             .child(limits)

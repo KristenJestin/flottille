@@ -324,6 +324,9 @@ pub struct Shell {
     /// Each shared project's machine the user chose its sessions start on, by the project's name:
     /// this machine by its name (`window.get`, #1266).
     starts: HashMap<String, String>,
+    /// Each bot's rail, by the bot's id: whether it is open (`window.get`, #2124); open when left
+    /// unsaid.
+    rails: HashMap<String, bool>,
     /// The rows this machine hides (`project.hidden`, #1526): the user's view of this machine
     /// alone, which hides a project from the sidebar and the pickers and nothing else, in the
     /// order they were hidden.
@@ -456,8 +459,6 @@ pub struct Shell {
     bot_settings: Entity<crate::bots::BotSettings>,
     bot_notebook: Entity<crate::bots::BotNotebook>,
     bot_memory: Entity<crate::bots::BotMemory>,
-    /// A bot's task history, from its page's "⋯".
-    bot_task_history: Entity<crate::bot_tasks::TaskHistory>,
     /// Each bot's state, as its page reads it, and its picture once read.
     bot_statuses: HashMap<String, Entity<Status>>,
     bot_pictures: HashMap<String, Arc<gpui_kit::Image>>,
@@ -1187,7 +1188,6 @@ impl Shell {
         };
         let bot_notebook = cx.new(|_| crate::bots::BotNotebook::new());
         let bot_memory = cx.new(|_| crate::bots::BotMemory::new());
-        let bot_task_history = cx.new(|_| crate::bot_tasks::TaskHistory::new());
         modals.update(cx, |modals, cx| {
             modals.add_view("add-project-modal", &add_project, AddProject::is_open, cx);
             modals.add_view(crate::rename::RENAME, &rename, RenameSession::is_open, cx);
@@ -1214,12 +1214,6 @@ impl Shell {
                 "bot-memory",
                 &bot_memory,
                 crate::bots::BotMemory::is_open,
-                cx,
-            );
-            modals.add_view(
-                "bot-task-history",
-                &bot_task_history,
-                crate::bot_tasks::TaskHistory::is_open,
                 cx,
             );
             modals.add_view(switcher::SWITCHER, &switcher, Switcher::is_open, cx);
@@ -1292,6 +1286,7 @@ impl Shell {
             sections: HashMap::new(),
             by_machine: false,
             starts: HashMap::new(),
+            rails: HashMap::new(),
             hidden: Vec::new(),
             hidden_bots: Vec::new(),
             bot_hides_pending: 0,
@@ -1357,7 +1352,6 @@ impl Shell {
             bot_settings,
             bot_notebook,
             bot_memory,
-            bot_task_history,
             bot_statuses: HashMap::new(),
             bot_pictures: HashMap::new(),
             bot_menus: HashMap::new(),
@@ -4519,6 +4513,7 @@ impl Shell {
             },
             by_machine: self.by_machine,
             starts: self.starts.clone(),
+            rails: last.rails.clone(),
             machines: match by_machine {
                 true => self
                     .sections
@@ -4572,7 +4567,10 @@ impl Shell {
     /// The daemon answered a write of the sidebar's state: it is what the daemon keeps once it
     /// took it, and it is asked again, later, when it could not.
     fn kept_written(&mut self, value: serde_json::Value, result: Written, cx: &mut Context<Self>) {
-        let value = Folds::of(&serde_json::json!({"sidebar": value}));
+        // The sidebar's write carries no bot's rail (each has its key): what was asked is compared
+        // with the rails it was asked with, like with like.
+        let mut value = Folds::of(&serde_json::json!({"sidebar": value}));
+        value.rails = self.kept_asked.as_ref().unwrap_or(&self.kept).rails.clone();
         match result {
             Written::Kept => {
                 self.kept_failures = 0;
@@ -4880,6 +4878,7 @@ impl Shell {
                 let bots = bots_before != self.hidden_bots;
                 let hid = projects || bots;
                 self.starts = folds.starts.clone();
+                self.rails = folds.rails.clone();
                 self.kept = folds;
                 self.kept_read = true;
                 // What the daemon keeps of how the projects are shown comes after the first rows.
@@ -6175,6 +6174,10 @@ impl Shell {
                     }
                 }
             },
+            // A bot's rail is kept under a key of its own: the window keeps its choice either way.
+            Outcome::WindowKept { key, value, result } if crate::kept::rail_bot(&key).is_some() => {
+                self.rail_written(&key, value, result, cx)
+            }
             Outcome::WindowKept { value, result, .. } => self.kept_written(value, result, cx),
             Outcome::ArrangementKept {
                 change,
@@ -8955,17 +8958,10 @@ impl Shell {
             _ => ("ticket", crate::items::Kind::Tickets),
         };
         let items = page.read(cx).items().clone();
-        let number = key.rsplit('#').next().unwrap_or(key);
-        let found = items
-            .read(cx)
-            .rows()
-            .into_iter()
-            .find(|row| row.kind == word && (row.key == number || row.label() == key));
         items.update(cx, |items, cx| items.choose(listed, cx));
         page.update(cx, |page, cx| page.choose(PageTab::Lists, cx));
-        if let Some(row) = found {
-            items.update(cx, |items, cx| items.open_detail(row, cx));
-        }
+        // A page just opened has its lists to read: the item opens once they are.
+        items.update(cx, |items, cx| items.open_when_listed(word, key, cx));
         let _ = window;
     }
 
@@ -8991,6 +8987,13 @@ impl Shell {
 
     /// Opens a project's page or a session's: a choice made in a drawer closes it.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        // Another page: an item its project's lists waited to open is no longer asked for.
+        if let Some(page) = self.main.read(cx).project_page().cloned() {
+            page.read(cx)
+                .items()
+                .clone()
+                .update(cx, |items, _| items.forget_wanted());
+        }
         // Another page opened: the one the window was started again on is no longer waited for.
         if self
             .reopen
@@ -11238,10 +11241,6 @@ impl Shell {
         &self.bot_memory
     }
 
-    pub fn bot_task_history_dialog(&self) -> &Entity<crate::bot_tasks::TaskHistory> {
-        &self.bot_task_history
-    }
-
     /// The bots as the last read says them: their rows, their states, their pictures, the open
     /// page's header, and the default bot, opened as the window opens.
     fn sync_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -11677,18 +11676,87 @@ impl Shell {
             .update(cx, |dialog, cx| dialog.show(&bot.id, &bot.name, tab, cx));
     }
 
-    /// Reads the tasks of the bot `id` on its machine, then shows its history, read only.
-    pub fn open_bot_tasks(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(bot) = self.snapshot.bot(id).cloned() else {
+    /// The daemon answered a write of a bot's rail: one it could not take is asked again, later,
+    /// while the window's choice is still the one it carried.
+    fn rail_written(
+        &mut self,
+        key: &str,
+        value: serde_json::Value,
+        result: Written,
+        cx: &mut Context<Self>,
+    ) {
+        if result != Written::Retry {
+            return;
+        }
+        let Some(bot) = crate::kept::rail_bot(key).map(str::to_owned) else {
             return;
         };
-        self.ask_bot(
-            "bot.tasks",
-            serde_json::json!({"bot": id}),
-            crate::bots::Then::Tasks(id.to_owned()),
-            bot.machine,
-            cx,
-        );
+        let wait = crate::kept::DEBOUNCE * 2;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |shell, _| {
+                let open = shell.rails.get(&bot).copied().unwrap_or(true);
+                if serde_json::json!(open) == value {
+                    shell.perform_here(Command::WindowSet {
+                        key: crate::kept::rail_key(&bot),
+                        value,
+                    });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A task's card was clicked on its bot's page: the rail shows the task, unfolded, ringing.
+    pub fn reveal_bot_task(&mut self, task: u64, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.main.read(cx).session_page().cloned() else {
+            return;
+        };
+        // The column opens, kept for the bot, here: the page does not reach the shell while the
+        // shell is being updated.
+        let column = page.read(cx).rail_column_of_bot().map(str::to_owned);
+        if let Some(bot) = column {
+            self.set_bot_rail(&bot, true, cx);
+        }
+        page.update(cx, |page, cx| page.reveal_task(task, cx));
+    }
+
+    /// A watch of a bot's task, or one of its tickets or pull requests, was clicked: what it
+    /// follows opens in its project's lists.
+    pub fn open_watched(
+        &mut self,
+        project: &str,
+        kind: &str,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Its project's page first, as a routine's notification opens it: a project hidden on
+        // this machine stays hidden.
+        self.open(Selection::Project(project.to_owned()), window, cx);
+        self.open_item_of(project, kind, key, window, cx);
+    }
+
+    /// Whether the rail of the bot `id`'s page is open, as the user left it (#2124); `None` until
+    /// the window read what the daemon keeps, so that a rail left closed is never drawn open.
+    pub fn bot_rail_open(&self, id: &str) -> Option<bool> {
+        self.kept_read
+            .then(|| self.rails.get(id).copied().unwrap_or(true))
+    }
+
+    /// Opens or closes the rail of the bot `id`'s page: the daemon keeps it for the bot.
+    pub fn set_bot_rail(&mut self, id: &str, open: bool, cx: &mut Context<Self>) {
+        if self.rails.get(id).copied().unwrap_or(true) == open {
+            return;
+        }
+        self.rails.insert(id.to_owned(), open);
+        // Its own key: another window's choice for another bot, or its sidebar, stays.
+        self.perform_here(Command::WindowSet {
+            key: crate::kept::rail_key(id),
+            value: serde_json::json!(open),
+        });
+        cx.notify();
     }
 
     /// How many routines the bot `id` owns, as its menus say.
@@ -11954,22 +12022,6 @@ impl Shell {
                 }
                 Err(why) => toast(
                     Toast::failure("The bot's notebook could not be read").detail(why),
-                    cx,
-                ),
-            },
-            crate::bots::Then::Tasks(id) => match answer {
-                Ok(read) => {
-                    let name = self
-                        .snapshot
-                        .bot(&id)
-                        .map(|bot| bot.name.clone())
-                        .unwrap_or_default();
-                    let history = crate::bot_tasks::Tasks::of(&read).history;
-                    self.bot_task_history
-                        .update(cx, |dialog, cx| dialog.show(&name, history, cx));
-                }
-                Err(why) => toast(
-                    Toast::failure("The bot's tasks could not be read").detail(why),
                     cx,
                 ),
             },

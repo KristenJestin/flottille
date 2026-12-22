@@ -594,7 +594,7 @@ fn a_run_of_the_rail_opens_its_output() {
 }
 
 #[test]
-fn a_task_of_a_bot_unfolds_its_sessions() {
+fn a_task_of_a_bot_is_shown_from_its_card_and_folds() {
     let user = user();
     let bot = bot(&user);
     let opened = user.received_requests("session/new").len();
@@ -628,12 +628,19 @@ fn a_task_of_a_bot_unfolds_its_sessions() {
             .into_iter()
             .find(|f| f.node.role() == Role::Button && f.name.starts_with("Repair the login · "))
     };
+    // Its card in the conversation shows it in the rail, unfolded.
+    let card = "Task Repair the login";
+    client.until("its card", |c| c.try_find(Role::Button, card).is_some());
+    client.settle();
+    client.click(Role::Button, card);
     client.until("the task", |c| line(c).is_some());
     client.settle();
-    let task = line(&client).unwrap();
-    assert_eq!(task.node.is_expanded(), Some(false));
-    client.ask(&task, Asked::Click, None);
-    assert_eq!(line(&client).unwrap().node.is_expanded(), Some(true));
+    for unfolded in [true, false, true] {
+        let task = line(&client).unwrap();
+        assert_eq!(task.node.is_expanded(), Some(unfolded));
+        client.ask(&task, Asked::Click, None);
+    }
+    client.ask(&line(&client).unwrap(), Asked::Click, None);
     assert!(
         client.told().contains("Button \"Login · "),
         "{}",

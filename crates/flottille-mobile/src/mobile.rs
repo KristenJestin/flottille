@@ -246,6 +246,12 @@ pub(crate) enum Note {
         machine: String,
         bots: Value,
     },
+    /// What the runner lists again of the launches on other machines, once one of them had news
+    /// while a bot's page of it is followed: its rail lists those of the bot.
+    Launches {
+        machine: String,
+        launches: Value,
+    },
     Changed,
 }
 
@@ -514,11 +520,22 @@ impl Core {
                         .ok(),
                     false => None,
                 };
+                // Its agents on other machines, which its rail lists with its own.
+                let launches = match bot {
+                    true => inner
+                        .call(&machine, "remote.launches", json!({}))
+                        .await
+                        .ok(),
+                    false => None,
+                };
                 {
                     let mut state = inner.state();
                     state.view.shown(&machine, &agent, &shown);
                     if let Ok(tree) = &tree {
                         state.view.tree(&machine, &agent, tree);
+                    }
+                    if let Some(launches) = &launches {
+                        state.view.launched(&machine, &agent, launches);
                     }
                     if let Some(tasks) = &tasks {
                         state.view.tasks(&machine, &agent, tasks);
@@ -1416,6 +1433,26 @@ impl Inner {
                         }
                     });
                 }
+                // The followed bot's agents on other machines follow their news, as the window's
+                // rail does: one launched, what that machine says of them in a `remote.` event, or
+                // a delivery to the bot.
+                let name = event["name"].as_str().unwrap_or_default();
+                let bot = self.state().view.followed_bot(machine);
+                if let Some(bot) = bot
+                    && (name.starts_with("remote.")
+                        || name == "agent.tool_served" && event["data"]["tool"] == "agent_launch"
+                        || name.starts_with("delivery.") && event["data"]["agent"] == bot.as_str())
+                {
+                    let (inner, link, machine) = (self.clone(), link.clone(), machine.to_owned());
+                    tokio::spawn(async move {
+                        if let Ok(launches) = inner
+                            .call_on(&machine, &link, "remote.launches", json!({}))
+                            .await
+                        {
+                            inner.note(Note::Launches { machine, launches });
+                        }
+                    });
+                }
             } else if let Some(error) = frame.get("error") {
                 let mut state = self.state();
                 state.view.say(format!(
@@ -1934,6 +1971,11 @@ async fn pump(
                         }
                     }
                     Note::Bots { machine, bots } => state.view.bots(&machine, &bots),
+                    Note::Launches { machine, launches } => {
+                        if let Some(bot) = state.view.followed_bot(&machine) {
+                            state.view.launched(&machine, &bot, &launches);
+                        }
+                    }
                     Note::Changed => {}
                 }
             }

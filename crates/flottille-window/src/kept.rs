@@ -271,6 +271,20 @@ pub struct Folds {
     pub on_machines: HashMap<String, bool>,
     /// Each shared project, by name: the machine the user chose its sessions start on (#1266).
     pub starts: HashMap<String, String>,
+    /// Each bot's rail, by the bot's id: whether it is open (#2124). Read from keys of their own
+    /// (`rail:<bot>`), which a window writes one at a time, never with the sidebar's.
+    pub rails: HashMap<String, bool>,
+}
+
+/// The key of the window's state that keeps the rail of the bot `bot` (#2124): one per bot, so
+/// that two windows that each change one never erase the other's.
+pub fn rail_key(bot: &str) -> String {
+    format!("rail:{bot}")
+}
+
+/// The bot whose rail `key` keeps, when it is such a key.
+pub fn rail_bot(key: &str) -> Option<&str> {
+    key.strip_prefix("rail:").filter(|bot| !bot.is_empty())
 }
 
 /// What the state keeps a project of a machine's section under.
@@ -297,6 +311,12 @@ impl Folds {
             by_machine: state["sidebar"]["by_machine"].as_bool().unwrap_or(false),
             machines: flags("machines"),
             on_machines: flags("on_machines"),
+            rails: state
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, open)| Some((rail_bot(key)?.to_owned(), open.as_bool()?)))
+                .collect(),
             starts: state["sidebar"]["starts"]
                 .as_object()
                 .map(|map| {
@@ -326,5 +346,25 @@ impl Folds {
             json["starts"] = json!(self.starts);
         }
         json
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bot_s_rail_is_kept_under_a_key_of_its_own_never_with_the_sidebar() {
+        let state = json!({"sidebar": {"projects": {}}, "rail:bot-1": false, "rail:bot-2": true,
+            "rail:": false, "hidden": []});
+        let folds = Folds::of(&state);
+        assert_eq!(
+            folds.rails,
+            HashMap::from([("bot-1".to_owned(), false), ("bot-2".to_owned(), true)])
+        );
+        // The sidebar's write carries none: it cannot erase another window's choice.
+        assert!(folds.to_json().get("rails").is_none());
+        assert_eq!(rail_key("bot-1"), "rail:bot-1");
+        assert_eq!(rail_bot("rail:bot-1"), Some("bot-1"));
     }
 }

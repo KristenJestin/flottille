@@ -238,7 +238,7 @@ pub struct BotView {
 }
 
 /// A task of a bot's (`docs/bots.md`, "Its tasks"), as `bot.tasks` and `bot_task.changed` give it
-/// now: what its line in the light list and its card in the conversation say.
+/// now: what its line in the bot's rail and its card in the conversation say.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct TaskView {
     pub id: u64,
@@ -247,19 +247,22 @@ pub struct TaskView {
     pub state: String,
     /// The state as the window says it (`In progress`).
     pub said: String,
-    /// Not done nor dropped: in the light list.
+    /// Not done nor dropped: in the bot's rail.
     pub open: bool,
     pub sessions: Vec<TaskSessionView>,
     /// The card's count of its sessions: `Sessions · 2 launched · 2 running`.
     pub line: String,
-    pub pull: String,
-    pub ticket: String,
+    /// Its tickets and its pull requests, as the bot gave them (#2126).
+    pub tickets: Vec<String>,
+    pub pulls: Vec<String>,
+    /// What it watches, each as the daemon names it (`ticket #5 of api`).
+    pub watches: Vec<String>,
     /// The link that proves it done; empty until it is.
     pub proof: String,
     /// Why it was dropped; empty unless it was.
     pub reason: String,
     /// How many days it had not moved when its bot was last woken for it, while it still has
-    /// not: its line says `stuck for 4 days`. `None` once it moved.
+    /// not: its line in the rail says `Stuck 4 days`. `None` once it moved.
     pub stuck_days: Option<u64>,
 }
 
@@ -303,7 +306,7 @@ pub struct ConversationView {
     /// The page is a bot's (`docs/bots.md`): its tasks above its messages, no mode, no tree.
     pub bot: bool,
     /// A bot's tasks, the open ones the oldest first, then those done or dropped, the latest
-    /// first: its light list and what its cards draw. Empty for a session.
+    /// first: its rail and what its cards draw. Empty for a session.
     pub tasks: Vec<TaskView>,
     /// Whether its tasks were read: until then a card's state and its count are skeletons.
     pub tasks_read: bool,
@@ -391,6 +394,9 @@ pub struct FileLink {
     pub machine: String,
 }
 
+/// The role of an agent started on another machine, as the followed bot's list carries it.
+const ELSEWHERE: &str = "elsewhere";
+
 /// An agent of the session's tree, as `agent.tree` gives it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct ChildView {
@@ -400,6 +406,10 @@ pub struct ChildView {
     pub doing: String,
     pub role: String,
     pub depth: u32,
+    /// A session one of the tree leads (`led_by`), not one of its own agents.
+    pub led: bool,
+    /// The agent that started it: a bot's own agents are those it started.
+    pub parent: String,
 }
 
 /// A request of an agent's that waits for the user's Allow or Deny. What the card says is the
@@ -1061,6 +1071,44 @@ impl View {
         }
     }
 
+    /// The agents the followed bot started on other machines (`remote.launches` of its machine):
+    /// those still running join its own agents, as the window's rail lists them.
+    pub(crate) fn launched(&mut self, machine: &str, agent: &str, launches: &Value) {
+        let Some(followed) = self
+            .followed
+            .as_mut()
+            .filter(|f| f.machine == machine && f.agent == agent)
+        else {
+            return;
+        };
+        followed.children.retain(|child| child.role != ELSEWHERE);
+        for launch in launches["launches"].as_array().into_iter().flatten() {
+            if launch["caller"] != agent || launch["kind"] != "child" {
+                continue;
+            }
+            let Some(said) = launch_said(launch) else {
+                continue;
+            };
+            followed.children.push(ChildView {
+                agent: text(&launch["launch"]),
+                title: text(&launch["title"]),
+                doing: format!("{said} · on {}", text(&launch["machine"])),
+                role: ELSEWHERE.into(),
+                depth: 1,
+                led: false,
+                parent: agent.to_owned(),
+            });
+        }
+    }
+
+    /// The bot whose page is followed on `machine`, if the followed page is a bot's.
+    pub(crate) fn followed_bot(&self, machine: &str) -> Option<String> {
+        self.followed
+            .as_ref()
+            .filter(|f| f.machine == machine && self.is_bot(machine, &f.agent))
+            .map(|f| f.agent.clone())
+    }
+
     /// The tree of the followed session's root: its agents under it, read only, and the questions
     /// its root asks the user and still waits for.
     pub(crate) fn tree(&mut self, machine: &str, agent: &str, tree: &Value) {
@@ -1071,6 +1119,13 @@ impl View {
         else {
             return;
         };
+        // Its agents on other machines stay: the tree of this machine does not hold them.
+        let elsewhere: Vec<ChildView> = followed
+            .children
+            .iter()
+            .filter(|child| child.role == ELSEWHERE)
+            .cloned()
+            .collect();
         followed.children = tree["agents"]
             .as_array()
             .into_iter()
@@ -1082,8 +1137,11 @@ impl View {
                 doing: text(&entry["doing"]),
                 role: text(&entry["agent"]["role"]),
                 depth: entry["agent"]["depth"].as_u64().unwrap_or(1) as u32,
+                led: !entry["agent"]["led_by"].is_null(),
+                parent: text(&entry["agent"]["parent"]),
             })
             .collect();
+        followed.children.extend(elsewhere);
         for entry in tree["agents"].as_array().into_iter().flatten() {
             if !entry["agent"]["parent"].is_null() {
                 continue;
@@ -1340,6 +1398,7 @@ impl View {
             self.asks
                 .retain(|(at, _), ask| at != machine || ask.agent != agent);
         }
+        self.follow_children(machine, name, &agent, data, state);
         if let Some(session) = self.sessions.get_mut(&key) {
             session.last = session.last.max(at);
             if let Some(state) = state {
@@ -1356,6 +1415,45 @@ impl View {
             if name == "agent.gate_mode_changed" {
                 followed.mode = text(&data["mode"]);
             }
+        }
+    }
+
+    /// The followed tree's agents follow what happens to them, as the window's rail does: one
+    /// started under one of them joins, its state moves (`working`, `at rest`, the words the
+    /// window says), and one that ends leaves.
+    fn follow_children(
+        &mut self,
+        machine: &str,
+        name: &str,
+        agent: &str,
+        data: &Value,
+        state: Option<&str>,
+    ) {
+        let Some(followed) = self.followed.as_mut().filter(|f| f.machine == machine) else {
+            return;
+        };
+        if name == "agent.created"
+            && let Some(parent) = data["parent"].as_str()
+            && (parent == followed.agent
+                || followed.children.iter().any(|child| child.agent == parent))
+            && !followed.children.iter().any(|child| child.agent == agent)
+        {
+            followed.children.push(ChildView {
+                agent: agent.to_owned(),
+                title: text(&data["title"]),
+                doing: words::task_session_said("working").to_owned(),
+                role: text(&data["role"]),
+                depth: data["depth"].as_u64().unwrap_or(1) as u32,
+                led: !data["led_by"].is_null(),
+                parent: parent.to_owned(),
+            });
+            return;
+        }
+        // One that ended stays, said ended: its session's Ended group and its report name it.
+        if let Some(state) = state
+            && let Some(child) = followed.children.iter_mut().find(|c| c.agent == agent)
+        {
+            words::task_session_said(state).clone_into(&mut child.doing);
         }
     }
 
@@ -1977,8 +2075,15 @@ fn task_view(machine: &str, task: &Value) -> TaskView {
         state,
         line: words::task_sessions_line(sessions.iter().map(|session| session.state.as_str())),
         sessions,
-        pull: text(&task["pull"]),
-        ticket: text(&task["ticket"]),
+        tickets: texts(&task["tickets"]),
+        pulls: texts(&task["pulls"]),
+        watches: task["watches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|watch| text(&watch["named"]))
+            .filter(|named| !named.is_empty())
+            .collect(),
         proof: text(&task["proof"]),
         reason: text(&task["reason"]),
         stuck_days: task["stuck_days"].as_u64(),
@@ -2410,6 +2515,34 @@ fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
+/// The texts of an array, the empty ones left out.
+fn texts(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(text)
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+/// What a launch on another machine is doing, in the words of the window's rail (`running`,
+/// `needs you`, `waiting`), from what the daemon keeps of it (`started`, `held`, and what it last
+/// heard): `None` once it was refused, ended, reported or failed, when it is no longer an agent of
+/// its launcher's.
+fn launch_said(launch: &Value) -> Option<&'static str> {
+    let state = launch["state"].as_str().unwrap_or_default();
+    if matches!(state, "refused" | "ended") {
+        return None;
+    }
+    match launch["heard"].as_str() {
+        Some("child-report" | "child-failed") => None,
+        Some(_) => Some("waiting"),
+        None if state == "held" => Some("needs you"),
+        None => Some("running"),
+    }
+}
+
 /// Whether an agent of `agent.list` or `agent.created` is a session, the root of a tree: never a
 /// child, here or one an agent of another machine launched, which has no parent there and is at
 /// depth 1 all the same. A machine of before says no depth.
@@ -2610,6 +2743,8 @@ mod tests {
             doing: "ended: it reported".into(),
             role: String::new(),
             depth: 1,
+            led: false,
+            parent: "a1".into(),
         };
         let events = [
             prompted(
@@ -3781,14 +3916,215 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_task_reads_its_tickets_pull_requests_and_watches_as_the_daemon_sends_them() {
+        // `bot.tasks`'s task as the daemon sends it since #2134.
+        let task = serde_json::json!({"id": 3, "bot": "b1", "title": "Admin dashboards",
+            "state": "in_progress", "sessions": [], "pulls": ["#7", "#9"],
+            "tickets": ["ABC-12"], "watches": [{"id": "sub-1", "source": "tickets",
+                "named": "ticket ABC-12 of api"}],
+            "proof": null, "reason": null, "handoff": null, "stuck_days": null,
+            "created_at": 1, "updated_at": 1});
+        let view = task_view("server", &task);
+        assert_eq!(view.tickets, ["ABC-12"]);
+        assert_eq!(view.pulls, ["#7", "#9"]);
+        assert_eq!(view.watches, ["ticket ABC-12 of api"]);
+    }
+
+    #[test]
+    fn a_session_the_bot_leads_is_none_of_its_own_agents() {
+        let mut view = linked_to(&["server"]);
+        view.follow("server", "b1");
+        // As the daemon stores them: a session it leads is a root (depth 0), its agent at 1.
+        view.tree(
+            "server",
+            "b1",
+            &serde_json::json!({"agents": [
+                {"agent": {"id": "b1", "parent": null, "depth": 0}},
+                {"agent": {"id": "c1", "parent": "b1", "depth": 1, "title": "Read the PRs"}},
+                {"agent": {"id": "s1", "parent": "b1", "depth": 0, "title": "Login",
+                    "led_by": "b1"}},
+                {"agent": {"id": "s2", "parent": "s1", "depth": 1, "title": "Its tests"}}
+            ]}),
+        );
+        let children: Vec<(String, bool, String)> = view
+            .followed
+            .as_ref()
+            .unwrap()
+            .children
+            .iter()
+            .map(|child| (child.agent.clone(), child.led, child.parent.clone()))
+            .collect();
+        assert_eq!(
+            children,
+            [
+                ("c1".to_owned(), false, "b1".to_owned()),
+                ("s1".to_owned(), true, "b1".to_owned()),
+                ("s2".to_owned(), false, "s1".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bot_s_agents_follow_what_happens_to_them() {
+        let mut view = linked_to(&["server"]);
+        view.follow("server", "b1");
+        view.tree(
+            "server",
+            "b1",
+            &serde_json::json!({"agents": [
+                {"agent": {"id": "b1", "parent": null, "depth": 0}},
+                {"agent": {"id": "c1", "parent": "b1", "depth": 1, "title": "Read the PRs"},
+                    "doing": "working"}
+            ]}),
+        );
+        // One starts, as the daemon says it.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.created", "at": 2, "data": {"agent": "c2",
+                "parent": "b1", "depth": 1, "title": "Find the CSV writer", "project": "app"}}),
+        );
+        // It ends its turn: at rest, in the window's words.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.turn_ended", "at": 3, "data": {"agent": "c2"}}),
+        );
+        // The other ends: said ended, it stays for its session's Ended group and its report.
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.ended", "at": 4, "data": {"agent": "c1"}}),
+        );
+        let children: Vec<(String, String)> = view
+            .followed
+            .as_ref()
+            .unwrap()
+            .children
+            .iter()
+            .map(|child| (child.agent.clone(), child.doing.clone()))
+            .collect();
+        assert_eq!(
+            children,
+            [
+                ("c1".to_owned(), "ended".to_owned()),
+                ("c2".to_owned(), "at rest".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_child_that_ended_is_said_ended_and_stays_in_its_session() {
+        let mut view = linked_to(&["server"]);
+        view.follow("server", "a1");
+        view.tree(
+            "server",
+            "a1",
+            &serde_json::json!({"agents": [
+                {"agent": {"id": "a1", "parent": null, "depth": 0}},
+                {"agent": {"id": "c1", "parent": "a1", "depth": 1, "title": "Read the PRs"},
+                    "doing": "working"}
+            ]}),
+        );
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.ended", "at": 4, "data": {"agent": "c1"}}),
+        );
+        let children: Vec<(String, String)> = view
+            .followed
+            .as_ref()
+            .unwrap()
+            .children
+            .iter()
+            .map(|child| (child.title.clone(), child.doing.clone()))
+            .collect();
+        assert_eq!(children, [("Read the PRs".to_owned(), "ended".to_owned())]);
+    }
+
+    #[test]
+    fn a_bot_s_agents_on_another_machine_join_its_own() {
+        let mut view = linked_to(&["server"]);
+        view.follow("server", "b1");
+        view.tree(
+            "server",
+            "b1",
+            &serde_json::json!({"agents": [{"agent": {"id": "b1", "parent": null, "depth": 0}}]}),
+        );
+        view.launched(
+            "server",
+            "b1",
+            &serde_json::json!({"launches": [
+                {"machine": "laptop", "launch": "l1", "caller": "b1", "kind": "child",
+                    "title": "Read the logs", "state": "started", "heard": null},
+                {"machine": "laptop", "launch": "l2", "caller": "b1", "kind": "led",
+                    "title": "Login", "state": "started", "heard": null},
+                {"machine": "laptop", "launch": "l3", "caller": "b1", "kind": "child",
+                    "title": "Done one", "state": "started", "heard": "child-report"},
+                {"machine": "laptop", "launch": "l4", "caller": "s9", "kind": "child",
+                    "title": "Another's", "state": "started", "heard": null}
+            ]}),
+        );
+        // A tree read again keeps them.
+        view.tree(
+            "server",
+            "b1",
+            &serde_json::json!({"agents": [{"agent": {"id": "b1", "parent": null, "depth": 0}}]}),
+        );
+        let children: Vec<(String, String)> = view
+            .followed
+            .as_ref()
+            .unwrap()
+            .children
+            .iter()
+            .map(|child| (child.title.clone(), child.parent.clone()))
+            .collect();
+        assert_eq!(children, [("Read the logs".to_owned(), "b1".to_owned())]);
+    }
+
+    #[test]
+    fn a_bot_s_agent_on_another_machine_is_said_in_the_window_s_words() {
+        let mut view = linked_to(&["server"]);
+        view.follow("server", "b1");
+        // What the daemon sends: `started`, `held`, and what it last heard of each.
+        view.launched(
+            "server",
+            "b1",
+            &serde_json::json!({"launches": [
+                {"machine": "laptop", "launch": "l1", "caller": "b1", "kind": "child",
+                    "title": "Read the logs", "state": "started", "heard": null},
+                {"machine": "laptop", "launch": "l2", "caller": "b1", "kind": "child",
+                    "title": "Ask first", "state": "held", "heard": null},
+                {"machine": "laptop", "launch": "l3", "caller": "b1", "kind": "child",
+                    "title": "Between turns", "state": "started", "heard": "child-message"},
+                {"machine": "laptop", "launch": "l4", "caller": "b1", "kind": "child",
+                    "title": "Failed there", "state": "started", "heard": "child-failed"}
+            ]}),
+        );
+        let doing: Vec<String> = view
+            .followed
+            .as_ref()
+            .unwrap()
+            .children
+            .iter()
+            .map(|child| child.doing.clone())
+            .collect();
+        assert_eq!(
+            doing,
+            [
+                "running · on laptop",
+                "needs you · on laptop",
+                "waiting · on laptop"
+            ]
+        );
+    }
+
     fn task(id: u64, title: &str, state: &str, sessions: Value) -> Value {
         serde_json::json!({"id": id, "bot": "b1", "title": title, "state": state,
-            "sessions": sessions, "pull": null, "ticket": null, "proof": null, "reason": null,
+            "sessions": sessions, "pulls": [], "tickets": [], "watches": [], "proof": null,
+            "reason": null,
             "created_at": id, "updated_at": id})
     }
 
     #[test]
-    fn a_task_added_by_the_bot_appears_in_the_light_list_its_sessions_under_it() {
+    fn a_task_added_by_the_bot_appears_in_its_rail_its_sessions_under_it() {
         let mut view = linked_to(&["server"]);
         view.bots(
             "server",
@@ -3835,7 +4171,7 @@ mod tests {
             .collect();
         assert_eq!(tasks, [(2, "In progress", true), (1, "Done", false)]);
         let export = &page.tasks[0];
-        assert_eq!(export.line, "Sessions · 2 launched · 2 running");
+        assert_eq!(export.line, "Sessions · 2 launched · 1 running");
         let sessions: Vec<(&str, &str, &str)> = export
             .sessions
             .iter()
@@ -3854,7 +4190,7 @@ mod tests {
             ("task", 2, "Add the export")
         );
 
-        // Dropped: it leaves the light list, and its line is said in the conversation.
+        // Dropped: it leaves the rail, and its line is said in the conversation.
         let mut dropped = task(2, "Add the export", "dropped", serde_json::json!([]));
         dropped["reason"] = serde_json::json!("a duplicate");
         dropped["updated_at"] = serde_json::json!(60);

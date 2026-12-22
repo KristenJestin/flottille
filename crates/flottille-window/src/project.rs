@@ -438,6 +438,8 @@ impl ProjectPage {
             return;
         }
         self.tab = tab;
+        // An item asked from elsewhere opens in its list alone: another tab leaves it.
+        self.items.update(cx, |items, _| items.forget_wanted());
         self.progress = match tab {
             PageTab::Progress => {
                 let (shell, name) = (self.shell.clone(), self.name.clone());
