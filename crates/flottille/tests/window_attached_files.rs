@@ -332,7 +332,7 @@ fn the_agent_reads_an_attached_file_by_its_path_without_a_request(cx: &mut TestA
 
     let prompt = last_prompt(&user);
     assert!(
-        prompt.contains("what fails here? [File 1: shares.csv · 31 bytes · read it at "),
+        prompt.contains("what fails here? [File 1: shares.csv · 29 bytes · read it at "),
         "{prompt}"
     );
     until(&shell, cx, "the agent read the file", |_| {

@@ -286,13 +286,12 @@ pub fn open_then(link: &ShownLink, cx: &mut App, opened: impl FnOnce(&mut App) +
 /// desktop would run is not opened.
 pub fn open_attached(agent: &str, file: &str, named: &str, cx: &mut App) {
     let name = copy_name(named);
-    let extension = Path::new(&name)
+    let kind = Path::new(&name)
         .extension()
-        .map(|extension| extension.to_string_lossy().to_lowercase());
-    if let Some(extension) =
-        extension.filter(|e| flottille_core::shown::RUN_EXTENSIONS.contains(&e.as_str()))
-    {
-        let why = format!("a .{extension} file is one a desktop runs, and opening it would run it");
+        .map(|kind| kind.to_string_lossy().to_lowercase())
+        .filter(|kind| flottille_core::shown::RUN_EXTENSIONS.contains(&kind.as_str()));
+    if let Some(kind) = kind {
+        let why = format!("a .{kind} file is one a desktop runs, and opening it would run it");
         return crate::tunnels::failed(&why, cx);
     }
     let served = Served {
