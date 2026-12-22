@@ -363,7 +363,7 @@ fn shown_inside(relative: &Path) -> String {
 }
 
 /// The path with `.` dropped and each `..` taking the segment before it, without the disk.
-fn lexical(path: &Path) -> PathBuf {
+pub(crate) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {

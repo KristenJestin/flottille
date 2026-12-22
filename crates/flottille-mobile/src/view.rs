@@ -2127,6 +2127,16 @@ fn delivered(event: &Value, child: bool, children: &[ChildView]) -> Vec<Entry> {
                 entry("delivery", body, "report", format!("Report from {from}"))
             }
             // Another agent's words: the line says who wrote, the body is what it wrote.
+            // The line that says once who a bot is is Flottille's: the bot's words alone.
+            "session" if words::session_said(&body).is_some() => {
+                let (who, text) = words::session_said(&body).unwrap_or_default();
+                entry(
+                    "delivery",
+                    text.trim().to_owned(),
+                    "message",
+                    format!("{who}{}", words::SESSION_WROTE.trim_end_matches(':')),
+                )
+            }
             "session" | "launched" => {
                 let (first, rest) = body.split_once('\n').unwrap_or((&body, ""));
                 let said = first.trim().trim_end_matches(':').to_owned();
@@ -2481,6 +2491,22 @@ mod tests {
 
     fn prompted(seq: u64, data: Value) -> Value {
         serde_json::json!({"name": "agent.prompted", "seq": seq, "data": data})
+    }
+
+    #[test]
+    fn a_bot_s_message_shows_its_words_without_the_line_that_says_who_it_is() {
+        let events = [prompted(
+            1,
+            serde_json::json!({"text": format!(
+                "[flottille:session]\nAda wrote to this session:\n\nThe release is on Friday.\n\n{}",
+                flottille_protocol::words::who_the_bot_is("Ada")
+            )}),
+        )];
+        let shown = entries(events.iter(), false, &[], false);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].delivery, "message");
+        assert_eq!(shown[0].summary, "Ada wrote to this session");
+        assert_eq!(shown[0].text, "The release is on Friday.");
     }
 
     #[test]

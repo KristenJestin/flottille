@@ -3887,7 +3887,10 @@ user.
 `{"bot"}` → `{"bot": "<id>", "open": [task…], "history": [task…]}`: its tasks (`docs/bots.md`, "Its
 tasks"), the open ones (`to_do`, `in_progress`, `waiting_for_you`) the oldest first, the history
 (`done`, `dropped`) the latest first. A task is `{"id", "bot", "title", "state", "sessions",
-"pull", "ticket", "proof", "reason", "handoff", "stuck_days", "created_at", "updated_at"}`;
+"pulls", "tickets", "watches", "proof", "reason", "handoff", "stuck_days", "created_at",
+"updated_at"}`; `pulls` and `tickets` are the pull requests and tickets it holds, as the bot gave
+them, in that order, and `watches` the bot's subscriptions that belong to it (`{"id", "source",
+"named"}`, `named` as `subscriptions` says it; `docs/bots.md`, "Its tasks");
 `handoff` is what the last session its bot stopped before its work was done left it, `null` when
 none was asked (`{"session", "title", "state": "asked" | "written" | "none", "text"?, "why"?,
 "at"}`, `docs/bots.md`, "A stopped task's handoff"); `stuck_days` is
