@@ -535,9 +535,8 @@ pub fn paths(daemon: &Arc<Daemon>, agent: &str, text: &str) -> Vec<Value> {
 }
 
 /// What the other machines say of those of the paths `written` in a message of `agent` that it
-/// read there last (`bots::read_of`), by path: the data of its event, or why it opens nothing. A
-/// path that is only in a folder it listed or searched there, and leads nowhere there, is left to
-/// this machine.
+/// read there last (`bots::read_of`), by path: the data of its event, or why it opens nothing. What
+/// such a machine refuses is never looked for here: the file of the same path here is another.
 fn elsewhere<'a>(
     daemon: &Arc<Daemon>,
     agent: &str,
@@ -553,21 +552,20 @@ fn elsewhere<'a>(
         return found;
     };
     let reads = crate::bots::last_reads(daemon, agent);
-    let mut asked: BTreeMap<_, Vec<(&str, bool)>> = BTreeMap::new();
+    let mut asked: BTreeMap<_, Vec<&str>> = BTreeMap::new();
     for path in written {
         if let Some(read) = crate::bots::read_of(&reads, path)
             && let Some(there) = &read.there
         {
             let paths = asked.entry(there).or_default();
-            if !paths.iter().any(|(asked, _)| *asked == path) {
-                paths.push((path, read.exact));
+            if !paths.contains(&path) {
+                paths.push(path);
             }
         }
     }
     for (there, paths) in asked {
-        let named: Vec<&str> = paths.iter().map(|(path, _)| *path).collect();
-        let answered = runtime.block_on(crate::across::paths_there(daemon, agent, there, &named));
-        for (at, (path, exact)) in paths.into_iter().enumerate() {
+        let answered = runtime.block_on(crate::across::paths_there(daemon, agent, there, &paths));
+        for (at, path) in paths.into_iter().enumerate() {
             let said = match &answered {
                 Ok(said) => said
                     .get(at)
@@ -575,9 +573,7 @@ fn elsewhere<'a>(
                     .unwrap_or_else(|| Err(format!("{path}: its machine said nothing of it"))),
                 Err(why) => Err(format!("{path}: {why}")),
             };
-            if said.is_ok() || exact || answered.is_err() {
-                found.insert(path.to_owned(), said);
-            }
+            found.insert(path.to_owned(), said);
         }
     }
     found

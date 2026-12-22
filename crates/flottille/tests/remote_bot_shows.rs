@@ -207,6 +207,49 @@ fn a_path_that_exists_on_both_machines_opens_the_project_s() {
 }
 
 #[test]
+fn a_path_of_a_folder_listed_there_and_gone_there_never_opens_this_machine_s() {
+    let (_hub, pc, server) = machines();
+    // The same path on both, each in its own home; on the server it is in a project.
+    let notes = server.user.path("home/notes");
+    server.user.git_init(&notes);
+    for folder in [&notes, &pc.user.path("home/notes")] {
+        std::fs::create_dir_all(folder.join("dist")).unwrap();
+        for name in ["report.html", "other.html"] {
+            std::fs::write(folder.join("dist").join(name), "<p>report</p>").unwrap();
+        }
+    }
+    server
+        .user
+        .call("project.add", json!({"folder": notes, "name": "notes"}))
+        .unwrap();
+    will_say(
+        &pc,
+        "[The report](~/notes/dist/report.html) and `~/notes/dist/other.html`.".to_owned(),
+    );
+    let (ada, mcp) = bot(&pc, "full", json!(["app", "notes"]));
+    // Before it looked there, they are this machine's.
+    let before = said(&pc, &ada);
+    assert_eq!(before.len(), 2, "{before:?}");
+    assert!(before.iter().all(|path| path["target"].is_string()));
+
+    passed(&mcp.call("fs_list", json!({"project": "notes", "path": "dist"})));
+    std::fs::remove_dir_all(notes.join("dist")).unwrap();
+    let after = said(&pc, &ada).split_off(before.len());
+
+    // The Markdown link says why; the path alone stays text.
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0]["src"], "~/notes/dist/report.html");
+    assert!(after[0]["target"].is_null(), "{after:?}");
+    assert!(
+        after[0]["refused"]
+            .as_str()
+            .unwrap()
+            .contains("it is not a file"),
+        "{after:?}"
+    );
+}
+
+#[test]
 fn a_file_held_there_is_shown_once_the_user_allows_it() {
     let (_hub, pc, server) = machines();
     let brief = server.user.path("work/brief.md");

@@ -3125,8 +3125,9 @@ link that opens the file, whatever machine the session runs on and whatever devi
   one has at the same place: the daemon looks among the bot's last 200 calls for the last read, or
   path shown, of that very file, else the last listing or search of a folder it is in (each call
   says where it read, `read_in`, `docs/events.md`). Such a path is checked by that machine, as one
-  of its own bot's messages is, and served by it. While that machine is off it is no link, and a
-  Markdown link says so; it never opens this machine's file instead.
+  of its own bot's messages is, and served by it. One it refuses (the file is gone, or may not be
+  shown), or that cannot be asked while it is off, is no link, and a Markdown link says why; it
+  never opens this machine's file instead.
 - **Every client finds them again** in the message with the same reading, and makes a link of each
   source the daemon said, nothing else: the window and the phone alike. The text of a message is
   masked before it is recorded, so a secret in a path was masked before it was read.

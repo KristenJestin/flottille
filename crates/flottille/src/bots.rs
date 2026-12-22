@@ -1195,7 +1195,7 @@ pub struct ReadIn {
     path: PathBuf,
     home: Option<PathBuf>,
     /// The very file is named, not only a folder it is in.
-    pub exact: bool,
+    exact: bool,
 }
 
 /// Where the bot `bot` read last, newest first: its calls that took a path of a project, here or on
